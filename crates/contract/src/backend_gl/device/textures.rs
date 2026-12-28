@@ -179,7 +179,7 @@ impl GlDevice {
         let id = next_id(OP)?;
 
         let gl = self.enter()?;
-        self.delete_doomed(&gl);
+        self.delete_doomed(&gl)?;
         self.keep_earlier_errors(OP, &gl)?;
         let allocated = allocate(&gl, plan);
         let mut errors = read_errors(&gl);

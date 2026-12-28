@@ -1,5 +1,6 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
-//! 束縛の組は子の `bind_groups`、テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets` にある。
+//! 束縛の組は子の `bind_groups`、テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets`、
+//! 投入は子の `submission` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
 //! `GlDevice` が本体を持つ転送・投入の `Result` の操作は、ロストの後は `DeviceLost`、それまでは `Unsupported` と答える。
@@ -12,6 +13,7 @@
 mod bind_groups;
 mod query_sets;
 mod samplers;
+mod submission;
 mod textures;
 
 use std::collections::BTreeMap;
@@ -52,6 +54,7 @@ use super::version::ContextVersion;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
 use query_sets::QuerySets;
 use samplers::Samplers;
+use submission::Submissions;
 use textures::Textures;
 
 const BACKEND: BackendKind = BackendKind::Gl;
@@ -112,6 +115,12 @@ fn error_name(code: u32) -> String {
         _ => return format!("{code:#06X}"),
     };
     name.to_owned()
+}
+
+/// `error_name` を、読んだ順に並べる。
+fn error_names(codes: &[u32]) -> String {
+    let names: Vec<String> = codes.iter().map(|code| error_name(*code)).collect();
+    names.join(", ")
 }
 
 /// `read_errors` が読んだエラーが、device を使い続けられないことを示すか。上限まで読んでも無くならなかったときも含む。
@@ -259,6 +268,16 @@ struct LiveBuffer {
     generation: u64,
     byte_len: u64,
     name: Buffer,
+    /// 使う命令を送った最後の投入。無ければ 0。
+    last_use: u64,
+}
+
+/// 解放を受け付けて、`glDeleteBuffers` を呼べていないバッファ 1 つ。
+struct DoomedBuffer {
+    id: u64,
+    name: Buffer,
+    /// `LiveBuffer` の欄と同じ。この投入の完了を確かめるまで消さない。
+    last_use: u64,
 }
 
 /// バッファの表。
@@ -266,9 +285,18 @@ struct LiveBuffer {
 struct Buffers {
     /// 発行済みのバッファ。鍵はハンドルの識別子で、台帳の番号と同じ。
     live: BTreeMap<u64, LiveBuffer>,
-    /// 解放を受け付けて、`glDeleteBuffers` を呼べていないバッファ。
-    doomed: Vec<(u64, Buffer)>,
+    doomed: Vec<DoomedBuffer>,
     blocks: BlockLedger,
+}
+
+impl Buffers {
+    /// `id` の GL の名前。解放を受け付けていても、消すまでは在る。消した後と知らない識別子では panic する。
+    fn name(&self, id: u64) -> &Buffer {
+        let doomed = || self.doomed.iter().find(|buffer| buffer.id == id);
+        let live = self.live.get(&id).map(|buffer| &buffer.name);
+        live.or_else(|| doomed().map(|buffer| &buffer.name))
+            .expect("a checked buffer keeps its name while the turn is held")
+    }
 }
 
 /// GL の device。
@@ -289,6 +317,7 @@ pub(super) struct GlDevice {
     textures: Mutex<Textures>,
     samplers: Mutex<Samplers>,
     query_sets: Mutex<QuerySets>,
+    submissions: Mutex<Submissions>,
     counts: ResourceCounts,
     /// 記録中の表。記録先が device より長く残っても、破棄の後始末ができるように共有する。
     encoders: Arc<OpenEncoders>,
@@ -339,6 +368,7 @@ impl GlDevice {
             textures: Mutex::default(),
             samplers: Mutex::default(),
             query_sets: Mutex::default(),
+            submissions: Mutex::default(),
             counts: ResourceCounts::default(),
             encoders: Arc::default(),
             ownership: request.ownership,
@@ -388,14 +418,21 @@ impl GlDevice {
     /// - 順番が来ないとき: `Timeout`。ロストにしない。
     /// - 印を作れないとき・この context でメモリ不足を見ていたとき: ロストへ移して `DeviceLost`。
     fn enter(&self) -> Result<Entered<'_>, ContractError> {
-        let context = &self.part.context;
-        let gl = context.try_enter().map_err(|error| match error {
+        self.entered(self.part.context.try_enter())
+    }
+
+    /// 順番を取った結果を、`enter` の値にする。
+    fn entered<'c>(
+        &self,
+        result: Result<Entered<'c>, EnterError>,
+    ) -> Result<Entered<'c>, ContractError> {
+        let gl = result.map_err(|error| match error {
             EnterError::TimedOut(_) => ContractError::Timeout,
             EnterError::NoMark(_) => self.lose(),
         })?;
         // 待っている間に、ほかのスレッドがロストにしたかもしれない。
         self.check_not_lost()?;
-        if context.is_out_of_memory() {
+        if self.part.context.is_out_of_memory() {
             return Err(self.lose());
         }
         Ok(gl)
@@ -411,11 +448,10 @@ impl GlDevice {
         if errors.is_empty() || is_fatal(errors) {
             return self.lose();
         }
-        let names: Vec<String> = errors.iter().map(|code| error_name(*code)).collect();
         ContractError::BackendFailure {
             op,
             backend: BACKEND,
-            detail: names.join(", "),
+            detail: error_names(errors),
         }
     }
 
@@ -465,13 +501,25 @@ impl GlDevice {
         check_errors(gl)
     }
 
-    /// 解放を受け付けたバッファ・テクスチャ・サンプラー・問合せの組を、GL から消す。順番を取っている間に呼ぶ。
-    fn delete_doomed(&self, gl: &Current<'_>) {
+    /// 投入の完了を確かめてから、解放を受け付けた物を GL から消す。順番を取っている間に呼ぶ。
+    ///
+    /// エラー: 確かめでロストが分かれば `DeviceLost`。それでも、使われていない物は消す。
+    fn delete_doomed(&self, gl: &Current<'_>) -> Result<(), ContractError> {
+        let confirmed = self.confirm(gl);
+        self.delete_unused(gl);
+        confirmed
+    }
+
+    /// 解放を受け付けたバッファ・テクスチャ・サンプラー・問合せの組のうち、GPU が使い終えた物を GL から消す。
+    ///
+    /// 命令が使うのはバッファだけなので、ほかの物は待たずに消す。
+    fn delete_unused(&self, gl: &Current<'_>) {
+        let confirmed = self.confirmed_submission();
         let mut buffers = self.lock_buffers();
         let Buffers { doomed, blocks, .. } = &mut *buffers;
-        for (id, name) in doomed.drain(..) {
-            gl.delete_buffer(name);
-            blocks.record_returned(&self.counts, id);
+        for buffer in doomed.extract_if(.., |buffer| buffer.last_use <= confirmed) {
+            gl.delete_buffer(buffer.name);
+            blocks.record_returned(&self.counts, buffer.id);
         }
         drop(buffers);
         self.lock_textures().delete_doomed(gl);
@@ -482,7 +530,8 @@ impl GlDevice {
     /// 順番が取れれば、解放を受け付けた物を GL から消す。取れなければ、次に順番を取ったときに消す。
     fn flush_doomed(&self) {
         match self.part.context.try_enter() {
-            Ok(gl) => self.delete_doomed(&gl),
+            // 解放は失敗を返さない。ロストは、次の操作が返す。
+            Ok(gl) => drop(self.delete_doomed(&gl)),
             Err(EnterError::TimedOut(_)) => {}
             Err(EnterError::NoMark(_)) => {
                 self.lose();
@@ -492,8 +541,8 @@ impl GlDevice {
 
     /// `free` と `destroy` の本体。この device の表に無いハンドルでは何もしない。
     ///
-    /// 投入も命令の記録もバッファを使わないので、GPU の完了は待たない。順番が取れなければ、次に順番を取った確保か解放か
-    /// device の片付けで消す。
+    /// GPU の完了は待たない。送った命令が使っているバッファは、その投入の完了を確かめてから消す。順番が取れないときも残し、
+    /// 次に順番を取った操作か device の片付けで消す。
     fn release(&self, handle: &BufferHandle) {
         {
             let mut buffers = self.lock_buffers();
@@ -506,7 +555,11 @@ impl GlDevice {
                 return;
             }
             if let Some(buffer) = buffers.live.remove(&id) {
-                buffers.doomed.push((id, buffer.name));
+                buffers.doomed.push(DoomedBuffer {
+                    id,
+                    name: buffer.name,
+                    last_use: buffer.last_use,
+                });
                 self.counts.record_freed();
             }
         }
@@ -531,13 +584,15 @@ impl Drop for GlDevice {
         let textures = mem::take(&mut *self.lock_textures());
         let samplers = mem::take(&mut *self.lock_samplers());
         let query_sets = mem::take(&mut *self.lock_query_sets());
+        let submissions = mem::take(&mut *self.lock_submissions());
         // 順番も印も無しに GL は呼べない。得られなければ、物は context が終わるまで残る。
         if let Ok(gl) = self.part.context.enter() {
+            submissions.finish(&gl);
             textures.delete_all(&gl);
             samplers.delete_all(&gl);
             query_sets.delete_all(&gl);
-            for (_, name) in buffers.doomed {
-                gl.delete_buffer(name);
+            for buffer in buffers.doomed {
+                gl.delete_buffer(buffer.name);
             }
             for buffer in buffers.live.into_values() {
                 gl.delete_buffer(buffer.name);
@@ -637,7 +692,7 @@ impl MemoryOps for GlDevice {
         })?;
 
         let gl = self.enter()?;
-        self.delete_doomed(&gl);
+        self.delete_doomed(&gl)?;
         let storage = *self.buffer_storage.get_or_init(|| {
             gl.has_buffer_storage() && buffer::storage_offered(gl.extensions().as_deref())
         });
@@ -663,6 +718,7 @@ impl MemoryOps for GlDevice {
             generation,
             byte_len,
             name,
+            last_use: 0,
         };
         buffers.live.insert(id, live);
         self.counts.record_allocated();
@@ -707,7 +763,7 @@ impl MemoryOps for GlDevice {
         self.release(&buffer);
     }
 
-    /// 解放を受け付けて、順番が来ずに GL から消していないバッファの数。
+    /// 解放を受け付けて、GL から消していないバッファの数。
     fn pending_release_count(&self) -> Option<u64> {
         u64::try_from(self.lock_buffers().doomed.len()).ok()
     }
@@ -875,6 +931,7 @@ impl MemoryOps for GlDevice {
 }
 
 /// 投入できないので、この device の `SubmitToken` は無い。どの印にも `Lost` と答える。
+/// 子の `submission` の投入と印は、ここの操作につないでいない。
 impl CommandQueue for GlDevice {
     /// 記録先を作り、記録中の表に入れる。GL は呼ばない。
     fn create_encoder(&self) -> CommandEncoder {
@@ -2275,7 +2332,7 @@ mod tests {
         }
     }
 
-    /// 命令はバッファを使わないので、記録中の記録先があっても、解放はすぐに消してよい。
+    /// 製品の記録の操作は `Unsupported` で、バッファを持つ命令を作れないので、記録中の記録先があっても、解放はすぐに消してよい。
     #[test]
     fn no_command_can_hold_a_buffer() {
         let fixture = Fixture::new(allocating(2));

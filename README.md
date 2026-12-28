@@ -210,7 +210,8 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/diagnostic-message.md` | 診断メッセージの型と重大度と種類の写し・診断の口と既定の保持と配送の部品・破棄の件数の報告・公開のパスからの試験・完了の条件の確かめの出力（TASK-1562）の所在と、本リポの現状の事実 |
 | `docs/shader-log-capability.md` | シェーダーの中から出したログを受け取れるかを問う能力の鍵と CUDA の値（TASK-1569）の所在・値・失敗のログの観察・試験・確かめ方 |
 | `docs/contract-limits-table.md` | 能力の問合せの上限の表（TASK-157）の所在と、本リポの現状の事実・現状の形・対応するテスト・確かめ方・完了の条件の確かめ・今の値の補い（base 48025c6） |
-| `docs/capability-query-rules.md` | 能力の問合せの共通の規則（TASK-273）の所在と、本リポの現状の事実・現状の形（2/6〜5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 48025c6）・今の値の補い（base 3e32680）・今の値の補い（base 1417dc5）・今の値の補い（base 1dcd7241） |
+| `docs/capability-query-rules.md` | 能力の問合せの共通の規則（TASK-273）の所在と、本リポの現状の事実・現状の形（2/6〜5/6）・完了の条件の確かめ（6/6）・分けた頁の索引 |
+| `docs/capability-query-rules-supplements.md` | 能力の問合せの共通の規則の今の値の補い（base 48025c6・3e32680・1417dc5・1dcd7241）（TASK-273） |
 | `docs/device-custom-ports.md` | 利用者が実装した device を具体型へ戻す口（TASK-2929）の所在と動き・試験・custom の 3 つの行の能力の問合せの鍵と値と共通の検査（2/6）・Metal の返し（3/6）・Metal の device の要る試験（4/6）・公開の口だけから呼ぶ契約テスト（5/6）・完了の条件の確かめ（6/6）・instance と adapter を具体型へ戻す口（追加の 1/3）・instance と adapter の 4 つの鍵と Metal の返し（追加の 2/3） |
 | `docs/render-custom-ports.md` | 描画パイプラインと描画パスを利用者の具体型へ戻す行の能力の問合せ（TASK-867）の所在と動き・鍵と値と共通の検査と試験用の device の返し（1/4）・Metal の返しと device に触れない試験（2/4）・Metal の device の要る試験（3/4）・公開の口だけから呼ぶ契約テスト（3/4）・完了の条件の確かめ（4/4） |
 | `docs/binding-custom-ports.md` | 束縛の組・束縛の組の配置・パイプラインの配置を利用者の具体型へ戻す行の能力の問合せ（TASK-430）の所在・鍵と値と共通の検査・背後実装ごとの返しと試験 |
@@ -275,7 +276,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/mapped-range.md` | 書き込み用のビューの型（TASK-312）の所在・書き込み用のビューの型と長さ・空の判定（1/4）・確かめ方・範囲の絞り（2/4）・境界の入力と絞りの試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/memory-pool-ranges.md` | 割り当ての方針の値と範囲の表の所在（TASK-1799）・位置を指定して置く口と続いた空き（TASK-1817） |
 | `docs/memory-usage-report.md` | device のメモリの使用量・予算・上限の報告（TASK-1827）の型・操作・数え方・試験 |
-| `docs/buffer-map-ports.md` | バッファの対応付けの操作（TASK-2959）の所在・操作の形・実装ごとの返し・試験用の device の動き・試験・確かめ方 |
+| `docs/buffer-map-ports.md` | バッファの対応付けの操作（TASK-2959）の所在・操作の形・実装ごとの返し・試験用の device の動き・`STRICT_WEBGPU_COMPLIANCE` を持たせた device・試験・確かめ方 |
 | `docs/collective-group.md` | 名前を付けた group と rank の型・集合通信の完了の値と模擬の参加者の所在・完了の条件の確かめ（4/4）（TASK-1801） |
 | `docs/collective-ops.md` | 集合通信の要求の型と検査・投入の突き合わせの所在・拒否・試験・完了の条件の確かめ（5/5）（TASK-1802） |
 | `docs/unsafe-policy.md` | `unsafe` の局所化・不変条件の書式・個数テストの枠の形・個数が変わるときの扱い（TASK-9） |
@@ -597,6 +598,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/gl-adapter.md` | GL の背後実装の adapter の列挙（TASK-2596）・版の読み方（TASK-2603）・情報の読み方（TASK-2604）・sRGB のクリアの判定（TASK-2608）・debug の関数の選び方（TASK-2610）の所在と、模擬の部品で確かめた動き・完了の条件の確かめ（TASK-2596 の 4/4・TASK-2603 の 6/6・TASK-2604 の 6/6） |
 | `docs/gl-backend-skeleton.md` | GL の背後実装の骨格（TASK-2583）の feature・モジュール・target ごとの子と、型検査と `unsafe` の個数の試験の所在 |
 | `docs/gl-device.md` | GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）・sRGB のクリアのプログラム（TASK-2608）・名前を送るかの門（TASK-2610）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2607 の 4/4） |
+| `docs/gl-submit.md` | GL の背後実装の投入と完了の確かめ・使用中のバッファの解放（TASK-2694）の所在と、模擬で確かめた動き |
 | `docs/gl-egl-setup.md` | GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8） |
 | `docs/gl-command-encoder.md` | GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-fence.md` | GL の背後実装の fence（TASK-2692）と待ち（TASK-2693）の所在と、模擬で確かめた動き・完了の条件の確かめ |

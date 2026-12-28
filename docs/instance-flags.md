@@ -71,6 +71,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 `is_strictly_allowed` が true の 18 の鍵、`FEATURE_SURFACE`、`texture` の `TEXTURE_RENDER_ATTACHMENT`・`TEXTURE_TRANSIENT_ATTACHMENT`・`TEXTURE_MULTISAMPLE`、`feature:` でも `cap:` でも始まらない鍵は、旗の有無に依らず答えを変えない。
 旗があるとき、`feature:` か `cap:` で始まる残りの鍵は、段階 `Unsupported`・理由 `NotSupported`・根拠なしの値になる。元の答えが `Unsupported` で別の理由でも、`NotSupported` に置き換わる。
 ほかの 7 つの旗は結果を変えない。
+`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の `Unsupported` は、旗の下では、対応付けの用途とほかの用途の併用の制限を表す。バッファの対応付けの 4 つの操作は、旗では拒まない（[buffer-map-ports](./buffer-map-ports.md)）。
 
 許可の 18 の鍵（`feature_key` の定数名）: `DEPTH_CLIP_CONTROL`・`DEPTH32FLOAT_STENCIL8`・`TEXTURE_COMPRESSION_BC`・`TEXTURE_COMPRESSION_BC_SLICED_3D`・`TEXTURE_COMPRESSION_ETC2`・`TEXTURE_COMPRESSION_ASTC`・`TEXTURE_COMPRESSION_ASTC_SLICED_3D`・`TIMESTAMP_QUERY`・`INDIRECT_FIRST_INSTANCE`・`SHADER_F16`・`RG11B10UFLOAT_RENDERABLE`・`BGRA8UNORM_STORAGE`・`FLOAT32_FILTERABLE`・`FLOAT32_BLENDABLE`・`DUAL_SOURCE_BLENDING`・`CLIP_DISTANCES`・`IMMEDIATES`・`PRIMITIVE_INDEX`。
 

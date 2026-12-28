@@ -17,6 +17,21 @@ pub(super) enum Command {
     /// 試験で列の順を見分ける命令。
     #[cfg(test)]
     Numbered(u32),
+    /// 試験で、識別子のバッファを束縛する命令。
+    #[cfg(test)]
+    BindBuffer(u64),
+}
+
+impl Command {
+    /// 使うバッファの識別子。GL の名前は持たず、投入のときに device の表から引く。
+    pub(super) fn buffer(&self) -> Option<u64> {
+        match *self {
+            #[cfg(test)]
+            Self::Numbered(_) => None,
+            #[cfg(test)]
+            Self::BindBuffer(id) => Some(id),
+        }
+    }
 }
 
 /// device の記録中の表。記録先の識別子ごとに、命令の列を持つ。

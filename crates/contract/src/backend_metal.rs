@@ -22363,7 +22363,7 @@ mod imp {
     use fandhe_silicon_core::memory::{
         AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
         MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority, ResidencySetHandle, UsageRole,
-        validate_allocation_size,
+        check_memory_budget, validate_allocation_size,
     };
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
@@ -32116,7 +32116,8 @@ mod imp {
 
         /// 置き場を指定して確保する。扱う置き場は `CpuVisible` と、統合メモリの device の `Unified` で、どちらも shared の storage。
         ///
-        /// 照らす順は、ロスト・大きさ（`allocate` と同じ値）・置き場の組・扱う置き場か・使用量の上限（`allocate` と同じ照らし）。
+        /// 照らす順は、ロスト・大きさ（`allocate` と同じ値）・置き場の組・扱う置き場か・使用量の上限（`allocate` と同じ照らし）・
+        /// 予算（`with_within_budget(true)` を指定したときだけ）。
         /// 拒否は、解放の保留の回収・再利用の一覧・Metal の確保より前に返す。
         fn allocate_placed(
             &self,
@@ -32129,6 +32130,9 @@ mod imp {
             validate_allocation_request(desc.byte_len(), self.limits.max_buffer_bytes)?;
             let class = BufferClass::of(desc, self.unified_memory())?;
             self.check_allocation_limit(desc.byte_len(), class)?;
+            if desc.within_budget() {
+                self.check_allocation_budget(desc.byte_len(), class)?;
+            }
             self.release_finished();
             self.issue_buffer(desc.byte_len(), desc.usage(), class, generation)
         }
@@ -32423,6 +32427,34 @@ mod imp {
             let buffers = self.lock_buffers();
             let growth = buffers.pool.growth(PoolKey { byte_len, class });
             buffers.blocks.check_limit(growth, byte_len)
+        }
+
+        /// 予算を指定した `allocate_placed` の照らし。使用量の上限の次で、保留の回収・再利用の一覧・Metal の確保の
+        /// 前に呼ぶ。予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` のこの時点の値。
+        ///
+        /// 再利用の一覧にある大きさと種類は、使用量に入っているので、増える量を 0 にする。
+        fn check_allocation_budget(
+            &self,
+            byte_len: u64,
+            class: BufferClass,
+        ) -> Result<(), ContractError> {
+            let growth = self.lock_buffers().pool.growth(PoolKey { byte_len, class });
+            let heap = super::metal_heap(
+                self.device.hasUnifiedMemory(),
+                NSProcessInfo::processInfo().physicalMemory(),
+                self.device.recommendedMaxWorkingSetSize(),
+                self.device.currentAllocatedSize() as u64,
+            );
+            // 値を読んでからロストを照らし、読む間に失った device の値で判定しない。
+            self.check_not_lost()?;
+            check_memory_budget(
+                heap.budget(),
+                heap.usage(),
+                growth,
+                byte_len,
+                "allocate_placed",
+                BACKEND,
+            )
         }
 
         /// 大きさと種類の照らしを通った確保の共通の本体。`allocate` と `allocate_placed` が呼ぶ。
