@@ -10,7 +10,7 @@ GL の背後実装が、サンプラーの値を GL の番号へ写す関数と�
 | 写す関数 | `crates/contract/src/backend_gl/sampler.rs` の `settings`。`#![forbid(unsafe_code)]` で、GL を呼ばない | 同ファイル |
 | GL の呼び出し | `crates/contract/src/backend_gl/gl.rs` の `Current::create_sampler`・`set_sampler`・`delete_sampler`（[gl-backend-skeleton](gl-backend-skeleton.md)） | 同ファイル |
 | 作成と破棄 | `crates/contract/src/backend_gl/device/samplers.rs` の `GlDevice::create_sampler`・`destroy_sampler` | 同ファイル |
-| 呼ぶ所 | 作成と破棄を呼ぶのは試験だけ。`Device::textures()` を持つ GL の device は無い | `grep -rnE '\.(create\|destroy)_sampler\(' crates/contract/src/backend_gl` と `the_device_offers_no_texture_operations` |
+| 呼ぶ所 | `GlDevice` の作成と破棄を呼ぶのは試験だけ。`Device::textures()` を持つ GL の device は無い | `grep -rnE '\.(create\|destroy)_sampler\(' crates/contract/src/backend_gl`（`gl.` で呼ぶ行は `Current` の関数）と `the_device_offers_no_texture_operations` |
 | 前提 | `check_sampler_descriptor` が返した値を受ける（[sampler-types](sampler-types.md)） | `settings` と `create_sampler` の署名 |
 
 ## 値の写し
