@@ -263,6 +263,11 @@ impl Simulation {
         self
     }
 
+    /// `call` の次の回に返す値を、残っている値の前に足す。
+    pub(super) fn answer_next(&self, call: Call, value: u64) {
+        self.with_state(|state| state.answers.insert(0, (call, value)));
+    }
+
     /// 値を返す呼び出しを 1 回受ける。失敗の回なら値を使わずに失敗を返し、そうでなければ `answering` の値を 1 つ返す。
     ///
     /// 値が残っていないときは、0 と取り違えないように panic する。

@@ -60,6 +60,8 @@ pub(super) struct SharedContext {
     #[cfg(test)]
     gave_way: std::sync::atomic::AtomicUsize,
     out_of_memory: AtomicBool,
+    /// この context で device を開けたことがあるか。
+    opened: AtomicBool,
     kept_errors: Mutex<Vec<u32>>,
     external: bool,
 }
@@ -75,6 +77,7 @@ impl SharedContext {
             #[cfg(test)]
             gave_way: std::sync::atomic::AtomicUsize::new(0),
             out_of_memory: AtomicBool::new(false),
+            opened: AtomicBool::new(false),
             kept_errors: Mutex::default(),
             external: false,
         }
@@ -161,6 +164,16 @@ impl SharedContext {
     /// メモリ不足を控えたか。順番を取っている間に読めば、前に順番を取った側の控えが見える。
     pub(super) fn is_out_of_memory(&self) -> bool {
         self.out_of_memory.load(Ordering::Relaxed)
+    }
+
+    /// この context で device を開けたことを控える。取り消せない。
+    pub(super) fn set_opened(&self) {
+        self.opened.store(true, Ordering::Relaxed);
+    }
+
+    /// device を開けたことがあるか。順番を取っている間に読めば、前に順番を取った側の控えが見える。
+    pub(super) fn has_opened(&self) -> bool {
+        self.opened.load(Ordering::Relaxed)
     }
 
     /// 読んだ GL のエラーのうち、その操作の失敗にしなかったものを、`take_kept_errors` が取り出すまで取っておく。
