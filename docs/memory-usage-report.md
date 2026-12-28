@@ -167,3 +167,120 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
 ```
+
+## 確かめ（8/8）
+
+base は `379cf402`。device の要る試験は、宣言の数だけを数える。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/8 | #23171 | `fba1f342` |
+| 2/8 | #23179 | `d92e817d` |
+| 3/8 | #23230 | `d19afb20` |
+| 4/8 | #23262 | `07f7f2f9` |
+| 5/8 | #23276 | `5e258e5d` |
+| 6/8 | #23284 | `efa07de5` |
+| 追加 1/1 | #23298 | `9448ca3d` |
+| 7/8 | #23348 | `757b828d` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | Metal の device の要る試験の宣言 | base の 3 つのファイルの `#[test]`・`#[ignore` の属性の行を数える | 出力 (1)。どの試験にも `#[ignore` がある（ファイルの全部の数） |
+| (2) | device に触らない試験 | 出力 (2) のコマンド | 出力 (2)。失敗は 0 |
+| (3) | 依存と CI の設定 | 8 つの squash の親との差と `make deps-check` の終了コード | 出力 (3)。差は `757b828d` の `crates/core/Cargo.toml` の `[[test]]` の 1 項目（空行を入れて 4 行）で、依存の行は同じ |
+| (4) | unsafe | 8 つの squash の親との `crates` の差の、`unsafe` を含む行を数える | 出力 (4)。どれも 0 行 |
+| (5) | CI | `4e7ae725` の main の push の run | 出力 (5)。success |
+
+出力 (1):
+
+```text
+$ for f in src/backend_metal/imp/resource_report_device_tests.rs src/backend_metal/imp/transient_heap_device_tests.rs src/backend_metal/imp/placement_device_tests.rs; do echo "$f $(git show 379cf402:crates/contract/$f | grep -c '^ *#\[test\]') $(git show 379cf402:crates/contract/$f | grep -c '^ *#\[ignore')"; done
+src/backend_metal/imp/resource_report_device_tests.rs 15 15
+src/backend_metal/imp/transient_heap_device_tests.rs 9 9
+src/backend_metal/imp/placement_device_tests.rs 10 10
+```
+
+出力 (2)（Linux で実行。`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-core --all-features --test memory_usage_report
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-core --all-features --test device_resource_report
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-core --all-features --test placed_allocation_stub
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-core --all-features --test fault_decorator_budget
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-metal,backend-vulkan --lib -- resource_ledger transient_region metal_heap cached_memory pool_drain pool_contains
+running 24 tests
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_budget_source
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in fba1f342 d92e817d d19afb20 07f7f2f9 5e258e5d efa07de5 9448ca3d 757b828d; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml deny.toml Cargo.toml '*/Cargo.toml' .github | cut -c2-; done
+== fba1f342
+== d92e817d
+== d19afb20
+== 07f7f2f9
+== 5e258e5d
+== efa07de5
+== 9448ca3d
+== 757b828d
+crates/core/Cargo.toml | 4 ++++
+1 file changed, 4 insertions(+)
+$ git diff -U0 757b828d^ 757b828d -- crates/core/Cargo.toml | grep '^[-+][^-+]'
++[[test]]
++name = "fault_decorator_budget"
++required-features = ["fault-injection"]
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in fba1f342 d92e817d d19afb20 07f7f2f9 5e258e5d efa07de5 9448ca3d 757b828d; do echo "$c $(git diff -U0 $c^ $c -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe)"; done
+fba1f342 0
+d92e817d 0
+d19afb20 0
+07f7f2f9 0
+5e258e5d 0
+efa07de5 0
+9448ca3d 0
+757b828d 0
+```
+
+出力 (5)（squash が run の commit の祖先であることの終了コードと、run の結果と、macOS の job のログにある試験の名前の数。名前は重なりを除く）:
+
+```text
+$ for c in fba1f342 d92e817d d19afb20 07f7f2f9 5e258e5d efa07de5 9448ca3d 757b828d; do git merge-base --is-ancestor $c 4e7ae725; echo "$c exit=$?"; done
+fba1f342 exit=0
+d92e817d exit=0
+d19afb20 exit=0
+07f7f2f9 exit=0
+5e258e5d exit=0
+efa07de5 exit=0
+9448ca3d exit=0
+757b828d exit=0
+$ gh run view 52300449091 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+4e7ae725a93b12110bb7e1952ec2cab541dadc1a
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+$ gh run view --job 161752299202 --log | grep -oE '(resource_ledger::tests|transient_region::tests|backend_metal::imp::(resource_report|transient_heap|placement)_device_tests)::[a-z0-9_]+ \.\.\. (ok|ignored|FAILED)' | sort -u | sed 's/::[a-z0-9_]* \.\.\. / /' | sort | uniq -c | sed "s/^ *//"
+10 backend_metal::imp::placement_device_tests ignored
+15 backend_metal::imp::resource_report_device_tests ignored
+9 backend_metal::imp::transient_heap_device_tests ignored
+9 resource_ledger::tests ok
+11 transient_region::tests ok
+```
