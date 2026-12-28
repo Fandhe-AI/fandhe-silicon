@@ -51,7 +51,12 @@ fn backend_cuda_wgsl_requirements_are_passed_to_the_translation() {
     assert_eq!(code.matches(expected).count(), 1);
 }
 
-/// 変換の口が製品のビルドに無く、core の変換へ範囲の検査つきを渡すことを、空白を除いたソースで守る。
+/// 変換の口と、core の変換への呼び出しを、空白を除いたソースで守る。
+///
+/// - 変換の口は製品のビルドに無い
+/// - `translate_to_cuda_c` は範囲の検査つきを渡す
+/// - 検査なしを渡すのは、`#[cfg(test)]` の付いた `translate_without_checks` の 1 箇所だけ
+/// - 呼び出しは全部で 2 つ
 #[test]
 fn backend_cuda_wgsl_translator_is_absent_outside_unit_tests() {
     let code: String = SOURCE.split_whitespace().collect();
@@ -61,8 +66,19 @@ fn backend_cuda_wgsl_translator_is_absent_outside_unit_tests() {
             "#[cfg(test)]fntranslate_to_cuda_c(validated:&ValidatedCompute)->Result<(String,String),&'staticstr>",
             "{fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated,true)}",
         ),
+        // 範囲の検査なしを渡す口は、`#[cfg(test)]` の付いた device の試験の関数だけ。
+        concat!(
+            "#[cfg(test)]fntranslate_without_checks(validated:&ValidatedCompute,)->Result<(String,String),&'staticstr>",
+            "{fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated,false)}",
+        ),
     ] {
         assert_eq!(code.matches(expected).count(), 1, "{expected}");
     }
-    assert_eq!(code.matches("__backend_translate_cuda_c").count(), 1);
+    // 呼び出しは上の 2 つだけ。
+    assert_eq!(code.matches("__backend_translate_cuda_c").count(), 2);
+    assert_eq!(
+        code.matches("__backend_translate_cuda_c(validated,false)")
+            .count(),
+        1
+    );
 }
