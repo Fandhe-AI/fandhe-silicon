@@ -9,7 +9,7 @@ use fandhe_silicon_core::binding::{
     check_texture_binding, validate_bind_group_buffers, validate_dynamic_offsets,
 };
 use fandhe_silicon_core::memory::{UsageRole, validate_usage_for_role};
-use fandhe_silicon_core::texture::TextureHandle;
+use fandhe_silicon_core::texture::TextureView;
 
 use super::super::bind_group::{
     BindGroup, Bound, BufferTarget, Entry, Resource, image, pair, refused, sampled,
@@ -17,6 +17,7 @@ use super::super::bind_group::{
 use super::super::binding::assign_slots;
 use super::super::encoder::Command;
 use super::super::texture::Target;
+use super::textures::ViewValue;
 use super::*;
 
 impl GlDevice {
@@ -123,18 +124,23 @@ impl GlDevice {
                             multisampled,
                             ..
                         },
-                        Resource::Texture { texture, view },
+                        Resource::Texture(view),
                     ) => {
-                        let target = self.bindable_target(declaration.binding, texture)?;
+                        let (value, target) = self.bindable_view(declaration.binding, view)?;
                         check_texture_binding(
                             *sample_type,
                             *view_dimension,
                             *multisampled,
-                            view,
-                            texture.sample_count(),
-                            &self.texture_format_features(view.format()),
+                            &value.view,
+                            value.source.sample_count,
+                            &self.texture_format_features(value.view.format()),
                         )?;
-                        sampled(texture, target, view)?
+                        sampled(
+                            view.texture().__backend_id(),
+                            &value.source,
+                            target,
+                            &value.view,
+                        )?
                     }
                     (
                         BindingType::StorageTexture {
@@ -143,11 +149,19 @@ impl GlDevice {
                             view_dimension,
                             ..
                         },
-                        Resource::Texture { texture, view },
+                        Resource::Texture(view),
                     ) => {
-                        let target = self.bindable_target(declaration.binding, texture)?;
-                        check_storage_texture_binding(*format, *view_dimension, view)?;
-                        image(texture, target, view, *format, *access, self.context)?
+                        let (value, target) = self.bindable_view(declaration.binding, view)?;
+                        check_storage_texture_binding(*format, *view_dimension, &value.view)?;
+                        image(
+                            view.texture().__backend_id(),
+                            &value.source,
+                            target,
+                            &value.view,
+                            *format,
+                            *access,
+                            self.context,
+                        )?
                     }
                     _ => {
                         let reason = "is declared as another kind of resource";
@@ -211,14 +225,17 @@ impl GlDevice {
             .ok_or_else(|| unknown("buffer"))
     }
 
-    /// シェーダーに見せるテクスチャの target。renderbuffer と既定の framebuffer は `InvalidArgument`。
-    fn bindable_target(
+    /// シェーダーに見せる view の値と、元のテクスチャの target。renderbuffer と既定の framebuffer の view は `InvalidArgument`。
+    fn bindable_view(
         &self,
         binding: u32,
-        texture: &TextureHandle,
-    ) -> Result<Target, ContractError> {
-        self.texture_target(texture)?
-            .ok_or_else(|| refused(binding, "is given an image that shaders cannot access"))
+        view: &TextureView<'_>,
+    ) -> Result<(ViewValue, Target), ContractError> {
+        let value = self.view_value(view)?;
+        let target = value
+            .target
+            .ok_or_else(|| refused(binding, "is given an image that shaders cannot access"))?;
+        Ok((value, target))
     }
 }
 
@@ -265,8 +282,8 @@ mod tests {
     };
     use fandhe_silicon_core::texture::{
         ResolvedTextureView, StorageTextureAccess, TextureAspect, TextureDescriptor,
-        TextureDimension, TextureExtent, TextureUsage, TextureViewDescriptor, TextureViewDimension,
-        resolve_texture_view,
+        TextureDimension, TextureExtent, TextureHandle, TextureUsage, TextureViewDescriptor,
+        TextureViewDimension, resolve_texture_view,
     };
     use fandhe_silicon_core::texture_format::TextureFormat;
     use fandhe_silicon_core::texture_format_features::{
@@ -374,7 +391,7 @@ mod tests {
         layers: u32,
         usage: TextureUsage,
         change: impl FnOnce(&mut TextureDescriptor<'_>),
-    ) -> (TextureHandle, TextureDescriptor<'static>) {
+    ) -> TextureHandle {
         let size = TextureExtent {
             width: 8,
             height: 8,
@@ -383,22 +400,23 @@ mod tests {
         let mut desc = TextureDescriptor::new(dimension, size, TextureFormat::R32Uint, usage);
         desc.mip_level_count = 3;
         change(&mut desc);
-        (device.create_texture(&desc).unwrap(), desc)
+        device.create_texture(&desc).unwrap()
     }
 
-    fn view(
-        texture: &TextureDescriptor<'_>,
+    fn view<'t>(
+        device: &GlDevice,
+        texture: &'t TextureHandle,
         dimension: TextureViewDimension,
         [first_level, levels]: [u32; 2],
         [first_layer, layers]: [u32; 2],
-    ) -> ResolvedTextureView {
+    ) -> TextureView<'t> {
         let mut desc = TextureViewDescriptor::new();
         desc.dimension = Some(dimension);
         desc.base_mip_level = first_level;
         desc.mip_level_count = Some(levels);
         desc.base_array_layer = first_layer;
         desc.array_layer_count = Some(layers);
-        resolve_texture_view(texture, &desc, &Everything).unwrap()
+        device.create_view(texture, &desc, &Everything).unwrap()
     }
 
     fn layout(device: &GlDevice, declared: &[(u32, BindingType)]) -> BindGroupLayout {
@@ -488,9 +506,9 @@ mod tests {
         let device = fixture.open();
         let buffer = buffer(&device, 1024);
         let sampler = sampler(&device, None);
-        let (texture, desc) = texture(&device, TextureDimension::D2, 4, SHADER, |_| {});
+        let texture = texture(&device, TextureDimension::D2, 4, SHADER, |_| {});
         let layers = TextureViewDimension::D2Array;
-        let view = view(&desc, layers, [1, 2], [0, 4]);
+        let view = view(&device, &texture, layers, [1, 2], [0, 4]);
         let declared = [
             (7, BindingType::sampler(SamplerBindingType::NonFiltering)),
             (3, BindingType::buffer(STORAGE)),
@@ -498,13 +516,9 @@ mod tests {
             (0, BindingType::buffer(UNIFORM)),
         ];
         let texture_id = texture.__backend_id();
-        let texture = Resource::Texture {
-            texture: &texture,
-            view,
-        };
         let (bound, calls) = fixture.during(|| {
             let given = [
-                (5, texture),
+                (5, Resource::Texture(&view)),
                 (0, part_of(&buffer, 256, Some(16))),
                 (7, Resource::Sampler(&sampler)),
                 (3, part_of(&buffer, 32, None)),
@@ -559,15 +573,14 @@ mod tests {
     #[test]
     fn a_view_of_one_aspect_names_that_aspect() {
         let device = Fixture::new().open();
-        let (texture, desc) = texture(&device, TextureDimension::D2, 1, SHADER, |desc| {
+        let texture = texture(&device, TextureDimension::D2, 1, SHADER, |desc| {
             desc.format = TextureFormat::Depth24PlusStencil8;
         });
         let dimension = TextureViewDimension::D2;
-        let mut view = TextureViewDescriptor::new();
-        view.aspect = TextureAspect::StencilOnly;
-        let view = resolve_texture_view(&desc, &view, &Everything).unwrap();
-        let texture = &texture;
-        let given = [(1, Resource::Texture { texture, view })];
+        let mut desc = TextureViewDescriptor::new();
+        desc.aspect = TextureAspect::StencilOnly;
+        let view = device.create_view(&texture, &desc, &Everything).unwrap();
+        let given = [(1, Resource::Texture(&view))];
         let bound = bind(&device, &[(1, sampled_type(dimension))], given).unwrap();
         let expected = Bound::Texture {
             id: texture.__backend_id(),
@@ -583,8 +596,8 @@ mod tests {
     fn a_storage_texture_is_an_image_of_one_level() {
         use TextureViewDimension::{Cube, CubeArray, D2, D2Array, D3};
         let device = Fixture::new().open();
-        let (layers, desc) = texture(&device, TextureDimension::D2, 4, IMAGE, |_| {});
-        let (volume, volume_desc) = texture(&device, TextureDimension::D3, 8, IMAGE, |_| {});
+        let layers = texture(&device, TextureDimension::D2, 4, IMAGE, |_| {});
+        let volume = texture(&device, TextureDimension::D3, 8, IMAGE, |_| {});
         let format = TextureFormat::R32Uint;
         for (access, expected, number) in [
             (
@@ -605,18 +618,14 @@ mod tests {
             (StorageTextureAccess::Atomic, ImageAccess::ReadWrite, 0x88BA),
         ] {
             assert_eq!(expected as u32, number);
-            for (texture, desc, dimension, range, layer) in [
-                (&layers, &desc, D2, [3, 1], Some(3)),
-                (&layers, &desc, D2Array, [0, 4], None),
-                (&volume, &volume_desc, D3, [0, 1], None),
+            for (texture, dimension, range, layer) in [
+                (&layers, D2, [3, 1], Some(3)),
+                (&layers, D2Array, [0, 4], None),
+                (&volume, D3, [0, 1], None),
             ] {
-                let view = view(desc, dimension, [2, 1], range);
+                let view = view(&device, texture, dimension, [2, 1], range);
                 let declared = [(4, BindingType::storage_texture(access, format, dimension))];
-                let bound = bind(
-                    &device,
-                    &declared,
-                    [(4, Resource::Texture { texture, view })],
-                );
+                let bound = bind(&device, &declared, [(4, Resource::Texture(&view))]);
                 let expected = Bound::Image {
                     id: texture.__backend_id(),
                     level: 2,
@@ -633,9 +642,8 @@ mod tests {
         let access = StorageTextureAccess::ReadOnly;
         let declared = [(4, BindingType::storage_texture(access, format, D2Array))];
         for range in [[1, 3], [0, 2]] {
-            let view = view(&desc, D2Array, [0, 1], range);
-            let texture = &layers;
-            let given = [(4, Resource::Texture { texture, view })];
+            let view = view(&device, &layers, D2Array, [0, 1], range);
+            let given = [(4, Resource::Texture(&view))];
             let refused = Err(unsupported("create_bind_group"));
             assert_eq!(bind(&device, &declared, given), refused, "{range:?}");
         }
@@ -650,11 +658,10 @@ mod tests {
             (6, CubeArray, [0, 6], false),
             (12, CubeArray, [0, 12], true),
         ] {
-            let (texture, desc) = texture(&device, TextureDimension::D2, count, IMAGE, |_| {});
-            let view = view(&desc, dimension, [0, 1], range);
+            let texture = texture(&device, TextureDimension::D2, count, IMAGE, |_| {});
+            let view = view(&device, &texture, dimension, [0, 1], range);
             let declared = [(4, BindingType::storage_texture(access, format, dimension))];
-            let texture = &texture;
-            let given = [(4, Resource::Texture { texture, view })];
+            let given = [(4, Resource::Texture(&view))];
             let bound = bind(&device, &declared, given);
             if shown {
                 let layer = match bound.as_deref() {
@@ -669,15 +676,10 @@ mod tests {
         }
 
         // 層を 1 つに絞る view は、cube で確保したテクスチャでもその面を束縛する。
-        let (cube, desc) = texture(&device, TextureDimension::D2, 6, IMAGE, |_| {});
-        let view = view(&desc, D2, [0, 1], [3, 1]);
+        let cube = texture(&device, TextureDimension::D2, 6, IMAGE, |_| {});
+        let view = view(&device, &cube, D2, [0, 1], [3, 1]);
         let declared = [(4, BindingType::storage_texture(access, format, D2))];
-        let texture = &cube;
-        let bound = bind(
-            &device,
-            &declared,
-            [(4, Resource::Texture { texture, view })],
-        );
+        let bound = bind(&device, &declared, [(4, Resource::Texture(&view))]);
         assert!(
             matches!(
                 bound.as_deref(),
@@ -687,67 +689,96 @@ mod tests {
         );
     }
 
+    /// 形式が `stored` のテクスチャの値と、形式が `format` の view の値。
+    ///
+    /// device は、テクスチャと違う形式の view を作らないので、共通の関数で作る。
+    fn reinterpreted(
+        stored: TextureFormat,
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> (TextureDescriptor<'static>, ResolvedTextureView) {
+        let size = TextureExtent {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        };
+        let formats = [format];
+        let source = TextureDescriptor::new(TextureDimension::D2, size, stored, usage);
+        let mut desc = source.clone();
+        desc.view_formats = &formats;
+        let mut view = TextureViewDescriptor::new();
+        view.format = Some(format);
+        let view = resolve_texture_view(&desc, &view, &Everything).unwrap();
+        (source, view)
+    }
+
     #[test]
     fn a_format_gl_cannot_bind_as_an_image_is_refused() {
         use TextureFormat as F;
         let device = Fixture::new().open();
-        let dimension = TextureViewDimension::D2;
         let access = StorageTextureAccess::ReadOnly;
-        // テクスチャの形式と、view と宣言の形式。
-        for (stored, format) in [
-            (F::R8Unorm, F::R8Unorm),
-            (F::Rgba8UnormSrgb, F::Rgba8UnormSrgb),
-            (F::Depth32Float, F::Depth32Float),
-            (F::Bc1RgbaUnorm, F::Bc1RgbaUnorm),
-            (F::Rgba8UnormSrgb, F::Rgba8Unorm),
-        ] {
-            let (texture, mut desc) = texture(&device, TextureDimension::D2, 1, IMAGE, |desc| {
-                desc.format = F::Rgba8Unorm;
-                desc.mip_level_count = 1;
+        let refused = Some(unsupported("create_bind_group"));
+        for format in [F::R8Unorm, F::Rgba8UnormSrgb, F::Depth32Float] {
+            let texture = texture(&device, TextureDimension::D2, 1, IMAGE, |desc| {
+                desc.format = format;
             });
-            // 確保できない形式も照らすので、記述子を差し替えたハンドルを使う。
-            desc.format = stored;
-            let formats = [format];
-            desc.view_formats = &formats;
-            let texture = TextureHandle::__backend_new(
-                texture.__backend_generation(),
-                texture.__backend_id(),
-                device.id,
-                &desc,
+            let d2 = TextureViewDimension::D2;
+            let view = view(&device, &texture, d2, [0, 1], [0, 1]);
+            let declared = [(4, BindingType::storage_texture(access, format, d2))];
+            let given = [(4, Resource::Texture(&view))];
+            assert_eq!(bind(&device, &declared, given).err(), refused, "{format:?}");
+        }
+        for [stored, format] in [
+            [F::Rgba8UnormSrgb, F::Rgba8Unorm],
+            [F::Rgba8Unorm, F::Rgba8UnormSrgb],
+            [F::Bc1RgbaUnorm, F::Bc1RgbaUnorm],
+        ] {
+            let (source, view) = reinterpreted(stored, format, IMAGE);
+            let result = image(
+                1,
+                &source,
+                Target::D2,
+                &view,
+                format,
+                access,
+                device.context,
             );
-            let mut view = TextureViewDescriptor::new();
-            view.format = Some(format);
-            let view = resolve_texture_view(&desc, &view, &Everything).unwrap();
-            let declared = [(4, BindingType::storage_texture(access, format, dimension))];
-            let texture = &texture;
-            let given = [(4, Resource::Texture { texture, view })];
-            let refused = Err(unsupported("create_bind_group"));
-            assert_eq!(
-                bind(&device, &declared, given),
-                refused,
-                "{stored:?} {format:?}"
-            );
+            assert_eq!(result.err(), refused, "{stored:?} {format:?}");
         }
     }
 
     #[test]
     fn a_sampled_view_of_another_format_is_refused() {
-        let device = Fixture::new().open();
-        let (texture, mut desc) = texture(&device, TextureDimension::D2, 1, SHADER, |desc| {
-            desc.format = TextureFormat::Rgba8Unorm;
-        });
-        let formats = [TextureFormat::Rgba8UnormSrgb];
-        desc.view_formats = &formats;
-        let mut view = TextureViewDescriptor::new();
-        view.format = Some(TextureFormat::Rgba8UnormSrgb);
-        let view = resolve_texture_view(&desc, &view, &Everything).unwrap();
-        let dimension = TextureViewDimension::D2;
-        let ty = TextureSampleType::Float { filterable: false };
-        let declared = [(0, BindingType::texture(ty, dimension, false))];
-        let texture = &texture;
-        let given = [(0, Resource::Texture { texture, view })];
+        let formats = [TextureFormat::Rgba8Unorm, TextureFormat::Rgba8UnormSrgb];
+        let (source, view) = reinterpreted(formats[0], formats[1], SHADER);
         let refused = Err(unsupported("create_bind_group"));
-        assert_eq!(bind(&device, &declared, given), refused);
+        assert_eq!(sampled(1, &source, Target::D2, &view), refused);
+    }
+
+    #[test]
+    fn a_view_is_checked_against_the_texture_the_device_made() {
+        let device = Fixture::new().open();
+        let made = texture(&device, TextureDimension::D2, 4, SHADER | IMAGE, |_| {});
+        // 識別子は同じで、層の数だけが違うハンドル。
+        let size = TextureExtent {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 2,
+        };
+        let format = TextureFormat::R32Uint;
+        let desc = TextureDescriptor::new(TextureDimension::D2, size, format, SHADER | IMAGE);
+        let [generation, id] = [made.__backend_generation(), made.__backend_id()];
+        let altered = TextureHandle::__backend_new(generation, id, device.id, &desc);
+        let layers = TextureViewDimension::D2Array;
+        let view = view(&device, &altered, layers, [0, 1], [0, 2]);
+        let access = StorageTextureAccess::ReadOnly;
+        for ty in [
+            sampled_type(layers),
+            BindingType::storage_texture(access, format, layers),
+        ] {
+            let result = bind(&device, &[(0, ty.clone())], [(0, Resource::Texture(&view))]);
+            assert_eq!(result, Err(unsupported("create_bind_group")), "{ty:?}");
+        }
     }
 
     // GL-218
@@ -883,38 +914,31 @@ mod tests {
         assert_refused(bind(&device, &declared, given), "comparison sampler");
 
         let usage = SHADER | IMAGE;
-        let (texture, desc) = texture(&device, TextureDimension::D2, 1, usage, |_| {});
-        let resource = |view| {
-            let texture = &texture;
-            [(0, Resource::Texture { texture, view })]
-        };
-        let one_level = view(&desc, D2, [0, 1], [0, 1]);
+        let texture = texture(&device, TextureDimension::D2, 1, usage, |_| {});
+        let one_level = view(&device, &texture, D2, [0, 1], [0, 1]);
+        let one_level = || [(0, Resource::Texture(&one_level))];
         let signed = BindingType::texture(TextureSampleType::Sint, D2, false);
-        let result = bind(&device, &[(0, signed)], resource(one_level));
+        let result = bind(&device, &[(0, signed)], one_level());
         assert_refused(result, "sample type");
-        let result = bind(&device, &[(0, sampled_type(D2Array))], resource(one_level));
+        let result = bind(&device, &[(0, sampled_type(D2Array))], one_level());
         assert_refused(result, "dimension does not match");
         let access = StorageTextureAccess::ReadOnly;
         let image = |format| [(0, BindingType::storage_texture(access, format, D2))];
-        let result = bind(&device, &image(TextureFormat::R32Sint), resource(one_level));
+        let result = bind(&device, &image(TextureFormat::R32Sint), one_level());
         assert_refused(result, "format does not match");
-        let levels = view(&desc, D2, [0, 2], [0, 1]);
-        let result = bind(&device, &image(TextureFormat::R32Uint), resource(levels));
+        let levels = view(&device, &texture, D2, [0, 2], [0, 1]);
+        let given = [(0, Resource::Texture(&levels))];
+        let result = bind(&device, &image(TextureFormat::R32Uint), given);
         assert_refused(result, "exactly one mip level");
 
         // device の形式の問い合わせは、どの形式も filter を通せないと答える。
-        let (color, desc) = self::texture(&device, TextureDimension::D2, 1, SHADER, |desc| {
+        let color = self::texture(&device, TextureDimension::D2, 1, SHADER, |desc| {
             desc.format = TextureFormat::Rgba8Unorm;
         });
-        let view = view(&desc, D2, [0, 1], [0, 1]);
+        let view = view(&device, &color, D2, [0, 1], [0, 1]);
         let attempt = |filterable| {
-            let texture = &color;
             let ty = BindingType::texture(TextureSampleType::Float { filterable }, D2, false);
-            bind(
-                &device,
-                &[(0, ty)],
-                [(0, Resource::Texture { texture, view })],
-            )
+            bind(&device, &[(0, ty)], [(0, Resource::Texture(&view))])
         };
         assert!(attempt(false).is_ok());
         assert_refused(attempt(true), "sample type");
@@ -926,7 +950,7 @@ mod tests {
         let device = Fixture::new().open();
         let two = TextureDimension::D2;
         let attempt = |dimension, layers, samples, view_dimension, range: [u32; 2]| {
-            let (texture, desc) = texture(&device, dimension, layers, SHADER, |desc| {
+            let texture = texture(&device, dimension, layers, SHADER, |desc| {
                 desc.mip_level_count = 1;
                 desc.sample_count = samples;
                 if samples > 1 {
@@ -936,15 +960,10 @@ mod tests {
                     desc.size.height = 1;
                 }
             });
-            let view = view(&desc, view_dimension, [0, 1], range);
+            let view = view(&device, &texture, view_dimension, [0, 1], range);
             let multisampled = samples > 1;
             let ty = BindingType::texture(UINT, view_dimension, multisampled);
-            let texture = &texture;
-            bind(
-                &device,
-                &[(0, ty)],
-                [(0, Resource::Texture { texture, view })],
-            )
+            bind(&device, &[(0, ty)], [(0, Resource::Texture(&view))])
         };
         for (dimension, layers, samples, view, target) in [
             (TextureDimension::D1, 1, 1, D1, Target::D2),
@@ -978,20 +997,20 @@ mod tests {
         let device = Fixture::new().open();
         let attachment = TextureUsage::RENDER_ATTACHMENT;
         let single = |desc: &mut TextureDescriptor<'_>| desc.mip_level_count = 1;
-        let (renderbuffer, _) = texture(&device, TextureDimension::D2, 1, attachment, single);
+        let renderbuffer = texture(&device, TextureDimension::D2, 1, attachment, single);
         let format = TextureFormat::R32Uint;
         let screen = device.create_default_framebuffer(format).unwrap();
-        // 用途の照らしより先に断ることを見るために、別のテクスチャの view を渡す。
-        let (_, desc) = texture(&device, TextureDimension::D2, 1, SHADER | IMAGE, single);
         let dimension = TextureViewDimension::D2;
-        let view = view(&desc, dimension, [0, 1], [0, 1]);
+        // 用途も合わない view だが、先に、シェーダーに見せられない物として断る。
+        let views = [&renderbuffer, &screen]
+            .map(|texture| view(&device, texture, dimension, [0, 1], [0, 1]));
         let access = StorageTextureAccess::ReadOnly;
         for ty in [
             sampled_type(dimension),
             BindingType::storage_texture(access, format, dimension),
         ] {
-            for texture in [&renderbuffer, &screen] {
-                let given = [(9, Resource::Texture { texture, view })];
+            for view in &views {
+                let given = [(9, Resource::Texture(view))];
                 let result = bind(&device, &[(9, ty.clone())], given);
                 assert_refused(result, "binding 9 is given an image");
             }
@@ -1016,51 +1035,66 @@ mod tests {
             let buffer = buffer(device, 64);
             (buffer, sampler(device, None), texture)
         };
-        let (buffer, sampler, (texture, desc)) = make(&device);
-        let (far_buffer, far_sampler, (far_texture, _)) = make(&other);
-        let view = view(&desc, TextureViewDimension::D2, [0, 1], [0, 1]);
-        let attempt = |buffer, sampler, texture| {
+        let (buffer, sampler, texture) = make(&device);
+        let (far_buffer, far_sampler, far_texture) = make(&other);
+        let d2 = TextureViewDimension::D2;
+        let near = || view(&device, &texture, d2, [0, 1], [0, 1]);
+        let (view, spare) = (near(), near());
+        let far_view = self::view(&other, &far_texture, d2, [0, 1], [0, 1]);
+        let attempt = |buffer, sampler, view| {
             let given = [
                 (0, whole(buffer)),
                 (1, Resource::Sampler(sampler)),
-                (2, Resource::Texture { texture, view }),
+                (2, Resource::Texture(view)),
             ];
             bind(&device, &one_of_each(), given)
         };
-        assert!(attempt(&buffer, &sampler, &texture).is_ok());
+        assert!(attempt(&buffer, &sampler, &view).is_ok());
         let mismatch = Err(ContractError::DeviceMismatch);
-        assert_eq!(attempt(&far_buffer, &sampler, &texture), mismatch);
-        assert_eq!(attempt(&buffer, &far_sampler, &texture), mismatch);
-        assert_eq!(attempt(&buffer, &sampler, &far_texture), mismatch);
+        assert_eq!(attempt(&far_buffer, &sampler, &view), mismatch);
+        assert_eq!(attempt(&buffer, &far_sampler, &view), mismatch);
+        assert_eq!(attempt(&buffer, &sampler, &far_view), mismatch);
         // ほかの device の配置も同じ。
         let layout = layout(&other, &one_of_each());
         let group = device.create_bind_group(&layout, Vec::new(), &LIMITS);
         assert_eq!(group.unwrap_err(), ContractError::DeviceMismatch);
 
         // 世代の違うハンドルは、表に無いものとして扱う。
-        let [old_buffer, old_sampler, old_texture] = [
+        let [old_buffer, old_sampler, old_view] = [
             buffer.__backend_generation(),
             sampler.__backend_generation(),
-            texture.__backend_generation(),
+            view.__backend_generation(),
         ]
         .map(|generation| generation + 1);
         let id = buffer.__backend_id();
         let old_buffer = BufferHandle::__backend_new(old_buffer, id, device.id, 64, buffer.usage());
         let id = sampler.__backend_id();
         let old_sampler = SamplerHandle::__backend_new(old_sampler, id, device.id);
-        let id = texture.__backend_id();
-        let old_texture = TextureHandle::__backend_new(old_texture, id, device.id, &desc);
-        assert_refused(attempt(&old_buffer, &sampler, &texture), "unknown buffer");
-        assert_refused(attempt(&buffer, &old_sampler, &texture), "unknown sampler");
-        assert_refused(attempt(&buffer, &sampler, &old_texture), "unknown texture");
+        let id = view.__backend_id();
+        let old_view = TextureView::__backend_new(&texture, old_view, id, device.id);
+        assert_refused(attempt(&old_buffer, &sampler, &view), "unknown buffer");
+        assert_refused(attempt(&buffer, &old_sampler, &view), "unknown sampler");
+        assert_refused(
+            attempt(&buffer, &sampler, &old_view),
+            "unknown texture view",
+        );
 
         // 破棄したハンドルも同じ。
+        let id = spare.__backend_id();
+        let destroyed =
+            TextureView::__backend_new(&texture, spare.__backend_generation(), id, device.id);
+        assert!(attempt(&buffer, &sampler, &destroyed).is_ok());
+        device.destroy_view(spare);
+        assert_refused(
+            attempt(&buffer, &sampler, &destroyed),
+            "unknown texture view",
+        );
         device.destroy_texture(&texture);
-        assert_refused(attempt(&buffer, &sampler, &texture), "unknown texture");
+        assert_refused(attempt(&buffer, &sampler, &view), "unknown texture handle");
         device.destroy_sampler(&sampler);
-        assert_refused(attempt(&buffer, &sampler, &texture), "unknown sampler");
+        assert_refused(attempt(&buffer, &sampler, &view), "unknown sampler");
         device.release(&buffer);
-        assert_refused(attempt(&buffer, &sampler, &texture), "unknown buffer");
+        assert_refused(attempt(&buffer, &sampler, &view), "unknown buffer");
     }
 
     #[test]
@@ -1083,13 +1117,12 @@ mod tests {
         let fixture = Fixture::new();
         let device = fixture.open();
         let (buffer, sampler) = (buffer(&device, 64), sampler(&device, None));
-        let (texture, desc) = texture(&device, TextureDimension::D2, 1, SHADER, |_| {});
-        let view = view(&desc, TextureViewDimension::D2, [0, 1], [0, 1]);
+        let texture = texture(&device, TextureDimension::D2, 1, SHADER, |_| {});
+        let view = view(&device, &texture, TextureViewDimension::D2, [0, 1], [0, 1]);
         let layout = layout(&device, &one_of_each());
         let texture_id = texture.__backend_id();
-        let texture = &texture;
         let given = [
-            (2, Resource::Texture { texture, view }),
+            (2, Resource::Texture(&view)),
             (1, Resource::Sampler(&sampler)),
             (0, whole(&buffer)),
         ];
@@ -1210,20 +1243,13 @@ mod tests {
         let fixture = Fixture::new();
         let device = fixture.open();
         let (buffer, sampler) = (buffer(&device, 64), sampler(&device, None));
-        let (texture, desc) = texture(&device, TextureDimension::D2, 1, SHADER, |_| {});
-        let view = view(&desc, TextureViewDimension::D2, [0, 1], [0, 1]);
+        let texture = texture(&device, TextureDimension::D2, 1, SHADER, |_| {});
+        let view = view(&device, &texture, TextureViewDimension::D2, [0, 1], [0, 1]);
         let layout = layout(&device, &one_of_each());
-        let handle = &texture;
         let given = [
             (0, whole(&buffer)),
             (1, Resource::Sampler(&sampler)),
-            (
-                2,
-                Resource::Texture {
-                    texture: handle,
-                    view,
-                },
-            ),
+            (2, Resource::Texture(&view)),
         ];
         let group = device
             .create_bind_group(&layout, entries(given), &LIMITS)
@@ -1245,24 +1271,21 @@ mod tests {
             let fixture = Fixture::new();
             let device = fixture.open();
             let (buffer, sampler) = (buffer(&device, 64), sampler(&device, None));
-            let (texture, desc) = self::texture(&device, TextureDimension::D2, 1, SHADER, |_| {});
-            let (image, image_desc) =
-                self::texture(&device, TextureDimension::D2, 1, IMAGE, |_| {});
+            let make = |usage| texture(&device, TextureDimension::D2, 1, usage, |_| {});
+            let [texture, image] = [SHADER, IMAGE].map(make);
             let d2 = TextureViewDimension::D2;
+            let [shown, stored] =
+                [&texture, &image].map(|texture| view(&device, texture, d2, [0, 1], [0, 1]));
             let mut declared = one_of_each().to_vec();
             let format = TextureFormat::R32Uint;
             let access = StorageTextureAccess::WriteOnly;
             declared.push((3, BindingType::storage_texture(access, format, d2)));
             let layout = layout(&device, &declared);
-            let shown = |texture, desc| Resource::Texture {
-                texture,
-                view: view(desc, d2, [0, 1], [0, 1]),
-            };
             let given = [
                 (0, whole(&buffer)),
                 (1, Resource::Sampler(&sampler)),
-                (2, shown(&texture, &desc)),
-                (3, shown(&image, &image_desc)),
+                (2, Resource::Texture(&shown)),
+                (3, Resource::Texture(&stored)),
             ];
             let group = device
                 .create_bind_group(&layout, entries(given), &LIMITS)
@@ -1273,6 +1296,8 @@ mod tests {
                 .set_bind_group(&encoder, &pipeline, 0, &group, &[], &LIMITS)
                 .unwrap();
             drop(group);
+            // 命令はテクスチャを指すので、記録した後の view の破棄は、投入に影響しない。
+            device.destroy_view(shown);
             let mut buffer = Some(buffer);
             match released {
                 "buffer" => device.free(buffer.take().unwrap()),

@@ -11,7 +11,8 @@ GL の背後実装が、テクスチャの view を作って破棄する関数�
 | view の値 | 同じファイルの `LiveTexture::views`。元のテクスチャの欄が、view の識別子ごとに、共通の検査 `resolve_texture_view`（[texture-view-descriptor](texture-view-descriptor.md)）が返した値を持つ。読むのは `GlDevice::view_value` | 同ファイル |
 | view の型 | 共通の `TextureView`。元のテクスチャのハンドルを借用する | `crates/core/src/texture/view.rs` |
 | GL の呼び出し | 無い。GL に view の物は無い | `a_view_is_a_range_of_its_texture_that_gl_does_not_know` |
-| 呼ぶ所 | 試験だけ。`Device::textures()` は `None` | `grep -rnE '\.(create\|destroy)_view\(' crates/contract/src/backend_gl` |
+| 使う所 | 束縛の組（[gl-bind-group](gl-bind-group.md)）が `view_value` を読む | `crates/contract/src/backend_gl/device/bind_groups.rs` の `bindable_view` |
+| 作成と破棄を呼ぶ所 | 試験だけ。`Device::textures()` は `None` | `grep -rnE '\.(create\|destroy)_view\(' crates/contract/src/backend_gl` |
 
 ## 動き
 
