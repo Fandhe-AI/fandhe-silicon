@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use super::buffer::{Allocation, Target};
 use super::format::Pixels;
+use super::sampler::Setting;
 #[cfg(test)]
 use super::simulation::{Call, GlCall, Simulation};
 use super::texture::{self, Image, Multisample};
@@ -27,9 +28,9 @@ type GetIntegerv = unsafe extern "system" fn(name: u32, data: *mut i32);
 type GetError = unsafe extern "system" fn() -> u32;
 /// `glPixelStorei`。
 type PixelStorei = unsafe extern "system" fn(name: u32, value: i32);
-/// `glGenVertexArrays`・`glGenBuffers`・`glGenFramebuffers`・`glGenTextures`・`glGenRenderbuffers`。
+/// `glGenVertexArrays`・`glGenBuffers`・`glGenFramebuffers`・`glGenTextures`・`glGenRenderbuffers`・`glGenSamplers`。
 type GenNames = unsafe extern "system" fn(count: i32, names: *mut u32);
-/// `glDeleteVertexArrays`・`glDeleteBuffers`・`glDeleteFramebuffers`・`glDeleteTextures`・`glDeleteRenderbuffers`。
+/// `glDeleteVertexArrays`・`glDeleteBuffers`・`glDeleteFramebuffers`・`glDeleteTextures`・`glDeleteRenderbuffers`・`glDeleteSamplers`。
 type DeleteNames = unsafe extern "system" fn(count: i32, names: *const u32);
 /// `glBindVertexArray`。
 type BindVertexArray = unsafe extern "system" fn(name: u32);
@@ -80,8 +81,10 @@ type GetSynciv = unsafe extern "system" fn(
 type ClientWaitSync = unsafe extern "system" fn(sync: *mut c_void, flags: u32, timeout: u64) -> u32;
 /// `glDeleteSync`。
 type DeleteSync = unsafe extern "system" fn(sync: *mut c_void);
-/// `glTexParameteri`。
+/// `glTexParameteri`・`glSamplerParameteri`（`target` は sampler の名前）。
 type TexParameteri = unsafe extern "system" fn(target: u32, name: u32, value: i32);
+/// `glSamplerParameterfv`。
+type SamplerParameterfv = unsafe extern "system" fn(sampler: u32, name: u32, values: *const f32);
 /// `glRenderbufferStorage`。
 type RenderbufferStorage =
     unsafe extern "system" fn(target: u32, internal: u32, width: i32, height: i32);
@@ -182,6 +185,7 @@ enum ObjectKind {
     Framebuffer,
     Texture,
     Renderbuffer,
+    Sampler,
 }
 
 /// 作った vertex array object の名前。複製できず、消す呼び出しが値で受けるので、2 回は消せない。
@@ -235,6 +239,10 @@ pub(super) struct Texture(NonZeroU32);
 /// 作った renderbuffer の名前。扱いは `VertexArray` と同じ。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Renderbuffer(NonZeroU32);
+
+/// 作った sampler object の名前。扱いは `VertexArray` と同じ。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Sampler(NonZeroU32);
 
 const GL_RENDERBUFFER: u32 = 0x8D41;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -423,6 +431,14 @@ pub(super) struct FunctionPointers {
     pub(super) renderbuffer_storage: RenderbufferStorage,
     /// `glRenderbufferStorageMultisample`。
     pub(super) renderbuffer_storage_multisample: CountedStorage2d,
+    /// `glGenSamplers`。GL 3.3 または GLES 3.0 以上に在る（下の 3 つも同じ）。
+    pub(super) gen_samplers: GenNames,
+    /// `glSamplerParameteri`。
+    pub(super) sampler_parameteri: TexParameteri,
+    /// `glSamplerParameterfv`。
+    pub(super) sampler_parameterfv: SamplerParameterfv,
+    /// `glDeleteSamplers`。
+    pub(super) delete_samplers: DeleteNames,
 }
 
 impl FunctionPointers {
@@ -434,6 +450,7 @@ impl FunctionPointers {
             ObjectKind::Framebuffer => (self.gen_framebuffers, self.delete_framebuffers),
             ObjectKind::Texture => (self.gen_textures, self.delete_textures),
             ObjectKind::Renderbuffer => (self.gen_renderbuffers, self.delete_renderbuffers),
+            ObjectKind::Sampler => (self.gen_samplers, self.delete_samplers),
         }
     }
 
@@ -486,7 +503,8 @@ impl Functions {
     /// # Safety
     ///
     /// どのポインタも、欄の名前の GL の関数（GL 3.1 または GLES 3.0 以上。`fence_sync`・`get_synciv`・`client_wait_sync`・`delete_sync` は
-    /// GL 3.2 または GLES 3.0 以上。`buffer_storage` は拡張の関数）を指し、この値が在る間は読み込まれたままであること。
+    /// GL 3.2 または GLES 3.0 以上、`gen_samplers`・`sampler_parameteri`・`sampler_parameterfv`・`delete_samplers` は
+    /// GL 3.3 または GLES 3.0 以上。`buffer_storage` は拡張の関数）を指し、この値が在る間は読み込まれたままであること。
     /// `Option` の欄を `Some` にするのは、context がその関数を持つときだけ。
     pub(super) unsafe fn new(pointers: FunctionPointers) -> Self {
         // 値が重ならないことだけが要るので、順序は要らない。
@@ -936,6 +954,48 @@ impl<'c> Current<'c> {
         }
     }
 
+    /// 作った直後の値を持つ sampler object を作る。作れなければ `None`。
+    pub(super) fn create_sampler(&self) -> Option<Sampler> {
+        self.create(ObjectKind::Sampler).map(Sampler)
+    }
+
+    /// `object` の項目を 1 つ設定する。束縛は要らない。受けない項目と値は `error` にだけ出る。
+    pub(super) fn set_sampler(&self, object: &Sampler, setting: Setting) {
+        let name = object.0.get();
+        match &self.calls {
+            Calls::Driver(functions) => match setting {
+                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
+                Setting::Integer(parameter, value) => unsafe {
+                    (functions.0.sampler_parameteri)(name, parameter as u32, value);
+                },
+                // SAFETY: context は current（`Current::new` の条件）。`FloatParameter` は、GL が読む値が 4 つ以下の項目に限られ、
+                // `values` は 4 つの `f32`。GL は呼び出しの中で読み終え、ポインタを残さない。
+                Setting::Float(parameter, values) => unsafe {
+                    (functions.0.sampler_parameterfv)(name, parameter as u32, values.as_ptr());
+                },
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let (call, args) = match setting {
+                    Setting::Integer(parameter, value) => (
+                        GlCall::SamplerParameteri,
+                        format!("{name} {:#06X}={value:#06X}", parameter as u32),
+                    ),
+                    Setting::Float(parameter, values) => (
+                        GlCall::SamplerParameterfv,
+                        format!("{name} {:#06X}={values:?}", parameter as u32),
+                    ),
+                };
+                simulated_call(simulation, call, args);
+            }
+        }
+    }
+
+    /// sampler object を消す。
+    pub(super) fn delete_sampler(&self, object: Sampler) {
+        self.delete(ObjectKind::Sampler, object.0);
+    }
+
     /// 束縛した renderbuffer を確保する。`samples` が在れば、その標本数にする。
     ///
     /// この関数と下の確保は、どれも失敗が `error` にだけ出て、中身を決めない。
@@ -1361,6 +1421,7 @@ impl<'c> Current<'c> {
                     ObjectKind::Framebuffer => GlCall::GenFramebuffers,
                     ObjectKind::Texture => GlCall::GenTextures,
                     ObjectKind::Renderbuffer => GlCall::GenRenderbuffers,
+                    ObjectKind::Sampler => GlCall::GenSamplers,
                 };
                 simulation
                     .answer(Call::Gl(call), "")
@@ -1387,6 +1448,7 @@ impl<'c> Current<'c> {
                     ObjectKind::Framebuffer => GlCall::DeleteFramebuffers,
                     ObjectKind::Texture => GlCall::DeleteTextures,
                     ObjectKind::Renderbuffer => GlCall::DeleteRenderbuffers,
+                    ObjectKind::Sampler => GlCall::DeleteSamplers,
                 };
                 simulated_call(simulation, call, name.to_string());
             }
@@ -1437,6 +1499,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::super::buffer::DataUsage;
+    use super::super::sampler::{FloatParameter, IntegerParameter};
     use super::super::simulation::{Failure, When};
     use super::super::values::SAMPLE;
     use super::*;
@@ -1639,6 +1702,21 @@ mod tests {
         receive(format!("parameter {target:#06X} {name:#06X} {value:#06X}"));
     }
 
+    extern "system" fn sampler_integer_of(sampler: u32, name: u32, value: i32) {
+        receive(format!("sampler {sampler} {name:#06X} {value:#06X}"));
+    }
+
+    /// `glSamplerParameterfv` の模擬。受けた 4 つの値を控える。
+    ///
+    /// # Safety
+    ///
+    /// `values` は、読める `f32` を 4 つ指すこと。
+    unsafe extern "system" fn sampler_floats_of(sampler: u32, name: u32, values: *const f32) {
+        // SAFETY: `Current::set_sampler` だけが呼び、生きている `f32` 4 つの並びを渡す。
+        let values = unsafe { values.cast::<[f32; 4]>().read() };
+        receive(format!("sampler {sampler} {name:#06X} {values:?}"));
+    }
+
     extern "system" fn renderbuffer_of(target: u32, internal: u32, width: i32, height: i32) {
         receive(format!(
             "renderbuffer {target:#06X} {internal:#06X} {width} {height}"
@@ -1802,6 +1880,10 @@ mod tests {
                 delete_renderbuffers: delete_of::<5>,
                 renderbuffer_storage: renderbuffer_of,
                 renderbuffer_storage_multisample: counted_of::<2>,
+                gen_samplers: generate_of::<6>,
+                sampler_parameteri: sampler_integer_of,
+                sampler_parameterfv: sampler_floats_of,
+                delete_samplers: delete_of::<6>,
             })
         }
     }
@@ -2152,6 +2234,73 @@ mod tests {
             ]
         );
         assert_eq!(simulation.unused_answers(), []);
+    }
+
+    /// sampler を 1 つ作り、整数と小数の項目を設定して消す。どれも違う値を渡す。
+    fn use_a_sampler(gl: &Current<'_>) {
+        let sampler = gl.create_sampler().unwrap();
+        for setting in [
+            Setting::Integer(IntegerParameter::MinFilter, 0x2703),
+            Setting::Integer(IntegerParameter::WrapR, 0x812D),
+            Setting::Float(FloatParameter::BorderColor, [0.25, 0.5, 0.75, 1.0]),
+            Setting::Float(FloatParameter::MaxLod, [7.5, 0.0, 0.0, 0.0]),
+        ] {
+            gl.set_sampler(&sampler, setting);
+        }
+        gl.delete_sampler(sampler);
+    }
+
+    // GL-205・GL-206・GL-210
+    #[test]
+    fn driver_samplers_pass_their_names_and_all_values() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(10);
+        use_a_sampler(&gl);
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "sampler 16 0x2801 0x2703",
+                "sampler 16 0x8072 0x812D",
+                "sampler 16 0x1004 [0.25, 0.5, 0.75, 1.0]",
+                "sampler 16 0x813B [7.5, 0.0, 0.0, 0.0]",
+                "delete 6 16",
+            ]
+        );
+        NAME.set(0);
+        assert_eq!(gl.create_sampler(), None);
+    }
+
+    #[test]
+    fn simulated_samplers_are_logged_with_their_arguments() {
+        let create = Call::Gl(GlCall::GenSamplers);
+        let simulation =
+            Simulation::new()
+                .answering(create, &[1, 0])
+                .failing(create, When::Nth(3), 0x0505);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        use_a_sampler(&gl);
+        assert_eq!([gl.create_sampler(), gl.create_sampler()], [None, None]);
+        let calls: Vec<String> = simulation
+            .log()
+            .iter()
+            .map(|logged| format!("{}({})", logged.call.function(), logged.args))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "glGenSamplers()",
+                "glSamplerParameteri(1 0x2801=0x2703)",
+                "glSamplerParameteri(1 0x8072=0x812D)",
+                "glSamplerParameterfv(1 0x1004=[0.25, 0.5, 0.75, 1.0])",
+                "glSamplerParameterfv(1 0x813B=[7.5, 0.0, 0.0, 0.0])",
+                "glDeleteSamplers(1)",
+                "glGenSamplers()",
+                "glGenSamplers()",
+            ]
+        );
+        assert_eq!(simulation.unused_answers(), []);
+        assert_eq!(simulation.unused_failures(), []);
     }
 
     // GL-300・GL-301

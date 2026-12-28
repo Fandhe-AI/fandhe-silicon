@@ -35,7 +35,8 @@ pub(super) enum IntegerParameter {
     CompareFunc = 0x884D,
 }
 
-/// 浮動小数点で設定する項目。値は GL の番号。GL が読む値は、どの項目でも 4 つ以下。
+/// 浮動小数点で設定する項目。値は GL の番号。GL が読む値が 4 つ以下の項目に限る（5 つ以上読む項目を足すと、
+/// `Current::set_sampler` が 4 つの並びの後ろまで読ませる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub(super) enum FloatParameter {

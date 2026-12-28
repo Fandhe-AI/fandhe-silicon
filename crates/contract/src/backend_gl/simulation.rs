@@ -85,6 +85,10 @@ calls! {
         DeleteRenderbuffers = "glDeleteRenderbuffers",
         RenderbufferStorage = "glRenderbufferStorage",
         RenderbufferStorageMultisample = "glRenderbufferStorageMultisample",
+        GenSamplers = "glGenSamplers",
+        SamplerParameteri = "glSamplerParameteri",
+        SamplerParameterfv = "glSamplerParameterfv",
+        DeleteSamplers = "glDeleteSamplers",
         GetQueryObjectuiv = "glGetQueryObjectuiv",
         GetQueryObjectui64v = "glGetQueryObjectui64v",
     }
