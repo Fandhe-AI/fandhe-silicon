@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use fandhe_silicon_core::error::CompletionStateEx;
 
-use super::super::encoder::{Command, Used};
+use super::super::encoder::{Command, Used, open_query};
 use super::super::fence::{self, Fence, WaitOutcome};
 use super::super::gl::SyncObject;
 use super::*;
@@ -35,6 +35,7 @@ struct Tables<'d> {
     buffers: MutexGuard<'d, Buffers>,
     textures: MutexGuard<'d, Textures>,
     samplers: MutexGuard<'d, Samplers>,
+    query_sets: MutexGuard<'d, QuerySets>,
 }
 
 impl Tables<'_> {
@@ -47,6 +48,7 @@ impl Tables<'_> {
             }
             Used::Texture(id) => ("texture", self.textures.last_use(id)),
             Used::Sampler(id) => ("sampler", self.samplers.last_use(id)),
+            Used::QuerySet(id) => ("query set", self.query_sets.last_use(id)),
         };
         last_use.ok_or_else(|| {
             ContractError::InvalidArgument(format!(
@@ -123,6 +125,15 @@ impl GlDevice {
         }
         let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
         let recordings = self.encoders.finish(&ids)?;
+        // 始めたままにすると、同じ context の後の投入の描画まで数え、次の問合せを始められない。
+        if recordings
+            .iter()
+            .any(|commands| open_query(commands).is_some())
+        {
+            return Err(ContractError::InvalidArgument(
+                "a recorded query was begun and not ended".to_owned(),
+            ));
+        }
 
         let gl = self.enter()?;
         let number = self.start_submission(&recordings)?;
@@ -180,7 +191,7 @@ impl GlDevice {
 
     /// 番号を取り、命令が使う物を使用中にする。
     ///
-    /// 1 つでも解放されていれば `InvalidArgument`、束縛の命令があれば `Unsupported` で、番号も取らない。
+    /// 1 つでも解放されていれば `InvalidArgument`、束縛か問合せの命令があれば `Unsupported` で、番号も取らない。
     ///
     /// 順番を取っている間に呼ぶので、番号を取るスレッドは 1 つだけ。
     fn start_submission(&self, recordings: &[Vec<Command>]) -> Result<u64, ContractError> {
@@ -198,14 +209,23 @@ impl GlDevice {
                 buffers: self.lock_buffers(),
                 textures: self.lock_textures(),
                 samplers: self.lock_samplers(),
+                query_sets: self.lock_query_sets(),
             };
             let used = || recordings.iter().flatten().filter_map(Command::used);
             for used in used() {
                 tables.last_use(used)?;
             }
-            // 束縛を GL へ送る所が無い。捨てて実行すると、違う資源を読み書きする。
-            let is_bind = |command: &Command| matches!(command, Command::Bind { .. });
-            if recordings.iter().flatten().any(is_bind) {
+            // GL へ送る所が無い命令。捨てて実行すると、違う資源を読み書きし、問合せに値が入らない。
+            let is_not_run = |command: &Command| {
+                matches!(
+                    command,
+                    Command::Bind { .. }
+                        | Command::BeginQuery { .. }
+                        | Command::EndQuery { .. }
+                        | Command::WriteTimestamp { .. }
+                )
+            };
+            if recordings.iter().flatten().any(is_not_run) {
                 return Err(unsupported(OP));
             }
             for used in used() {
@@ -231,7 +251,10 @@ impl GlDevice {
     )]
     fn run(&self, gl: &Current<'_>, command: &Command) {
         match *command {
-            Command::Bind { .. } => unreachable!("start_submission refuses it"),
+            Command::Bind { .. }
+            | Command::BeginQuery { .. }
+            | Command::EndQuery { .. }
+            | Command::WriteTimestamp { .. } => unreachable!("start_submission refuses it"),
             #[cfg(test)]
             Command::Numbered(_) | Command::Use(_) => {}
             #[cfg(test)]
