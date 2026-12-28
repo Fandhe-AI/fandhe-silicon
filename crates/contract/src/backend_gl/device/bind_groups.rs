@@ -1,0 +1,958 @@
+//! GL の device の束縛の組の作成（TASK-2655 のポインタ）。
+//!
+//! 組は GL の物を持たないので、表も破棄の操作も無く、数も数えない。GL は呼ばず、context の順番も取らない。
+
+use fandhe_silicon_core::binding::{
+    BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingDeclaration,
+    BindingResource, BindingType, BufferBindingLimits, BufferBindingType, ResolvedBufferBinding,
+    check_sampler_binding, check_storage_texture_binding, check_texture_binding,
+    validate_bind_group_buffers,
+};
+use fandhe_silicon_core::memory::{UsageRole, validate_usage_for_role};
+use fandhe_silicon_core::texture::TextureHandle;
+
+use super::super::bind_group::{
+    BindGroup, Bound, BufferTarget, Entry, Resource, image, pair, refused, sampled,
+};
+use super::super::texture::Target;
+use super::*;
+
+impl GlDevice {
+    /// 束縛の組を作る。
+    ///
+    /// - `limits`: バッファの束縛の整列と大きさの限界。
+    /// - エラー: ロストの後は `DeviceLost`、ほかの device の配置と資源は `DeviceMismatch`、GL が持たない種類の宣言は
+    ///   `CapabilityInsufficient`、GL で見せられない view は `Unsupported`。項目が配置に合わない・ハンドルが表に無い・
+    ///   範囲や用途が合わないときは `InvalidArgument`。
+    /// - 束縛の数の上限は照らさない（配置を作る側が照らす）。
+    pub(super) fn create_bind_group<'a>(
+        &self,
+        layout: &'a BindGroupLayout,
+        entries: Vec<Entry<'a>>,
+        limits: &BufferBindingLimits,
+    ) -> Result<BindGroup<'a>, ContractError> {
+        let group = BindGroup {
+            device_id: self.id,
+            layout,
+            entries,
+        };
+        self.resolve(&group, limits)?;
+        Ok(group)
+    }
+
+    /// 組の全部の項目を照らし、GL に渡す値を束縛の番号の昇順に返す。エラーは `create_bind_group` と同じ。
+    fn resolve(
+        &self,
+        group: &BindGroup<'_>,
+        limits: &BufferBindingLimits,
+    ) -> Result<Vec<(u32, Bound)>, ContractError> {
+        self.check_not_lost()?;
+        let layout = group.layout;
+        if [group.device_id, layout.__backend_device_id()] != [self.id; 2] {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let pairs = pair(layout, &group.entries)?;
+        let ranges = self.buffer_ranges(&pairs, limits)?;
+        pairs
+            .iter()
+            .map(|(declaration, resource)| {
+                let bound = match (&declaration.ty, resource) {
+                    (BindingType::Buffer { ty, .. }, Resource::Buffer(buffer)) => {
+                        let range = ranges
+                            .iter()
+                            .find(|range| range.binding == declaration.binding)
+                            .ok_or_else(|| refused(declaration.binding, "has no buffer range"))?;
+                        bound_buffer(buffer.buffer, ty, range)?
+                    }
+                    (BindingType::Sampler { ty, .. }, Resource::Sampler(sampler)) => {
+                        check_sampler_binding(*ty, &self.sampler_value(sampler)?)?;
+                        let id = sampler.__backend_id();
+                        Bound::Sampler { id }
+                    }
+                    (
+                        BindingType::Texture {
+                            sample_type,
+                            view_dimension,
+                            multisampled,
+                            ..
+                        },
+                        Resource::Texture { texture, view },
+                    ) => {
+                        let target = self.bindable_target(declaration.binding, texture)?;
+                        check_texture_binding(
+                            *sample_type,
+                            *view_dimension,
+                            *multisampled,
+                            view,
+                            texture.sample_count(),
+                            &self.texture_format_features(view.format()),
+                        )?;
+                        sampled(texture, target, view)?
+                    }
+                    (
+                        BindingType::StorageTexture {
+                            access,
+                            format,
+                            view_dimension,
+                            ..
+                        },
+                        Resource::Texture { texture, view },
+                    ) => {
+                        let target = self.bindable_target(declaration.binding, texture)?;
+                        check_storage_texture_binding(*format, *view_dimension, view)?;
+                        image(texture, target, view, *format, *access, self.context)?
+                    }
+                    _ => {
+                        let reason = "is declared as another kind of resource";
+                        return Err(refused(declaration.binding, reason));
+                    }
+                };
+                Ok((declaration.binding, bound))
+            })
+            .collect()
+    }
+
+    /// バッファの宣言とバッファの対だけを照らし、束縛の番号を持つ範囲を返す。長さは、ハンドルでなく表のもの。
+    fn buffer_ranges(
+        &self,
+        pairs: &[(&BindingDeclaration, &Resource<'_>)],
+        limits: &BufferBindingLimits,
+    ) -> Result<Vec<ResolvedBufferBinding>, ContractError> {
+        let buffers = pairs.iter().filter_map(|(declaration, resource)| {
+            let Resource::Buffer(buffer) = resource else {
+                return None;
+            };
+            let entry =
+                BindGroupEntry::new(declaration.binding, BindingResource::Buffer(buffer.clone()));
+            let is_buffer = matches!(declaration.ty, BindingType::Buffer { .. });
+            is_buffer.then(|| ((*declaration).clone(), entry))
+        });
+        let (declared, entries): (Vec<_>, Vec<_>) = buffers.unzip();
+        let layout =
+            BindGroupLayout::__backend_new(self.id, &BindGroupLayoutDescriptor::new(&declared));
+        validate_bind_group_buffers(&layout, &entries, |handle| self.byte_len(handle), limits)
+    }
+
+    /// 発行済みのバッファの長さ。
+    ///
+    /// エラー: ほかの device のハンドルは `DeviceMismatch`、表に無いハンドルは `InvalidArgument`。
+    fn byte_len(&self, handle: &BufferHandle) -> Result<u64, ContractError> {
+        if handle.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let buffers = self.lock_buffers();
+        let live = buffers.live.get(&handle.__backend_id());
+        live.filter(|buffer| buffer.generation == handle.__backend_generation())
+            .map(|buffer| buffer.byte_len)
+            .ok_or_else(|| unknown("buffer"))
+    }
+
+    /// シェーダーに見せるテクスチャの target。renderbuffer と既定の framebuffer は `InvalidArgument`。
+    fn bindable_target(
+        &self,
+        binding: u32,
+        texture: &TextureHandle,
+    ) -> Result<Target, ContractError> {
+        self.texture_target(texture)?
+            .ok_or_else(|| refused(binding, "is given an image that shaders cannot access"))
+    }
+}
+
+/// バッファの用途を照らし、GL に渡す値にする。
+fn bound_buffer(
+    buffer: &BufferHandle,
+    ty: &BufferBindingType,
+    range: &ResolvedBufferBinding,
+) -> Result<Bound, ContractError> {
+    let target = BufferTarget::of(ty)?;
+    let role = match target {
+        BufferTarget::Uniform => UsageRole::UniformBinding,
+        BufferTarget::Storage => UsageRole::StorageBinding,
+    };
+    validate_usage_for_role(buffer.usage(), role)?;
+    // 範囲は表の長さの中にあり、長さは `i32` に収まるので、断られない。
+    let gl_size = |value| {
+        buffer::gl_size(value)
+            .ok_or_else(|| refused(range.binding, "exceeds the GL buffer size limit"))
+    };
+    Ok(Bound::Buffer {
+        id: buffer.__backend_id(),
+        target,
+        offset: gl_size(range.offset)?,
+        size: gl_size(range.size.get())?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+    use std::time::Duration;
+
+    use fandhe_silicon_core::binding::{
+        BufferBinding, SamplerBindingType, ShaderStageSet, TextureSampleType,
+    };
+    use fandhe_silicon_core::feature_key::{
+        FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_EXTERNAL_TEXTURE,
+    };
+    use fandhe_silicon_core::instance_flags::InstanceFlags;
+    use fandhe_silicon_core::sampler::{
+        CompareFunction, SamplerDescriptor, SamplerHandle, check_sampler_descriptor,
+    };
+    use fandhe_silicon_core::texture::{
+        ResolvedTextureView, StorageTextureAccess, TextureAspect, TextureDescriptor,
+        TextureDimension, TextureExtent, TextureUsage, TextureViewDescriptor, TextureViewDimension,
+        resolve_texture_view,
+    };
+    use fandhe_silicon_core::texture_format::TextureFormat;
+    use fandhe_silicon_core::texture_format_features::{
+        TextureFormatFeature, TextureFormatFeatures,
+    };
+
+    use super::super::super::bind_group::ImageAccess;
+    use super::super::super::context::MarkSource;
+    use super::super::super::debug::DebugChoice;
+    use super::super::super::simulation::{Call, GlCall, Logged, SimulatedMarks, Simulation};
+    use super::super::super::texture::insufficient;
+    use super::super::super::values::SAMPLE;
+    use super::*;
+
+    const LIMITS: BufferBindingLimits = BufferBindingLimits {
+        min_uniform_buffer_offset_alignment: 256,
+        min_storage_buffer_offset_alignment: 32,
+        max_uniform_buffer_binding_size: 512,
+        max_storage_buffer_binding_size: 1024,
+    };
+
+    const UNIFORM: BufferBindingType = BufferBindingType::Uniform;
+    const STORAGE: BufferBindingType = BufferBindingType::Storage { read_only: false };
+    const SHADER: TextureUsage = TextureUsage::TEXTURE_BINDING;
+    const IMAGE: TextureUsage = TextureUsage::STORAGE_BINDING;
+
+    /// どの機能も持つ device。
+    struct Everything;
+    impl Capabilities for Everything {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            unreachable!()
+        }
+        fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
+            let query = CapabilityQuery {
+                level: CapabilityLevel::S2,
+                unsupported_reason: None,
+                evidence: None,
+            };
+            let all: Vec<_> = TextureFormatFeature::ALL
+                .iter()
+                .map(|f| (*f, query))
+                .collect();
+            TextureFormatFeatures::new(query, &all).unwrap()
+        }
+    }
+
+    struct Fixture {
+        source: Arc<SimulatedMarks>,
+        part: Arc<GlPart>,
+    }
+
+    impl Fixture {
+        /// 物を 20 個ずつ作れる context。溜まったエラーは無い。
+        fn new() -> Self {
+            let names: Vec<u64> = (101..121).collect();
+            let simulation = Simulation::new()
+                .answering(Call::Gl(GlCall::GenVertexArrays), &[11, 11])
+                .answering(Call::Gl(GlCall::GenBuffers), &names)
+                .answering(Call::Gl(GlCall::GenFramebuffers), &[33, 44, 33, 44])
+                .answering(Call::Gl(GlCall::GenTextures), &names)
+                .answering(Call::Gl(GlCall::GenRenderbuffers), &names)
+                .answering(Call::Gl(GlCall::GenSamplers), &names)
+                .answering(Call::Gl(GlCall::GetError), &[0; 64]);
+            let values = SAMPLE.gl;
+            let source = Arc::new(SimulatedMarks { simulation, values });
+            let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
+            let part = Arc::new(GlPart {
+                context: marks.with_limit(Duration::from_millis(20)),
+            });
+            Self { source, part }
+        }
+
+        fn open(&self) -> GlDevice {
+            let request = DeviceRequest {
+                backend: BACKEND,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            };
+            let labels = Labels::new(DebugChoice::Skip, InstanceFlags::empty());
+            let part = Arc::clone(&self.part);
+            let context = ContextVersion::Es((3, 2));
+            GlDevice::open(part, String::new(), None, labels, context, request).unwrap()
+        }
+
+        fn during<T>(&self, operation: impl FnOnce() -> T) -> (T, Vec<Logged>) {
+            self.source.simulation.during(operation)
+        }
+    }
+
+    fn sampler(device: &GlDevice, compare: Option<CompareFunction>) -> SamplerHandle {
+        let mut desc = SamplerDescriptor::default();
+        desc.compare = compare;
+        let resolved = check_sampler_descriptor(&desc, &Everything, |_| CapabilityLevel::S1);
+        device.create_sampler(&resolved.unwrap()).unwrap()
+    }
+
+    /// 幅と高さが 8 で、mip が 3 段の `R32Uint`。`layers` は層数か奥行き。
+    fn texture(
+        device: &GlDevice,
+        dimension: TextureDimension,
+        layers: u32,
+        usage: TextureUsage,
+        change: impl FnOnce(&mut TextureDescriptor<'_>),
+    ) -> (TextureHandle, TextureDescriptor<'static>) {
+        let size = TextureExtent {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: layers,
+        };
+        let mut desc = TextureDescriptor::new(dimension, size, TextureFormat::R32Uint, usage);
+        desc.mip_level_count = 3;
+        change(&mut desc);
+        (device.create_texture(&desc).unwrap(), desc)
+    }
+
+    fn view(
+        texture: &TextureDescriptor<'_>,
+        dimension: TextureViewDimension,
+        [first_level, levels]: [u32; 2],
+        [first_layer, layers]: [u32; 2],
+    ) -> ResolvedTextureView {
+        let mut desc = TextureViewDescriptor::new();
+        desc.dimension = Some(dimension);
+        desc.base_mip_level = first_level;
+        desc.mip_level_count = Some(levels);
+        desc.base_array_layer = first_layer;
+        desc.array_layer_count = Some(layers);
+        resolve_texture_view(texture, &desc, &Everything).unwrap()
+    }
+
+    fn layout(device: &GlDevice, declared: &[(u32, BindingType)]) -> BindGroupLayout {
+        let entries: Vec<BindingDeclaration> = declared
+            .iter()
+            .map(|(binding, ty)| {
+                BindingDeclaration::new(*binding, ShaderStageSet::COMPUTE, ty.clone())
+            })
+            .collect();
+        BindGroupLayout::__backend_new(device.id, &BindGroupLayoutDescriptor::new(&entries))
+    }
+
+    /// uniform にも storage にも使えるバッファ。
+    fn buffer(device: &GlDevice, len: u64) -> BufferHandle {
+        let usage = BufferUsage::UNIFORM | BufferUsage::STORAGE;
+        device.allocate(len, usage).unwrap()
+    }
+
+    fn whole(buffer: &BufferHandle) -> Resource<'_> {
+        part_of(buffer, 0, None)
+    }
+
+    fn part_of(buffer: &BufferHandle, offset: u64, size: Option<u64>) -> Resource<'_> {
+        let size = size.map(|size| NonZeroU64::new(size).unwrap());
+        Resource::Buffer(BufferBinding::new(buffer, offset, size))
+    }
+
+    fn entries<const N: usize>(given: [(u32, Resource<'_>); N]) -> Vec<Entry<'_>> {
+        given
+            .into_iter()
+            .map(|(binding, resource)| Entry { binding, resource })
+            .collect()
+    }
+
+    /// 組を作り、GL に渡す値を返す。
+    fn bind<const N: usize>(
+        device: &GlDevice,
+        declared: &[(u32, BindingType)],
+        given: [(u32, Resource<'_>); N],
+    ) -> Result<Vec<(u32, Bound)>, ContractError> {
+        let layout = layout(device, declared);
+        let group = device.create_bind_group(&layout, entries(given), &LIMITS)?;
+        device.resolve(&group, &LIMITS)
+    }
+
+    #[track_caller]
+    fn assert_refused<T: std::fmt::Debug>(result: Result<T, ContractError>, reason: &str) {
+        let Err(ContractError::InvalidArgument(message)) = &result else {
+            panic!("{result:?}");
+        };
+        assert!(message.contains(reason), "{message}");
+    }
+
+    const UINT: TextureSampleType = TextureSampleType::Uint;
+
+    fn sampled_type(dimension: TextureViewDimension) -> BindingType {
+        BindingType::texture(UINT, dimension, false)
+    }
+
+    // GL-218
+    #[test]
+    fn a_group_maps_each_kind_to_its_object_without_calling_gl() {
+        let fixture = Fixture::new();
+        let device = fixture.open();
+        let buffer = buffer(&device, 1024);
+        let sampler = sampler(&device, None);
+        let (texture, desc) = texture(&device, TextureDimension::D2, 4, SHADER, |_| {});
+        let layers = TextureViewDimension::D2Array;
+        let view = view(&desc, layers, [1, 2], [0, 4]);
+        let declared = [
+            (7, BindingType::sampler(SamplerBindingType::NonFiltering)),
+            (3, BindingType::buffer(STORAGE)),
+            (5, sampled_type(layers)),
+            (0, BindingType::buffer(UNIFORM)),
+        ];
+        let texture_id = texture.__backend_id();
+        let texture = Resource::Texture {
+            texture: &texture,
+            view,
+        };
+        let (bound, calls) = fixture.during(|| {
+            let given = [
+                (5, texture),
+                (0, part_of(&buffer, 256, Some(16))),
+                (7, Resource::Sampler(&sampler)),
+                (3, part_of(&buffer, 32, None)),
+            ];
+            bind(&device, &declared, given).unwrap()
+        });
+        let targets = [BufferTarget::Uniform, BufferTarget::Storage];
+        assert_eq!(targets.map(|target| target as u32), [0x8A11, 0x90D2]);
+        let id = buffer.__backend_id();
+        // 宣言と項目の並びによらず、束縛の番号の順。
+        let expected = [
+            (
+                0,
+                Bound::Buffer {
+                    id,
+                    target: BufferTarget::Uniform,
+                    offset: 256,
+                    size: 16,
+                },
+            ),
+            (
+                3,
+                // 大きさの指定が無ければ、末尾まで。
+                Bound::Buffer {
+                    id,
+                    target: BufferTarget::Storage,
+                    offset: 32,
+                    size: 992,
+                },
+            ),
+            (
+                5,
+                Bound::Texture {
+                    id: texture_id,
+                    target: Target::D2Array,
+                    aspect: TextureAspect::All,
+                    levels: [1, 2],
+                },
+            ),
+            (
+                7,
+                Bound::Sampler {
+                    id: sampler.__backend_id(),
+                },
+            ),
+        ];
+        assert_eq!(bound, expected);
+        assert_eq!(calls, []);
+    }
+
+    // GL-218
+    #[test]
+    fn a_view_of_one_aspect_names_that_aspect() {
+        let device = Fixture::new().open();
+        let (texture, desc) = texture(&device, TextureDimension::D2, 1, SHADER, |desc| {
+            desc.format = TextureFormat::Depth24PlusStencil8;
+        });
+        let dimension = TextureViewDimension::D2;
+        let mut view = TextureViewDescriptor::new();
+        view.aspect = TextureAspect::StencilOnly;
+        let view = resolve_texture_view(&desc, &view, &Everything).unwrap();
+        let texture = &texture;
+        let given = [(1, Resource::Texture { texture, view })];
+        let bound = bind(&device, &[(1, sampled_type(dimension))], given).unwrap();
+        let expected = Bound::Texture {
+            id: texture.__backend_id(),
+            target: Target::D2,
+            aspect: TextureAspect::StencilOnly,
+            levels: [0, 2],
+        };
+        assert_eq!(bound, [(1, expected)]);
+    }
+
+    // GL-204
+    #[test]
+    fn a_storage_texture_is_an_image_of_one_level() {
+        use TextureViewDimension::{Cube, CubeArray, D2, D2Array, D3};
+        let device = Fixture::new().open();
+        let (layers, desc) = texture(&device, TextureDimension::D2, 4, IMAGE, |_| {});
+        let (volume, volume_desc) = texture(&device, TextureDimension::D3, 8, IMAGE, |_| {});
+        let format = TextureFormat::R32Uint;
+        for (access, expected, number) in [
+            (
+                StorageTextureAccess::ReadOnly,
+                ImageAccess::ReadOnly,
+                0x88B8,
+            ),
+            (
+                StorageTextureAccess::WriteOnly,
+                ImageAccess::WriteOnly,
+                0x88B9,
+            ),
+            (
+                StorageTextureAccess::ReadWrite,
+                ImageAccess::ReadWrite,
+                0x88BA,
+            ),
+            (StorageTextureAccess::Atomic, ImageAccess::ReadWrite, 0x88BA),
+        ] {
+            assert_eq!(expected as u32, number);
+            for (texture, desc, dimension, range, layer) in [
+                (&layers, &desc, D2, [3, 1], Some(3)),
+                (&layers, &desc, D2Array, [0, 4], None),
+                (&volume, &volume_desc, D3, [0, 1], None),
+            ] {
+                let view = view(desc, dimension, [2, 1], range);
+                let declared = [(4, BindingType::storage_texture(access, format, dimension))];
+                let bound = bind(
+                    &device,
+                    &declared,
+                    [(4, Resource::Texture { texture, view })],
+                );
+                let expected = Bound::Image {
+                    id: texture.__backend_id(),
+                    level: 2,
+                    layer,
+                    access: expected,
+                    // `GL_R32UI`。
+                    format: 0x8236,
+                };
+                assert_eq!(bound, Ok(vec![(4, expected)]), "{access:?} {dimension:?}");
+            }
+        }
+
+        // 全部の層を指さない配列の view は、始まりの層が 0 でも断る。
+        let access = StorageTextureAccess::ReadOnly;
+        let declared = [(4, BindingType::storage_texture(access, format, D2Array))];
+        for range in [[1, 3], [0, 2]] {
+            let view = view(&desc, D2Array, [0, 1], range);
+            let texture = &layers;
+            let given = [(4, Resource::Texture { texture, view })];
+            let refused = Err(unsupported("create_bind_group"));
+            assert_eq!(bind(&device, &declared, given), refused, "{range:?}");
+        }
+
+        // 正方形で層数が 6 の倍数のテクスチャは cube で確保するので、2 次元の配列としては束縛しない。
+        for (count, dimension, range, shown) in [
+            (6, D2Array, [0, 6], false),
+            (12, D2Array, [0, 12], false),
+            (6, Cube, [0, 6], true),
+            (12, Cube, [0, 6], false),
+            (12, Cube, [6, 6], false),
+            (6, CubeArray, [0, 6], false),
+            (12, CubeArray, [0, 12], true),
+        ] {
+            let (texture, desc) = texture(&device, TextureDimension::D2, count, IMAGE, |_| {});
+            let view = view(&desc, dimension, [0, 1], range);
+            let declared = [(4, BindingType::storage_texture(access, format, dimension))];
+            let texture = &texture;
+            let given = [(4, Resource::Texture { texture, view })];
+            let bound = bind(&device, &declared, given);
+            if shown {
+                let layer = match bound.as_deref() {
+                    Ok([(_, Bound::Image { layer, .. })]) => *layer,
+                    _ => panic!("{count} {dimension:?} {range:?}: {bound:?}"),
+                };
+                assert_eq!(layer, None);
+            } else {
+                let refused = Err(unsupported("create_bind_group"));
+                assert_eq!(bound, refused, "{count} {dimension:?} {range:?}");
+            }
+        }
+
+        // 層を 1 つに絞る view は、cube で確保したテクスチャでもその面を束縛する。
+        let (cube, desc) = texture(&device, TextureDimension::D2, 6, IMAGE, |_| {});
+        let view = view(&desc, D2, [0, 1], [3, 1]);
+        let declared = [(4, BindingType::storage_texture(access, format, D2))];
+        let texture = &cube;
+        let bound = bind(
+            &device,
+            &declared,
+            [(4, Resource::Texture { texture, view })],
+        );
+        assert!(
+            matches!(
+                bound.as_deref(),
+                Ok([(_, Bound::Image { layer: Some(3), .. })])
+            ),
+            "{bound:?}"
+        );
+    }
+
+    #[test]
+    fn a_format_gl_cannot_bind_as_an_image_is_refused() {
+        use TextureFormat as F;
+        let device = Fixture::new().open();
+        let dimension = TextureViewDimension::D2;
+        let access = StorageTextureAccess::ReadOnly;
+        // テクスチャの形式と、view と宣言の形式。
+        for (stored, format) in [
+            (F::R8Unorm, F::R8Unorm),
+            (F::Rgba8UnormSrgb, F::Rgba8UnormSrgb),
+            (F::Depth32Float, F::Depth32Float),
+            (F::Bc1RgbaUnorm, F::Bc1RgbaUnorm),
+            (F::Rgba8UnormSrgb, F::Rgba8Unorm),
+        ] {
+            let (texture, mut desc) = texture(&device, TextureDimension::D2, 1, IMAGE, |desc| {
+                desc.format = F::Rgba8Unorm;
+                desc.mip_level_count = 1;
+            });
+            // 確保できない形式も照らすので、記述子を差し替えたハンドルを使う。
+            desc.format = stored;
+            let formats = [format];
+            desc.view_formats = &formats;
+            let texture = TextureHandle::__backend_new(
+                texture.__backend_generation(),
+                texture.__backend_id(),
+                device.id,
+                &desc,
+            );
+            let mut view = TextureViewDescriptor::new();
+            view.format = Some(format);
+            let view = resolve_texture_view(&desc, &view, &Everything).unwrap();
+            let declared = [(4, BindingType::storage_texture(access, format, dimension))];
+            let texture = &texture;
+            let given = [(4, Resource::Texture { texture, view })];
+            let refused = Err(unsupported("create_bind_group"));
+            assert_eq!(
+                bind(&device, &declared, given),
+                refused,
+                "{stored:?} {format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sampled_view_of_another_format_is_refused() {
+        let device = Fixture::new().open();
+        let (texture, mut desc) = texture(&device, TextureDimension::D2, 1, SHADER, |desc| {
+            desc.format = TextureFormat::Rgba8Unorm;
+        });
+        let formats = [TextureFormat::Rgba8UnormSrgb];
+        desc.view_formats = &formats;
+        let mut view = TextureViewDescriptor::new();
+        view.format = Some(TextureFormat::Rgba8UnormSrgb);
+        let view = resolve_texture_view(&desc, &view, &Everything).unwrap();
+        let dimension = TextureViewDimension::D2;
+        let ty = TextureSampleType::Float { filterable: false };
+        let declared = [(0, BindingType::texture(ty, dimension, false))];
+        let texture = &texture;
+        let given = [(0, Resource::Texture { texture, view })];
+        let refused = Err(unsupported("create_bind_group"));
+        assert_eq!(bind(&device, &declared, given), refused);
+    }
+
+    // GL-218
+    #[test]
+    fn entries_must_match_the_layout_one_to_one() {
+        let device = Fixture::new().open();
+        let buffer = buffer(&device, 64);
+        let sampler = sampler(&device, None);
+        let storage = BindingType::buffer(STORAGE);
+        let one = [(2, storage.clone())];
+        let declared = bind(&device, &one, [(2, whole(&buffer)), (6, whole(&buffer))]);
+        assert_refused(declared, "binding 6 is not declared");
+        let repeated = bind(&device, &one, [(2, whole(&buffer)), (2, whole(&buffer))]);
+        assert_refused(repeated, "binding 2 is given more than once");
+        assert_refused(bind(&device, &one, []), "binding 2 has no entry");
+        let other = "binding 2 is declared as another kind of resource";
+        let given = [(2, Resource::Sampler(&sampler))];
+        assert_refused(bind(&device, &one, given), other);
+        let filtering = [(2, BindingType::sampler(SamplerBindingType::Filtering))];
+        assert_refused(bind(&device, &filtering, [(2, whole(&buffer))]), other);
+        let twice = [one[0].clone(), one[0].clone()];
+        assert_refused(
+            bind(&device, &twice, [(2, whole(&buffer))]),
+            "binding 2 is declared more than once",
+        );
+        let two = std::num::NonZeroU32::new(2).unwrap();
+        for (ty, given) in [
+            (storage, whole(&buffer)),
+            (filtering[0].1.clone(), Resource::Sampler(&sampler)),
+        ] {
+            let array = [BindingDeclaration::array(
+                2,
+                ShaderStageSet::COMPUTE,
+                ty,
+                two,
+            )];
+            let array = BindGroupLayoutDescriptor::new(&array);
+            let array = BindGroupLayout::__backend_new(device.id, &array);
+            let group = device.create_bind_group(&array, entries([(2, given)]), &LIMITS);
+            assert_refused(group, "binding 2 is declared as an array");
+        }
+    }
+
+    // GL-215・GL-334
+    #[test]
+    fn kinds_gl_does_not_have_are_named_by_their_feature() {
+        let device = Fixture::new().open();
+        let buffer = buffer(&device, 64);
+        for (ty, feature) in [
+            (
+                BindingType::acceleration_structure(false),
+                FEATURE_EXPERIMENTAL_RAY_QUERY,
+            ),
+            (BindingType::external_texture(), FEATURE_EXTERNAL_TEXTURE),
+        ] {
+            let declared = [(0, BindingType::buffer(STORAGE)), (1, ty)];
+            let given = [(0, whole(&buffer)), (1, whole(&buffer))];
+            let result = bind(&device, &declared, given);
+            assert_eq!(result, Err(insufficient(feature)));
+        }
+    }
+
+    #[test]
+    fn ranges_and_usages_outside_the_rules_are_refused() {
+        let device = Fixture::new().open();
+        let buffer = buffer(&device, 2048);
+        let storage_only = device.allocate(64, BufferUsage::STORAGE).unwrap();
+        let uniform_only = device.allocate(64, BufferUsage::UNIFORM).unwrap();
+        for (ty, resource, reason) in [
+            (UNIFORM, part_of(&buffer, 32, Some(16)), "multiple of 256"),
+            (STORAGE, part_of(&buffer, 16, Some(16)), "multiple of 32"),
+            (UNIFORM, part_of(&buffer, 0, Some(513)), "the limit 512"),
+            (STORAGE, part_of(&buffer, 0, Some(1028)), "the limit 1024"),
+            (STORAGE, part_of(&buffer, 2016, Some(36)), "length is 2048"),
+            (UNIFORM, whole(&storage_only), "UNIFORM"),
+            (STORAGE, whole(&uniform_only), "STORAGE"),
+        ] {
+            let declared = [(0, BindingType::buffer(ty))];
+            assert_refused(bind(&device, &declared, [(0, resource)]), reason);
+        }
+        // 長さは、ハンドルの値でなく表のものを使う。
+        let forged = BufferHandle::__backend_new(
+            uniform_only.__backend_generation(),
+            uniform_only.__backend_id(),
+            device.id,
+            512,
+            BufferUsage::UNIFORM,
+        );
+        let declared = [(0, BindingType::buffer(UNIFORM))];
+        let given = [(0, part_of(&forged, 0, Some(128)))];
+        assert_refused(bind(&device, &declared, given), "length is 64");
+    }
+
+    #[test]
+    fn samplers_and_views_must_match_their_declarations() {
+        use TextureViewDimension::{D2, D2Array};
+        let device = Fixture::new().open();
+        let comparison = sampler(&device, Some(CompareFunction::Less));
+        let declared = [(0, BindingType::sampler(SamplerBindingType::Filtering))];
+        let given = [(0, Resource::Sampler(&comparison))];
+        assert_refused(bind(&device, &declared, given), "comparison sampler");
+
+        let usage = SHADER | IMAGE;
+        let (texture, desc) = texture(&device, TextureDimension::D2, 1, usage, |_| {});
+        let resource = |view| {
+            let texture = &texture;
+            [(0, Resource::Texture { texture, view })]
+        };
+        let one_level = view(&desc, D2, [0, 1], [0, 1]);
+        let signed = BindingType::texture(TextureSampleType::Sint, D2, false);
+        let result = bind(&device, &[(0, signed)], resource(one_level));
+        assert_refused(result, "sample type");
+        let result = bind(&device, &[(0, sampled_type(D2Array))], resource(one_level));
+        assert_refused(result, "dimension does not match");
+        let access = StorageTextureAccess::ReadOnly;
+        let image = |format| [(0, BindingType::storage_texture(access, format, D2))];
+        let result = bind(&device, &image(TextureFormat::R32Sint), resource(one_level));
+        assert_refused(result, "format does not match");
+        let levels = view(&desc, D2, [0, 2], [0, 1]);
+        let result = bind(&device, &image(TextureFormat::R32Uint), resource(levels));
+        assert_refused(result, "exactly one mip level");
+
+        // device の形式の問い合わせは、どの形式も filter を通せないと答える。
+        let (color, desc) = self::texture(&device, TextureDimension::D2, 1, SHADER, |desc| {
+            desc.format = TextureFormat::Rgba8Unorm;
+        });
+        let view = view(&desc, D2, [0, 1], [0, 1]);
+        let attempt = |filterable| {
+            let texture = &color;
+            let ty = BindingType::texture(TextureSampleType::Float { filterable }, D2, false);
+            bind(
+                &device,
+                &[(0, ty)],
+                [(0, Resource::Texture { texture, view })],
+            )
+        };
+        assert!(attempt(false).is_ok());
+        assert_refused(attempt(true), "sample type");
+    }
+
+    #[test]
+    fn a_view_gl_cannot_show_is_refused() {
+        use TextureViewDimension::{Cube, CubeArray, D1, D2, D2Array, D3};
+        let device = Fixture::new().open();
+        let two = TextureDimension::D2;
+        let attempt = |dimension, layers, samples, view_dimension, range: [u32; 2]| {
+            let (texture, desc) = texture(&device, dimension, layers, SHADER, |desc| {
+                desc.mip_level_count = 1;
+                desc.sample_count = samples;
+                if samples > 1 {
+                    desc.usage = SHADER | TextureUsage::RENDER_ATTACHMENT;
+                }
+                if dimension == TextureDimension::D1 {
+                    desc.size.height = 1;
+                }
+            });
+            let view = view(&desc, view_dimension, [0, 1], range);
+            let multisampled = samples > 1;
+            let ty = BindingType::texture(UINT, view_dimension, multisampled);
+            let texture = &texture;
+            bind(
+                &device,
+                &[(0, ty)],
+                [(0, Resource::Texture { texture, view })],
+            )
+        };
+        for (dimension, layers, samples, view, target) in [
+            (TextureDimension::D1, 1, 1, D1, Target::D2),
+            (two, 1, 1, D2, Target::D2),
+            (two, 1, 4, D2, Target::D2Multisample),
+            (two, 6, 1, Cube, Target::CubeMap),
+            (two, 12, 1, CubeArray, Target::CubeMapArray),
+            (TextureDimension::D3, 4, 1, D3, Target::D3),
+        ] {
+            let range = [0, if view == D3 { 1 } else { layers }];
+            let bound = attempt(dimension, layers, samples, view, range).unwrap();
+            let Bound::Texture { target: chosen, .. } = bound[0].1 else {
+                panic!("{bound:?}");
+            };
+            assert_eq!(chosen, target, "{view:?}");
+        }
+        for (layers, view, range) in [
+            (4, D2Array, [1, 3]),
+            (4, D2Array, [0, 2]),
+            (12, CubeArray, [0, 6]),
+            (4, D2, [0, 1]),
+            (6, D2Array, [0, 6]),
+        ] {
+            let result = attempt(two, layers, 1, view, range);
+            assert_eq!(result, Err(unsupported("create_bind_group")), "{view:?}");
+        }
+    }
+
+    #[test]
+    fn images_that_are_no_gl_texture_are_refused() {
+        let device = Fixture::new().open();
+        let attachment = TextureUsage::RENDER_ATTACHMENT;
+        let single = |desc: &mut TextureDescriptor<'_>| desc.mip_level_count = 1;
+        let (renderbuffer, _) = texture(&device, TextureDimension::D2, 1, attachment, single);
+        let format = TextureFormat::R32Uint;
+        let screen = device.create_default_framebuffer(format).unwrap();
+        // 用途の照らしより先に断ることを見るために、別のテクスチャの view を渡す。
+        let (_, desc) = texture(&device, TextureDimension::D2, 1, SHADER | IMAGE, single);
+        let dimension = TextureViewDimension::D2;
+        let view = view(&desc, dimension, [0, 1], [0, 1]);
+        let access = StorageTextureAccess::ReadOnly;
+        for ty in [
+            sampled_type(dimension),
+            BindingType::storage_texture(access, format, dimension),
+        ] {
+            for texture in [&renderbuffer, &screen] {
+                let given = [(9, Resource::Texture { texture, view })];
+                let result = bind(&device, &[(9, ty.clone())], given);
+                assert_refused(result, "binding 9 is given an image");
+            }
+        }
+    }
+
+    /// バッファ・サンプラー・テクスチャを 1 つずつ使う宣言。
+    fn one_of_each() -> [(u32, BindingType); 3] {
+        [
+            (0, BindingType::buffer(STORAGE)),
+            (1, BindingType::sampler(SamplerBindingType::Filtering)),
+            (2, sampled_type(TextureViewDimension::D2)),
+        ]
+    }
+
+    #[test]
+    fn handles_the_device_does_not_hold_are_refused() {
+        let fixture = Fixture::new();
+        let [device, other] = [fixture.open(), fixture.open()];
+        let make = |device: &GlDevice| {
+            let texture = texture(device, TextureDimension::D2, 1, SHADER, |_| {});
+            let buffer = buffer(device, 64);
+            (buffer, sampler(device, None), texture)
+        };
+        let (buffer, sampler, (texture, desc)) = make(&device);
+        let (far_buffer, far_sampler, (far_texture, _)) = make(&other);
+        let view = view(&desc, TextureViewDimension::D2, [0, 1], [0, 1]);
+        let attempt = |buffer, sampler, texture| {
+            let given = [
+                (0, whole(buffer)),
+                (1, Resource::Sampler(sampler)),
+                (2, Resource::Texture { texture, view }),
+            ];
+            bind(&device, &one_of_each(), given)
+        };
+        assert!(attempt(&buffer, &sampler, &texture).is_ok());
+        let mismatch = Err(ContractError::DeviceMismatch);
+        assert_eq!(attempt(&far_buffer, &sampler, &texture), mismatch);
+        assert_eq!(attempt(&buffer, &far_sampler, &texture), mismatch);
+        assert_eq!(attempt(&buffer, &sampler, &far_texture), mismatch);
+        // ほかの device の配置も同じ。
+        let layout = layout(&other, &one_of_each());
+        let group = device.create_bind_group(&layout, Vec::new(), &LIMITS);
+        assert_eq!(group.unwrap_err(), ContractError::DeviceMismatch);
+
+        // 世代の違うハンドルは、表に無いものとして扱う。
+        let [old_buffer, old_sampler, old_texture] = [
+            buffer.__backend_generation(),
+            sampler.__backend_generation(),
+            texture.__backend_generation(),
+        ]
+        .map(|generation| generation + 1);
+        let id = buffer.__backend_id();
+        let old_buffer = BufferHandle::__backend_new(old_buffer, id, device.id, 64, buffer.usage());
+        let id = sampler.__backend_id();
+        let old_sampler = SamplerHandle::__backend_new(old_sampler, id, device.id);
+        let id = texture.__backend_id();
+        let old_texture = TextureHandle::__backend_new(old_texture, id, device.id, &desc);
+        assert_refused(attempt(&old_buffer, &sampler, &texture), "unknown buffer");
+        assert_refused(attempt(&buffer, &old_sampler, &texture), "unknown sampler");
+        assert_refused(attempt(&buffer, &sampler, &old_texture), "unknown texture");
+
+        // 破棄したハンドルも同じ。
+        device.destroy_texture(&texture);
+        assert_refused(attempt(&buffer, &sampler, &texture), "unknown texture");
+        device.destroy_sampler(&sampler);
+        assert_refused(attempt(&buffer, &sampler, &texture), "unknown sampler");
+        device.release(&buffer);
+        assert_refused(attempt(&buffer, &sampler, &texture), "unknown buffer");
+    }
+
+    #[test]
+    fn a_lost_device_makes_no_group() {
+        let device = Fixture::new().open();
+        let layout = layout(&device, &[]);
+        assert!(
+            device
+                .create_bind_group(&layout, Vec::new(), &LIMITS)
+                .is_ok()
+        );
+        let lost = device.lose();
+        let group = device.create_bind_group(&layout, Vec::new(), &LIMITS);
+        assert_eq!(group.unwrap_err(), lost);
+    }
+}

@@ -1,5 +1,5 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
-//! テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets`、
+//! 束縛の組は子の `bind_groups`、テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets`、
 //! 投入は子の `submission` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+mod bind_groups;
 mod query_sets;
 mod samplers;
 mod submission;
@@ -86,6 +87,11 @@ fn take_next(source: &AtomicU64) -> Option<u64> {
 
 fn unavailable(reason: impl Into<String>) -> ContractError {
     ContractError::DeviceUnavailable(reason.into())
+}
+
+/// 表に無いハンドルのエラー。破棄した物・前の世代の物・知らない識別子を区別しない。
+fn unknown(object: &str) -> ContractError {
+    ContractError::InvalidArgument(format!("unknown {object} handle"))
 }
 
 fn unsupported(op: &'static str) -> ContractError {
