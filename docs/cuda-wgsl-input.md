@@ -97,7 +97,7 @@ private spec 側の記録に従う（ポインタのみ）。
 - 長さは、表の長さ（一時資源では領域の中の場所の長さ）から `offset` を引いた値。渡さない束縛の長さは入らない。`offset` が長さを超える束縛は、`check_dispatch_extents` が先に断る
 - ほかの束縛は `DispatchRecord` の `unpassed` に slot の昇順で入る。`TransferRecord::buffers`・`TransferJob::buffer_ids` に数え、`plan_transfers` の解放済みの照らしにも入る（`args` が先）
 - ほかの定数は記録しない
-- `Wgsl` 以外から作ったパイプラインは `wgsl` が `None` で、全部の束縛と定数が `args` に入り、長さは入らない。`check_wgsl_dispatch` も通らない
+- `Wgsl`・`WgslWithOptions` 以外から作ったパイプラインは `wgsl` が `None` で、全部の束縛と定数が `args` に入り、長さは入らない。`check_wgsl_dispatch` も通らない
 - 利用者のカーネルを走らせる門 `DISPATCH_EXECUTION_ENABLED` は `cfg!(test)`
 
 ## 診断

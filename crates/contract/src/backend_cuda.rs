@@ -2185,7 +2185,7 @@ fn mark_translated_rejection(err: ContractError) -> ContractError {
 }
 
 /// 能力の要求つきの生成の受け付け。宣言の誤り、入力の分類、`slots` の重複、能力の順に照らす。
-/// 下位の API は呼ばない。`CudaDevice::create_pipeline_requiring` が、`Wgsl` 以外の入力で `build_pipeline` の前に呼ぶ。
+/// 下位の API は呼ばない。`CudaDevice::create_pipeline_requiring` が、WGSL の入力（`Wgsl`・`WgslWithOptions`）以外で、`build_pipeline` の前に呼ぶ。
 /// 通れば受け付けた入力と、宣言をまとめた要求の列を返す（TASK-178）。
 fn accept_pipeline_request<'a, C: Capabilities + ?Sized>(
     caps: &C,
