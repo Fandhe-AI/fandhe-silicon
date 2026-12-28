@@ -51,7 +51,7 @@ fn backend_cuda_wgsl_requirements_are_passed_to_the_translation() {
     assert_eq!(code.matches(expected).count(), 1);
 }
 
-/// 変換の口が製品のビルドに無く、core の変換へ範囲の検査つきを渡すことを、空白を除いたソースで守る。
+/// 変換の口が製品のビルドに無く、core の変換へ範囲の検査つきを渡すことと、検査なしを渡す呼び出しが `#[cfg(test)]` の付いた `translate_without_checks` の 1 箇所だけで、呼び出しが全部で 2 つであることを、空白を除いたソースで守る。
 #[test]
 fn backend_cuda_wgsl_translator_is_absent_outside_unit_tests() {
     let code: String = SOURCE.split_whitespace().collect();

@@ -34,7 +34,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ------ | ---------- |
 | `the_translated_kernel_takes_the_pointers_and_then_the_lengths` | 触らない | 仮引数が番号の昇順のポインタと同じ順の長さだけで、`main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
 | `a_construct_the_translation_does_not_take_is_rejected` | 触らない | 受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
-| `backend_cuda_wgsl_translator_is_absent_outside_unit_tests` | 触らない | 製品のビルドの口が `None` で、`bounds_checks` に `true` を渡す |
+| `backend_cuda_wgsl_translator_is_absent_outside_unit_tests` | 触らない | 製品のビルドの口が `None` で、`translate_to_cuda_c` が `bounds_checks` に `true` を渡す。`false` を渡す呼び出しは、`#[cfg(test)]` の付いた `translate_without_checks` の 1 箇所だけで、呼び出しは全部で 2 つ |
 | `the_compile_info_names_the_wgsl_entry_point` | 要る | 入口が `main` のパイプラインの `pipeline_compile_info` が `main` を返す |
 | `the_sources_for_the_device_are_translated` | 触らない | 下の 5 つのソースが変換を通り、番号の昇順のバッファを持つ |
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 触らない | 無い入口点は `ArtifactRejected { kind: "wgsl" }`、`@vertex`・`@fragment` の入口点は `Unsupported` で、変換を呼ばない。同じソースの compute の入口点は通る |
