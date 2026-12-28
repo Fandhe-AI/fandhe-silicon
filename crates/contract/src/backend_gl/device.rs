@@ -1,5 +1,5 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
-//! テクスチャは子の `textures`、サンプラーは子の `samplers` にある。
+//! テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
 //! `GlDevice` が本体を持つ転送・投入の `Result` の操作は、ロストの後は `DeviceLost`、それまでは `Unsupported` と答える。
@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+mod query_sets;
 mod samplers;
 mod textures;
 
@@ -47,6 +48,7 @@ use super::gl::{
 use super::texture::Support;
 use super::version::ContextVersion;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
+use query_sets::QuerySets;
 use samplers::Samplers;
 use textures::Textures;
 
@@ -273,10 +275,13 @@ pub(super) struct GlDevice {
     /// `glBufferStorage` を使うか。最初の確保で 1 回だけ拡張を読む。
     buffer_storage: OnceLock<bool>,
     buffers: Mutex<Buffers>,
+    /// `part` の context の版。
+    context: ContextVersion,
     /// テクスチャの確保のために context が持つもの。
     texture_support: Support,
     textures: Mutex<Textures>,
     samplers: Mutex<Samplers>,
+    query_sets: Mutex<QuerySets>,
     counts: ResourceCounts,
     /// 記録中の表。記録先が device より長く残っても、破棄の後始末ができるように共有する。
     encoders: Arc<OpenEncoders>,
@@ -322,9 +327,11 @@ impl GlDevice {
             lost: OnceLock::new(),
             buffer_storage: OnceLock::new(),
             buffers: Mutex::default(),
+            context,
             texture_support,
             textures: Mutex::default(),
             samplers: Mutex::default(),
+            query_sets: Mutex::default(),
             counts: ResourceCounts::default(),
             encoders: Arc::default(),
             ownership: request.ownership,
@@ -451,7 +458,7 @@ impl GlDevice {
         check_errors(gl)
     }
 
-    /// 解放を受け付けたバッファ・テクスチャ・サンプラーを、GL から消す。順番を取っている間に呼ぶ。
+    /// 解放を受け付けたバッファ・テクスチャ・サンプラー・問合せの組を、GL から消す。順番を取っている間に呼ぶ。
     fn delete_doomed(&self, gl: &Current<'_>) {
         let mut buffers = self.lock_buffers();
         let Buffers { doomed, blocks, .. } = &mut *buffers;
@@ -462,6 +469,7 @@ impl GlDevice {
         drop(buffers);
         self.lock_textures().delete_doomed(gl);
         self.lock_samplers().delete_doomed(gl);
+        self.lock_query_sets().delete_doomed(gl);
     }
 
     /// 順番が取れれば、解放を受け付けた物を GL から消す。取れなければ、次に順番を取ったときに消す。
@@ -515,10 +523,12 @@ impl Drop for GlDevice {
         let buffers = mem::take(&mut *self.lock_buffers());
         let textures = mem::take(&mut *self.lock_textures());
         let samplers = mem::take(&mut *self.lock_samplers());
+        let query_sets = mem::take(&mut *self.lock_query_sets());
         // 順番も印も無しに GL は呼べない。得られなければ、物は context が終わるまで残る。
         if let Ok(gl) = self.part.context.enter() {
             textures.delete_all(&gl);
             samplers.delete_all(&gl);
+            query_sets.delete_all(&gl);
             for (_, name) in buffers.doomed {
                 gl.delete_buffer(name);
             }
