@@ -18,7 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `TileOnly` | メモリの裏付けを持たない。描画の添付のための値 | できない |
 | `Unified` | CPU と GPU が、写しを挟まずに同じ確保を使うメモリ | できる |
 
-`AllocationDescriptor` は、大きさ・用途・置き場を `new` で受け、write-combined の指定を `with_write_combined` で替える。欄は非公開で、読む口を持つ。
+`AllocationDescriptor` は、大きさ・用途・置き場を `new` で受け、write-combined の指定を `with_write_combined` で、予算を超えるなら確保を失敗させる指定を `with_within_budget` で替える。欄は非公開で、読む口を持つ。
 
 `validate_placement` は、次の組を `InvalidArgument` にする。大きさと、背後実装が扱う置き場かは見ない。
 

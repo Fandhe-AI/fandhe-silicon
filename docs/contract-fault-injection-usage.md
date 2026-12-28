@@ -28,10 +28,11 @@
 ### (A) デコレータの使い方
 
 1. 偽の内側を用意する（包む値は型引数 `D`。`Device` を実装した型に限らない）
-2. `FaultInjecting::new(inner, script)` で包む。筋書きは `PassThrough`・`CompletionUnknown`・`CapabilityInsufficient { feature, required }`・`CapabilityQueryFails`・`AllocationFails`・`RuntimeError { backend, detail }`
+2. `FaultInjecting::new(inner, script)` で包む。筋書きは `PassThrough`・`CompletionUnknown`・`CapabilityInsufficient { feature, required }`・`CapabilityQueryFails`・`AllocationFails`・`SimulatedBudget { budget_bytes }`・`RuntimeError { backend, detail }`
 3. 対象の `*_with(クロージャ)` を呼び、戻り値と内側を呼んだ回数を見る。クロージャは内側 `&D` を受け取る
     - `submit_with`・`wait_blocking_with`・`poll_ex_with`・`poll_with`・`create_pipeline_with`・`limits_with`: `|inner| ...`
     - `allocate_with(requested_bytes, ..)`: `|inner, requested_bytes| ...`（`&D` と要求の大きさを受け取る）
+    - `allocate_placed_with(desc, ..)`: 報告を読む `|inner| ...` と、確保の `|inner, desc| ...`
 4. `D: Capabilities` なら `Capabilities`、`D: FaultHooks` なら `FaultHooks` を実装する（口は内側へそのまま渡す）。`Send + Sync` は保たれる
 
 筋書きごとの働き（内側を呼ばない差し込みだけ。ほかは内側の値をそのまま返す。詳細は 3/8〜6/8 の節）:
@@ -41,7 +42,8 @@
 | `CompletionUnknown` | `wait_blocking_with` は `Err(Timeout)`、`poll_ex_with` は `Unknown` |
 | `CapabilityInsufficient` | 対象の機能だけ `query` が `Unsupported`、`create_pipeline_with` が `Err(CapabilityInsufficient)` |
 | `CapabilityQueryFails` | `query` が全機能で `S0` |
-| `AllocationFails` | `allocate_with` が `Err(AllocationFailed { requested_bytes })` |
+| `AllocationFails` | `allocate_with`・`allocate_placed_with` が `Err(AllocationFailed { requested_bytes })` |
+| `SimulatedBudget` | 予算を指定した `allocate_placed_with` で、使用量と要求の大きさの和が偽の予算を超えれば `Err(AllocationFailed)` |
 | `RuntimeError` | `wait_blocking_with` が `Err(BackendFailure)`、`poll_ex_with` が `RuntimeError`、`poll_with` が `Lost` |
 
 試験: `crates/core/tests/fault_parts_matrix.rs`（筋書きと差し込みの全組）と段ごとの `fault_decorator_*.rs`。

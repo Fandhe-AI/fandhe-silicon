@@ -219,7 +219,7 @@ device の取得の口は、今は `crates/core/src/device.rs` の `DeviceProvid
 
 ## 今の値の補い（base 48025c6）
 
-上の「本リポの現状」の表の「能力の差し込み」の行は、`CapabilityQueryFails` と `CapabilityInsufficient` の 2 つの筋書きを挙げている。記録時点の文で、書き換えていない。いまの `FaultScript` は 7 種類で、能力の問合せに働く筋書きは 3 つである。増えたのは `CapabilityOverride { feature, query }` で、対象の機能の `query` は `query.level`、`query_ex` は渡した `query` の値を、内側を呼ばずに返す。ほかの機能は内側へ渡す。
+上の「本リポの現状」の表の「能力の差し込み」の行は、`CapabilityQueryFails` と `CapabilityInsufficient` の 2 つの筋書きを挙げている。記録時点の文で、書き換えていない。いまの `FaultScript` は 8 種類で、能力の問合せに働く筋書きは 3 つである。問合せに働く筋書きのうち増えたのは `CapabilityOverride { feature, query }` で、対象の機能の `query` は `query.level`、`query_ex` は渡した `query` の値を、内側を呼ばずに返す。ほかの機能は内側へ渡す。
 
 | 項目 | 今の値 | 確かめ方 |
 | ---- | ------ | -------- |
