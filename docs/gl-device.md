@@ -17,6 +17,7 @@ GL の背後実装の context の順番と、device を開く処理・落とす�
 | 先を譲る（`let_waiting_threads_go_first`） | 順番を待っているスレッドがあれば、そのうちの 1 つが順番を取るまで戻らない。順番は取らない | `a_released_turn_goes_to_the_waiting_thread_first`・`giving_way_ends_when_one_of_the_waiting_threads_has_the_turn` |
 | 先を譲る時間 | 待っているスレッドが無いときと、順番がもう取られているときは、すぐ返る。誰も順番を取らなくても、10 ミリ秒で返る | `giving_way_returns_at_once_when_nobody_waits`・`giving_way_returns_at_once_when_a_waiting_thread_already_has_the_turn`・`giving_way_is_bounded_when_no_waiting_thread_takes_the_turn` |
 | 待っているスレッドの数 | 順番を取れずに時間切れになったスレッドと、順番を持ったまま panic したスレッドは、数に残らない | `a_thread_that_stops_waiting_is_no_longer_counted` |
+| 順番を待たない（`try_enter_now`） | 順番が空いていなければ、待たずに失敗する | `a_taken_turn_is_not_waited_for_when_asked_not_to` |
 | 放す順 | 印を落としてから、順番を次へ渡す | `the_mark_is_dropped_before_the_turn_is_released` |
 | 印を作れない・持っている間の panic | 順番は放される | `a_failed_mark_and_a_panic_release_the_turn` |
 | 失敗の見分け | `try_enter` は、順番が来ないときと印を作れないときを別の値で返す。`enter` は同じ理由を文字列で返す | `a_turn_that_never_comes_and_a_missing_mark_are_told_apart` |
@@ -113,3 +114,4 @@ private spec 側の記録に従う（ポインタのみ）。
 - [gl-backend-skeleton](gl-backend-skeleton.md)
 - [gl-command-encoder](gl-command-encoder.md)
 - [gl-fence](gl-fence.md)
+- [gl-submit](gl-submit.md)

@@ -8,9 +8,9 @@ GL の背後実装が、記録先（`CommandEncoder`）ごとに命令の列を�
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 記録中の表 | `crates/contract/src/backend_gl/encoder.rs` の `OpenEncoders`。記録先の識別子ごとに命令の列を持つ。子モジュールは非公開で、`#![forbid(unsafe_code)]` | 同ファイル |
-| 命令 | 同じファイルの `Command`。変種は、試験のビルドにだけ在る `Numbered` の 1 つ | 同ファイル |
+| 命令 | 同じファイルの `Command`。変種は `Numbered` と `BindBuffer` で、どちらも試験のビルドにだけ在る | 同ファイル |
 | 記録先を作る所 | `crates/contract/src/backend_gl/device.rs` の `create_encoder`。device（[gl-device](gl-device.md)）が表を 1 つ持つ | 同ファイル |
-| 列を取り出す所 | `OpenEncoders::finish`。呼ぶのは試験だけ。device の `submit` は `Unsupported` を返す | `grep -rn 'encoders' crates/contract/src/backend_gl/device.rs` |
+| 列を取り出す所 | `OpenEncoders::finish`。呼ぶのは device の内側の投入（[gl-submit](gl-submit.md)）と試験だけ。device の `submit` は `Unsupported` を返す | `grep -rn 'encoders' crates/contract/src/backend_gl/device.rs` |
 | GL の呼び出し | 無い。`encoder.rs` は `Current`（[gl-backend-skeleton](gl-backend-skeleton.md)）を受け取らない | 同ファイルの `use` と署名 |
 | 試験 | `backend_gl::encoder::tests` と `backend_gl::device::tests` | 下のコマンド |
 
@@ -49,4 +49,5 @@ private spec 側の記録に従う（ポインタのみ）。
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
 - [gl-device](gl-device.md)
+- [gl-submit](gl-submit.md)
 - [compute-encoder-lifetime-check](compute-encoder-lifetime-check.md)

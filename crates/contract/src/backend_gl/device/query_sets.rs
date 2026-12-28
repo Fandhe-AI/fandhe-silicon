@@ -98,7 +98,7 @@ impl GlDevice {
         let id = next_id(OP)?;
 
         let gl = self.enter()?;
-        self.delete_doomed(&gl);
+        self.delete_doomed(&gl)?;
         self.keep_earlier_errors(OP, &gl)?;
         let names: Vec<Query> = (0..desc.count).map_while(|_| gl.create_query()).collect();
         let errors = read_errors(&gl);

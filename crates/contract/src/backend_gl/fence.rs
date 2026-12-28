@@ -141,6 +141,12 @@ pub(super) struct Fence<S> {
     pending: Vec<Pending<S>>,
 }
 
+impl<S> Default for Fence<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<S> Fence<S> {
     /// 完了した値が 0 で、待っている sync を持たない fence を作る。
     pub(super) const fn new() -> Self {

@@ -54,6 +54,7 @@
 | メモリの報告 | 数えた量は、GL から消していないバッファの確保の長さの和と、その最大。再利用の空きと上限は無く、heap の一覧は空。ロストの後も同じ値を返す | `a_buffer_is_allocated_zeroed_counted_and_deleted_once`・`a_missing_mark_loses_the_device_and_a_release_still_deletes_later` |
 
 - `allocate` に coherent を求める引数は無いので、上の「coherent」の断りは確保からは起きない
+- 送った命令が使っているバッファの解放は [gl-submit](gl-submit.md)
 - device を落とすときに順番が来なければ、バッファは context が終わるまで残る
 - 模擬は、ドライバーの動きとバッファの中身を持たない。照らすのは呼び出しの列と引数
 
