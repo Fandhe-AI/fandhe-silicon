@@ -34,13 +34,13 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ------ | ---------- |
 | `the_translated_kernel_takes_the_pointers_and_then_the_lengths` | 触らない | 仮引数が番号の昇順のポインタと同じ順の長さだけで、`main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
 | `a_construct_the_translation_does_not_take_is_rejected` | 触らない | 受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
-| `backend_cuda_wgsl_translator_is_absent_outside_unit_tests` | 触らない | 製品のビルドの口が `None` で、`bounds_checks` に `true` を渡す |
+| `backend_cuda_wgsl_translator_is_absent_outside_unit_tests` | 触らない | 製品のビルドの口が `None` で、`translate_to_cuda_c` が `bounds_checks` に `true` を渡す。`false` を渡す呼び出しは、`#[cfg(test)]` の付いた `translate_without_checks` の 1 箇所だけで、呼び出しは全部で 2 つ |
 | `the_compile_info_names_the_wgsl_entry_point` | 要る | 入口が `main` のパイプラインの `pipeline_compile_info` が `main` を返す |
 | `the_sources_for_the_device_are_translated` | 触らない | 下の 5 つのソースが変換を通り、番号の昇順のバッファを持つ |
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 触らない | 無い入口点は `ArtifactRejected { kind: "wgsl" }`、`@vertex`・`@fragment` の入口点は `Unsupported` で、変換を呼ばない。同じソースの compute の入口点は通る |
 
 計算の WGSL・入力・CPU の参照との照らしは `crates/contract/src/wgsl_compute_cases.rs` にあり、Metal の試験（[wgsl-msl](./wgsl-msl.md)）と同じ物を使う。
-device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_compute_device_tests` の 7 本（全部 `ignore`。feature `native-blocking-wait` と `test-support`）。下の表の最後の 1 本のほかは、どの WGSL も、添字が束縛した範囲の中。
+device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_compute_device_tests` の 8 本（全部 `ignore`。feature `native-blocking-wait` と `test-support`）。下の表の最後の 2 本のほかは、どの WGSL も、添字が束縛した範囲の中。
 
 | 試験 | 照らすこと |
 | ---- | ---------- |
@@ -51,6 +51,7 @@ device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_comput
 | `the_builtin_values_describe_the_dispatch` | 組み込み値の 5 つが投入の形と合う |
 | `entry_points_that_do_not_fit_change_nothing` | 無い入口点と頂点・フラグメントの入口点を断り、NVRTC と driver の呼び出しの回数と表が変わらない |
 | `accesses_outside_the_bound_ranges_read_zero_and_write_nothing` | 束縛した範囲の外の添字のソース（[wgsl-msl](./wgsl-msl.md) の「束縛した範囲の外の添字」）で、読みが 0、書きが捨てられ、束縛の前と、束縛しないバッファが変わらない |
+| `accesses_without_checks_stay_inside_the_bound_ranges` | 同じソースの、範囲の検査なし（`bounds_checks` が `false`）の出力で、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない。寄せた添字の書きが重ならないように、1 回の投入は 1 スレッド |
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib backend_cuda::wgsl_ -- --ignored --test-threads=1
