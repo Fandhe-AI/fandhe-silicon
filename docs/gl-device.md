@@ -102,7 +102,7 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 | 長さ | バイト数が `GL_MAX_LABEL_LENGTH` 以上なら送らない。作成は成功し、命名の失敗の数（`internal_counters`）に 1 足す | `textures::tests::a_label_of_the_limit_or_longer_is_counted_and_not_sent` |
 | 呼んだ後のエラー | 続けられないエラーでなければ、作成は成功し、命名の失敗の数に 1 足す | `textures::tests::an_error_of_the_label_call_is_counted_and_keeps_the_texture` |
 | 続けられないエラー | 作った物を消して、確保の失敗にする。context のロストとメモリ不足は `DeviceLost` | `textures::tests::a_fatal_error_after_the_label_call_deletes_the_texture_and_loses_the_device`・`samplers::tests::a_fatal_error_after_the_label_call_deletes_the_sampler` |
-| 途中の NUL | GL を呼ぶ前に `InvalidArgument`。問合せの組も同じ | `textures::tests::a_nul_byte_in_a_label_is_refused_before_any_gl_call` |
+| 途中の NUL | GL を呼ぶ前に `InvalidArgument`。問合せの組も同じ | `textures::tests::a_nul_byte_in_a_label_is_refused_before_any_gl_call`・`samplers::tests::a_nul_byte_in_a_label_is_refused_before_any_gl_call` |
 
 - 上限（`GL_MAX_LABEL_LENGTH`）より短い名前は、関数のポインタが無い context では送らず、命名の失敗に数えない
 - バッファは名前を受ける引数が無く、付けない。問合せの組の query は、使うまで GL の物でないので付けない

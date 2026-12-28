@@ -312,6 +312,7 @@ mod tests {
     use std::time::Duration;
 
     use fandhe_silicon_core::instance_flags::InstanceFlags;
+    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
     use fandhe_silicon_core::texture::TEXTURE_MULTISAMPLE;
 
     use super::super::super::checks::{Row, assert_calls};
@@ -844,8 +845,6 @@ mod tests {
         let fixture = Fixture::new(ES30, 1, Simulation::new(), &[]);
         assert!(fixture.open().textures().is_none());
     }
-
-    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
 
     const LIMIT_QUERY: Row<'_> = Row::passes(Call::Gl(GlCall::GetIntegerv), "0x82E8");
     const LABEL: Call = Call::Gl(GlCall::ObjectLabel);

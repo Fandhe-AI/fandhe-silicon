@@ -740,6 +740,19 @@ mod tests {
         }
     }
 
+    // GL-71
+    #[test]
+    fn a_nul_byte_in_a_label_is_refused_before_any_gl_call() {
+        let fixture = Fixture::new(1, Simulation::new(), &[]);
+        let device = fixture.open();
+        let create = || device.create_labelled_sampler(&plain(), Some("a\0b"));
+        let (result, calls) = fixture.during(create);
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_calls(&calls, &[]);
+        assert_eq!(counts(&device), [0, 0]);
+        fixture.assert_all_used();
+    }
+
     // GL-71・GL-329
     #[test]
     fn a_fatal_error_after_the_label_call_deletes_the_sampler() {
