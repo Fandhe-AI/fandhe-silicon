@@ -30,13 +30,14 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ---------- | -------- |
 | `upload` | `dst` | `UPLOAD` |
 | `download_blocking`・`download_async` | `src` | `DOWNLOAD` |
+| `map_async` | `buffer` | 読み出しは `MAP_READ`、書き込みは `MAP_WRITE` |
 | `copy_buffer_to_buffer` | `src`、`dst` の順 | `DOWNLOAD`、`UPLOAD` |
 | `dispatch`・`dispatch_ex`・`dispatch_with_attributes`・`dispatch_threads_ex`・`dispatch_with_options`・`dispatch_checked`・`dispatch_checked_with_options`・`check_bindings` | `bindings` の各 `buffer` | `STORAGE` |
 | `dispatch_prechecked`・`dispatch_prechecked_with_options` | 組の `bindings()` の各 `buffer` | `STORAGE` |
 | `dispatch_indirect_ex` | `bindings` の各 `buffer`、続けて `indirect` | `STORAGE`、`INDIRECT` |
 | `resolve_query_set` | `destination` | `QUERY_RESOLVE` |
 
-- `download_async` は、食い違えば呼び出しの中で callback へ `Err(ValidationFailed)` を 1 回渡す。範囲へは写さない
+- `download_async`・`map_async` は、食い違えば呼び出しの中で callback へ `Err(ValidationFailed)` を 1 回渡す。範囲へは写さない
 - 層が用途を覚えていない handle（包む前に作った物・`free` の後の物・別の番号の物）は照らさず中へ渡す。`clear_buffer` は用途に依らず中へ渡す
 - 検査を飛ばして中へ渡す状態がある。中の `generation()` が包んだ時の値と違うとき、または中が返した `DeviceLost` の世代がその時の中の世代と同じだったときで、後者は覚えたら戻さない。この状態では用途を照らさず、どの操作も中へそのまま渡す。他の世代の `DeviceLost` では飛ばさない
 - 中の口が途中で無くなると、`query_sets()` の操作は `Unsupported` を返す
@@ -60,7 +61,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 - `import_memory` は中が `Ok` を返した時に、渡された用途を返ってきた handle の用途として覚える。`Err` のときは覚えない
 - 中の口が途中で無くなると、`Result` を返す操作は `Unsupported` を返し、範囲へ 1 回写す。`create_render_encoder`・`create_render_encoder_with_depth` は拒否つきの記録先（世代は中の世代、識別子と device の識別子は 0）を返し、`Unsupported` を範囲へ 1 回写す。`destroy_offscreen_target` は何もしない
-- 用途を照らす操作は、メモリ・キュー・問合せの組と合わせて全部で 25 になる（`download_blocking` は feature `native-blocking-wait`、`export_memory` は `ext-interop`、描画の 8 操作は `graphics` の裏）
+- 用途を照らす操作は、メモリ・キュー・問合せの組と合わせて全部で 26 になる（`download_blocking` は feature `native-blocking-wait`、`export_memory` は `ext-interop`、描画の 8 操作は `graphics` の裏）
 - 足した試験: `validation_layer_forward` の `interop_and_graphics_ports_that_disappear_return_unsupported`・`render_encoders_are_rejected_when_the_graphics_port_disappears`、`validation_layer_checks` の `render_and_interop_operations_*`・`a_rejected_call_leaves_the_recorders_usable`・`the_indirect_count_operation_checks_the_arguments_then_the_count_buffer`・`an_imported_buffer_*`・`every_checked_operation_is_listed_once`
 
 ## 層の有無とロストの順の試験
