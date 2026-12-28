@@ -26454,7 +26454,7 @@ mod imp {
             (callback, result)
         }
 
-        /// 待っている投入が終わった読み戻しを、呼んだスレッドで 1 回ずつ配達する。
+        /// 待っている投入が終わった読み戻しと `map_async` の待ちを、呼んだスレッドで 1 回ずつ配達する。
         ///
         /// 先にロストの印を確かめてから判定する。callback が panic しても残りを配達し切り、最初の panic を最後に伝える。
         fn drive_reads(&self) {
@@ -26668,7 +26668,7 @@ mod imp {
             first_panic
         }
 
-        /// 待っている読み戻しを全部外して `DeviceLost` で配達する（`destroy` 用）。最初の panic の中身を返す。
+        /// 待っている読み戻しと `map_async` の待ちを全部外して `DeviceLost` で配達する（`destroy` 用）。最初の panic の中身を返す。
         fn lose_all_reads(&self) -> Option<Box<dyn std::any::Any + Send>> {
             let all = self.lock_reads().take_all();
             let maps = self.lock_map_waits().take_all();
@@ -26685,7 +26685,7 @@ mod imp {
             first_of(reads, maps)
         }
 
-        /// 投入の完了を待った後に残る読み戻しを 1 回ずつ配達する（`Drop` 用）。決まったものはその結果で、
+        /// 投入の完了を待った後に残る読み戻しと `map_async` の待ちを 1 回ずつ配達する（`Drop` 用）。決まったものはその結果で、
         /// 決まらないものは `DeviceLost` で渡す。ロストの通知は呼ばない。callback の panic は捨てる。
         fn finish_reads(&self) {
             let settled = {
@@ -27698,6 +27698,7 @@ mod imp {
         }
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
+        /// ビューを貸しているバッファは、使った投入が終わっていても残し、ビューが戻った後の回収で外す。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
         ///
