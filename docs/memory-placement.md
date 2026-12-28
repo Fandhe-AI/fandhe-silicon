@@ -18,7 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `TileOnly` | メモリの裏付けを持たない。描画の添付のための値 | できない |
 | `Unified` | CPU と GPU が、写しを挟まずに同じ確保を使うメモリ | できる |
 
-`AllocationDescriptor` は、大きさ・用途・置き場を `new` で受け、write-combined の指定を `with_write_combined` で替える。欄は非公開で、読む口を持つ。
+`AllocationDescriptor` は、大きさ・用途・置き場を `new` で受け、write-combined の指定を `with_write_combined` で、予算を超えるなら確保を失敗させる指定を `with_within_budget` で替える。欄は非公開で、読む口を持つ。
 
 `validate_placement` は、次の組を `InvalidArgument` にする。大きさと、背後実装が扱う置き場かは見ない。
 
@@ -60,7 +60,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `is_write_combined` | `CpuVisible`・`Unified` で確保したバッファの、write-combined の指定を返す。ほかのバッファは `InvalidArgument` |
 | `prefetch_buffer`・`advise_buffer`・`discard_buffer`・`discard_and_prefetch_buffer` | `Unified` のバッファの範囲についての求め。扱う実装は無く、どれも `Unsupported` を返す |
 
-`allocate_placed` を扱う実装は、大きさ（`allocate` と同じ値）、組の誤り（`InvalidArgument`）、扱わない置き場（`Unsupported`）の順に照らす。拒否では何も変えず、ほかの置き場に替えて確保することは無い。通った指定は、続けて `allocate` と同じ使用量の上限（`set_memory_limit`）に照らし、超えれば保留の回収・再利用・確保の前に `AllocationFailed` を返す。上限の照らしが見る増分は、同じ大きさ・同じ確保の種類のバッファが再利用の一覧にあれば 0、無ければ確保の長さ。
+`allocate_placed` を扱う実装は、大きさ（`allocate` と同じ値）、組の誤り（`InvalidArgument`）、扱わない置き場（`Unsupported`）の順に照らす。拒否では何も変えず、ほかの置き場に替えて確保することは無い。通った指定は、続けて `allocate` と同じ使用量の上限（`set_memory_limit`）に照らし、超えれば保留の回収・再利用・確保の前に `AllocationFailed` を返す。上限の照らしが見る増分は、同じ大きさ・同じ確保の種類のバッファが再利用の一覧にあれば 0、無ければ確保の長さ。予算の指定がある確保は、上限の次に予算を照らす（[memory-usage-report](memory-usage-report.md) の「予算を指定した確保」）。
 
 置き場つきの確保を扱わない実装は、引数を読まずに `Unsupported` を返す。device を失った後は、6 つとも `DeviceLost` を返す。背後実装ごとの扱いは次の表。
 

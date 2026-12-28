@@ -71,16 +71,18 @@ pub struct AllocationDescriptor {
     usage: BufferUsage,
     placement: MemoryPlacement,
     write_combined: bool,
+    within_budget: bool,
 }
 
 impl AllocationDescriptor {
-    /// 大きさ・用途・置き場から作る。write-combined は指定しない。値は検査しない。
+    /// 大きさ・用途・置き場から作る。write-combined と予算の指定はしない。値は検査しない。
     pub const fn new(byte_len: u64, usage: BufferUsage, placement: MemoryPlacement) -> Self {
         Self {
             byte_len,
             usage,
             placement,
             write_combined: false,
+            within_budget: false,
         }
     }
 
@@ -90,6 +92,24 @@ impl AllocationDescriptor {
     #[must_use]
     pub const fn with_write_combined(mut self, write_combined: bool) -> Self {
         self.write_combined = write_combined;
+        self
+    }
+
+    /// 予算を超えるなら確保を失敗させるかを替える。
+    ///
+    /// 指定した確保は、呼んだ時点の予算と使用量で照らす（[`check_memory_budget`](super::check_memory_budget)）。
+    /// 予算か使用量を読めない device は、指定を無視せずに失敗を返す。後から他の確保で予算を超えないことは約束しない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::{AllocationDescriptor, BufferUsage, MemoryPlacement};
+    ///
+    /// let desc = AllocationDescriptor::new(16, BufferUsage::STORAGE, MemoryPlacement::CpuVisible);
+    /// assert!(!desc.within_budget());
+    /// assert!(desc.with_within_budget(true).within_budget());
+    /// ```
+    #[must_use]
+    pub const fn with_within_budget(mut self, within_budget: bool) -> Self {
+        self.within_budget = within_budget;
         self
     }
 
@@ -111,6 +131,11 @@ impl AllocationDescriptor {
     /// CPU からの書き込みを write-combined にするか。
     pub const fn write_combined(&self) -> bool {
         self.write_combined
+    }
+
+    /// 予算を超えるなら確保を失敗させるか。
+    pub const fn within_budget(&self) -> bool {
+        self.within_budget
     }
 }
 

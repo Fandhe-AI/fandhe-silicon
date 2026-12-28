@@ -519,6 +519,10 @@ pub trait MemoryOps {
     ///
     /// 使用量の上限（`set_memory_limit`）を超えるときと、バッファを確保できないときは `AllocationFailed`。
     ///
+    /// 予算の指定（`with_within_budget`）があるときは、使用量の上限の次に
+    /// [`check_memory_budget`](super::check_memory_budget) の値で照らす。予算を超えれば `AllocationFailed`、
+    /// 予算か使用量を読めなければ `BackendFailure` か `Unsupported`。どれも何も変えない。
+    ///
     /// 置き場を指定した確保を扱わない背後実装は、どの指定にも `Unsupported` を返す。
     /// device を失った後は `DeviceLost` で、何も変えない。
     fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError>;
