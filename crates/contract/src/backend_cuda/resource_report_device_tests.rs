@@ -761,11 +761,40 @@ fn a_budgeted_allocation_is_refused_without_changing_anything() {
 #[test]
 #[ignore = "requires a CUDA device"]
 fn the_unified_memory_keys_answer_what_is_known() {
+    use cudarc::driver::sys::CUdevice_attribute as Attr;
     use fandhe_silicon_core::capability::CapabilityLevel;
     use fandhe_silicon_core::memory::{MANAGED_MEMORY_KEYS, UNIFIED_MEMORY};
     let device = open();
-    assert_eq!(device.query(UNIFIED_MEMORY), CapabilityLevel::S0);
-    for &key in MANAGED_MEMORY_KEYS {
-        assert_eq!(device.query(key), CapabilityLevel::S0);
+    // 属性は、device とは別に開いた context で読み直す。
+    let ctx = cudarc::driver::CudaContext::new(0).expect("context");
+    let read = |attr| ctx.attribute(attr).expect("attribute");
+    let integrated = read(Attr::CU_DEVICE_ATTRIBUTE_INTEGRATED);
+    let unified = match integrated {
+        0 => CapabilityLevel::Unsupported,
+        _ => CapabilityLevel::S2,
+    };
+    assert_eq!(device.query(UNIFIED_MEMORY), unified);
+    let concurrent = read(Attr::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS);
+    let pageable = read(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS);
+    let tables = read(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES);
+    // `MANAGED_MEMORY_KEYS` の中の位置（明示だけ・ソフトウェア・ハードウェア・制限あり）。
+    let expected = match (concurrent, pageable, tables) {
+        (0, _, _) => 3,
+        (_, 0, _) => 0,
+        (_, _, 0) => 1,
+        _ => 2,
+    };
+    for (index, &key) in MANAGED_MEMORY_KEYS.iter().enumerate() {
+        let level = device.query(key);
+        assert_eq!(device.query_ex(key).level, level);
+        let want = if index == expected {
+            CapabilityLevel::S2
+        } else {
+            CapabilityLevel::Unsupported
+        };
+        assert_eq!(level, want, "{index}");
     }
+    // 実行した device がどの区分かを、記録に残せるように出す。
+    println!("integrated={integrated} concurrent={concurrent}");
+    println!("pageable={pageable} host_page_tables={tables}");
 }

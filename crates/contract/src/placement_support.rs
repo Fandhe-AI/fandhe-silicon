@@ -18,9 +18,52 @@ pub(crate) enum ManagedMemory {
         allow(dead_code)
     )]
     NoApi,
-    /// 区分を読む手段をつないでいない。4 つの鍵とも、値が分からない（`S0`）。
+    /// device の属性から読んだ区分。`None` は読めなかったときで、4 つの鍵とも値が分からない（`S0`）。
     #[cfg_attr(not(feature = "backend-cuda"), allow(dead_code))]
-    Unread,
+    Read(Option<ManagedParadigm>),
+}
+
+/// managed のメモリの区分。並びは `MANAGED_MEMORY_KEYS` と同じ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "backend-cuda"), allow(dead_code))]
+pub(crate) enum ManagedParadigm {
+    ExplicitOnly,
+    SoftwareCoherent,
+    HardwareCoherent,
+    Limited,
+}
+
+/// 0 か 1 だけを真偽として読む。読めない値とほかの値は `None`。
+#[cfg_attr(not(feature = "backend-cuda"), allow(dead_code))]
+pub(crate) fn flag_of(value: Option<i32>) -> Option<bool> {
+    match value {
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        _ => None,
+    }
+}
+
+/// 3 つの属性の値から区分を決める。決めるのに要る値が読めないか 0・1 でなければ `None` で、近い区分に寄せない。
+///
+/// 属性は順に `CONCURRENT_MANAGED_ACCESS`・`PAGEABLE_MEMORY_ACCESS`・`PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES`。
+/// 前の値で区分が決まるときは、後ろの値を見ない。
+#[cfg_attr(not(feature = "backend-cuda"), allow(dead_code))]
+pub(crate) fn managed_paradigm_of(
+    concurrent: Option<i32>,
+    pageable: Option<i32>,
+    host_page_tables: Option<i32>,
+) -> Option<ManagedParadigm> {
+    if !flag_of(concurrent)? {
+        return Some(ManagedParadigm::Limited);
+    }
+    if !flag_of(pageable)? {
+        return Some(ManagedParadigm::ExplicitOnly);
+    }
+    Some(if flag_of(host_page_tables)? {
+        ManagedParadigm::HardwareCoherent
+    } else {
+        ManagedParadigm::SoftwareCoherent
+    })
 }
 
 /// 統合メモリの 5 つの鍵の値。ほかの鍵は `None`。
@@ -52,16 +95,25 @@ pub(crate) fn unified_memory_query(
             None => UNREAD,
         });
     }
-    MANAGED_MEMORY_KEYS
-        .contains(&feature)
-        .then_some(match managed {
-            ManagedMemory::NoApi => CapabilityQuery {
-                level: CapabilityLevel::Unsupported,
-                unsupported_reason: Some(UnsupportedReason::NoApi),
-                evidence: None,
-            },
-            ManagedMemory::Unread => UNREAD,
-        })
+    let index = MANAGED_MEMORY_KEYS.iter().position(|&key| key == feature)?;
+    Some(match managed {
+        ManagedMemory::NoApi => CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
+        },
+        ManagedMemory::Read(None) => UNREAD,
+        ManagedMemory::Read(Some(paradigm)) if paradigm as usize == index => CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        },
+        ManagedMemory::Read(Some(_)) => CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        },
+    })
 }
 
 /// `allocate_placed`・`is_write_combined` を `Unsupported` で返す。`$backend` は背後実装の種類。
@@ -252,7 +304,50 @@ mod tests {
                 let no_api = of(ManagedMemory::NoApi);
                 assert_eq!(no_api.level, CapabilityLevel::Unsupported);
                 assert_eq!(no_api.unsupported_reason, Some(UnsupportedReason::NoApi));
-                assert_eq!(of(ManagedMemory::Unread).level, CapabilityLevel::S0);
+                assert_eq!(of(ManagedMemory::Read(None)).level, CapabilityLevel::S0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod managed_paradigm_tests {
+    use super::{ManagedMemory, ManagedParadigm, managed_paradigm_of, unified_memory_query};
+    use fandhe_silicon_core::capability::CapabilityLevel;
+    use fandhe_silicon_core::memory::MANAGED_MEMORY_KEYS;
+
+    // TASK-1816 のポインタ。
+    #[test]
+    fn the_paradigm_follows_the_three_attributes_and_never_guesses() {
+        use ManagedParadigm::{ExplicitOnly, HardwareCoherent, Limited, SoftwareCoherent};
+        let of = managed_paradigm_of;
+        assert_eq!(of(Some(0), None, Some(7)), Some(Limited));
+        assert_eq!(of(Some(1), Some(0), None), Some(ExplicitOnly));
+        assert_eq!(of(Some(1), Some(1), Some(0)), Some(SoftwareCoherent));
+        assert_eq!(of(Some(1), Some(1), Some(1)), Some(HardwareCoherent));
+        for bad in [None, Some(2), Some(-1)] {
+            assert_eq!(of(bad, Some(1), Some(1)), None, "{bad:?}");
+            assert_eq!(of(Some(1), bad, Some(1)), None, "{bad:?}");
+            assert_eq!(of(Some(1), Some(1), bad), None, "{bad:?}");
+        }
+    }
+
+    // TASK-1816 のポインタ。
+    #[test]
+    fn exactly_the_key_of_the_read_paradigm_is_supported() {
+        use ManagedParadigm::{ExplicitOnly, HardwareCoherent, Limited, SoftwareCoherent};
+        // `MANAGED_MEMORY_KEYS` の並びと同じ順。
+        let paradigms = [ExplicitOnly, SoftwareCoherent, HardwareCoherent, Limited];
+        for (at, paradigm) in paradigms.into_iter().enumerate() {
+            for (index, &key) in MANAGED_MEMORY_KEYS.iter().enumerate() {
+                let q = unified_memory_query(None, ManagedMemory::Read(Some(paradigm)), key)
+                    .expect("listed");
+                let expected = if index == at {
+                    CapabilityLevel::S2
+                } else {
+                    CapabilityLevel::Unsupported
+                };
+                assert_eq!(q.level, expected, "{paradigm:?} {index}");
             }
         }
     }
