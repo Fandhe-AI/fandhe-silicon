@@ -162,6 +162,7 @@ use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType, RecordedUse, ResolveLedger};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
+use fandhe_silicon_core::shader_runtime_checks::{__backend_check_wgsl_options, WgslOptions};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureUsage, validate_texture_descriptor,
@@ -1823,19 +1824,36 @@ impl TranslatedMsl {
     }
 }
 
-/// 検証を通った WGSL の入口点を MSL にする変換の口。失敗は固定の英語の句。
+/// 検証を通った WGSL の入口点を MSL にする変換の口。末尾の引数は範囲の検査の有無。失敗は固定の英語の句。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-type WgslToMsl = fn(&ValidatedCompute) -> Result<TranslatedMsl, &'static str>;
+type WgslToMsl = fn(&ValidatedCompute, bool) -> Result<TranslatedMsl, &'static str>;
+
+/// `Wgsl`・`WgslWithOptions` のソース・入口の名前・選択。`Wgsl` の選択は既定（検査は 2 つともあり）。ほかの入力は `None`。
+fn wgsl_request<'a>(input: &PipelineInput<'a>) -> Option<(&'a str, &'a str, WgslOptions)> {
+    match *input {
+        PipelineInput::Wgsl {
+            source,
+            entry_point,
+        } => Some((source, entry_point, WgslOptions::new())),
+        PipelineInput::WgslWithOptions {
+            source,
+            entry_point,
+            options,
+        } => Some((source, entry_point, options)),
+        _ => None,
+    }
+}
 
 /// WGSL を検証して MSL にする。device にも Metal の API にも触らない。
 /// 順は、検証（定数は空）、バッファの型の大きさと整列の読み出し、変換で、失敗した段で止める。`slots` の重複は呼び出し側が先に照らす。
 /// 検証の失敗は検証の値のまま、大きさと整列が無い型、変換の失敗、バッファが無いか、バッファか列の番号が 30 を超えるか、列の番号がバッファの番号と重なる
-/// 長さの列は `kind: "wgsl-translate"`。
+/// 長さの列は `kind: "wgsl-translate"`。`bounds_checks` はそのまま変換の口へ渡す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn translate_wgsl<C: Capabilities + ?Sized>(
     translate: WgslToMsl,
     source: &str,
     entry_point: &str,
+    bounds_checks: bool,
     layout: &BindingLayout,
     caps: &C,
 ) -> Result<(TranslatedMsl, WgslDispatch), ContractError> {
@@ -1864,7 +1882,7 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
         })
         .collect::<Option<Box<[WgslBuffer]>>>()
         .ok_or_else(|| rejected("a storage buffer type has no host-visible layout"))?;
-    let msl = translate(&validated).map_err(rejected)?;
+    let msl = translate(&validated, bounds_checks).map_err(rejected)?;
     if msl.lengths.is_some_and(|index| {
         buffers.is_empty()
             || index > MAX_DISPATCH_SLOT
@@ -1885,11 +1903,14 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     Ok((msl, wgsl))
 }
 
-/// 検証を通した入口点を、範囲の検査つきの MSL にする変換の口。単体試験のビルドだけにある（TASK-1627）。
+/// 検証を通した入口点を MSL にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる。単体試験のビルドだけにある（TASK-1627）。
 #[cfg(test)]
-fn translate_to_msl(validated: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+fn translate_to_msl(
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<TranslatedMsl, &'static str> {
     let (source, entry_point, lengths) =
-        fandhe_silicon_core::wgsl::__backend_translate_msl(validated, true)?;
+        fandhe_silicon_core::wgsl::__backend_translate_msl(validated, bounds_checks)?;
     Ok(TranslatedMsl {
         source,
         entry_point,
@@ -2095,9 +2116,10 @@ fn mark_translated_rejection(err: ContractError) -> ContractError {
     }
 }
 
-/// 作る操作の本体 `create` に、`Wgsl` の入力なら変換した MSL と投入の照らしに使うものを、ほかの入力ならそのままと `None` を渡す。
-/// 変換の口が `None` なら `Wgsl` もそのまま渡し、WGSL のソースは読まない。
-/// 変換するときは、`slots` の重複と、能力の要求 `requirements` を、ソースを読む前に照らす。空の要求では能力を問い合わせない。
+/// 作る操作の本体 `create` に、`Wgsl`・`WgslWithOptions` の入力なら変換した MSL と投入の照らしに使うものを、ほかの入力ならそのままと `None` を渡す。
+/// 変換の口が `None` なら WGSL の入力もそのまま渡し、選択と WGSL のソースは読まない。
+/// 変換するときは、選択（ループの打ち切りなしは `InvalidCombination`）、`slots` の重複、能力の要求 `requirements` の順に、ソースを読む前に照らす。
+/// 空の要求では能力を問い合わせない。範囲の検査の有無は選択の値を、`Wgsl` では「あり」を変換の口へ渡す。
 /// `MetalDevice` の、入力から compute のパイプラインを作る 4 つの操作が、ロストの照らしの後に呼ぶ。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn with_msl_input<C: Capabilities + ?Sized, T>(
@@ -2108,19 +2130,15 @@ fn with_msl_input<C: Capabilities + ?Sized, T>(
     requirements: &[Requirement],
     create: impl FnOnce(&PipelineInput<'_>, Option<WgslDispatch>) -> Result<T, ContractError>,
 ) -> Result<T, ContractError> {
-    let (
-        Some(translate),
-        PipelineInput::Wgsl {
-            source,
-            entry_point,
-        },
-    ) = (translate, input)
+    let (Some(translate), Some((source, entry_point, options))) = (translate, wgsl_request(input))
     else {
         return create(input, None);
     };
+    __backend_check_wgsl_options(&options)?;
     check_unique_slots(&layout.slots)?;
     check_requirements(caps, &merge_requirements(&[], requirements)?)?;
-    let (msl, wgsl) = translate_wgsl(translate, source, entry_point, layout, caps)?;
+    let bounds_checks = options.runtime_checks.bounds_checks();
+    let (msl, wgsl) = translate_wgsl(translate, source, entry_point, bounds_checks, layout, caps)?;
     create(&msl.as_input(), Some(wgsl)).map_err(mark_translated_rejection)
 }
 
@@ -29032,7 +29050,7 @@ mod imp {
         /// 能力の要求を照らしてから compute パイプラインを作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
         ///
         /// 順は、ロスト、宣言のまとめ、入力の分類、計画・slot・定数の検査、能力、Metal の API。
-        /// 変換の口があるときの `Wgsl` は、宣言のまとめの後に slot の重複、能力、WGSL の検証と変換の順に照らし、変換した MSL を上の順に通す。
+        /// 変換の口があるときの `Wgsl`・`WgslWithOptions` は、宣言のまとめの後に選択、slot の重複、能力、WGSL の検証と変換の順に照らし、変換した MSL を上の順に通す。
         /// 不足は最初の 1 件の `CapabilityInsufficient` で、WGSL のソースを読まず、Metal の API も呼ばずに返す。
         fn create_pipeline_with_requirements(
             &self,
@@ -33108,12 +33126,16 @@ mod imp {
             const SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
                 @compute @workgroup_size(1) fn k() { a[0] = 7u; }";
 
-            fn fail_to_translate(_: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+            fn fail_to_translate(
+                _: &ValidatedCompute,
+                _: bool,
+            ) -> Result<TranslatedMsl, &'static str> {
                 Err("unsupported construct")
             }
 
             fn translate_to_broken_source(
                 _: &ValidatedCompute,
+                _: bool,
             ) -> Result<TranslatedMsl, &'static str> {
                 Ok(TranslatedMsl {
                     source: "kernel".to_string(),
@@ -33258,7 +33280,7 @@ mod imp {
             use super::dispatch::{buffer_of, read_u32s, submit_and_wait};
             use super::wgsl_input::{device_with, state_of};
             use super::*;
-            use crate::backend_metal::{TranslatedMsl, WgslToMsl, translate_to_msl};
+            use crate::backend_metal::translate_to_msl;
             use crate::wgsl_compute_cases::cases::{
                 Case, builtin_values, elementwise, matrix_product, outside,
                 outside_one_thread_at_a_time, top_k,
@@ -33268,31 +33290,29 @@ mod imp {
                 REJECTED_STAGES, SPELLINGS, STAGES, TOP_K,
             };
             use fandhe_silicon_core::execution::{Binding, DType, OperandSpec};
-            use fandhe_silicon_core::wgsl::ValidatedCompute;
+            use fandhe_silicon_core::shader_runtime_checks::{ShaderRuntimeChecks, WgslOptions};
 
-            /// 範囲の検査なしの出力。束縛した範囲の外の添字は、範囲の中へ寄せる。
-            #[cfg(test)]
-            fn translate_without_checks(
-                validated: &ValidatedCompute,
-            ) -> Result<TranslatedMsl, &'static str> {
-                let (source, entry_point, lengths) =
-                    fandhe_silicon_core::wgsl::__backend_translate_msl(validated, false)?;
-                Ok(TranslatedMsl {
-                    source,
-                    entry_point,
-                    lengths,
-                })
-            }
-
-            /// 番号 0 から `count` 個の配置で作る。
+            /// 番号 0 から `count` 個の配置で作る。入力は、`options` があれば `WgslWithOptions`、無ければ `Wgsl`。
             fn create(
                 device: &MetalDevice,
                 computation: &Computation,
+                options: Option<WgslOptions>,
                 count: u32,
             ) -> Result<PipelineHandle, ContractError> {
-                let input = PipelineInput::Wgsl {
-                    source: computation.source,
-                    entry_point: computation.entry_point,
+                let Computation {
+                    source,
+                    entry_point,
+                } = *computation;
+                let input = match options {
+                    Some(options) => PipelineInput::WgslWithOptions {
+                        source,
+                        entry_point,
+                        options,
+                    },
+                    None => PipelineInput::Wgsl {
+                        source,
+                        entry_point,
+                    },
                 };
                 device.create_pipeline(input, &BindingLayout::new((0..count).collect()))
             }
@@ -33311,11 +33331,12 @@ mod imp {
                 device: &MetalDevice,
                 encoder: &mut CommandEncoder,
                 case: &Case,
+                options: Option<WgslOptions>,
                 buffers: &[BufferHandle],
                 padding: usize,
             ) {
                 let count = u32::try_from(buffers.len()).expect("count");
-                let pipeline = create(device, case.computation, count).expect("pipeline");
+                let pipeline = create(device, case.computation, options, count).expect("pipeline");
                 let offset = u64::try_from(padding).expect("padding") * 4;
                 let bindings: Vec<_> = (0..count)
                     .zip(buffers)
@@ -33372,7 +33393,7 @@ mod imp {
                 let device = device_with(translate_to_msl);
                 let buffers = padded(&device, case, padding);
                 let mut encoder = device.create_encoder();
-                record(&device, &mut encoder, case, &buffers, padding);
+                record(&device, &mut encoder, case, None, &buffers, padding);
                 submit_and_wait(&device, encoder);
                 check(&device, case, &buffers, padding, padding);
             }
@@ -33390,7 +33411,7 @@ mod imp {
                     (&BUILTIN_VALUES, 1),
                     (&SPELLINGS, 5),
                 ] {
-                    let pipeline = create(&device, computation, count)
+                    let pipeline = create(&device, computation, None, count)
                         .unwrap_or_else(|e| panic!("{}: {e:?}", computation.entry_point));
                     let info = device.pipeline_compile_info(&pipeline).expect("info");
                     assert_eq!(info.executables[0].name, computation.entry_point);
@@ -33424,7 +33445,7 @@ mod imp {
                 let buffers = cases.each_ref().map(|case| padded(&device, case, 0));
                 let mut encoder = device.create_encoder();
                 for (case, buffers) in cases.iter().zip(&buffers) {
-                    record(&device, &mut encoder, case, buffers, 0);
+                    record(&device, &mut encoder, case, None, buffers, 0);
                 }
                 submit_and_wait(&device, encoder);
                 for (case, buffers) in cases.iter().zip(&buffers) {
@@ -33444,7 +33465,7 @@ mod imp {
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn accesses_outside_the_bound_ranges_read_zero_and_write_nothing() {
-                run_outside(translate_to_msl, outside(), |case, after| case.check(after));
+                run_outside(None, outside(), |case, after| case.check(after));
             }
 
             /// 範囲の検査なしでも、束縛した範囲の外の読み書きは、束縛の前と、束縛しないバッファに届かない。範囲の中の値は問わない。
@@ -33453,20 +33474,22 @@ mod imp {
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn accesses_without_checks_stay_inside_the_bound_ranges() {
+                let checks = ShaderRuntimeChecks::checked().with_bounds_checks(false);
                 run_outside(
-                    translate_without_checks,
+                    Some(WgslOptions::new().with_runtime_checks(checks)),
                     outside_one_thread_at_a_time(),
                     |case, after| case.check_contained(after),
                 );
             }
 
             /// `cases` の投入を順に流し、束縛の前と、束縛しないバッファが変わらないことを見て、中身を `compare` に渡す。
+            /// `options` は `create` と同じ。
             fn run_outside(
-                translator: WgslToMsl,
+                options: Option<WgslOptions>,
                 cases: impl IntoIterator<Item = Case>,
                 compare: impl Fn(&Case, &[Vec<u32>]) -> Result<(), String>,
             ) {
-                let device = device_with(translator);
+                let device = device_with(translate_to_msl);
                 let beside = || buffer_of(&device, &[MARK; REACH]);
                 for case in cases {
                     let mut others = vec![beside()];
@@ -33476,7 +33499,7 @@ mod imp {
                         others.push(beside());
                     }
                     let mut encoder = device.create_encoder();
-                    record(&device, &mut encoder, &case, &buffers, REACH);
+                    record(&device, &mut encoder, &case, options, &buffers, REACH);
                     submit_and_wait(&device, encoder);
                     for other in &others {
                         assert_eq!(read_u32s(&device, other, REACH as u64), [MARK; REACH]);
@@ -33574,7 +33597,7 @@ mod imp {
                 using namespace metal;\n\
                 kernel void k(device uint4* a [[buffer(0)]]) { a[0].x = 7; }\n";
 
-            fn translate(_: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+            fn translate(_: &ValidatedCompute, _: bool) -> Result<TranslatedMsl, &'static str> {
                 Ok(TranslatedMsl {
                     source: MSL.to_string(),
                     entry_point: "k".to_string(),
@@ -33583,7 +33606,10 @@ mod imp {
             }
 
             /// 1 回流すと、各スレッドが自分の番号の語に 5 と番号を足す。入口の名前は WGSL と違う。
-            fn translate_to_add(_: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+            fn translate_to_add(
+                _: &ValidatedCompute,
+                _: bool,
+            ) -> Result<TranslatedMsl, &'static str> {
                 Ok(TranslatedMsl {
                     source: "#include <metal_stdlib>\n\
                         using namespace metal;\n\
@@ -60136,6 +60162,7 @@ mod wgsl_input_tests {
     use fandhe_silicon_core::capability::LimitsTable;
     use fandhe_silicon_core::execution::{Binding, ConstantBinding};
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
         LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
@@ -60149,10 +60176,16 @@ mod wgsl_input_tests {
 
     thread_local! {
         static CALLS: Cell<u32> = const { Cell::new(0) };
+        /// `translate` が最後に受けた、範囲の検査の有無。
+        static BOUNDS_CHECKS: Cell<Option<bool>> = const { Cell::new(None) };
     }
 
-    fn translate(validated: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+    fn translate(
+        validated: &ValidatedCompute,
+        bounds_checks: bool,
+    ) -> Result<TranslatedMsl, &'static str> {
         CALLS.with(|c| c.set(c.get() + 1));
+        BOUNDS_CHECKS.with(|c| c.set(Some(bounds_checks)));
         assert_eq!(validated.entry_point(), "k");
         Ok(TranslatedMsl {
             source: "translated source".to_string(),
@@ -60161,7 +60194,7 @@ mod wgsl_input_tests {
         })
     }
 
-    fn fail_to_translate(_: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+    fn fail_to_translate(_: &ValidatedCompute, _: bool) -> Result<TranslatedMsl, &'static str> {
         CALLS.with(|c| c.set(c.get() + 1));
         Err("unsupported construct")
     }
@@ -60280,6 +60313,95 @@ mod wgsl_input_tests {
         PipelineInput::Wgsl {
             source,
             entry_point,
+        }
+    }
+
+    fn with_checks(source: &str, bounds_checks: bool, loop_bounding: bool) -> PipelineInput<'_> {
+        let checks = ShaderRuntimeChecks::checked()
+            .with_bounds_checks(bounds_checks)
+            .with_loop_bounding(loop_bounding);
+        PipelineInput::WgslWithOptions {
+            source,
+            entry_point: "k",
+            options: WgslOptions::new().with_runtime_checks(checks),
+        }
+    }
+
+    /// 変換の口へは選択の範囲の検査の有無が、`Wgsl` では「あり」が届き、本体は変換した MSL を受ける。
+    #[test]
+    fn the_translation_receives_the_selected_bounds_checks() {
+        for (input, expected) in [
+            (wgsl(SOURCE, "k"), true),
+            (with_checks(SOURCE, true, true), true),
+            (with_checks(SOURCE, false, true), false),
+        ] {
+            BOUNDS_CHECKS.with(|c| c.set(None));
+            let result = run(Some(translate), &input, &[2, 0], Some(1024));
+            assert!(
+                matches!(result, (Ok(Seen::SafeMsl(..)), 1, 1)),
+                "{result:?}"
+            );
+            assert_eq!(BOUNDS_CHECKS.with(Cell::get), Some(expected), "{input:?}");
+        }
+    }
+
+    /// core の変換を通すと、検査なしの選択だけが違う MSL になる。
+    #[test]
+    fn only_the_selection_without_bounds_checks_changes_the_msl() {
+        let msl = |input: PipelineInput<'_>| {
+            run(Some(translate_to_msl), &input, &[2, 0], Some(1024))
+                .0
+                .expect("translated")
+        };
+        let checked = msl(wgsl(SOURCE, "k"));
+        assert_eq!(msl(with_checks(SOURCE, true, true)), checked);
+        assert_ne!(msl(with_checks(SOURCE, false, true)), checked);
+    }
+
+    /// ループの打ち切りなしは、`slots` の重複・能力の不足・読めないソースより先に断り、変換も本体も呼ばない。
+    #[test]
+    fn a_selection_without_loop_bounding_is_refused_before_the_source_is_read() {
+        let short = [Requirement {
+            feature: FEATURE_SHADER_F16,
+            required: CapabilityLevel::S3,
+        }];
+        for bounds_checks in [true, false] {
+            let input = with_checks("fn", bounds_checks, false);
+            let (result, translated, created) =
+                run_requiring(Some(translate), &input, &[0, 0], Some(1024), &short);
+            assert!(
+                matches!(result, Err(ContractError::InvalidCombination(_))),
+                "{result:?}"
+            );
+            assert_eq!((translated, created), (0, 0));
+        }
+    }
+
+    /// 変換の口が無ければ、選択によらずそのまま本体に届き、本体の入力の分類が `Unsupported` にする。
+    #[test]
+    fn without_a_translator_every_selection_is_unsupported() {
+        for (bounds_checks, loop_bounding) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let input = with_checks("fn", bounds_checks, loop_bounding);
+            let result = with_msl_input(
+                None,
+                &input,
+                &BindingLayout::new(vec![0]),
+                &LimitCaps(None),
+                &[],
+                |seen, wgsl| {
+                    assert!(wgsl.is_none());
+                    classify_pipeline_input(seen).map(drop)
+                },
+            );
+            assert_eq!(
+                result,
+                Err(ContractError::Unsupported {
+                    op: "create_pipeline",
+                    backend: BackendKind::Metal,
+                })
+            );
         }
     }
 
@@ -60744,7 +60866,10 @@ mod wgsl_input_tests {
     /// 列の番号は 0〜30 で、WGSL のバッファ（番号 0 と 2）と重ならないときだけ受ける。バッファの無い WGSL と、番号が 30 を超えるバッファのある WGSL では受けない。
     #[test]
     fn a_length_index_that_is_taken_or_out_of_range_is_rejected() {
-        fn at<const INDEX: u32>(_: &ValidatedCompute) -> Result<TranslatedMsl, &'static str> {
+        fn at<const INDEX: u32>(
+            _: &ValidatedCompute,
+            _: bool,
+        ) -> Result<TranslatedMsl, &'static str> {
             Ok(TranslatedMsl {
                 source: "s".to_string(),
                 entry_point: "k".to_string(),
