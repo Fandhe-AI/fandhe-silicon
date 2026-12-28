@@ -30,6 +30,8 @@
 //! （`InFlightUses`）に、払い出した通し番号を確定の前に足す（確かめと登録は同じ錠の中）。待ちセマフォは持たない。
 //! 読み書きの `unsafe` ブロックの同期の根拠は、そのバッファを使った投入がすべて完了していることを確かめてからコピーすることに置く。
 //! 投入が通し番号の順に終わることは前提にしない。
+//! `GpuOnly` の置き場のバッファだけは、ハンドルを払い出す前に、専用のコマンドバッファの blit encoder で 0 にして完了を待つ
+//! （`fill_zero_on_gpu`）。この時点でバッファは表に無く、ほかの投入からも CPU からも使われない。
 //! ロストは、feature `fault-injection` の模擬（`FaultHooks::simulate_device_lost`）と、どのビルドにもある実際のロストの
 //! 検出（TASK-192 のポインタ）の 2 つの経路で起きる。検出は、`Error` で終わったコマンドバッファのエラーの値が
 //! `DEVICE_LOSS_CODES` の 4 つのどれかのときに、理由 `DeviceLostReason::Unknown` でロストへ移す。
@@ -62,6 +64,7 @@
 //! `free` は、表から外したバッファを使った投入が 1 つでも終わっていなければ解放の保留の一覧に置き、
 //! ゼロ化も再利用の一覧（pool）への回しもしない。終わったら（完了か失敗）、全バイトを 0 にしてから
 //! 同じ大きさ・同じ確保の種類の pool へ回す（上限を超える分は解放する）。再利用された確保の利用者に以前の内容は見えない。
+//! `GpuOnly` のバッファは、`free` でもゼロ化せず pool へも回さず、ネイティブの資源を手放す。
 //! 領域に置いた一時資源は pool へ回さず、全バイトを 0 にしてから領域の空きへ戻す。
 //! pool に入ったバッファは、`release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
 //! 一時資源の空の領域は 1 つだけ残し、これも `release_cached_memory` で手放す。
@@ -3546,13 +3549,15 @@ struct BufferClass {
 impl BufferClass {
     /// 記述子の置き場をこの背後実装が扱うかを照らし、種類を返す。大きさは見ない。
     ///
+    /// `GpuOnly` に `QUERY_RESOLVE` は扱わない（問合せの結果の解決は CPU が解決先へ書く）。
     /// `unified` は device が統合メモリか（読めていなければ `None`）。`Err` は、組の誤りの `InvalidArgument`、
     /// 扱わない置き場の `Unsupported`、統合メモリかが分からないときの `BackendFailure`。
     fn of(desc: &AllocationDescriptor, unified: Option<bool>) -> Result<Self, ContractError> {
         validate_placement(desc)?;
         let supported = match desc.placement() {
             MemoryPlacement::CpuVisible => true,
-            MemoryPlacement::GpuOnly | MemoryPlacement::TileOnly => false,
+            MemoryPlacement::GpuOnly => !desc.usage().contains(BufferUsage::QUERY_RESOLVE),
+            MemoryPlacement::TileOnly => false,
             MemoryPlacement::Unified => unified.ok_or_else(|| ContractError::BackendFailure {
                 op: "allocate_placed",
                 backend: BackendKind::Metal,
@@ -3569,6 +3574,20 @@ impl BufferClass {
             placement: Some(desc.placement()),
             write_combined: desc.write_combined(),
         })
+    }
+
+    /// CPU から読み書きできないメモリに置く種類か。
+    fn is_gpu_only(self) -> bool {
+        self.placement == Some(MemoryPlacement::GpuOnly)
+    }
+
+    /// 下位に確保を求める長さ。`GpuOnly` は GPU の命令で全部を 0 にするので、4 の倍数に切り上げる。あふれたら `None`。
+    fn native_len(self, byte_len: u64) -> Option<u64> {
+        if self.is_gpu_only() {
+            byte_len.checked_next_multiple_of(4)
+        } else {
+            Some(byte_len)
+        }
     }
 
     /// CPU から読み書きできる置き場を指定した確保なら、write-combined の指定を返す。ほかは `InvalidArgument`。
@@ -16547,6 +16566,7 @@ mod create_key_tests {
 // TASK-2051 のポインタ。
 #[cfg(test)]
 mod compute_extension_tests {
+    use super::compute_requirement_tests::FakeCaps;
     use super::vulkan_only_feature_tests::{EXPECTED, captures};
     use super::*;
     use fandhe_silicon_core::compute_extension::{
@@ -16628,6 +16648,59 @@ mod compute_extension_tests {
             .map(|&(key, _)| (key, EXPECTED))
             .chain(NO_ROW_KEYS.map(|key| (key, UNLISTED_FEATURE_QUERY)))
             .collect()
+    }
+
+    /// 上の 21 の鍵。`imp` の device の要る試験も使う。
+    pub(super) fn queried_keys() -> Vec<FeatureId> {
+        expected_rows().into_iter().map(|(key, _)| key).collect()
+    }
+
+    /// `S1` の要求が `Unsupported` に当たったときの値。
+    fn short(feature: FeatureId) -> ContractError {
+        ContractError::CapabilityInsufficient {
+            feature,
+            required: CapabilityLevel::S1,
+            actual: CapabilityLevel::Unsupported,
+        }
+    }
+
+    /// 鍵を要求に挙げた生成の受け付けは、捕捉の失敗でも、その鍵の `CapabilityInsufficient` になる。
+    #[test]
+    fn a_requirement_on_each_key_is_short_for_every_capture() {
+        let input = PipelineInput::Msl {
+            source: "",
+            entry_point: "k",
+        };
+        let layout = BindingLayout::new(vec![0]);
+        for s in captures() {
+            let caps = FakeCaps::new(s);
+            assert!(accept_compute_request(&caps, &input, &layout, &[]).is_ok());
+            for feature in queried_keys() {
+                let requirements = [Requirement {
+                    feature,
+                    required: CapabilityLevel::S1,
+                }];
+                assert_eq!(
+                    accept_compute_request(&caps, &input, &layout, &requirements).err(),
+                    Some(short(feature)),
+                    "{s:?}"
+                );
+            }
+        }
+    }
+
+    /// 共有メモリの上限の宣言の照らしは、捕捉の失敗でも `CapabilityInsufficient` になる。
+    #[test]
+    fn the_group_memory_declaration_is_short_for_every_capture() {
+        for s in captures() {
+            assert_eq!(
+                fandhe_silicon_core::launch_attributes::check_group_memory_opt_in(&FakeCaps::new(
+                    s
+                )),
+                Err(short(DYNAMIC_SHARED_MEMORY_OPT_IN)),
+                "{s:?}"
+            );
+        }
     }
 
     #[test]
@@ -21804,7 +21877,7 @@ enum BufferOrigin {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseTo {
-    /// 0 埋めして再利用の一覧へ回す（`free`）。一時資源は、0 埋めして領域の空きへ戻す。
+    /// 0 埋めして再利用の一覧へ回す（`free`。`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）。一時資源は、0 埋めして領域の空きへ戻す。
     Pool,
     /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。一時資源は、`Pool` と同じく領域の空きへ戻す。
     Native,
@@ -21824,11 +21897,19 @@ enum RetireDisposition {
     ZeroAndReturnPlace,
 }
 
-/// 出どころと手放し方から、表から外すときの扱いを決める。
+/// 出どころ・確保の種類・手放し方から、表から外すときの扱いを決める。
+/// `GpuOnly` のバッファは CPU から 0 にできないので、再利用の一覧へ回さず手放す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn retire_disposition(origin: &BufferOrigin, to: ReleaseTo) -> RetireDisposition {
+fn retire_disposition(
+    origin: &BufferOrigin,
+    class: BufferClass,
+    to: ReleaseTo,
+) -> RetireDisposition {
     match (origin, to) {
         (BufferOrigin::Imported, _) => RetireDisposition::DropReference,
+        (BufferOrigin::Allocated, ReleaseTo::Pool) if class.is_gpu_only() => {
+            RetireDisposition::DropNative
+        }
         (BufferOrigin::Allocated, ReleaseTo::Pool) => RetireDisposition::ZeroAndPool,
         (BufferOrigin::Allocated, ReleaseTo::Native) => RetireDisposition::DropNative,
         (BufferOrigin::Transient(_), _) => RetireDisposition::ZeroAndReturnPlace,
@@ -22122,7 +22203,7 @@ mod native_buffer_tests {
             (O::Allocated, To::Native, D::DropNative),
         ] {
             assert_eq!(
-                retire_disposition(&origin, to),
+                retire_disposition(&origin, BufferClass::default(), to),
                 expected,
                 "{origin:?} {to:?}"
             );
@@ -22133,9 +22214,37 @@ mod native_buffer_tests {
         for to in [To::Pool, To::Native] {
             let (range, ()) = regions.place(64, 1).expect("valid").expect("free");
             assert_eq!(
-                retire_disposition(&O::Transient(range), to),
+                retire_disposition(&O::Transient(range), BufferClass::default(), to),
                 D::ZeroAndReturnPlace,
                 "{to:?}"
+            );
+        }
+    }
+
+    // TASK-1814 のポインタ。
+    /// `GpuOnly` のバッファは、`free` でも再利用の一覧へ回さず手放す。
+    #[test]
+    fn retire_disposition_keeps_gpu_only_buffers_out_of_the_pool() {
+        use {BufferOrigin as O, ReleaseTo as To, RetireDisposition as D};
+        for placement in [
+            None,
+            Some(MemoryPlacement::CpuVisible),
+            Some(MemoryPlacement::GpuOnly),
+            Some(MemoryPlacement::Unified),
+        ] {
+            let class = BufferClass {
+                placement,
+                write_combined: false,
+            };
+            let pooled = if placement == Some(MemoryPlacement::GpuOnly) {
+                D::DropNative
+            } else {
+                D::ZeroAndPool
+            };
+            assert_eq!(retire_disposition(&O::Allocated, class, To::Pool), pooled);
+            assert_eq!(
+                retire_disposition(&O::Allocated, class, To::Native),
+                D::DropNative
             );
         }
     }
@@ -24440,9 +24549,11 @@ mod imp {
         Registered(Option<(ReadRequest, ReadOutcome<Option<String>>)>),
     }
 
-    /// 確保の種類に当たる、Metal の確保の指定。どの種類も shared の storage にする。
+    /// 確保の種類に当たる、Metal の確保の指定。`GpuOnly` は private、ほかは shared の storage にする。
     fn resource_options(class: BufferClass) -> MTLResourceOptions {
-        if class.write_combined {
+        if class.is_gpu_only() {
+            MTLResourceOptions::StorageModePrivate
+        } else if class.write_combined {
             MTLResourceOptions::StorageModeShared | MTLResourceOptions::CPUCacheModeWriteCombined
         } else {
             MTLResourceOptions::StorageModeShared
@@ -24484,7 +24595,7 @@ mod imp {
         /// 解放されたバッファの再利用の一覧。入っているのは全バイトが 0 のバッファだけ。
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
         /// 表から外したが、使った投入が終わっていないバッファの一覧。手放し方（`ReleaseTo`）と組で持ち、ゼロ化も再利用の一覧への回しもまだしていない。
-        /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し、`Native` ならゼロ化せずネイティブの資源を手放す。
+        /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`Native` ならゼロ化せずネイティブの資源を手放す。
         /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<(BufferEntry, ReleaseTo)>,
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
@@ -24547,7 +24658,7 @@ mod imp {
     /// Metal の device 1 つ。`DeviceProvider::request` が作る。
     ///
     /// device・コマンドキュー・バッファは、この値が持つ（Drop で解放される）。
-    /// バッファは shared の storage で確保し、読み書きは CPU からの `contents()` 越しのコピーで行う。
+    /// バッファは `GpuOnly` を除いて shared の storage で確保し、読み書きは CPU からの `contents()` 越しのコピーで行う。
     struct MetalDevice {
         /// この背後実装の中で device ごとに別の識別子。ハンドルの払い出し元の照合に使う。
         id: u64,
@@ -26954,7 +27065,7 @@ mod imp {
 
         /// 表から外したバッファを、出どころと手放し方のとおりに手放す。どの錠も持たない所から呼ぶ。
         fn let_go(&self, entry: BufferEntry, to: ReleaseTo) {
-            match super::retire_disposition(&entry.origin, to) {
+            match super::retire_disposition(&entry.origin, entry.class, to) {
                 super::RetireDisposition::DropReference => drop(entry),
                 super::RetireDisposition::ZeroAndPool => self.retire_entry(entry),
                 super::RetireDisposition::DropNative => self.drop_native(entry),
@@ -27019,7 +27130,7 @@ mod imp {
         }
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
-        /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
+        /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`allocate_transient`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
@@ -27227,8 +27338,9 @@ mod imp {
                     })?;
                 out.resize(len, 0);
                 if len > 0 {
+                    check_cpu_access(buffer)?;
                     let base = buffer.contents().as_ptr().cast::<u8>().cast_const();
-                    // SAFETY: バッファは shared の storage なので `contents()` は CPU から読める
+                    // SAFETY: 直前の `check_cpu_access` で shared の storage と確かめたので、`contents()` は CPU から読める
                     // `buffer.length()` バイトの領域を指す。範囲は `entry.allocation_len` に照らして
                     // `host_range`（`validate_buffer_range` を呼ぶ）が `offset + len <= allocation_len` を保証する。
                     // 新規の確保では `allocation_len` は `newBufferWithLength_options` に渡した長さで、
@@ -28410,6 +28522,21 @@ mod imp {
         validate_allocation_size(byte_len, max_buffer_bytes)
     }
 
+    /// `contents()` を CPU から使えるバッファ（shared の storage）か。違えば `InvalidArgument`。
+    ///
+    /// `contents()` を読み書きに使う 2 つの関数（`read_range`・`write_buffer_bytes`）が、呼ぶ直前に照らす。
+    /// 表の記録ではなく、Metal のバッファの性質を読む。
+    fn check_cpu_access(buffer: &MetalBuffer) -> Result<(), ContractError> {
+        use objc2_metal::MTLResource;
+        if buffer.storageMode() == MTLStorageMode::Shared {
+            Ok(())
+        } else {
+            Err(ContractError::InvalidArgument(
+                "buffer is not accessible from the CPU".into(),
+            ))
+        }
+    }
+
     /// 範囲を検査してから、`bytes` を `entry` のバッファの `offset` から書き込む。呼び出し元は `upload` だけ。
     ///
     /// 検査に当たると、バッファの内容を変えずに `InvalidArgument` を返す。
@@ -28437,8 +28564,9 @@ mod imp {
             .map_err(|_| ContractError::InvalidArgument("buffer length does not fit u64".into()))?;
         let (offset, _) = host_range(offset, len, allocation_len)?;
         if !bytes.is_empty() {
+            check_cpu_access(buffer)?;
             let base = buffer.contents().as_ptr().cast::<u8>();
-            // SAFETY: バッファは shared の storage なので `contents()` は CPU から書ける
+            // SAFETY: 直前の `check_cpu_access` で shared の storage と確かめたので、`contents()` は CPU から書ける
             // `buffer.length()` バイトの領域を指し、`buffer` は `Retained` で、書き込みの間は生きている。
             // `host_range`（`validate_buffer_range` を呼ぶ）が `offset + bytes.len() <= length()` を保証している。
             // `upload` の経路では先に `entry.allocation_len` で範囲を照らし、ここで実長でも照らす（両方で照らす）。
@@ -32082,6 +32210,7 @@ mod imp {
 
         /// この device のハンドルなら、表から外す。使った投入が全部終わっていれば（使った投入が無い場合を含む）、
         /// 全バイトを 0 にしてから再利用の一覧へ回す。終わっていなければ、解放の保留の一覧に置き、ゼロ化も一覧への回しもしない。
+        /// `GpuOnly` のバッファは、ゼロ化せず一覧へも回さず、ネイティブの資源を手放す。
         ///
         /// 保留のバッファは、投入が終わった後の回収で、同じ流れ（ゼロ化してから一覧へ回す）に乗る。
         /// 一覧が上限（件数・大きさの合計）に達していれば、ゼロ化せずに解放する。ゼロ化に失敗したバッファも
@@ -32114,8 +32243,9 @@ mod imp {
             Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
         }
 
-        /// 置き場を指定して確保する。扱う置き場は `CpuVisible` と、統合メモリの device の `Unified` で、どちらも shared の storage。
+        /// 置き場を指定して確保する。`CpuVisible` と、統合メモリの device の `Unified` は shared の storage、`GpuOnly` は private の storage。
         ///
+        /// `GpuOnly` は、全バイトを 0 にする GPU の命令が終わるまで待ってから返す。
         /// 照らす順は、ロスト・大きさ（`allocate` と同じ値）・置き場の組・扱う置き場か・使用量の上限（`allocate` と同じ照らし）・
         /// 予算（`with_within_budget(true)` を指定したときだけ）。
         /// 拒否は、解放の保留の回収・再利用の一覧・Metal の確保より前に返す。
@@ -32433,12 +32563,14 @@ mod imp {
         /// 前に呼ぶ。予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` のこの時点の値。
         ///
         /// 再利用の一覧にある大きさと種類は、使用量に入っているので、増える量を 0 にする。
+        /// 増える量は、下位に確保を求める長さ（`native_len`）で数える。
         fn check_allocation_budget(
             &self,
             byte_len: u64,
             class: BufferClass,
         ) -> Result<(), ContractError> {
             let growth = self.lock_buffers().pool.growth(PoolKey { byte_len, class });
+            let growth = class.native_len(growth).unwrap_or(u64::MAX);
             let heap = super::metal_heap(
                 self.device.hasUnifiedMemory(),
                 NSProcessInfo::processInfo().physicalMemory(),
@@ -32460,7 +32592,7 @@ mod imp {
         /// 大きさと種類の照らしを通った確保の共通の本体。`allocate` と `allocate_placed` が呼ぶ。
         ///
         /// 同じ鍵の再利用の一覧から取り出すか、Metal のバッファを新しく作り、`generation` のハンドルを払い出す。
-        /// 中身は全バイト 0。
+        /// 中身は全バイト 0。`GpuOnly` は、新しく作るたびに GPU の命令で 0 にし終えてから返す（一覧には入らない）。
         fn issue_buffer(
             &self,
             byte_len: u64,
@@ -32471,7 +32603,8 @@ mod imp {
             let failed = || ContractError::AllocationFailed {
                 requested_bytes: byte_len,
             };
-            let length = usize::try_from(byte_len).map_err(|_| failed())?;
+            let native_len = class.native_len(byte_len).ok_or_else(failed)?;
+            let length = usize::try_from(native_len).map_err(|_| failed())?;
             let mut buffers = self.lock_buffers();
             // ハンドルの識別子は再利用しない。解放済みのハンドルが新しい利用者のバッファに当たらないようにする。
             // 一覧から取る前に払い出すので、あふれて失敗しても一覧のバッファは減らない。
@@ -32490,12 +32623,15 @@ mod imp {
                         .device
                         .newBufferWithLength_options(length, resource_options(class))
                         .ok_or_else(failed)?;
+                    if class.is_gpu_only() {
+                        self.fill_zero_on_gpu(&buffer, length)?;
+                    }
                     buffers = self.lock_buffers();
                     let slot = buffers.next_slot;
                     buffers.next_slot = slot.checked_add(1).ok_or_else(failed)?;
                     buffers
                         .blocks
-                        .record_new(&self.counts, slot, byte_len, byte_len);
+                        .record_new(&self.counts, slot, native_len, byte_len);
                     (slot, buffer)
                 }
             };
@@ -32516,6 +32652,44 @@ mod imp {
             Ok(BufferHandle::__backend_new(
                 generation, id, self.id, byte_len, usage,
             ))
+        }
+
+        /// 表に入れる前のバッファの先頭から `length` バイトを GPU の命令で 0 にし、終わるまで待つ。どの錠も持たずに呼ぶ。
+        ///
+        /// `length` は 4 の倍数で、バッファの長さ以下。同じコマンドキューに積むので、先に投入した仕事が終わるまで待つことがある。
+        /// 終わらなかったときは失敗を返し、呼び出し側はバッファを払い出さない。
+        fn fill_zero_on_gpu(
+            &self,
+            buffer: &MetalBuffer,
+            length: usize,
+        ) -> Result<(), ContractError> {
+            let failure = |detail: &str| ContractError::BackendFailure {
+                op: "allocate_placed",
+                backend: BACKEND,
+                detail: detail.into(),
+            };
+            // `commandBuffer()` より前に、捨てられた描画の記録先の command buffer を手放す。
+            #[cfg(feature = "graphics")]
+            self.close_discarded_render_encoders();
+            let state = autoreleasepool(|_| -> Result<GroupState, ContractError> {
+                let commands = self
+                    .queue
+                    .commandBuffer()
+                    .ok_or_else(|| failure("commandBuffer returned None"))?;
+                let encoder = commands
+                    .blitCommandEncoder()
+                    .ok_or_else(|| failure("blitCommandEncoder returned None"))?;
+                encoder.fillBuffer_range_value(buffer, NSRange::new(0, length), 0);
+                encoder.endEncoding();
+                commands.commit();
+                commands.waitUntilCompleted();
+                Ok(self.observe_group(&[commands]))
+            })?;
+            if state == GroupState::Completed {
+                return Ok(());
+            }
+            self.check_not_lost()?;
+            Err(failure("filling the new buffer with zero failed"))
         }
 
         /// `free`・`destroy` の共通の本体。`to` は手放すときの行き先。
@@ -50331,6 +50505,109 @@ mod imp {
             submit_and_wait(&d, e);
             assert_eq!(read_count(&d, &out), 8);
         }
+
+        /// compute の拡張を使う呼び出しの拒否が、記録先とパイプラインの表を変えないことを照らす試験（TASK-2051 のポインタ）。
+        mod compute_extension_refusals {
+            use super::*;
+            use crate::backend_metal::compute_extension_tests::queried_keys;
+            use fandhe_silicon_core::compute_extension::DYNAMIC_SHARED_MEMORY_OPT_IN;
+            use fandhe_silicon_core::launch_attributes::LaunchAttributes;
+
+            /// 通る引数に属性の組を足して記録する。グループは `[4, 1, 1]`、グループの大きさは `[1, 1, 1]`。
+            fn attributed(
+                d: &MetalDevice,
+                e: &mut CommandEncoder,
+                p: &PipelineHandle,
+                out: &BufferHandle,
+                attributes: &LaunchAttributes,
+            ) -> Result<(), ContractError> {
+                d.dispatch_with_attributes(
+                    e,
+                    p,
+                    &[Binding::new(0, out, 0)],
+                    &[],
+                    [4, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                    attributes,
+                )
+            }
+
+            /// 属性を指定した記録は、ほかの引数が通るものでも `Unsupported` で、記録の件数を変えない。
+            /// 投入の後の数え先は、何も指定しない組の 2 件の分だけ増える。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn launch_attributes_add_no_record() {
+                let d = device();
+                let p = count_pipeline(&d);
+                let out = counter(&d);
+                let mut e = d.create_encoder();
+                let none = LaunchAttributes::new();
+                for recorded in 0..2 {
+                    for attributes in [
+                        none.with_cluster_size([2, 1, 1]),
+                        none.with_cooperative(),
+                        none.with_cluster_size([2, 1, 1]).with_cooperative(),
+                    ] {
+                        assert_eq!(
+                            attributed(&d, &mut e, &p, &out, &attributes),
+                            Err(ContractError::Unsupported {
+                                op: "dispatch_with_attributes",
+                                backend: BACKEND,
+                            }),
+                            "{attributes:?}"
+                        );
+                        let records = records_of(&d, &e);
+                        assert_eq!(records, recorded, "{attributes:?}");
+                    }
+                    attributed(&d, &mut e, &p, &out, &none).expect("no attributes");
+                    let records = records_of(&d, &e);
+                    assert_eq!(records, recorded + 1);
+                }
+                submit_and_wait(&d, e);
+                assert_eq!(read_count(&d, &out), 8);
+            }
+
+            /// 21 の鍵の要求と、共有メモリの上限の宣言は、通るソースでも `CapabilityInsufficient` で、
+            /// コンパイルもせず、パイプラインの表も変えない。同じソースは、要求が無ければ通る。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn extension_requirements_compile_nothing() {
+                let d = device();
+                let layout = BindingLayout::new(vec![0]);
+                let input = || PipelineInput::Msl {
+                    source: COUNT,
+                    entry_point: "count",
+                };
+                let state = || {
+                    let calls = d.compile_function_calls.load(Ordering::SeqCst);
+                    let pipelines = d.lock_pipelines().map.len();
+                    (calls, pipelines)
+                };
+                let short = |feature| ContractError::CapabilityInsufficient {
+                    feature,
+                    required: CapabilityLevel::S1,
+                    actual: CapabilityLevel::Unsupported,
+                };
+                assert_eq!(state(), (0, 0));
+                for feature in queried_keys() {
+                    let requirements = [Requirement {
+                        feature,
+                        required: CapabilityLevel::S1,
+                    }];
+                    let made = d.create_pipeline_with_requirements(input(), &layout, &requirements);
+                    assert_eq!(made.err(), Some(short(feature)));
+                    assert_eq!(state(), (0, 0), "{feature:?}");
+                }
+                let declared = d.create_pipeline_with_group_memory(input(), &layout, &[], 16);
+                assert_eq!(declared.err(), Some(short(DYNAMIC_SHARED_MEMORY_OPT_IN)));
+                assert_eq!(state(), (0, 0));
+
+                d.create_pipeline_with_requirements(input(), &layout, &[])
+                    .expect("no requirements");
+                assert_eq!(state(), (1, 1));
+            }
+        }
     }
 
     /// パイプラインの要求の当て直しの dispatch の記録の、Metal の device に触る試験（TASK-176 のポインタ）。
@@ -54520,7 +54797,11 @@ mod precheck_tests {
         let desc = |placement| AllocationDescriptor::new(16, BufferUsage::STORAGE, placement);
         let kind = |desc: AllocationDescriptor, unified| match BufferClass::of(&desc, unified) {
             Ok(class) => {
-                assert_eq!(class.write_combined(), Ok(desc.write_combined()));
+                if desc.placement() == MemoryPlacement::GpuOnly {
+                    assert!(class.write_combined().is_err());
+                } else {
+                    assert_eq!(class.write_combined(), Ok(desc.write_combined()));
+                }
                 "ok"
             }
             Err(ContractError::InvalidArgument(_)) => "argument",
@@ -54533,8 +54814,9 @@ mod precheck_tests {
                 let of = |p| kind(desc(p).with_write_combined(combined), unified);
                 assert_eq!(of(MemoryPlacement::CpuVisible), "ok");
                 let refused = if combined { "argument" } else { "unsupported" };
-                assert_eq!(of(MemoryPlacement::GpuOnly), refused);
                 assert_eq!(of(MemoryPlacement::TileOnly), refused);
+                let gpu = if combined { "argument" } else { "ok" };
+                assert_eq!(of(MemoryPlacement::GpuOnly), gpu);
                 let expected = match unified {
                     Some(true) => "ok",
                     Some(false) => "unsupported",
@@ -54544,6 +54826,29 @@ mod precheck_tests {
             }
         }
         assert!(BufferClass::default().write_combined().is_err());
+        let resolve = |placement| {
+            let usage = BufferUsage::STORAGE | BufferUsage::QUERY_RESOLVE;
+            kind(AllocationDescriptor::new(16, usage, placement), Some(true))
+        };
+        assert_eq!(resolve(MemoryPlacement::GpuOnly), "unsupported");
+        assert_eq!(resolve(MemoryPlacement::CpuVisible), "ok");
+    }
+
+    // TASK-1814 のポインタ。
+    #[test]
+    fn only_a_gpu_only_buffer_rounds_its_native_length_up() {
+        let class = |placement| BufferClass {
+            placement,
+            write_combined: false,
+        };
+        let gpu = class(Some(MemoryPlacement::GpuOnly));
+        for (len, rounded) in [(1, 4), (4, 4), (65, 68)] {
+            assert_eq!(gpu.native_len(len), Some(rounded));
+            for other in [None, Some(MemoryPlacement::Unified)] {
+                assert_eq!(class(other).native_len(len), Some(len));
+            }
+        }
+        assert_eq!(gpu.native_len(u64::MAX), None);
     }
 
     // TASK-1814 のポインタ。
@@ -59297,14 +59602,14 @@ mod compute_requirement_tests {
     };
 
     /// 捕捉した値と、機能ごとの上書きの段階から答え、`query` の回数を数える試験用の能力。
-    struct FakeCaps {
+    pub(super) struct FakeCaps {
         snapshot: Option<MetalCapabilitySnapshot>,
         levels: Vec<(FeatureId, CapabilityLevel)>,
         queries: Cell<usize>,
     }
 
     impl FakeCaps {
-        fn new(snapshot: Option<MetalCapabilitySnapshot>) -> Self {
+        pub(super) fn new(snapshot: Option<MetalCapabilitySnapshot>) -> Self {
             Self {
                 snapshot,
                 levels: Vec::new(),
