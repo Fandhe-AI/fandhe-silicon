@@ -36682,16 +36682,13 @@ mod wgsl_compute_device_tests {
     use super::wgsl_input_device_tests::state_of;
     use super::*;
     use crate::wgsl_compute_cases::cases::{
-        Case, builtin_values, elementwise, matrix_product, top_k,
+        Case, builtin_values, elementwise, matrix_product, outside, top_k,
     };
     use crate::wgsl_compute_cases::{
-        BUILTIN_VALUES, Computation, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES, SPELLINGS,
-        STAGES, TOP_K,
+        BUILTIN_VALUES, Computation, ELEMENTWISE, MARK, MATRIX_PRODUCT, REACH, REJECTED_STAGES,
+        SPELLINGS, STAGES, TOP_K,
     };
     use fandhe_silicon_core::execution::DType;
-
-    /// 前後に置く語。
-    const MARK: u32 = 0x4b4b_4b4b;
 
     fn device() -> CudaDevice {
         let mut d = dispatch_device();
@@ -36856,6 +36853,33 @@ mod wgsl_compute_device_tests {
     #[ignore = "requires a CUDA device"]
     fn the_builtin_values_describe_the_dispatch() {
         within(|| run(&device(), &builtin_values(), 0));
+    }
+
+    /// 束縛した範囲の外の読みは 0 で、書きは捨てられ、束縛の前と、束縛しないバッファは変わらない。
+    ///
+    /// 束縛しないバッファは、束縛するバッファの間に確保する。隣り合う番地になるとは限らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn accesses_outside_the_bound_ranges_read_zero_and_write_nothing() {
+        within(|| {
+            let d = device();
+            let beside = || words(&d, &[MARK; REACH]);
+            for case in outside() {
+                let mut others = vec![beside()];
+                let mut buffers = Vec::new();
+                for inner in &case.buffers {
+                    buffers.push(words(&d, &[&[MARK; REACH], &inner[..]].concat()));
+                    others.push(beside());
+                }
+                let mut encoder = d.create_encoder();
+                record(&d, &mut encoder, &case, &buffers, REACH);
+                d.submit(encoder, &[]).expect("submit");
+                for other in &others {
+                    assert_eq!(read_words(&d, other), [MARK; REACH]);
+                }
+                check(&d, &case, &buffers, REACH, 0);
+            }
+        });
     }
 
     /// 無い入口点は `ArtifactRejected`、描画の段の入口点は `Unsupported` で、呼び出しの回数と表が変わらない。

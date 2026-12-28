@@ -40,7 +40,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 触らない | 無い入口点は `ArtifactRejected { kind: "wgsl" }`、`@vertex`・`@fragment` の入口点は `Unsupported` で、変換を呼ばない。同じソースの compute の入口点は通る |
 
 計算の WGSL・入力・CPU の参照との照らしは `crates/contract/src/wgsl_compute_cases.rs` にあり、Metal の試験（[wgsl-msl](./wgsl-msl.md)）と同じ物を使う。
-device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_compute_device_tests` の 6 本（全部 `ignore`。feature `native-blocking-wait` と `test-support`）。どの WGSL も、添字は束縛した範囲の中。
+device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_compute_device_tests` の 7 本（全部 `ignore`。feature `native-blocking-wait` と `test-support`）。下の表の最後の 1 本のほかは、どの WGSL も、添字が束縛した範囲の中。
 
 | 試験 | 照らすこと |
 | ---- | ---------- |
@@ -50,6 +50,7 @@ device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_comput
 | `each_dispatch_uses_the_lengths_of_its_own_buffers` | 1 つの記録先に長さの違うバッファで 2 回記録し、どちらの出力も合う |
 | `the_builtin_values_describe_the_dispatch` | 組み込み値の 5 つが投入の形と合う |
 | `entry_points_that_do_not_fit_change_nothing` | 無い入口点と頂点・フラグメントの入口点を断り、NVRTC と driver の呼び出しの回数と表が変わらない |
+| `accesses_outside_the_bound_ranges_read_zero_and_write_nothing` | 束縛した範囲の外の添字のソース（[wgsl-msl](./wgsl-msl.md) の「束縛した範囲の外の添字」）で、読みが 0、書きが捨てられ、束縛の前と、束縛しないバッファが変わらない |
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib backend_cuda::wgsl_ -- --ignored --test-threads=1
