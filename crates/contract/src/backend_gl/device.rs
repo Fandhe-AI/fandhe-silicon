@@ -1,5 +1,5 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
-//! テクスチャは子の `textures` にある。
+//! テクスチャは子の `textures`、サンプラーは子の `samplers` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
 //! `GlDevice` が本体を持つ転送・投入の `Result` の操作は、ロストの後は `DeviceLost`、それまでは `Unsupported` と答える。
@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+mod samplers;
 mod textures;
 
 use std::collections::BTreeMap;
@@ -46,6 +47,7 @@ use super::gl::{
 use super::texture::Support;
 use super::version::ContextVersion;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
+use samplers::Samplers;
 use textures::Textures;
 
 const BACKEND: BackendKind = BackendKind::Gl;
@@ -274,6 +276,7 @@ pub(super) struct GlDevice {
     /// テクスチャの確保のために context が持つもの。
     texture_support: Support,
     textures: Mutex<Textures>,
+    samplers: Mutex<Samplers>,
     counts: ResourceCounts,
     /// 記録中の表。記録先が device より長く残っても、破棄の後始末ができるように共有する。
     encoders: Arc<OpenEncoders>,
@@ -321,6 +324,7 @@ impl GlDevice {
             buffers: Mutex::default(),
             texture_support,
             textures: Mutex::default(),
+            samplers: Mutex::default(),
             counts: ResourceCounts::default(),
             encoders: Arc::default(),
             ownership: request.ownership,
@@ -447,7 +451,7 @@ impl GlDevice {
         check_errors(gl)
     }
 
-    /// 解放を受け付けたバッファとテクスチャを、GL から消す。順番を取っている間に呼ぶ。
+    /// 解放を受け付けたバッファ・テクスチャ・サンプラーを、GL から消す。順番を取っている間に呼ぶ。
     fn delete_doomed(&self, gl: &Current<'_>) {
         let mut buffers = self.lock_buffers();
         let Buffers { doomed, blocks, .. } = &mut *buffers;
@@ -457,6 +461,7 @@ impl GlDevice {
         }
         drop(buffers);
         self.lock_textures().delete_doomed(gl);
+        self.lock_samplers().delete_doomed(gl);
     }
 
     /// 順番が取れれば、解放を受け付けた物を GL から消す。取れなければ、次に順番を取ったときに消す。
@@ -509,9 +514,11 @@ impl Drop for GlDevice {
         let objects = mem::take(&mut self.objects);
         let buffers = mem::take(&mut *self.lock_buffers());
         let textures = mem::take(&mut *self.lock_textures());
+        let samplers = mem::take(&mut *self.lock_samplers());
         // 順番も印も無しに GL は呼べない。得られなければ、物は context が終わるまで残る。
         if let Ok(gl) = self.part.context.enter() {
             textures.delete_all(&gl);
+            samplers.delete_all(&gl);
             for (_, name) in buffers.doomed {
                 gl.delete_buffer(name);
             }
