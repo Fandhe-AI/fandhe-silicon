@@ -124,3 +124,102 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::msl` で流す。
 `the_body_is_the_same_as_the_cuda_c_output` は、上の表の綴りを直した出力が、CUDA C の出力と行ごとに同じであることを、`bounds_checks` の真偽の両方で照らす。
 core の試験は、出力を Metal のコンパイラに渡さない。
+
+## 確かめ（7/7）
+
+base は `060e386d`。device の要る試験は流していない（`#[ignore]`）。宣言の数だけを数える。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/7 | #23297 | `120cd9ee` |
+| 2/7 | #23308 | `66ed0522` |
+| 3/7 | #23302 | `22ef27fe` |
+| 4/7 | #23313 | `c3698fd8` |
+| 5/7 | #23321 | `f16805db` |
+| 6/7 | #23324 | `169d4ab7` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | base の 4 つの module の `#[test]`・`#[ignore` の属性の行を数える | 出力 (1)。`wgsl_input`・`wgsl_dispatch`・`wgsl_compute` は全部が device の要る試験 |
+| (2) | device に触らない試験 | 出力 (2) のコマンド（Linux で実行） | 出力 (2)。どれも通る |
+| (3) | 依存と CI の設定 | 6 つの squash の親との差と、base の `make deps-check` の終了コード | 出力 (3)。差は無い |
+| (4) | unsafe | 6 つの squash の親との差の `unsafe` を含む行を数える | 出力 (4)。どれも 0 行 |
+| (5) | CI | base の main の push の run | 出力 (5)。success |
+
+(1) と (2) の件数には、TASK-1685 の 1/4〜3/4 で足した試験も入る（base はその 3 つの squash も含む）。
+
+出力 (1):
+
+```text
+$ for m in wgsl_input_tests wgsl_input wgsl_dispatch wgsl_compute; do for p in '#\[test\]' '#\[ignore'; do echo "$m $p $(git show 060e386d:crates/contract/src/backend_metal.rs | awk "/^ *mod $m \\{\$/{f=1; e=\$0; sub(/mod.*/, \"}\", e)} f{print} f&&\$0==e{exit}" | grep -c "^[[:space:]]*$p")"; done; done
+wgsl_input_tests #\[test\] 31
+wgsl_input_tests #\[ignore 0
+wgsl_input #\[test\] 3
+wgsl_input #\[ignore 3
+wgsl_dispatch #\[test\] 4
+wgsl_dispatch #\[ignore 4
+wgsl_compute #\[test\] 9
+wgsl_compute #\[ignore 9
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::msl
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 1290 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,test-support --lib wgsl_input_tests
+running 31 tests
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 873 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,test-support --lib wgsl_compute_cases
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 897 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal --test backend_metal_no_recording backend_metal_wgsl_
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out
+$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in 120cd9ee 66ed0522 22ef27fe c3698fd8 f16805db 169d4ab7; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== 120cd9ee
+== 66ed0522
+== 22ef27fe
+== c3698fd8
+== f16805db
+== 169d4ab7
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in 120cd9ee 66ed0522 22ef27fe c3698fd8 f16805db 169d4ab7; do echo "$c $(git diff -U0 $c^ $c -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe)"; done
+120cd9ee 0
+66ed0522 0
+22ef27fe 0
+c3698fd8 0
+f16805db 0
+169d4ab7 0
+```
+
+出力 (5)（2 つ目は、試験の module ごとの件数。同じ試験の繰り返しは 1 件に数える）:
+
+```text
+$ gh run view 52292586478 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+060e386dd9693b7b03bb56791c2f175b2fdbac6e
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view --job 161733205790 --log | grep -oE '(msl_tests|device_tests::wgsl_(input|dispatch|compute))::[a-z_]+ \.\.\. [a-z]+' | sort -u | sed -E 's/::[a-z_]+ \.\.\./ .../' | uniq -c
+      9 device_tests::wgsl_compute ... ignored
+      4 device_tests::wgsl_dispatch ... ignored
+      3 device_tests::wgsl_input ... ignored
+      9 msl_tests ... ok
+```
