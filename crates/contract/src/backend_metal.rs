@@ -28831,6 +28831,7 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
             self.check_queue(encoder)?;
             self.device.record_direct(
                 encoder,
@@ -28854,6 +28855,7 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
             self.check_queue(encoder)?;
             self.device.record_indirect(
                 encoder,
@@ -28882,6 +28884,7 @@ mod imp {
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
             attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
         ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
             self.check_queue(encoder)?;
             self.device.dispatch_with_attributes_on(
                 encoder,
@@ -28914,6 +28917,7 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
             self.check_queue(encoder)?;
             self.device.dispatch_prechecked_on(
                 encoder,
@@ -28935,6 +28939,7 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
             self.check_queue(encoder)?;
             self.device.dispatch_checked_on(
                 encoder,
@@ -29166,6 +29171,7 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
             self.open.check_queue(encoder.__backend_id(), 0)?;
             self.record_direct(
                 encoder,
@@ -29195,6 +29201,7 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
             self.open.check_queue(encoder.__backend_id(), 0)?;
             self.record_indirect(
                 encoder,
@@ -29225,6 +29232,7 @@ mod imp {
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
             attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
         ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
             self.open.check_queue(encoder.__backend_id(), 0)?;
             self.dispatch_with_attributes_on(
                 encoder,
@@ -29276,6 +29284,7 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
             self.open.check_queue(encoder.__backend_id(), 0)?;
             self.dispatch_prechecked_on(
                 encoder,
@@ -29306,6 +29315,7 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
             self.open.check_queue(encoder.__backend_id(), 0)?;
             self.dispatch_checked_on(
                 encoder,
@@ -63252,5 +63262,25 @@ mod added_queue_order_tests {
         assert!(open.check_queue(9, 1).is_ok());
         open.claim(&[8]).expect("claim");
         assert!(open.lock_owners().is_empty());
+    }
+
+    /// 記録先を作った queue の照らしは、どの操作でもロストの照らしの直後に置く（失った device では先に `DeviceLost` を返す）。
+    #[test]
+    fn the_loss_check_precedes_the_check_of_the_encoder_queue() {
+        let lines: Vec<&str> = include_str!("backend_metal.rs")
+            .lines()
+            .map(str::trim)
+            .collect();
+        let mut checks = 0;
+        for pair in lines.windows(2) {
+            let loss = match pair[1] {
+                "self.check_queue(encoder)?;" => "self.device.check_not_lost()?;",
+                "self.open.check_queue(encoder.__backend_id(), 0)?;" => "self.check_not_lost()?;",
+                _ => continue,
+            };
+            assert_eq!(pair[0], loss);
+            checks += 1;
+        }
+        assert_eq!(checks, 12);
     }
 }

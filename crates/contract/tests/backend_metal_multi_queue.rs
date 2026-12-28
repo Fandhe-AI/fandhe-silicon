@@ -11,7 +11,9 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::{CompletionState, ContractError, DeviceLostReason};
-use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue, QueueDescriptor, SubmitToken};
+use fandhe_silicon_core::execution::{
+    BindingLayout, CommandEncoder, CommandQueue, PipelineInput, QueueDescriptor, SubmitToken,
+};
 use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::graphics::PixelFormat;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
@@ -268,6 +270,49 @@ fn a_lost_device_refuses_create_queue() {
         .expect("lose");
         assert!(matches!(
             device.create_queue(&QueueDescriptor::default()).map(drop),
+            Err(ContractError::DeviceLost { .. })
+        ));
+    });
+}
+
+#[test]
+#[ignore = "requires a Metal device"]
+fn a_lost_device_answers_before_the_queue_of_the_encoder_is_checked() {
+    within(|| {
+        let device = new_device();
+        let queue = added(&*device);
+        let pipeline = device
+            .compute()
+            .expect("compute")
+            .create_pipeline(
+                PipelineInput::Msl {
+                    source: "kernel void nothing() {}",
+                    entry_point: "nothing",
+                },
+                &BindingLayout::new(vec![]),
+            )
+            .expect("create_pipeline");
+        let mut of_default = device.queue().create_encoder();
+        let mut of_added = queue.create_encoder();
+        invalid(queue.dispatch(&mut of_default, &pipeline, &[], [1, 1, 1]));
+        invalid(
+            device
+                .queue()
+                .dispatch(&mut of_added, &pipeline, &[], [1, 1, 1]),
+        );
+        inject(
+            device.fault_hooks(),
+            HookFault::DeviceLost(DeviceLostReason::Unknown),
+        )
+        .expect("lose");
+        assert!(matches!(
+            queue.dispatch(&mut of_default, &pipeline, &[], [1, 1, 1]),
+            Err(ContractError::DeviceLost { .. })
+        ));
+        assert!(matches!(
+            device
+                .queue()
+                .dispatch(&mut of_added, &pipeline, &[], [1, 1, 1]),
             Err(ContractError::DeviceLost { .. })
         ));
     });
