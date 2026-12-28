@@ -33,3 +33,24 @@ fn a_placed_allocation_passes_the_budget_flag_on() {
         .expect("allocate_placed");
     assert!(body.contains("desc.within_budget()"));
 }
+
+#[test]
+fn a_managed_allocation_checks_the_budget_before_the_reclaim() {
+    let body = SOURCE
+        .split_once("fn allocate_managed_memory(")
+        .and_then(|(_, rest)| rest.split_once("fn new_managed_block("))
+        .map(|(body, _)| body)
+        .expect("allocate_managed_memory");
+    let steps = [
+        ".blocks.reserve(",
+        "if within_budget {",
+        "self.check_allocation_budget(",
+        "self.release_finished();",
+        "self.new_managed_block(",
+    ];
+    let positions: Vec<usize> = steps
+        .iter()
+        .map(|step| body.find(step).unwrap_or_else(|| panic!("missing {step}")))
+        .collect();
+    assert!(positions.is_sorted(), "{positions:?}");
+}
