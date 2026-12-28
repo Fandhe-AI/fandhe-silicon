@@ -41,7 +41,8 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## Metal の背後実装とのつなぎ
 
-`crates/contract/src/backend_metal.rs` の `translate_to_msl` が、`bounds_checks` に `true` を渡して呼ぶ。`#[cfg(test)]` の関数で、製品のビルドの変換の口（`wgsl_translator`）は `None`。
+`crates/contract/src/backend_metal.rs` の `translate_to_msl` が、受けた `bounds_checks` をそのまま渡して呼ぶ。`#[cfg(test)]` の関数で、製品のビルドの変換の口（`wgsl_translator`）は `None`。
+`bounds_checks` は、`WgslWithOptions` では [選択](./shader-runtime-checks.md) の範囲の検査の有無、`Wgsl` では `true`。製品のビルドの Metal の背後実装は、どちらの入力も `Unsupported` で断る。
 作る操作の順と失敗の値は [Metal の WGSL の入力](./metal-wgsl-input.md) と同じ。
 
 | 名前 | 使う所 |
@@ -54,7 +55,10 @@ private spec 側の記録に従う（ポインタのみ）。
 | `the_computations_reach_the_body_with_their_buffers_and_the_length_argument` | 行列積・要素ごと・上位 k 個の WGSL が、番号の昇順のバッファと番号 30 の長さの列を引数に持つ MSL になる |
 | `a_replaced_entry_name_is_kept_apart_from_the_wgsl_name` | `main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
 | `a_source_that_the_translation_does_not_take_is_rejected` | 長さの列の番号が残らないソースと受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
-| `backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests` | `translate_to_msl` が `#[cfg(test)]` で、`bounds_checks` に `true` を渡す。`false` を渡す呼び出しは、`#[cfg(test)]` の付いた `translate_without_checks` の 1 箇所だけ |
+| `backend_metal_wgsl_translation_follows_the_selection_and_is_only_in_unit_tests` | core の変換の呼び出しは `#[cfg(test)]` の付いた `translate_to_msl` の 1 つだけ。選択から変換の口までの受け渡しと、検査なしの device の試験が選択つきの入力で作ることの字句も照らす |
+| `the_translation_receives_the_selected_bounds_checks`・`only_the_selection_without_bounds_checks_changes_the_msl` | 変換の口が受ける `bounds_checks` が選択の値（`Wgsl` は `true`）で、検査なしの選択だけが違う MSL になる |
+| `a_selection_without_loop_bounding_is_refused_before_the_source_is_read` | ループの打ち切りなしは、`slots` の重複・能力の不足・読めないソースより先に `InvalidCombination` で、変換も本体も呼ばない |
+| `without_a_translator_every_selection_is_unsupported` | 変換の口が無ければ、選択の 4 組のどれも、本体の入力の分類が `Unsupported` にする |
 | `the_sources_for_the_device_use_every_spelling` | device の要る試験が使う残りの 2 つのソースが変換を通り、`SPELLINGS` の MSL が下の「CUDA C と違う綴り」の MSL の綴りを含む |
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 無い入口点と `@vertex`・`@fragment` の入口点は `ArtifactRejected { kind: "wgsl" }` で、変換を呼ばない。同じソースの compute の入口点は通る |
 | `wgsl_compute_cases::cases` の `only_the_reference_is_accepted`・`the_references_have_the_expected_shape`（feature `test-support`） | 出力の照らしが参照だけを通すことと、参照の並び |
@@ -96,11 +100,11 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `device_tests::wgsl_compute` の `accesses_outside_the_bound_ranges_read_zero_and_write_nothing` | 要る | 出力が参照と合い、束縛の前と、束縛しないバッファが変わらない |
 | `without_checks_every_outside_access_is_clamped_and_every_loop_is_bounded` | 触らない | 範囲の検査なし（`bounds_checks` が `false`）の出力で、実行時の添字が全部範囲の中へ寄せたもので、繰り返しの上限が残る |
 | `a_mark_or_a_changed_input_is_not_contained` | 触らない | 検査なしの照らしが、印の語と、入力の変化を断る |
-| `device_tests::wgsl_compute` の `accesses_without_checks_stay_inside_the_bound_ranges` | 要る | 検査なしの出力で、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない。寄せた添字の書きが重ならないように、1 回の投入は 1 スレッド |
+| `device_tests::wgsl_compute` の `accesses_without_checks_stay_inside_the_bound_ranges` | 要る | 検査なしの選択の `WgslWithOptions` で渡した投入で、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない。寄せた添字の書きが重ならないように、1 回の投入は 1 スレッド |
 | `the_unchecked_dispatches_run_one_thread_each` | 触らない | 検査なしの投入がどれも 1 スレッドで、添字の並びが `outside` と同じ |
 
 - 投入は `outside` の並びの順（検査なしの試験は、同じ順で添字を 1 つずつに分けた投入）で、合わなければ次を流さない。`outside` の前の 3 つは、バッファの添字の検査が無くても試験の確保の中に収まる大きさで、後の 2 つは確保の終わりを 256 バイトまで超える
-- 検査なしの出力は、試験が変換を直に呼んで作る。`WgslWithOptions` を受ける口は無い
+- 検査なしの投入は、範囲の検査なしの選択の `WgslWithOptions` で作る。検査つきの投入は `Wgsl` で作る
 - 束縛しないバッファが、束縛したバッファと隣り合う番地になるとは限らない
 - 確保の終わりから 256 バイトより遠い添字は、device の試験では使わない
 
