@@ -616,8 +616,8 @@ const GL_EXTRA: [ExpectedFile; 26] = [
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 45,
-            func: 41,
+            block: 46,
+            func: 42,
             ..UnsafeCounts::ZERO
         },
     },

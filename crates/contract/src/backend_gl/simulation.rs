@@ -70,6 +70,8 @@ calls! {
         GetSynciv = "glGetSynciv",
         DeleteSync = "glDeleteSync",
         ClientWaitSync = "glClientWaitSync",
+        Flush = "glFlush",
+        Finish = "glFinish",
         GenTextures = "glGenTextures",
         BindTexture = "glBindTexture",
         DeleteTextures = "glDeleteTextures",

@@ -67,6 +67,8 @@ type ShaderSource = unsafe extern "system" fn(
 type AttachShader = unsafe extern "system" fn(program: u32, shader: u32);
 /// `glCompileShader`・`glLinkProgram`・`glDeleteShader`・`glDeleteProgram`。
 type ByName = unsafe extern "system" fn(name: u32);
+/// `glFlush`・`glFinish`。
+type WithoutArguments = unsafe extern "system" fn();
 /// `glGetShaderiv`・`glGetProgramiv`。
 type GetStatus = unsafe extern "system" fn(name: u32, status: u32, value: *mut i32);
 /// `glFenceSync`。
@@ -328,6 +330,13 @@ enum NamedCall {
     DeleteProgram,
 }
 
+/// ここまでの命令を送り出す呼び出し。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SendCall {
+    Flush,
+    Finish,
+}
+
 /// 成否の問い合わせ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -408,6 +417,10 @@ pub(super) struct FunctionPointers {
     pub(super) client_wait_sync: ClientWaitSync,
     /// `glDeleteSync`。在る版は `glFenceSync` と同じ。
     pub(super) delete_sync: DeleteSync,
+    /// `glFlush`。
+    pub(super) flush: WithoutArguments,
+    /// `glFinish`。
+    pub(super) finish: WithoutArguments,
     /// `glGenTextures`。
     pub(super) gen_textures: GenNames,
     /// `glBindTexture`。
@@ -490,6 +503,14 @@ impl FunctionPointers {
             NamedCall::LinkProgram => self.link_program,
             NamedCall::DeleteShader => self.delete_shader,
             NamedCall::DeleteProgram => self.delete_program,
+        }
+    }
+
+    /// `call` の関数。
+    fn sending(&self, call: SendCall) -> WithoutArguments {
+        match call {
+            SendCall::Flush => self.flush,
+            SendCall::Finish => self.finish,
         }
     }
 
@@ -1379,6 +1400,32 @@ impl<'c> Current<'c> {
         None
     }
 
+    /// ここまでの命令を GPU へ送り出す。完了は待たない。
+    pub(super) fn flush(&self) {
+        self.send(SendCall::Flush);
+    }
+
+    /// ここまでの命令が全部終わるまで、このスレッドで待つ。待つ時間に上限は無い。
+    pub(super) fn finish(&self) {
+        self.send(SendCall::Finish);
+    }
+
+    /// 引数の無い `call` を呼ぶ。
+    fn send(&self, call: SendCall) {
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。引数も返る値も無く、ホストのメモリを指す値を渡さない。
+            Calls::Driver(functions) => unsafe { functions.0.sending(call)() },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let call = match call {
+                    SendCall::Flush => GlCall::Flush,
+                    SendCall::Finish => GlCall::Finish,
+                };
+                simulated_call(simulation, call, String::new());
+            }
+        }
+    }
+
     /// 名前 1 つだけを渡す `call` を呼ぶ。
     fn call_named(&self, call: NamedCall, name: NonZeroU32) {
         match &self.calls {
@@ -1642,6 +1689,11 @@ mod tests {
         receive(format!("named {K} {name}"));
     }
 
+    /// 引数の無い関数の模擬。
+    extern "system" fn without_arguments_of<const K: u32>() {
+        receive(format!("send {K}"));
+    }
+
     extern "system" fn attach_shader_of(program: u32, shader: u32) {
         receive(format!("attach {program} {shader}"));
     }
@@ -1889,6 +1941,8 @@ mod tests {
                 get_synciv: sync_status_of,
                 client_wait_sync: client_wait_sync_of,
                 delete_sync: delete_sync_of,
+                flush: without_arguments_of::<1>,
+                finish: without_arguments_of::<2>,
                 gen_textures: generate_of::<4>,
                 bind_texture: bind_texture_of,
                 delete_textures: delete_of::<4>,
@@ -2364,6 +2418,24 @@ mod tests {
                 "delete sync 31",
             ]
         );
+    }
+
+    // GL-308・GL-310
+    #[test]
+    fn flush_and_finish_reach_their_own_functions() {
+        let functions = functions();
+        let gl = driver(&functions);
+        gl.flush();
+        gl.finish();
+        assert_eq!(RECEIVED.take(), ["send 1", "send 2"]);
+
+        let simulation = Simulation::new();
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        gl.finish();
+        gl.flush();
+        let log = simulation.log();
+        let calls: Vec<Call> = log.iter().map(|logged| logged.call).collect();
+        assert_eq!(calls, [Call::Gl(GlCall::Finish), Call::Gl(GlCall::Flush)]);
     }
 
     // GL-301
