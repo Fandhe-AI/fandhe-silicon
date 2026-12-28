@@ -1144,28 +1144,29 @@ fn backend_metal_wgsl_translator_is_absent_outside_unit_tests() {
     assert_eq!(compact_code().matches(expected).count(), 1);
 }
 
-/// core の変換を呼ぶ口は単体試験のビルドだけにあり、製品の口になる `translate_to_msl` は範囲の検査つきを渡す。表に置く名前は、WGSL から作ったものでは WGSL の名前である。
+/// core の変換を呼ぶ口は単体試験のビルドの `translate_to_msl` だけで、範囲の検査の有無は `WgslWithOptions` の選択から届く（`Wgsl` の選択は既定）。表に置く名前は、WGSL から作ったものでは WGSL の名前である。
 #[test]
-fn backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests() {
+fn backend_metal_wgsl_translation_follows_the_selection_and_is_only_in_unit_tests() {
     let code = compact_code();
     for line in [
-        "#[cfg(test)]fntranslate_to_msl(validated:&ValidatedCompute)->Result<TranslatedMsl,&'staticstr>{\
-            let(source,entry_point,lengths)=fandhe_silicon_core::wgsl::__backend_translate_msl(validated,true)?;",
+        "#[cfg(test)]fntranslate_to_msl(validated:&ValidatedCompute,bounds_checks:bool,)->Result<TranslatedMsl,&'staticstr>{\
+            let(source,entry_point,lengths)=fandhe_silicon_core::wgsl::__backend_translate_msl(validated,bounds_checks)?;",
+        "PipelineInput::Wgsl{source,entry_point,}=>Some((source,entry_point,WgslOptions::new())),\
+            PipelineInput::WgslWithOptions{source,entry_point,options,}=>Some((source,entry_point,options)),_=>None,",
+        "letmsl=translate(&validated,bounds_checks).map_err(rejected)?;",
         "letentry_name=match&wgsl{Some(wgsl)=>wgsl.entry_point.clone(),None=>function.name().to_string(),};",
         "pipelines.entry_names.insert(id,entry_name);",
-        // 範囲の検査なしを渡す口は、`#[cfg(test)]` の付いた device の試験の関数だけ。
-        "#[cfg(test)]fntranslate_without_checks(validated:&ValidatedCompute,)->Result<TranslatedMsl,&'staticstr>{\
-            let(source,entry_point,lengths)=fandhe_silicon_core::wgsl::__backend_translate_msl(validated,false)?;",
+        // device の要る試験の、範囲の検査なしの投入は、選択つきの入力で作る。
+        "letchecks=ShaderRuntimeChecks::checked().with_bounds_checks(false);\
+            run_outside(Some(WgslOptions::new().with_runtime_checks(checks)),outside_one_thread_at_a_time(),",
+        "record(&device,&mutencoder,&case,options,&buffers,REACH);",
+        "letpipeline=create(device,case.computation,options,count).expect(\"pipeline\");",
+        "Some(options)=>PipelineInput::WgslWithOptions{source,entry_point,options,},",
     ] {
         assert_eq!(code.matches(line).count(), 1, "{line}");
     }
-    // 呼び出しは上の 2 つだけ。
-    assert_eq!(code.matches("__backend_translate_msl").count(), 2);
-    assert_eq!(
-        code.matches("__backend_translate_msl(validated,false)")
-            .count(),
-        1
-    );
+    // core の変換の呼び出しは上の 1 つだけ。
+    assert_eq!(code.matches("__backend_translate_msl").count(), 1);
 }
 
 /// `Wgsl` の診断は、ロストの照らしの後に `wgsl_diagnostics` の値をそのまま返し、変換の口とコンパイルに進まない。
@@ -1184,9 +1185,10 @@ fn backend_metal_wgsl_requirements_are_checked_before_the_translation() {
     for line in [
         "with_msl_input(self.wgsl_translator(),&input,layout,self,requirements,|input,wgsl|{\
             let(_,merged)=accept_compute_request(self,input,layout,requirements)?;",
-        "check_unique_slots(&layout.slots)?;\
+        "__backend_check_wgsl_options(&options)?;check_unique_slots(&layout.slots)?;\
             check_requirements(caps,&merge_requirements(&[],requirements)?)?;\
-            let(msl,wgsl)=translate_wgsl(translate,source,entry_point,layout,caps)?;",
+            letbounds_checks=options.runtime_checks.bounds_checks();\
+            let(msl,wgsl)=translate_wgsl(translate,source,entry_point,bounds_checks,layout,caps)?;",
     ] {
         assert_eq!(code.matches(line).count(), 1, "{line}");
     }

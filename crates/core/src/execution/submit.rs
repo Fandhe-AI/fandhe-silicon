@@ -281,6 +281,18 @@ impl Drop for CommandEncoder {
     }
 }
 
+/// 追加の列を作るときの指定。欄は持たないので、`Default` で作る。
+///
+/// 欄は後から足すので、外の crate からは構造体式で作れない。
+///
+/// ```compile_fail,E0639
+/// use fandhe_silicon_core::execution::QueueDescriptor;
+/// let descriptor = QueueDescriptor {};
+/// ```
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct QueueDescriptor {}
+
 /// 投入の窓口。背後実装が実装し、上や下-2 が `dyn CommandQueue` としても使う。
 ///
 /// `create_encoder` は `Result` を返さず、その時点では何も投入しない（CMD-1）。

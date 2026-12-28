@@ -32,8 +32,8 @@ use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::{
     Binding, BindingLayout, CacheKey, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps,
     ComputePipelineOptions, ConstantBinding, DispatchOptions, DispatchTimestampWrites, GpuTiming,
-    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput, SubmitToken,
-    ThreadgroupMemory,
+    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput, QueueDescriptor,
+    SubmitToken, ThreadgroupMemory,
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::{
@@ -127,6 +127,8 @@ pub struct Counted {
     pub errors: ErrorRouter,
     pub ownership: DeviceOwnership,
     pub fail: Option<ContractError>,
+    /// `true` なら `create_queue` は `fail` に依らず列を返す。
+    pub added_opens: bool,
     /// 開始は成功し、仕事の `run` だけが返す失敗。
     pub build_failure: Option<ContractError>,
     pub ops: Log,
@@ -158,6 +160,7 @@ impl Counted {
             errors: ErrorRouter::new(),
             ownership: DeviceOwnership::Shared,
             fail,
+            added_opens: false,
             build_failure: None,
             ops: Rc::clone(&ops),
             gets: Rc::clone(&gets),
@@ -588,6 +591,273 @@ impl MemoryOps for Counted {
     ) -> Result<(), ContractError> {
         self.op("discard_and_prefetch_buffer");
         self.result(())
+    }
+}
+
+/// `Counted::create_queue` が返す列。呼び出しを `added` の後に控えるので、既定の列へ流れた呼び出しと区別できる。
+pub struct AddedQueue<'a>(&'a Counted);
+
+impl CommandQueue for AddedQueue<'_> {
+    fn create_encoder(&self) -> CommandEncoder {
+        self.0.op("added");
+        self.0.create_encoder()
+    }
+
+    fn submit(
+        &self,
+        a0: CommandEncoder,
+        a1: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.0.op("added");
+        self.0.submit(a0, a1)
+    }
+
+    fn submit_many(
+        &self,
+        a0: Vec<CommandEncoder>,
+        a1: &[SubmitToken],
+        a2: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.0.op("added");
+        self.0.submit_many(a0, a1, a2)
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        a0: Vec<CommandEncoder>,
+        a1: &[SubmitToken],
+        a2: &[ImportedSemaphoreHandle],
+        a3: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.0.op("added");
+        self.0.submit_with_residency_sets(a0, a1, a2, a3)
+    }
+
+    fn poll(&self, a0: SubmitToken) -> CompletionState {
+        self.0.op("added");
+        self.0.poll(a0)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_complete(&self, a0: SubmitToken, a1: Box<dyn FnOnce(CompletionState) + Send>) {
+        self.0.op("added");
+        self.0.on_complete(a0, a1)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn on_complete(&self, a0: SubmitToken, a1: Box<dyn FnOnce(CompletionState)>) {
+        self.0.op("added");
+        self.0.on_complete(a0, a1)
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_blocking(
+        &self,
+        a0: SubmitToken,
+        a1: Option<std::time::Duration>,
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0.wait_blocking(a0, a1)
+    }
+
+    fn poll_ex(&self, a0: SubmitToken) -> CompletionStateEx {
+        self.0.op("added");
+        self.0.poll_ex(a0)
+    }
+
+    fn submit_ex(
+        &self,
+        a0: CommandEncoder,
+        a1: &[ImportedSemaphoreHandle],
+        a2: RetryPolicy,
+    ) -> Result<SubmitToken, ContractError> {
+        self.0.op("added");
+        self.0.submit_ex(a0, a1, a2)
+    }
+
+    #[cfg(feature = "ext-interop")]
+    fn submit_exportable(
+        &self,
+        a0: CommandEncoder,
+        a1: &[ImportedSemaphoreHandle],
+        a2: bool,
+    ) -> Result<SubmitToken, ContractError> {
+        self.0.op("added");
+        self.0.submit_exportable(a0, a1, a2)
+    }
+
+    fn gpu_timing(&self, a0: SubmitToken) -> GpuTiming {
+        self.0.op("added");
+        self.0.gpu_timing(a0)
+    }
+
+    fn begin_capture(&self, a0: &CaptureDestination) -> Result<CaptureRegion, ContractError> {
+        self.0.op("added");
+        self.0.begin_capture(a0)
+    }
+
+    fn set_encoder_label(&self, a0: &mut CommandEncoder, a1: &str) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0.set_encoder_label(a0, a1)
+    }
+
+    fn dispatch_ex(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &PipelineHandle,
+        a2: &[Binding<'_>],
+        a3: &[ConstantBinding<'_>],
+        a4: [u32; 3],
+        a5: [u32; 3],
+        a6: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0.dispatch_ex(a0, a1, a2, a3, a4, a5, a6)
+    }
+
+    fn dispatch(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &PipelineHandle,
+        a2: &[Binding<'_>],
+        a3: [u32; 3],
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0.dispatch(a0, a1, a2, a3)
+    }
+
+    fn dispatch_indirect_ex(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &PipelineHandle,
+        a2: &[Binding<'_>],
+        a3: &[ConstantBinding<'_>],
+        a4: &BufferHandle,
+        a5: u64,
+        a6: [u32; 3],
+        a7: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0.dispatch_indirect_ex(a0, a1, a2, a3, a4, a5, a6, a7)
+    }
+
+    fn max_buffer_bytes(&self) -> u64 {
+        self.0.op("added");
+        self.0.max_buffer_bytes()
+    }
+
+    fn dispatch_checked(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &PipelineHandle,
+        a2: &[Binding<'_>],
+        a3: &[ConstantBinding<'_>],
+        a4: &[OperandSpec<'_>],
+        a5: [u32; 3],
+        a6: [u32; 3],
+        a7: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0.dispatch_checked(a0, a1, a2, a3, a4, a5, a6, a7)
+    }
+
+    fn check_bindings<'a>(
+        &self,
+        a0: &'a PipelineHandle,
+        a1: &'a [Binding<'a>],
+        a2: &'a [ConstantBinding<'a>],
+        a3: &[OperandSpec<'_>],
+    ) -> Result<CheckedBindings<'a>, ContractError> {
+        self.0.op("added");
+        self.0.check_bindings(a0, a1, a2, a3)
+    }
+
+    fn dispatch_threads_ex(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &PipelineHandle,
+        a2: &[Binding<'_>],
+        a3: &[ConstantBinding<'_>],
+        a4: [u32; 3],
+        a5: [u32; 3],
+        a6: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0.dispatch_threads_ex(a0, a1, a2, a3, a4, a5, a6)
+    }
+
+    fn dispatch_prechecked(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &CheckedBindings<'_>,
+        a2: [u32; 3],
+        a3: [u32; 3],
+        a4: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0.dispatch_prechecked(a0, a1, a2, a3, a4)
+    }
+
+    fn dispatch_with_attributes(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &PipelineHandle,
+        a2: &[Binding<'_>],
+        a3: &[ConstantBinding<'_>],
+        a4: [u32; 3],
+        a5: [u32; 3],
+        a6: &[ThreadgroupMemory],
+        a7: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0
+            .dispatch_with_attributes(a0, a1, a2, a3, a4, a5, a6, a7)
+    }
+
+    fn dispatch_with_options(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &PipelineHandle,
+        a2: &[Binding<'_>],
+        a3: &[ConstantBinding<'_>],
+        a4: [u32; 3],
+        a5: [u32; 3],
+        a6: &[ThreadgroupMemory],
+        a7: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0.dispatch_with_options(a0, a1, a2, a3, a4, a5, a6, a7)
+    }
+
+    fn dispatch_checked_with_options(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &PipelineHandle,
+        a2: &[Binding<'_>],
+        a3: &[ConstantBinding<'_>],
+        a4: &[OperandSpec<'_>],
+        a5: [u32; 3],
+        a6: [u32; 3],
+        a7: &[ThreadgroupMemory],
+        a8: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0
+            .dispatch_checked_with_options(a0, a1, a2, a3, a4, a5, a6, a7, a8)
+    }
+
+    fn dispatch_prechecked_with_options(
+        &self,
+        a0: &mut CommandEncoder,
+        a1: &CheckedBindings<'_>,
+        a2: [u32; 3],
+        a3: [u32; 3],
+        a4: &[ThreadgroupMemory],
+        a5: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.0.op("added");
+        self.0
+            .dispatch_prechecked_with_options(a0, a1, a2, a3, a4, a5)
     }
 }
 
@@ -1776,6 +2046,19 @@ impl Device for Counted {
         self
     }
 
+    fn create_queue(
+        &self,
+        _: &QueueDescriptor,
+    ) -> Result<Box<dyn CommandQueue + '_>, ContractError> {
+        self.op("create_queue");
+        let queue: Box<dyn CommandQueue + '_> = Box::new(AddedQueue(self));
+        if self.added_opens {
+            Ok(queue)
+        } else {
+            self.result(queue)
+        }
+    }
+
     fn diagnostics(&self) -> DeviceDiagnostics {
         self.get("diagnostics");
         DeviceDiagnostics {
@@ -1914,7 +2197,7 @@ impl fandhe_silicon_core::artifact::ArtifactHooks for Counted {
 pub type Failable = (&'static str, fn(&dyn Device) -> Result<(), ContractError>);
 pub type Other = (&'static str, fn(&dyn Device));
 
-fn buffer() -> BufferHandle {
+pub fn buffer() -> BufferHandle {
     BufferHandle::__backend_new(1, 1, 1, 64, BufferUsage::STORAGE)
 }
 
@@ -1923,15 +2206,15 @@ fn placed() -> AllocationDescriptor {
     AllocationDescriptor::new(64, BufferUsage::STORAGE, MemoryPlacement::GpuOnly)
 }
 
-fn pipeline() -> PipelineHandle {
+pub fn pipeline() -> PipelineHandle {
     PipelineHandle::__backend_new(1, 1)
 }
 
-fn token() -> SubmitToken {
+pub fn token() -> SubmitToken {
     SubmitToken::__backend_new(1, 1, 1)
 }
 
-fn encoder() -> CommandEncoder {
+pub fn encoder() -> CommandEncoder {
     CommandEncoder::__backend_new(1, None)
 }
 
@@ -1963,7 +2246,7 @@ fn texture() -> TextureHandle {
     TextureHandle::__backend_new(1, 1, 1, &texture_desc())
 }
 
-fn query_set() -> QuerySetHandle {
+pub fn query_set() -> QuerySetHandle {
     QuerySetHandle::__backend_new(1, 1, 1, QueryType::Timestamp, 4)
 }
 
@@ -2545,7 +2828,7 @@ pub fn others() -> Vec<Other> {
 }
 
 /// 束縛も定数も持たない組。包みを通さずに作る。
-fn empty_checked(pipeline: &PipelineHandle) -> CheckedBindings<'_> {
+pub fn empty_checked(pipeline: &PipelineHandle) -> CheckedBindings<'_> {
     match CheckedBindings::__backend_check(pipeline, &[], &[], &[], |_| Ok(0), 0) {
         Ok(checked) => checked,
         Err(e) => panic!("the empty set passes the checks: {e:?}"),
@@ -2627,6 +2910,9 @@ fn base_failable() -> Vec<Failable> {
         }),
         ("mapped_range_mut", |d| {
             d.memory().mapped_range_mut(&mut buffer(), 0, 4).map(drop)
+        }),
+        ("create_queue", |d| {
+            d.create_queue(&Default::default()).map(drop)
         }),
         ("submit", |d| d.queue().submit(encoder(), &[]).map(drop)),
         ("submit_many", |d| {

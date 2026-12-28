@@ -111,6 +111,15 @@ pub trait MemoryOps {
     ///
     /// 対応付けを持たない実装は、呼び出しの中で `Unsupported`（`op` は `"map_async"`）を渡す。
     ///
+    /// 対応付けを持つ実装は次の順に照らし、最初に当たった拒否を渡す。拒んだときは、対応付けの状態を変えない。
+    ///
+    /// 1. 別の device のハンドルは `DeviceMismatch`。払い出していない・手放したハンドルは `InvalidArgument`。
+    /// 2. 向きに要る用途（読み出しは `MAP_READ`、書き込みは `MAP_WRITE`）の申告が無ければ `InvalidArgument`。
+    /// 3. 範囲がバッファの外なら `InvalidArgument`。続けて `validate_map_alignment` の整列に照らす。
+    /// 4. もう対応付け中なら `InvalidArgument`。
+    ///
+    /// 対応付け中のバッファへの `upload`・`download_*` は、対応付けた範囲の外でも `InvalidArgument`。
+    ///
     /// native では callback が `Send` でなければならない。`Send` でない値を持つ callback は渡せない:
     ///
     /// ```compile_fail,E0277
@@ -150,6 +159,9 @@ pub trait MemoryOps {
     );
 
     /// `buffer` の対応付けを解く。対応付けを持たない実装は `Unsupported` を返す。
+    ///
+    /// 対応付けていないバッファでは何もせず `Ok(())` を返し、何度呼んでもよい。
+    /// ビューが戻っていない（`mem::forget` したビューを含む）間は `InvalidArgument` で、対応付けは変わらない。
     ///
     /// ハンドルを排他で借りるので、範囲・束縛の値・ビューが生きている間に呼ぶコードはコンパイルが通らない。
     ///
@@ -212,6 +224,9 @@ pub trait MemoryOps {
     /// `buffer` の対応付けた範囲のうち `offset` から `len` バイトの、読み取り用のビューを返す。
     /// 対応付けを持たない実装は `Unsupported` を返す。
     ///
+    /// `offset` はバッファの先頭から数える。対応付けていない・書き込みの向きで対応付けた・対応付けた範囲の外・
+    /// `validate_map_alignment` の整列に合わない、のどれかなら `InvalidArgument`。
+    ///
     /// ビューは、この口の持ち主とハンドルの両方を借りる。ビューが生きている間に device を手放すコードと、
     /// ハンドルを `free` に渡すコードは、コンパイルが通らない。
     ///
@@ -259,6 +274,9 @@ pub trait MemoryOps {
 
     /// `buffer` の対応付けた範囲のうち `offset` から `len` バイトの、書き込み用のビューを返す。
     /// 対応付けを持たない実装は `Unsupported` を返す。
+    ///
+    /// `offset` の数え方と拒む条件は `mapped_range` と同じで、求める向きだけが書き込みになる。
+    /// 同じバッファの書き込み用のビューが戻っていなければ、写したハンドルから呼んでも `InvalidArgument`。
     ///
     /// ハンドルを排他で借りるので、範囲・束縛の値・ほかのビューが生きている間に呼ぶコードはコンパイルが通らない。
     ///

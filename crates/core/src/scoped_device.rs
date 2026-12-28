@@ -22,7 +22,7 @@ use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolic
 use crate::error_scope::{ErrorFilter, ErrorRouter};
 use crate::execution::{
     Binding, CheckedBindings, CommandEncoder, CommandQueue, ConstantBinding, DispatchOptions,
-    GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken,
+    GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, QueueDescriptor, SubmitToken,
     ThreadgroupMemory,
 };
 use crate::instance_flags::InstanceFlags;
@@ -109,6 +109,14 @@ mod ops;
 mod graphics;
 
 impl ScopedDevice {
+    /// 中の device の既定の列を、包みを通して呼ぶ値。
+    fn default_queue(&self) -> ScopedQueue<'_> {
+        ScopedQueue {
+            device: self,
+            added: None,
+        }
+    }
+
     /// 中の口が無くなったときの `Unsupported`。
     fn unsupported(&self, op: &'static str) -> ContractError {
         ContractError::Unsupported {
@@ -855,11 +863,40 @@ impl MemoryOps for ScopedDevice {
     }
 }
 
-impl CommandQueue for ScopedDevice {
+/// 包みを通した列。`added` が `None` なら中の device の既定の列。
+///
+/// 旗・記録・範囲は写さず、包みを借りて読む（`__backend_with_flags` が旗を後から置き換える）。
+struct ScopedQueue<'a> {
+    device: &'a ScopedDevice,
+    added: Option<Box<dyn CommandQueue + 'a>>,
+}
+
+impl<'a> ScopedQueue<'a> {
+    /// 中の列。
+    fn target(&self) -> &dyn CommandQueue {
+        match &self.added {
+            Some(queue) => &**queue,
+            None => self.device.inner.queue(),
+        }
+    }
+
+    /// `ScopedDevice::run` を、中の列への呼び出しに使う。
+    fn run<T>(
+        &self,
+        name: &'static str,
+        fields: Option<Fields>,
+        op: impl FnOnce(&dyn CommandQueue) -> Result<T, ContractError>,
+        output: impl FnOnce(&T) -> Fields,
+    ) -> Result<T, ContractError> {
+        self.device.run(name, fields, |_| op(self.target()), output)
+    }
+}
+
+impl CommandQueue for ScopedQueue<'_> {
     fn create_encoder(&self) -> CommandEncoder {
-        let encoder = self.inner.queue().create_encoder();
-        let fields = self.fields(|| vec![("id", encoder.__backend_id())]);
-        self.record("queue.create_encoder", Ok(()), fields);
+        let encoder = self.target().create_encoder();
+        let fields = self.device.fields(|| vec![("id", encoder.__backend_id())]);
+        self.device.record("queue.create_encoder", Ok(()), fields);
         encoder
     }
 
@@ -868,11 +905,13 @@ impl CommandQueue for ScopedDevice {
         commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        let fields = self.fields(|| submit_fields(std::slice::from_ref(&commands), wait));
+        let fields = self
+            .device
+            .fields(|| submit_fields(std::slice::from_ref(&commands), wait));
         self.run(
             "queue.submit",
             fields,
-            |d| d.queue().submit(commands, wait),
+            |queue| queue.submit(commands, wait),
             |v| vec![("sequence", v.sequence)],
         )
     }
@@ -883,7 +922,7 @@ impl CommandQueue for ScopedDevice {
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = submit_fields(&commands, wait);
             fields.extend(after.iter().map(|t| ("after", t.sequence)));
             fields
@@ -891,7 +930,7 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.submit_many",
             fields,
-            |d| d.queue().submit_many(commands, after, wait),
+            |queue| queue.submit_many(commands, after, wait),
             |v| vec![("sequence", v.sequence)],
         )
     }
@@ -903,7 +942,7 @@ impl CommandQueue for ScopedDevice {
         wait: &[ImportedSemaphoreHandle],
         residency_sets: &[&ResidencySetHandle],
     ) -> Result<SubmitToken, ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = submit_fields(&commands, wait);
             fields.extend(after.iter().map(|t| ("after", t.sequence)));
             fields.extend(residency_sets.iter().map(|s| ("set", s.__backend_id())));
@@ -912,32 +951,32 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.submit_with_residency_sets",
             fields,
-            |d| {
+            |queue| {
                 if !residency_sets.is_empty() {
-                    self.gate("submit_with_residency_sets", RESIDENCY_SET)?;
+                    self.device
+                        .gate("submit_with_residency_sets", RESIDENCY_SET)?;
                 }
-                d.queue()
-                    .submit_with_residency_sets(commands, after, wait, residency_sets)
+                queue.submit_with_residency_sets(commands, after, wait, residency_sets)
             },
             |v| vec![("sequence", v.sequence)],
         )
     }
 
     fn poll(&self, token: SubmitToken) -> CompletionState {
-        self.inner.errors().deliver_pending();
-        let state = self.inner.queue().poll(token);
-        self.inner.errors().deliver_reports();
+        self.device.inner.errors().deliver_pending();
+        let state = self.target().poll(token);
+        self.device.inner.errors().deliver_reports();
         state
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
-        self.inner.queue().on_complete(token, callback)
+        self.target().on_complete(token, callback)
     }
 
     #[cfg(target_arch = "wasm32")]
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState)>) {
-        self.inner.queue().on_complete(token, callback)
+        self.target().on_complete(token, callback)
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -946,19 +985,19 @@ impl CommandQueue for ScopedDevice {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| vec![("sequence", token.sequence)]);
+        let fields = self.device.fields(|| vec![("sequence", token.sequence)]);
         self.run(
             "queue.wait_blocking",
             fields,
-            |d| d.queue().wait_blocking(token, timeout),
+            |queue| queue.wait_blocking(token, timeout),
             |_| Vec::new(),
         )
     }
 
     fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
-        self.inner.errors().deliver_pending();
-        let state = self.inner.queue().poll_ex(token);
-        self.inner.errors().deliver_reports();
+        self.device.inner.errors().deliver_pending();
+        let state = self.target().poll_ex(token);
+        self.device.inner.errors().deliver_reports();
         state
     }
 
@@ -968,11 +1007,13 @@ impl CommandQueue for ScopedDevice {
         wait: &[ImportedSemaphoreHandle],
         retry: RetryPolicy,
     ) -> Result<SubmitToken, ContractError> {
-        let fields = self.fields(|| submit_fields(std::slice::from_ref(&commands), wait));
+        let fields = self
+            .device
+            .fields(|| submit_fields(std::slice::from_ref(&commands), wait));
         self.run(
             "queue.submit_ex",
             fields,
-            |d| d.queue().submit_ex(commands, wait, retry),
+            |queue| queue.submit_ex(commands, wait, retry),
             |v| vec![("sequence", v.sequence)],
         )
     }
@@ -984,7 +1025,7 @@ impl CommandQueue for ScopedDevice {
         wait: &[ImportedSemaphoreHandle],
         exportable: bool,
     ) -> Result<SubmitToken, ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = submit_fields(std::slice::from_ref(&commands), wait);
             fields.push(("exportable", u64::from(exportable)));
             fields
@@ -992,18 +1033,18 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.submit_exportable",
             fields,
-            |d| {
+            |queue| {
                 if exportable {
-                    self.gate("submit_exportable", EXTERNAL_INTEROP)?;
+                    self.device.gate("submit_exportable", EXTERNAL_INTEROP)?;
                 }
-                d.queue().submit_exportable(commands, wait, exportable)
+                queue.submit_exportable(commands, wait, exportable)
             },
             |v| vec![("sequence", v.sequence)],
         )
     }
 
     fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
-        self.inner.queue().gpu_timing(token)
+        self.target().gpu_timing(token)
     }
 
     fn dispatch_ex(
@@ -1016,7 +1057,7 @@ impl CommandQueue for ScopedDevice {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
             fields.extend(group_fields(
                 consts,
@@ -1028,8 +1069,8 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.dispatch_ex",
             fields,
-            |d| {
-                d.queue().dispatch_ex(
+            |queue| {
+                queue.dispatch_ex(
                     encoder,
                     pipeline,
                     bindings,
@@ -1050,14 +1091,13 @@ impl CommandQueue for ScopedDevice {
         bindings: &[Binding<'_>],
         dispatch_dims: [u32; 3],
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| dispatch_fields(encoder, pipeline, bindings, dispatch_dims));
+        let fields = self
+            .device
+            .fields(|| dispatch_fields(encoder, pipeline, bindings, dispatch_dims));
         self.run(
             "queue.dispatch",
             fields,
-            |d| {
-                d.queue()
-                    .dispatch(encoder, pipeline, bindings, dispatch_dims)
-            },
+            |queue| queue.dispatch(encoder, pipeline, bindings, dispatch_dims),
             |_| Vec::new(),
         )
     }
@@ -1073,7 +1113,7 @@ impl CommandQueue for ScopedDevice {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = vec![
                 ("encoder", encoder.__backend_id()),
                 ("pipeline", pipeline.__backend_id()),
@@ -1091,8 +1131,8 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.dispatch_indirect_ex",
             fields,
-            |d| {
-                d.queue().dispatch_indirect_ex(
+            |queue| {
+                queue.dispatch_indirect_ex(
                     encoder,
                     pipeline,
                     bindings,
@@ -1113,11 +1153,13 @@ impl CommandQueue for ScopedDevice {
         label: &str,
     ) -> Result<(), ContractError> {
         // 記録には名前の中身を書かない。
-        let fields = self.fields(|| vec![("encoder", encoder.__backend_id())]);
+        let fields = self
+            .device
+            .fields(|| vec![("encoder", encoder.__backend_id())]);
         self.run(
             "queue.set_encoder_label",
             fields,
-            |d| d.queue().set_encoder_label(encoder, label),
+            |queue| queue.set_encoder_label(encoder, label),
             |_| Vec::new(),
         )
     }
@@ -1127,20 +1169,20 @@ impl CommandQueue for ScopedDevice {
         destination: &CaptureDestination,
     ) -> Result<CaptureRegion, ContractError> {
         // 記録には出力先を書かない。
-        let fields = self.fields(Vec::new);
+        let fields = self.device.fields(Vec::new);
         self.run(
             "queue.begin_capture",
             fields,
-            |d| {
-                self.gate("begin_capture", CAPTURE_REGION)?;
-                d.queue().begin_capture(destination)
+            |queue| {
+                self.device.gate("begin_capture", CAPTURE_REGION)?;
+                queue.begin_capture(destination)
             },
             |_| Vec::new(),
         )
     }
 
     fn max_buffer_bytes(&self) -> u64 {
-        self.inner.queue().max_buffer_bytes()
+        self.target().max_buffer_bytes()
     }
 
     fn dispatch_checked(
@@ -1154,7 +1196,7 @@ impl CommandQueue for ScopedDevice {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
             fields.extend(group_fields(
                 consts,
@@ -1167,8 +1209,8 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.dispatch_checked",
             fields,
-            |d| {
-                d.queue().dispatch_checked(
+            |queue| {
+                queue.dispatch_checked(
                     encoder,
                     pipeline,
                     bindings,
@@ -1190,7 +1232,7 @@ impl CommandQueue for ScopedDevice {
         consts: &'a [ConstantBinding<'a>],
         declared: &[OperandSpec<'_>],
     ) -> Result<CheckedBindings<'a>, ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = vec![("pipeline", pipeline.__backend_id())];
             fields.extend(binding_fields(bindings));
             fields.extend([
@@ -1202,10 +1244,7 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.check_bindings",
             fields,
-            |d| {
-                d.queue()
-                    .check_bindings(pipeline, bindings, consts, declared)
-            },
+            |queue| queue.check_bindings(pipeline, bindings, consts, declared),
             |_| Vec::new(),
         )
     }
@@ -1220,7 +1259,7 @@ impl CommandQueue for ScopedDevice {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = dispatch_fields(encoder, pipeline, bindings, threads_per_grid);
             fields.extend(group_fields(
                 consts,
@@ -1232,8 +1271,8 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.dispatch_threads_ex",
             fields,
-            |d| {
-                d.queue().dispatch_threads_ex(
+            |queue| {
+                queue.dispatch_threads_ex(
                     encoder,
                     pipeline,
                     bindings,
@@ -1255,7 +1294,7 @@ impl CommandQueue for ScopedDevice {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = dispatch_fields(
                 encoder,
                 checked.pipeline(),
@@ -1272,8 +1311,8 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.dispatch_prechecked",
             fields,
-            |d| {
-                d.queue().dispatch_prechecked(
+            |queue| {
+                queue.dispatch_prechecked(
                     encoder,
                     checked,
                     dispatch_dims,
@@ -1296,7 +1335,7 @@ impl CommandQueue for ScopedDevice {
         threadgroup_memory: &[ThreadgroupMemory],
         attributes: &LaunchAttributes,
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
             fields.extend(group_fields(
                 consts,
@@ -1309,13 +1348,13 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.dispatch_with_attributes",
             fields,
-            |d| {
+            |queue| {
                 for kind in attributes.kinds().iter() {
                     if let Some(feature) = launch_attribute_feature(kind) {
-                        self.gate("dispatch_with_attributes", feature)?;
+                        self.device.gate("dispatch_with_attributes", feature)?;
                     }
                 }
-                d.queue().dispatch_with_attributes(
+                queue.dispatch_with_attributes(
                     encoder,
                     pipeline,
                     bindings,
@@ -1341,7 +1380,7 @@ impl CommandQueue for ScopedDevice {
         threadgroup_memory: &[ThreadgroupMemory],
         options: &DispatchOptions<'_>,
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
             fields.extend(group_fields(
                 consts,
@@ -1354,8 +1393,8 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.dispatch_with_options",
             fields,
-            |d| {
-                d.queue().dispatch_with_options(
+            |queue| {
+                queue.dispatch_with_options(
                     encoder,
                     pipeline,
                     bindings,
@@ -1382,7 +1421,7 @@ impl CommandQueue for ScopedDevice {
         threadgroup_memory: &[ThreadgroupMemory],
         options: &DispatchOptions<'_>,
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = dispatch_fields(encoder, pipeline, bindings, dispatch_dims);
             fields.extend(group_fields(
                 consts,
@@ -1396,8 +1435,8 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.dispatch_checked_with_options",
             fields,
-            |d| {
-                d.queue().dispatch_checked_with_options(
+            |queue| {
+                queue.dispatch_checked_with_options(
                     encoder,
                     pipeline,
                     bindings,
@@ -1422,7 +1461,7 @@ impl CommandQueue for ScopedDevice {
         threadgroup_memory: &[ThreadgroupMemory],
         options: &DispatchOptions<'_>,
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
+        let fields = self.device.fields(|| {
             let mut fields = dispatch_fields(
                 encoder,
                 checked.pipeline(),
@@ -1440,8 +1479,8 @@ impl CommandQueue for ScopedDevice {
         self.run(
             "queue.dispatch_prechecked_with_options",
             fields,
-            |d| {
-                d.queue().dispatch_prechecked_with_options(
+            |queue| {
+                queue.dispatch_prechecked_with_options(
                     encoder,
                     checked,
                     dispatch_dims,
@@ -1451,6 +1490,327 @@ impl CommandQueue for ScopedDevice {
                 )
             },
             |_| Vec::new(),
+        )
+    }
+}
+
+impl CommandQueue for ScopedDevice {
+    fn create_encoder(&self) -> CommandEncoder {
+        self.default_queue().create_encoder()
+    }
+
+    fn submit(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue().submit(commands, wait)
+    }
+
+    fn submit_many(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue().submit_many(commands, after, wait)
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue()
+            .submit_with_residency_sets(commands, after, wait, residency_sets)
+    }
+
+    fn poll(&self, token: SubmitToken) -> CompletionState {
+        self.default_queue().poll(token)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+        self.default_queue().on_complete(token, callback)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState)>) {
+        self.default_queue().on_complete(token, callback)
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_blocking(
+        &self,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().wait_blocking(token, timeout)
+    }
+
+    fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        self.default_queue().poll_ex(token)
+    }
+
+    fn submit_ex(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        retry: RetryPolicy,
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue().submit_ex(commands, wait, retry)
+    }
+
+    #[cfg(feature = "ext-interop")]
+    fn submit_exportable(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        exportable: bool,
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue()
+            .submit_exportable(commands, wait, exportable)
+    }
+
+    fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
+        self.default_queue().gpu_timing(token)
+    }
+
+    fn dispatch_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        dispatch_dims: [u32; 3],
+    ) -> Result<(), ContractError> {
+        self.default_queue()
+            .dispatch(encoder, pipeline, bindings, dispatch_dims)
+    }
+
+    fn dispatch_indirect_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_indirect_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            indirect,
+            indirect_offset,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.default_queue().set_encoder_label(encoder, label)
+    }
+
+    fn begin_capture(
+        &self,
+        destination: &CaptureDestination,
+    ) -> Result<CaptureRegion, ContractError> {
+        self.default_queue().begin_capture(destination)
+    }
+
+    fn max_buffer_bytes(&self) -> u64 {
+        self.default_queue().max_buffer_bytes()
+    }
+
+    fn dispatch_checked(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_checked(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn check_bindings<'a>(
+        &self,
+        pipeline: &'a PipelineHandle,
+        bindings: &'a [Binding<'a>],
+        consts: &'a [ConstantBinding<'a>],
+        declared: &[OperandSpec<'_>],
+    ) -> Result<CheckedBindings<'a>, ContractError> {
+        self.default_queue()
+            .check_bindings(pipeline, bindings, consts, declared)
+    }
+
+    fn dispatch_threads_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        threads_per_grid: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_threads_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            threads_per_grid,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch_prechecked(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_prechecked(
+            encoder,
+            checked,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_with_attributes(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            attributes,
+        )
+    }
+
+    fn dispatch_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_with_options(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        )
+    }
+
+    fn dispatch_checked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_checked_with_options(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        )
+    }
+
+    fn dispatch_prechecked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_prechecked_with_options(
+            encoder,
+            checked,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
         )
     }
 }
@@ -1482,6 +1842,22 @@ impl Device for ScopedDevice {
 
     fn queue(&self) -> &dyn CommandQueue {
         self
+    }
+
+    fn create_queue(
+        &self,
+        descriptor: &QueueDescriptor,
+    ) -> Result<Box<dyn CommandQueue + '_>, ContractError> {
+        let added = self.run(
+            "device.create_queue",
+            self.fields(Vec::new),
+            |d| d.create_queue(descriptor),
+            |_| Vec::new(),
+        )?;
+        Ok(Box::new(ScopedQueue {
+            device: self,
+            added: Some(added),
+        }))
     }
 
     fn poll_device(&self) -> CompletionStateEx {

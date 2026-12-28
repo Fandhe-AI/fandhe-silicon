@@ -335,9 +335,45 @@ impl MemoryOps for ValidationLayer {
     }
 }
 
-impl CommandQueue for ValidationLayer {
+/// 検証の層を通した列。`added` が `None` なら中の device の既定の列。
+///
+/// 用途の表とロストの記憶は写さず、層を借りて使う。
+pub(super) struct ValidationQueue<'a> {
+    pub(super) layer: &'a ValidationLayer,
+    pub(super) added: Option<Box<dyn CommandQueue + 'a>>,
+}
+
+impl ValidationQueue<'_> {
+    /// 中の列。
+    fn target(&self) -> &dyn CommandQueue {
+        match &self.added {
+            Some(queue) => &**queue,
+            None => self.layer.inner.queue(),
+        }
+    }
+
+    /// `ValidationLayer::call` を、中の列への呼び出しに使う。
+    fn call<T>(
+        &self,
+        f: impl FnOnce(&dyn CommandQueue) -> Result<T, ContractError>,
+    ) -> Result<T, ContractError> {
+        self.layer.call(|_| f(self.target()))
+    }
+
+    /// `ValidationLayer::checked` を、中の列への呼び出しに使う。
+    fn checked<'a, T>(
+        &self,
+        op: &'static str,
+        items: impl IntoIterator<Item = (&'a BufferHandle, UsageRole)>,
+        f: impl FnOnce(&dyn CommandQueue) -> Result<T, ContractError>,
+    ) -> Result<T, ContractError> {
+        self.layer.checked(op, items, |_| f(self.target()))
+    }
+}
+
+impl CommandQueue for ValidationQueue<'_> {
     fn create_encoder(&self) -> CommandEncoder {
-        self.inner.queue().create_encoder()
+        self.target().create_encoder()
     }
 
     fn submit(
@@ -345,7 +381,7 @@ impl CommandQueue for ValidationLayer {
         commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.call(|d| d.queue().submit(commands, wait))
+        self.call(|queue| queue.submit(commands, wait))
     }
 
     fn submit_many(
@@ -354,7 +390,7 @@ impl CommandQueue for ValidationLayer {
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.call(|d| d.queue().submit_many(commands, after, wait))
+        self.call(|queue| queue.submit_many(commands, after, wait))
     }
 
     fn submit_with_residency_sets(
@@ -364,24 +400,21 @@ impl CommandQueue for ValidationLayer {
         wait: &[ImportedSemaphoreHandle],
         residency_sets: &[&ResidencySetHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.call(|d| {
-            d.queue()
-                .submit_with_residency_sets(commands, after, wait, residency_sets)
-        })
+        self.call(|queue| queue.submit_with_residency_sets(commands, after, wait, residency_sets))
     }
 
     fn poll(&self, token: SubmitToken) -> CompletionState {
-        self.inner.queue().poll(token)
+        self.target().poll(token)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
-        self.inner.queue().on_complete(token, callback)
+        self.target().on_complete(token, callback)
     }
 
     #[cfg(target_arch = "wasm32")]
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState)>) {
-        self.inner.queue().on_complete(token, callback)
+        self.target().on_complete(token, callback)
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -390,11 +423,11 @@ impl CommandQueue for ValidationLayer {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        self.call(|d| d.queue().wait_blocking(token, timeout))
+        self.call(|queue| queue.wait_blocking(token, timeout))
     }
 
     fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
-        self.inner.queue().poll_ex(token)
+        self.target().poll_ex(token)
     }
 
     fn submit_ex(
@@ -403,7 +436,7 @@ impl CommandQueue for ValidationLayer {
         wait: &[ImportedSemaphoreHandle],
         retry: RetryPolicy,
     ) -> Result<SubmitToken, ContractError> {
-        self.call(|d| d.queue().submit_ex(commands, wait, retry))
+        self.call(|queue| queue.submit_ex(commands, wait, retry))
     }
 
     #[cfg(feature = "ext-interop")]
@@ -413,11 +446,11 @@ impl CommandQueue for ValidationLayer {
         wait: &[ImportedSemaphoreHandle],
         exportable: bool,
     ) -> Result<SubmitToken, ContractError> {
-        self.call(|d| d.queue().submit_exportable(commands, wait, exportable))
+        self.call(|queue| queue.submit_exportable(commands, wait, exportable))
     }
 
     fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
-        self.inner.queue().gpu_timing(token)
+        self.target().gpu_timing(token)
     }
 
     fn dispatch_ex(
@@ -430,8 +463,8 @@ impl CommandQueue for ValidationLayer {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        self.checked("dispatch_ex", storage_items(bindings), |d| {
-            d.queue().dispatch_ex(
+        self.checked("dispatch_ex", storage_items(bindings), |queue| {
+            queue.dispatch_ex(
                 encoder,
                 pipeline,
                 bindings,
@@ -450,9 +483,8 @@ impl CommandQueue for ValidationLayer {
         bindings: &[Binding<'_>],
         dispatch_dims: [u32; 3],
     ) -> Result<(), ContractError> {
-        self.checked("dispatch", storage_items(bindings), |d| {
-            d.queue()
-                .dispatch(encoder, pipeline, bindings, dispatch_dims)
+        self.checked("dispatch", storage_items(bindings), |queue| {
+            queue.dispatch(encoder, pipeline, bindings, dispatch_dims)
         })
     }
 
@@ -468,8 +500,8 @@ impl CommandQueue for ValidationLayer {
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
         let items = storage_items(bindings).chain([(indirect, UsageRole::IndirectArguments)]);
-        self.checked("dispatch_indirect_ex", items, |d| {
-            d.queue().dispatch_indirect_ex(
+        self.checked("dispatch_indirect_ex", items, |queue| {
+            queue.dispatch_indirect_ex(
                 encoder,
                 pipeline,
                 bindings,
@@ -487,18 +519,18 @@ impl CommandQueue for ValidationLayer {
         encoder: &mut CommandEncoder,
         label: &str,
     ) -> Result<(), ContractError> {
-        self.call(|d| d.queue().set_encoder_label(encoder, label))
+        self.call(|queue| queue.set_encoder_label(encoder, label))
     }
 
     fn begin_capture(
         &self,
         destination: &crate::capture::CaptureDestination,
     ) -> Result<crate::capture::CaptureRegion, ContractError> {
-        self.call(|d| d.queue().begin_capture(destination))
+        self.call(|queue| queue.begin_capture(destination))
     }
 
     fn max_buffer_bytes(&self) -> u64 {
-        self.inner.queue().max_buffer_bytes()
+        self.target().max_buffer_bytes()
     }
 
     fn dispatch_checked(
@@ -512,8 +544,8 @@ impl CommandQueue for ValidationLayer {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        self.checked("dispatch_checked", storage_items(bindings), |d| {
-            d.queue().dispatch_checked(
+        self.checked("dispatch_checked", storage_items(bindings), |queue| {
+            queue.dispatch_checked(
                 encoder,
                 pipeline,
                 bindings,
@@ -533,9 +565,8 @@ impl CommandQueue for ValidationLayer {
         consts: &'a [ConstantBinding<'a>],
         declared: &[OperandSpec<'_>],
     ) -> Result<CheckedBindings<'a>, ContractError> {
-        self.checked("check_bindings", storage_items(bindings), |d| {
-            d.queue()
-                .check_bindings(pipeline, bindings, consts, declared)
+        self.checked("check_bindings", storage_items(bindings), |queue| {
+            queue.check_bindings(pipeline, bindings, consts, declared)
         })
     }
 
@@ -549,8 +580,8 @@ impl CommandQueue for ValidationLayer {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        self.checked("dispatch_threads_ex", storage_items(bindings), |d| {
-            d.queue().dispatch_threads_ex(
+        self.checked("dispatch_threads_ex", storage_items(bindings), |queue| {
+            queue.dispatch_threads_ex(
                 encoder,
                 pipeline,
                 bindings,
@@ -573,8 +604,8 @@ impl CommandQueue for ValidationLayer {
         self.checked(
             "dispatch_prechecked",
             storage_items(checked.bindings()),
-            |d| {
-                d.queue().dispatch_prechecked(
+            |queue| {
+                queue.dispatch_prechecked(
                     encoder,
                     checked,
                     dispatch_dims,
@@ -596,18 +627,22 @@ impl CommandQueue for ValidationLayer {
         threadgroup_memory: &[ThreadgroupMemory],
         attributes: &LaunchAttributes,
     ) -> Result<(), ContractError> {
-        self.checked("dispatch_with_attributes", storage_items(bindings), |d| {
-            d.queue().dispatch_with_attributes(
-                encoder,
-                pipeline,
-                bindings,
-                consts,
-                dispatch_dims,
-                threads_per_threadgroup,
-                threadgroup_memory,
-                attributes,
-            )
-        })
+        self.checked(
+            "dispatch_with_attributes",
+            storage_items(bindings),
+            |queue| {
+                queue.dispatch_with_attributes(
+                    encoder,
+                    pipeline,
+                    bindings,
+                    consts,
+                    dispatch_dims,
+                    threads_per_threadgroup,
+                    threadgroup_memory,
+                    attributes,
+                )
+            },
+        )
     }
 
     fn dispatch_with_options(
@@ -621,8 +656,8 @@ impl CommandQueue for ValidationLayer {
         threadgroup_memory: &[ThreadgroupMemory],
         options: &DispatchOptions<'_>,
     ) -> Result<(), ContractError> {
-        self.checked("dispatch_with_options", storage_items(bindings), |d| {
-            d.queue().dispatch_with_options(
+        self.checked("dispatch_with_options", storage_items(bindings), |queue| {
+            queue.dispatch_with_options(
                 encoder,
                 pipeline,
                 bindings,
@@ -650,8 +685,8 @@ impl CommandQueue for ValidationLayer {
         self.checked(
             "dispatch_checked_with_options",
             storage_items(bindings),
-            |d| {
-                d.queue().dispatch_checked_with_options(
+            |queue| {
+                queue.dispatch_checked_with_options(
                     encoder,
                     pipeline,
                     bindings,
@@ -678,8 +713,8 @@ impl CommandQueue for ValidationLayer {
         self.checked(
             "dispatch_prechecked_with_options",
             storage_items(checked.bindings()),
-            |d| {
-                d.queue().dispatch_prechecked_with_options(
+            |queue| {
+                queue.dispatch_prechecked_with_options(
                     encoder,
                     checked,
                     dispatch_dims,
@@ -688,6 +723,327 @@ impl CommandQueue for ValidationLayer {
                     options,
                 )
             },
+        )
+    }
+}
+
+impl CommandQueue for ValidationLayer {
+    fn create_encoder(&self) -> CommandEncoder {
+        self.default_queue().create_encoder()
+    }
+
+    fn submit(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue().submit(commands, wait)
+    }
+
+    fn submit_many(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue().submit_many(commands, after, wait)
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue()
+            .submit_with_residency_sets(commands, after, wait, residency_sets)
+    }
+
+    fn poll(&self, token: SubmitToken) -> CompletionState {
+        self.default_queue().poll(token)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+        self.default_queue().on_complete(token, callback)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState)>) {
+        self.default_queue().on_complete(token, callback)
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_blocking(
+        &self,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().wait_blocking(token, timeout)
+    }
+
+    fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        self.default_queue().poll_ex(token)
+    }
+
+    fn submit_ex(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        retry: RetryPolicy,
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue().submit_ex(commands, wait, retry)
+    }
+
+    #[cfg(feature = "ext-interop")]
+    fn submit_exportable(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        exportable: bool,
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue()
+            .submit_exportable(commands, wait, exportable)
+    }
+
+    fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
+        self.default_queue().gpu_timing(token)
+    }
+
+    fn dispatch_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        dispatch_dims: [u32; 3],
+    ) -> Result<(), ContractError> {
+        self.default_queue()
+            .dispatch(encoder, pipeline, bindings, dispatch_dims)
+    }
+
+    fn dispatch_indirect_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_indirect_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            indirect,
+            indirect_offset,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.default_queue().set_encoder_label(encoder, label)
+    }
+
+    fn begin_capture(
+        &self,
+        destination: &crate::capture::CaptureDestination,
+    ) -> Result<crate::capture::CaptureRegion, ContractError> {
+        self.default_queue().begin_capture(destination)
+    }
+
+    fn max_buffer_bytes(&self) -> u64 {
+        self.default_queue().max_buffer_bytes()
+    }
+
+    fn dispatch_checked(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_checked(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn check_bindings<'a>(
+        &self,
+        pipeline: &'a PipelineHandle,
+        bindings: &'a [Binding<'a>],
+        consts: &'a [ConstantBinding<'a>],
+        declared: &[OperandSpec<'_>],
+    ) -> Result<CheckedBindings<'a>, ContractError> {
+        self.default_queue()
+            .check_bindings(pipeline, bindings, consts, declared)
+    }
+
+    fn dispatch_threads_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        threads_per_grid: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_threads_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            threads_per_grid,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch_prechecked(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_prechecked(
+            encoder,
+            checked,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_with_attributes(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            attributes,
+        )
+    }
+
+    fn dispatch_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_with_options(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        )
+    }
+
+    fn dispatch_checked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_checked_with_options(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        )
+    }
+
+    fn dispatch_prechecked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_prechecked_with_options(
+            encoder,
+            checked,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
         )
     }
 }

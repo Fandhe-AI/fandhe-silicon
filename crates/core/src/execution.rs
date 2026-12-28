@@ -52,7 +52,7 @@ pub use query_check::{
 pub(crate) use submit::EncoderCloser;
 #[doc(hidden)]
 pub use submit::{__BackendEncoderCloser, __BackendSharedEncoderCloser, __backend_next_encoder_id};
-pub use submit::{CommandEncoder, CommandQueue, GpuTiming, SubmitToken};
+pub use submit::{CommandEncoder, CommandQueue, GpuTiming, QueueDescriptor, SubmitToken};
 
 use crate::shader_runtime_checks::WgslOptions;
 
