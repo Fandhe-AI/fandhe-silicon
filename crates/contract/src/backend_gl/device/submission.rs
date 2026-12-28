@@ -654,6 +654,11 @@ mod tests {
 
         /// 名前の扱いを選んで、同じ context に device を開く。
         fn another_named(&self, labels: Labels) -> GlDevice {
+            if self.part.context.has_opened() {
+                self.source
+                    .simulation
+                    .answer_next(Call::Gl(GlCall::GetError), 0);
+            }
             let request = DeviceRequest {
                 backend: BACKEND,
                 profile: Profile::ComputeOnly,

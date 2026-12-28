@@ -373,9 +373,21 @@ impl GlDevice {
         if part.context.is_out_of_memory() {
             return Err(unavailable("the GL context ran out of memory earlier"));
         }
+        // 前の device が残したエラーは、物を作る前に取っておき、この context の次の投入の失敗にする。
+        if part.context.has_opened() {
+            let earlier = read_errors(&gl);
+            if is_fatal(&earlier) {
+                if earlier.contains(&GL_OUT_OF_MEMORY) {
+                    part.context.set_out_of_memory();
+                }
+                return Err(unavailable("an earlier GL error left the context unusable"));
+            }
+            part.context.keep_errors(&earlier);
+        }
         let texture_support = textures::read_support(&gl, context);
         let objects = Objects::open(&gl, &part.context, srgb_clear).map_err(unavailable)?;
         let label_delivery = labels.functions_used() && gl.has_debug_groups();
+        part.context.set_opened();
         drop(gl);
         Ok(Self {
             objects,
@@ -1322,9 +1334,15 @@ mod tests {
             self.open_with(Profile::ComputeOnly, DeviceOwnership::ProductIndependent)
         }
 
+        /// 開いたことのある context に、残ったエラーの無い device を開く。
+        fn open_next(&self) -> GlDevice {
+            self.source.simulation.answer_next(GET_ERROR, 0);
+            self.open().unwrap()
+        }
+
         /// 同じ context に device を 2 つ開く。
         fn open_twice(&self) -> [GlDevice; 2] {
-            [self.open().unwrap(), self.open().unwrap()]
+            [self.open().unwrap(), self.open_next()]
         }
 
         /// 開くのに失敗することを照らし、その間の呼び出しが `expected` と同じことを見る。
@@ -1576,6 +1594,30 @@ mod tests {
     }
 
     #[test]
+    fn an_error_left_by_an_earlier_device_is_kept_and_the_next_one_opens() {
+        let answers = [0, 0x0502, 0, 0];
+        let fixture = Fixture::new(named(2).answering(GET_ERROR, &answers));
+        let first = fixture.open().unwrap();
+        let second = fixture.open().unwrap();
+        assert_eq!(fixture.part.context.take_kept_errors(), [0x0502]);
+        fixture.assert_all_used();
+        drop((first, second));
+    }
+
+    #[test]
+    fn a_fatal_error_left_by_an_earlier_device_stops_the_next_opening() {
+        for (code, ends_the_context) in [(0x0505_u64, true), (0x0507, false)] {
+            let answers = [0, code, 0];
+            let fixture = Fixture::new(named(1).answering(GET_ERROR, &answers));
+            let first = fixture.open().unwrap();
+            fixture.assert_fails(&[MARK, READ_ERROR, READ_ERROR]);
+            assert_eq!(fixture.part.context.is_out_of_memory(), ends_the_context);
+            fixture.assert_all_used();
+            drop(first);
+        }
+    }
+
+    #[test]
     fn without_the_turn_nothing_is_called_and_the_objects_are_left() {
         let fixture = Fixture::new(named(1).answering(GET_ERROR, &[0]));
         let device = fixture.open().unwrap();
@@ -1641,7 +1683,7 @@ mod tests {
     fn the_device_describes_itself_and_keeps_the_context_alive() {
         let fixture = Fixture::new(named(2).answering(GET_ERROR, &[0, 0]));
         let first = fixture.open().unwrap();
-        let second = fixture.open().unwrap();
+        let second = fixture.open_next();
         assert!(second.generation() > first.generation());
         assert_eq!(first.backend(), BackendKind::Gl);
         assert!(matches!(
@@ -1667,7 +1709,7 @@ mod tests {
     fn encoders_are_counted_until_dropped_and_call_no_gl_function() {
         let fixture = Fixture::new(named(2).answering(GET_ERROR, &[0, 0]));
         let device = fixture.open().unwrap();
-        let other = fixture.open().unwrap();
+        let other = fixture.open_next();
         let ((), calls) = fixture.source.simulation.during(|| {
             let first = device.create_encoder();
             let second = device.create_encoder();

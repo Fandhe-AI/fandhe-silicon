@@ -41,6 +41,7 @@ context を current にする口（`MarkSource`）を実装する型は試験の
 | 落とす | 順番を取り、作ったのと逆の順に 1 回ずつ消す | 同上 |
 | 名前を作れないとき | そこで止め、エラーを読み切り、それまでに作った物を 1 回ずつ消して `DeviceUnavailable` | `each_failed_creation_deletes_what_was_made_and_ends_the_context` |
 | 最後にエラーがあるとき | 全部の物を 1 回ずつ消して `DeviceUnavailable` | `an_error_at_the_end_deletes_everything` |
+| 前の device が残したエラー | 2 回目からは、物を作る前に読み切って取っておき、次の投入の失敗にする。続けられないエラーなら `DeviceUnavailable` | `an_error_left_by_an_earlier_device_is_kept_and_the_next_one_opens`・`a_fatal_error_left_by_an_earlier_device_stops_the_next_opening` |
 | メモリ不足の後 | 名前を作れなかったか、読んだエラーに `GL_OUT_OF_MEMORY` があった context では、次からは GL の関数を呼ばずに `DeviceUnavailable`。ほかのエラーの後は、もう 1 回開ける | `each_failed_creation_deletes_what_was_made_and_ends_the_context`・`an_error_at_the_end_deletes_everything`・`a_context_that_failed_without_running_out_of_memory_opens_again` |
 | エラーが無くならないとき | 16 回で読むのをやめ、エラーがあったものとして扱う | `a_driver_that_repeats_an_error_does_not_hang_the_opening` |
 | 順番が来ないとき | 開く処理は `DeviceUnavailable`。落とすときは物を残す。どちらも呼び出しは 1 回もしない | `without_the_turn_nothing_is_called_and_the_objects_are_left` |
