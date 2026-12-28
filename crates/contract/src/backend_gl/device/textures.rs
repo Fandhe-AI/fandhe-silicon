@@ -58,6 +58,8 @@ struct LiveTexture {
     /// ハンドルに載せた世代。
     generation: u64,
     name: Name,
+    /// 使う命令を送った最後の投入。無ければ 0。
+    last_use: u64,
 }
 
 /// テクスチャの表。
@@ -66,23 +68,28 @@ pub(super) struct Textures {
     /// 発行済みのテクスチャ。鍵はハンドルの識別子。
     live: BTreeMap<u64, LiveTexture>,
     /// 破棄を受け付けて、GL から消していない物。
-    doomed: Vec<Name>,
+    doomed: Vec<LiveTexture>,
 }
 
 impl Textures {
-    /// 破棄を受け付けた物を GL から消す。
-    pub(super) fn delete_doomed(&mut self, gl: &Current<'_>) {
-        for name in self.doomed.drain(..) {
-            name.delete(gl);
+    /// 破棄を受け付けた物のうち、使った投入の完了を確かめた物を GL から消す。`confirmed` は、確かめた最後の投入。
+    pub(super) fn delete_doomed(&mut self, gl: &Current<'_>, confirmed: u64) {
+        let unused = |texture: &mut LiveTexture| texture.last_use <= confirmed;
+        for texture in self.doomed.extract_if(.., unused) {
+            texture.name.delete(gl);
         }
     }
 
-    /// 持っている物を全部 GL から消す。
-    pub(super) fn delete_all(mut self, gl: &Current<'_>) {
-        self.delete_doomed(gl);
-        for texture in self.live.into_values() {
+    /// 持っている物を全部 GL から消す。使っている投入が残っていないときに呼ぶ。
+    pub(super) fn delete_all(self, gl: &Current<'_>) {
+        for texture in self.doomed.into_iter().chain(self.live.into_values()) {
             texture.name.delete(gl);
         }
+    }
+
+    /// 使う命令を送った最後の投入を書く欄。発行済みでなければ `None`。
+    pub(super) fn last_use(&mut self, id: u64) -> Option<&mut u64> {
+        self.live.get_mut(&id).map(|texture| &mut texture.last_use)
     }
 }
 
@@ -222,14 +229,18 @@ impl GlDevice {
     /// 表に入れて、ハンドルを作る。
     fn issue_texture(&self, id: u64, name: Name, desc: &TextureDescriptor<'_>) -> TextureHandle {
         let generation = self.generation();
-        let live = LiveTexture { generation, name };
+        let live = LiveTexture {
+            generation,
+            name,
+            last_use: 0,
+        };
         self.lock_textures().live.insert(id, live);
         TextureHandle::__backend_new(generation, id, self.id, desc)
     }
 
     /// テクスチャを破棄する。この device の表に無いハンドルでは何もしない。
     ///
-    /// 投入も命令の記録もテクスチャを使わないので、GPU の完了は待たない。順番が取れないときの扱いは、バッファの解放と同じ。
+    /// 待たない。送った命令が使っているときと、順番が取れないときの扱いは、バッファの解放と同じ。
     pub(super) fn destroy_texture(&self, handle: &TextureHandle) {
         {
             let mut textures = self.lock_textures();
@@ -242,7 +253,7 @@ impl GlDevice {
                 return;
             }
             if let Some(texture) = textures.live.remove(&id) {
-                textures.doomed.push(texture.name);
+                textures.doomed.push(texture);
             }
         }
         self.flush_doomed();

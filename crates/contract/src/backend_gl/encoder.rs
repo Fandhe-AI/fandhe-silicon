@@ -20,16 +20,29 @@ pub(super) enum Command {
     /// 試験で、識別子のバッファを束縛する命令。
     #[cfg(test)]
     BindBuffer(u64),
+    /// 試験で、GL を呼ばずに使ったことだけを残す命令。
+    #[cfg(test)]
+    Use(Used),
+}
+
+/// 命令が使う物。GL の名前は持たず、投入のときに device の表から引く識別子で指す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Used {
+    Buffer(u64),
+    Texture(u64),
+    Sampler(u64),
 }
 
 impl Command {
-    /// 使うバッファの識別子。GL の名前は持たず、投入のときに device の表から引く。
-    pub(super) fn buffer(&self) -> Option<u64> {
+    /// 使う物。ここで返した物だけが、投入の完了まで GL から消されずに残る。
+    pub(super) fn used(&self) -> Option<Used> {
         match *self {
             #[cfg(test)]
             Self::Numbered(_) => None,
             #[cfg(test)]
-            Self::BindBuffer(id) => Some(id),
+            Self::BindBuffer(id) => Some(Used::Buffer(id)),
+            #[cfg(test)]
+            Self::Use(used) => Some(used),
         }
     }
 }

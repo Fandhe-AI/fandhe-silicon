@@ -105,6 +105,7 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | 確保の前から溜まっていたほかのエラーは、context に取っておき、確保は失敗しない | `an_earlier_error_is_kept_and_does_not_fail_the_creation` |
 | 破棄は GL の物を 1 回だけ消す。知らないハンドルでは何もしない | `a_texture_is_allocated_counted_and_deleted_once`・`a_handle_the_device_does_not_hold_destroys_nothing` |
 | 順番が取れない破棄は、次に順番を取ったときに消す | `without_the_turn_a_texture_waits_for_the_next_allocation` |
+| 送った命令が使っているテクスチャは、使った投入の完了を確かめるまで消さない（[gl-submit](gl-submit.md)） | `backend_gl::device::submission::tests` の `a_texture_and_a_sampler_in_use_are_deleted_after_their_submission_completes` |
 | device を落とすと、残っている物を全部消す | `dropping_the_device_deletes_every_texture_that_is_left` |
 | 数は `texture_counts` が答える。公開の計数器（`internal_counters`）には載せない | `a_texture_is_allocated_counted_and_deleted_once` |
 | 既定の framebuffer を表すテクスチャは、mip と層が 1、幅と高さが 0。作るときも破棄するときも、その GL の物を作らず消さない | `the_default_framebuffer_is_an_empty_texture_that_gl_never_deletes` |

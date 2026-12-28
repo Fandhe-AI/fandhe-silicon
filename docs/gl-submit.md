@@ -11,7 +11,7 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | 待ちと周期 | 同じファイルの `wait_submission`・`wait_idle`・`timestamp_period` | 同ファイル |
 | 呼ぶ所 | 試験だけ。公開の `submit`・`submit_many`・`wait_blocking` は `Unsupported`、`poll` は `Lost`、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_submission\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
 | 投入の表 | `Submissions`。番号・完了を確かめた番号・fence（[gl-fence](gl-fence.md)）・失敗を控えた投入を持つ | 同ファイル |
-| 命令 | 記録できる製品の命令は無い。動きは、バッファを束縛する試験の命令で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
+| 命令 | 記録できる製品の命令は無い。動きは、試験の命令（バッファを束縛する命令と、使ったことだけを残す命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
 
 ## 投入
 
@@ -23,7 +23,7 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | 全部の命令の後に、完了した sync を消し、新しい sync を作り、`glFlush` を呼び、`glGetError` を読み切る | 同上・`a_submission_deletes_the_completed_syncs_before_its_signal` |
 | 印の通し番号は 1 から増える。断った投入は番号を使わない | `a_submission_refused_by_its_arguments_calls_nothing` |
 | `after` の印の持ち主（`DeviceMismatch`・`DeviceLost`）、空の列（`InvalidArgument`）、空でない `wait`（`Unsupported`）、記録中でない記録先（`InvalidArgument`）の順に照らし、GL を呼ばずに断る。記録先は、断っても消費する | 同上 |
-| 命令はバッファの識別子を持ち、投入のときに device の表から GL の名前を引く。1 つでも解放されていれば、GL の関数を呼ばずに `InvalidArgument` | `a_submission_that_uses_a_released_buffer_runs_nothing` |
+| 命令はバッファ・テクスチャ・サンプラーの識別子を持ち、投入のときに device の表から引く。1 つでも解放されていれば、GL の関数を呼ばずに `InvalidArgument`。残っているほかの物は使用中にならない | `a_submission_that_uses_a_released_buffer_runs_nothing`・`a_released_object_leaves_the_others_unused` |
 | 順番が来なければ `Timeout`。ロストにしない | `a_submission_without_the_turn_times_out_and_is_not_counted` |
 | 番号が尽きれば `BackendFailure` | `a_device_without_submission_numbers_left_runs_nothing` |
 | sync を作れなければ、エラーの種類によらず `DeviceLost` で、device は以後使えない。同じ context の別の device も使えなくなるのは、`GL_OUT_OF_MEMORY` を読んだときだけ | `a_sync_that_is_not_created_loses_the_device_and_keeps_what_it_used` |
@@ -60,18 +60,19 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 
 - `wait_idle` の時間に上限は無い
 
-## 使用中のバッファの解放
+## 使用中の物の解放
 
 | 事実 | 試験 |
 | ---- | ---- |
 | 記録しただけの命令が使うバッファは、待たずに消す。その命令の投入は断る | `a_submission_that_uses_a_released_buffer_runs_nothing` |
 | 投入が順番を持っている間に解放されたバッファは、命令から引き続き使え、その投入の完了を確かめてから消す | `a_buffer_released_while_its_submission_runs_keeps_its_name` |
 | 送った命令が使うバッファは、使った最後の投入の完了を確かめるまで残し、`pending_release_count` に数える。確かめた操作の中で消す | `a_buffer_in_use_is_deleted_after_its_last_submission_completes` |
+| 送った命令が使うテクスチャとサンプラーも、使った最後の投入の完了を確かめるまで残す。その間も、新しい投入では使えない | `a_texture_and_a_sampler_in_use_are_deleted_after_their_submission_completes` |
 | ロストになった投入が使ったバッファは、完了を知れないので、device を落とすまで残す | `a_sync_that_is_not_created_loses_the_device_and_keeps_what_it_used`・`a_fatal_error_after_a_submission_loses_the_device` |
-| device を落とすとき、完了を確かめていない投入があれば `glFinish` を呼んでから消す。無ければ呼ばない | `dropping_the_device_waits_only_when_a_submission_is_not_confirmed` |
+| device を落とすとき、完了を確かめていない投入があれば `glFinish` を呼んでから消す。無ければ呼ばない | `dropping_the_device_waits_only_when_a_submission_is_not_confirmed`・`dropping_the_device_waits_before_it_deletes_what_is_in_use` |
 
 - `glFinish` は、命令が終わるまで戻らない。待つ時間に上限は無い
-- テクスチャ・サンプラー・問合せの組を使う命令は無いので、それらの破棄は投入を待たない
+- 問合せの組を使う命令は無いので、組の破棄は投入を待たない
 - 模擬は、ドライバーの動きを持たない。照らすのは呼び出しの列と引数。本物の GL の context での結果は、この頁に無い
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device::submission`。

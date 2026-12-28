@@ -36,6 +36,8 @@ struct LiveSampler {
     name: Sampler,
     /// 作ったときの値。
     resolved: ResolvedSampler,
+    /// 使う命令を送った最後の投入。無ければ 0。
+    last_use: u64,
 }
 
 /// サンプラーの表。
@@ -46,30 +48,38 @@ pub(super) struct Samplers {
     /// 作っている途中の数。
     reserved: usize,
     /// 破棄を受け付けて、GL から消していない物。
-    doomed: Vec<Sampler>,
+    doomed: Vec<LiveSampler>,
 }
 
 impl Samplers {
-    /// 破棄を受け付けた物を GL から消す。
-    pub(super) fn delete_doomed(&mut self, gl: &Current<'_>) {
-        for name in self.doomed.drain(..) {
-            gl.delete_sampler(name);
-        }
-    }
-
-    /// 持っている物を全部 GL から消す。
-    pub(super) fn delete_all(mut self, gl: &Current<'_>) {
-        self.delete_doomed(gl);
-        for sampler in self.live.into_values() {
+    /// 破棄を受け付けた物のうち、使った投入の完了を確かめた物を GL から消す。`confirmed` は、確かめた最後の投入。
+    pub(super) fn delete_doomed(&mut self, gl: &Current<'_>, confirmed: u64) {
+        let unused = |sampler: &mut LiveSampler| sampler.last_use <= confirmed;
+        for sampler in self.doomed.extract_if(.., unused) {
             gl.delete_sampler(sampler.name);
         }
     }
 
-    /// 作る枠を 1 つ取る。作っている途中の物も数えるので、同時に作っても `CAPACITY` を超えない。
-    ///
-    /// `doomed` は数えない。作成が、作る前に GL から消す。
+    /// 持っている物を全部 GL から消す。使っている投入が残っていないときに呼ぶ。
+    pub(super) fn delete_all(self, gl: &Current<'_>) {
+        for sampler in self.doomed.into_iter().chain(self.live.into_values()) {
+            gl.delete_sampler(sampler.name);
+        }
+    }
+
+    /// 使う命令を送った最後の投入を書く欄。発行済みでなければ `None`。
+    pub(super) fn last_use(&mut self, id: u64) -> Option<&mut u64> {
+        self.live.get_mut(&id).map(|sampler| &mut sampler.last_use)
+    }
+
+    /// 枠が無いか。作っている途中の物と、破棄を受け付けて GL に残っている物も数える。
+    fn is_full(&self) -> bool {
+        self.live.len() + self.reserved + self.doomed.len() >= CAPACITY as usize
+    }
+
+    /// 作る枠を 1 つ取る。同時に作っても `CAPACITY` を超えない。
     fn reserve(&mut self) -> Result<(), ContractError> {
-        if self.live.len() + self.reserved >= CAPACITY as usize {
+        if self.is_full() {
             return Err(ContractError::CapacityExceeded {
                 op: OP,
                 backend: BACKEND,
@@ -99,7 +109,8 @@ impl GlDevice {
     /// サンプラーを作る。
     ///
     /// - 写し方の無い値は、GL を呼ばずに `sampler::settings` のエラー。
-    /// - 持っている数が `CAPACITY` なら、順番を待たず、GL を呼ばずに `CapacityExceeded`。device は使い続けられる。
+    /// - GL に在る数が `CAPACITY` なら `CapacityExceeded`。device は使い続けられる。破棄を受け付けた物が残っているときだけ、
+    ///   断る前に順番を取って、使い終えた物を消す（取れなければ `Timeout`）。残っていなければ、順番を待たず、GL も呼ばない。
     /// - 順番・溜まっていたエラー・作成の失敗の扱いは、バッファの `allocate` と同じ。
     pub(super) fn create_sampler(
         &self,
@@ -108,6 +119,15 @@ impl GlDevice {
         self.check_not_lost()?;
         let settings = sampler::settings(resolved)?;
         let id = next_id(OP)?;
+        let waits_for_deletion = {
+            let samplers = self.lock_samplers();
+            samplers.is_full() && !samplers.doomed.is_empty()
+        };
+        if waits_for_deletion {
+            // 順番が取れないことやロストを、上限のせいにしない。
+            let gl = self.enter()?;
+            self.delete_doomed(&gl)?;
+        }
         self.lock_samplers().reserve()?;
         let created = self.create_reserved(id, *resolved, settings);
         if created.is_err() {
@@ -142,6 +162,7 @@ impl GlDevice {
             generation,
             name,
             resolved,
+            last_use: 0,
         };
         let mut samplers = self.lock_samplers();
         samplers.reserved -= 1;
@@ -151,7 +172,7 @@ impl GlDevice {
 
     /// サンプラーを破棄する。この device の表に無いハンドルでは何もしない。
     ///
-    /// 投入も命令の記録もサンプラーを使わないので、GPU の完了は待たない。順番が取れないときの扱いは、バッファの解放と同じ。
+    /// 待たない。送った命令が使っているときと、順番が取れないときの扱いは、バッファの解放と同じ。
     pub(super) fn destroy_sampler(&self, handle: &SamplerHandle) {
         {
             let mut samplers = self.lock_samplers();
@@ -164,7 +185,7 @@ impl GlDevice {
                 return;
             }
             if let Some(sampler) = samplers.live.remove(&id) {
-                samplers.doomed.push(sampler.name);
+                samplers.doomed.push(sampler);
             }
         }
         self.flush_doomed();
@@ -391,6 +412,7 @@ mod tests {
                 generation: device.generation(),
                 name: gl.create_sampler().unwrap(),
                 resolved: plain(),
+                last_use: 0,
             };
             device.lock_samplers().live.insert(u64::MAX - id, live);
         }
@@ -427,20 +449,64 @@ mod tests {
         device.destroy_sampler(&last);
         device.create_sampler(&plain()).unwrap();
 
-        // 消していない物は数えない。次の作成が、作る前に消す。
+        // GL に残っている物も数える。使い終えた物は、次の作成が断る前に消す。
         {
             let mut samplers = device.lock_samplers();
             let (_, sampler) = samplers.live.pop_first().unwrap();
-            samplers.doomed.push(sampler.name);
+            samplers.doomed.push(sampler);
         }
         assert_eq!(counts(&device), [3_999, 1]);
         let (result, calls) = fixture.during(|| device.create_sampler(&plain()));
         result.unwrap();
-        let order: Vec<Call> = calls[1..4].iter().map(|logged| logged.call).collect();
-        let delete = Call::Gl(GlCall::DeleteSamplers);
-        assert_eq!(order, [delete, GET_ERROR, GEN_SAMPLERS]);
+        let order: Vec<Call> = calls[..5].iter().map(|logged| logged.call).collect();
+        let [mark, delete] = [
+            Call::Egl(EglCall::MakeCurrent),
+            Call::Gl(GlCall::DeleteSamplers),
+        ];
+        assert_eq!(order, [mark, delete, mark, GET_ERROR, GEN_SAMPLERS]);
         assert_eq!(counts(&device), [4_000, 0]);
+
+        // 使っている投入の完了を確かめるまでは消せないので、枠は空かない。
+        {
+            let mut samplers = device.lock_samplers();
+            let (_, mut sampler) = samplers.live.pop_first().unwrap();
+            sampler.last_use = 1;
+            samplers.doomed.push(sampler);
+        }
+        let (result, calls) = fixture.during(|| device.create_sampler(&plain()));
+        assert!(matches!(
+            result,
+            Err(ContractError::CapacityExceeded { .. })
+        ));
+        assert_calls(&calls, &[MARK]);
+        assert_eq!(counts(&device), [3_999, 1]);
         fixture.assert_all_used();
+    }
+
+    #[test]
+    fn a_full_device_names_the_reason_it_could_not_make_room() {
+        let simulation = Simulation::new().answering(GEN_SAMPLERS, &[71]);
+        let fixture = Fixture::new(1, simulation, &[0; 2]);
+        let device = fixture.open();
+        device.create_sampler(&plain()).unwrap();
+        {
+            let mut samplers = device.lock_samplers();
+            let (_, sampler) = samplers.live.pop_first().unwrap();
+            samplers.doomed.push(sampler);
+            samplers.reserved = 3_999;
+        }
+        // 順番が取れない。
+        let turn = fixture.part.context.enter().unwrap();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| device.create_sampler(&plain()).map(|_| ()));
+            assert_eq!(waiting.join().unwrap(), Err(ContractError::Timeout));
+        });
+        drop(turn);
+        // 同じ context のメモリ不足。
+        fixture.part.context.set_out_of_memory();
+        assert_eq!(device.create_sampler(&plain()).err(), Some(lost(&device)));
+        // 断った作成は、枠を取っていない。
+        assert_eq!(device.lock_samplers().reserved, 3_999);
     }
 
     // GL-329
@@ -583,7 +649,7 @@ mod tests {
         {
             let mut samplers = device.lock_samplers();
             let (_, sampler) = samplers.live.pop_last().unwrap();
-            samplers.doomed.push(sampler.name);
+            samplers.doomed.push(sampler);
         }
         let ((), calls) = fixture.during(|| drop(device));
         let deleted = Row::passes(Call::Gl(GlCall::DeleteSamplers), "72");
