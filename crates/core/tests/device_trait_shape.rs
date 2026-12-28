@@ -428,3 +428,18 @@ fn backend_device_ids_are_unique_and_never_zero_across_threads() {
     all.dedup();
     assert_eq!(all.len(), total);
 }
+
+// TASK-326 のポインタ: 追加の列を作る口の既定の本体。
+#[test]
+fn create_queue_is_unsupported_by_default() {
+    let device = dummy_device(DeviceOwnership::Shared);
+    assert_eq!(
+        device
+            .create_queue(&fandhe_silicon_core::execution::QueueDescriptor::default())
+            .map(drop),
+        Err(ContractError::Unsupported {
+            op: "create_queue",
+            backend: device.backend(),
+        })
+    );
+}

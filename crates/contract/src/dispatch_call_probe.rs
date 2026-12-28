@@ -31,8 +31,8 @@ use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::execution::{
     Binding, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding,
-    DispatchOptions, GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken,
-    ThreadgroupMemory,
+    DispatchOptions, GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle,
+    QueueDescriptor, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
@@ -217,6 +217,14 @@ pub(crate) struct CallProbe {
 }
 
 impl CallProbe {
+    /// 内側の device の既定の列を、控えを取って呼ぶ値。
+    fn default_queue(&self) -> ProbeQueue<'_> {
+        ProbeQueue {
+            probe: self,
+            added: None,
+        }
+    }
+
     /// device を包み、先頭の 1 件を確保して解放する。この後の包みを通らない確保は、識別子の飛びになる。
     pub(crate) fn open(inner: Box<dyn Device>) -> Result<Self, ContractError> {
         let id = marker_id(&*inner)?;
@@ -388,6 +396,17 @@ impl Device for CallProbe {
 
     fn queue(&self) -> &dyn CommandQueue {
         self
+    }
+
+    fn create_queue(
+        &self,
+        descriptor: &QueueDescriptor,
+    ) -> Result<Box<dyn CommandQueue + '_>, ContractError> {
+        let added = self.inner.create_queue(descriptor)?;
+        Ok(Box::new(ProbeQueue {
+            probe: self,
+            added: Some(added),
+        }))
     }
 
     fn compute(&self) -> Option<&dyn ComputeOps> {
@@ -717,9 +736,25 @@ impl MemoryOps for CallProbe {
     }
 }
 
-impl CommandQueue for CallProbe {
+/// 控えを取る列。`added` が `None` なら内側の device の既定の列。
+struct ProbeQueue<'a> {
+    probe: &'a CallProbe,
+    added: Option<Box<dyn CommandQueue + 'a>>,
+}
+
+impl ProbeQueue<'_> {
+    /// 内側の列。
+    fn target(&self) -> &dyn CommandQueue {
+        match &self.added {
+            Some(queue) => &**queue,
+            None => self.probe.inner.queue(),
+        }
+    }
+}
+
+impl CommandQueue for ProbeQueue<'_> {
     fn create_encoder(&self) -> CommandEncoder {
-        self.inner.queue().create_encoder()
+        self.target().create_encoder()
     }
 
     fn submit(
@@ -727,7 +762,7 @@ impl CommandQueue for CallProbe {
         commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.submitted(self.inner.queue().submit(commands, wait))
+        self.probe.submitted(self.target().submit(commands, wait))
     }
 
     fn submit_many(
@@ -736,7 +771,8 @@ impl CommandQueue for CallProbe {
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.submitted(self.inner.queue().submit_many(commands, after, wait))
+        self.probe
+            .submitted(self.target().submit_many(commands, after, wait))
     }
 
     fn submit_with_residency_sets(
@@ -746,12 +782,13 @@ impl CommandQueue for CallProbe {
         wait: &[ImportedSemaphoreHandle],
         residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.submitted(self.inner.queue().submit_with_residency_sets(
-            commands,
-            after,
-            wait,
-            residency_sets,
-        ))
+        self.probe
+            .submitted(self.target().submit_with_residency_sets(
+                commands,
+                after,
+                wait,
+                residency_sets,
+            ))
     }
 
     fn submit_ex(
@@ -760,7 +797,8 @@ impl CommandQueue for CallProbe {
         wait: &[ImportedSemaphoreHandle],
         retry: RetryPolicy,
     ) -> Result<SubmitToken, ContractError> {
-        self.submitted(self.inner.queue().submit_ex(commands, wait, retry))
+        self.probe
+            .submitted(self.target().submit_ex(commands, wait, retry))
     }
 
     #[cfg(feature = "ext-interop")]
@@ -770,27 +808,24 @@ impl CommandQueue for CallProbe {
         wait: &[ImportedSemaphoreHandle],
         exportable: bool,
     ) -> Result<SubmitToken, ContractError> {
-        self.submitted(
-            self.inner
-                .queue()
-                .submit_exportable(commands, wait, exportable),
-        )
+        self.probe
+            .submitted(self.target().submit_exportable(commands, wait, exportable))
     }
 
     fn poll(&self, token: SubmitToken) -> CompletionState {
-        self.inner.queue().poll(token)
+        self.target().poll(token)
     }
 
     fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
-        self.inner.queue().poll_ex(token)
+        self.target().poll_ex(token)
     }
 
     fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
-        self.inner.queue().gpu_timing(token)
+        self.target().gpu_timing(token)
     }
 
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
-        self.inner.queue().on_complete(token, callback);
+        self.target().on_complete(token, callback);
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -799,7 +834,7 @@ impl CommandQueue for CallProbe {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        self.inner.queue().wait_blocking(token, timeout)
+        self.target().wait_blocking(token, timeout)
     }
 
     fn dispatch_ex(
@@ -812,7 +847,7 @@ impl CommandQueue for CallProbe {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let result = self.inner.queue().dispatch_ex(
+        let result = self.target().dispatch_ex(
             encoder,
             pipeline,
             bindings,
@@ -821,7 +856,7 @@ impl CommandQueue for CallProbe {
             threads_per_threadgroup,
             threadgroup_memory,
         );
-        self.recorded(bindings, consts, result)
+        self.probe.recorded(bindings, consts, result)
     }
 
     fn dispatch(
@@ -832,10 +867,9 @@ impl CommandQueue for CallProbe {
         dispatch_dims: [u32; 3],
     ) -> Result<(), ContractError> {
         let result = self
-            .inner
-            .queue()
+            .target()
             .dispatch(encoder, pipeline, bindings, dispatch_dims);
-        self.recorded(bindings, &[], result)
+        self.probe.recorded(bindings, &[], result)
     }
 
     fn dispatch_indirect_ex(
@@ -849,7 +883,7 @@ impl CommandQueue for CallProbe {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let result = self.inner.queue().dispatch_indirect_ex(
+        let result = self.target().dispatch_indirect_ex(
             encoder,
             pipeline,
             bindings,
@@ -859,7 +893,7 @@ impl CommandQueue for CallProbe {
             threads_per_threadgroup,
             threadgroup_memory,
         );
-        self.recorded(bindings, consts, result)
+        self.probe.recorded(bindings, consts, result)
     }
 
     fn dispatch_checked(
@@ -873,7 +907,7 @@ impl CommandQueue for CallProbe {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let result = self.inner.queue().dispatch_checked(
+        let result = self.target().dispatch_checked(
             encoder,
             pipeline,
             bindings,
@@ -883,7 +917,7 @@ impl CommandQueue for CallProbe {
             threads_per_threadgroup,
             threadgroup_memory,
         );
-        self.recorded(bindings, consts, result)
+        self.probe.recorded(bindings, consts, result)
     }
 
     fn check_bindings<'a>(
@@ -893,8 +927,7 @@ impl CommandQueue for CallProbe {
         consts: &'a [ConstantBinding<'a>],
         declared: &[OperandSpec<'_>],
     ) -> Result<CheckedBindings<'a>, ContractError> {
-        self.inner
-            .queue()
+        self.target()
             .check_bindings(pipeline, bindings, consts, declared)
     }
 
@@ -908,7 +941,7 @@ impl CommandQueue for CallProbe {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let result = self.inner.queue().dispatch_threads_ex(
+        let result = self.target().dispatch_threads_ex(
             encoder,
             pipeline,
             bindings,
@@ -917,7 +950,7 @@ impl CommandQueue for CallProbe {
             threads_per_threadgroup,
             threadgroup_memory,
         );
-        self.recorded(bindings, consts, result)
+        self.probe.recorded(bindings, consts, result)
     }
 
     fn dispatch_prechecked(
@@ -928,14 +961,15 @@ impl CommandQueue for CallProbe {
         threads_per_threadgroup: [u32; 3],
         threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        let result = self.inner.queue().dispatch_prechecked(
+        let result = self.target().dispatch_prechecked(
             encoder,
             checked,
             dispatch_dims,
             threads_per_threadgroup,
             threadgroup_memory,
         );
-        self.recorded(checked.bindings(), checked.constants(), result)
+        self.probe
+            .recorded(checked.bindings(), checked.constants(), result)
     }
 
     fn dispatch_with_attributes(
@@ -949,7 +983,7 @@ impl CommandQueue for CallProbe {
         threadgroup_memory: &[ThreadgroupMemory],
         attributes: &LaunchAttributes,
     ) -> Result<(), ContractError> {
-        let result = self.inner.queue().dispatch_with_attributes(
+        let result = self.target().dispatch_with_attributes(
             encoder,
             pipeline,
             bindings,
@@ -959,7 +993,7 @@ impl CommandQueue for CallProbe {
             threadgroup_memory,
             attributes,
         );
-        self.recorded(bindings, consts, result)
+        self.probe.recorded(bindings, consts, result)
     }
 
     fn dispatch_with_options(
@@ -973,7 +1007,7 @@ impl CommandQueue for CallProbe {
         threadgroup_memory: &[ThreadgroupMemory],
         options: &DispatchOptions<'_>,
     ) -> Result<(), ContractError> {
-        let result = self.inner.queue().dispatch_with_options(
+        let result = self.target().dispatch_with_options(
             encoder,
             pipeline,
             bindings,
@@ -983,7 +1017,7 @@ impl CommandQueue for CallProbe {
             threadgroup_memory,
             options,
         );
-        self.recorded(bindings, consts, result)
+        self.probe.recorded(bindings, consts, result)
     }
 
     fn dispatch_checked_with_options(
@@ -998,7 +1032,7 @@ impl CommandQueue for CallProbe {
         threadgroup_memory: &[ThreadgroupMemory],
         options: &DispatchOptions<'_>,
     ) -> Result<(), ContractError> {
-        let result = self.inner.queue().dispatch_checked_with_options(
+        let result = self.target().dispatch_checked_with_options(
             encoder,
             pipeline,
             bindings,
@@ -1009,7 +1043,7 @@ impl CommandQueue for CallProbe {
             threadgroup_memory,
             options,
         );
-        self.recorded(bindings, consts, result)
+        self.probe.recorded(bindings, consts, result)
     }
 
     fn dispatch_prechecked_with_options(
@@ -1021,7 +1055,7 @@ impl CommandQueue for CallProbe {
         threadgroup_memory: &[ThreadgroupMemory],
         options: &DispatchOptions<'_>,
     ) -> Result<(), ContractError> {
-        let result = self.inner.queue().dispatch_prechecked_with_options(
+        let result = self.target().dispatch_prechecked_with_options(
             encoder,
             checked,
             dispatch_dims,
@@ -1029,7 +1063,8 @@ impl CommandQueue for CallProbe {
             threadgroup_memory,
             options,
         );
-        self.recorded(checked.bindings(), checked.constants(), result)
+        self.probe
+            .recorded(checked.bindings(), checked.constants(), result)
     }
 
     fn set_encoder_label(
@@ -1037,18 +1072,333 @@ impl CommandQueue for CallProbe {
         encoder: &mut CommandEncoder,
         label: &str,
     ) -> Result<(), ContractError> {
-        self.inner.queue().set_encoder_label(encoder, label)
+        self.target().set_encoder_label(encoder, label)
     }
 
     fn begin_capture(
         &self,
         destination: &fandhe_silicon_core::capture::CaptureDestination,
     ) -> Result<fandhe_silicon_core::capture::CaptureRegion, ContractError> {
-        self.inner.queue().begin_capture(destination)
+        self.target().begin_capture(destination)
     }
 
     fn max_buffer_bytes(&self) -> u64 {
-        self.inner.queue().max_buffer_bytes()
+        self.target().max_buffer_bytes()
+    }
+}
+
+impl CommandQueue for CallProbe {
+    fn create_encoder(&self) -> CommandEncoder {
+        self.default_queue().create_encoder()
+    }
+
+    fn submit(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue().submit(commands, wait)
+    }
+
+    fn submit_many(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue().submit_many(commands, after, wait)
+    }
+
+    fn submit_with_residency_sets(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+        residency_sets: &[&fandhe_silicon_core::memory::ResidencySetHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue()
+            .submit_with_residency_sets(commands, after, wait, residency_sets)
+    }
+
+    fn submit_ex(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        retry: RetryPolicy,
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue().submit_ex(commands, wait, retry)
+    }
+
+    #[cfg(feature = "ext-interop")]
+    fn submit_exportable(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        exportable: bool,
+    ) -> Result<SubmitToken, ContractError> {
+        self.default_queue()
+            .submit_exportable(commands, wait, exportable)
+    }
+
+    fn poll(&self, token: SubmitToken) -> CompletionState {
+        self.default_queue().poll(token)
+    }
+
+    fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        self.default_queue().poll_ex(token)
+    }
+
+    fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
+        self.default_queue().gpu_timing(token)
+    }
+
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+        self.default_queue().on_complete(token, callback)
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_blocking(
+        &self,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().wait_blocking(token, timeout)
+    }
+
+    fn dispatch_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        dispatch_dims: [u32; 3],
+    ) -> Result<(), ContractError> {
+        self.default_queue()
+            .dispatch(encoder, pipeline, bindings, dispatch_dims)
+    }
+
+    fn dispatch_indirect_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        indirect: &BufferHandle,
+        indirect_offset: u64,
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_indirect_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            indirect,
+            indirect_offset,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch_checked(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_checked(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn check_bindings<'a>(
+        &self,
+        pipeline: &'a PipelineHandle,
+        bindings: &'a [Binding<'a>],
+        consts: &'a [ConstantBinding<'a>],
+        declared: &[OperandSpec<'_>],
+    ) -> Result<CheckedBindings<'a>, ContractError> {
+        self.default_queue()
+            .check_bindings(pipeline, bindings, consts, declared)
+    }
+
+    fn dispatch_threads_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        threads_per_grid: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_threads_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            threads_per_grid,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch_prechecked(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_prechecked(
+            encoder,
+            checked,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch_with_attributes(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        attributes: &LaunchAttributes,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_with_attributes(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            attributes,
+        )
+    }
+
+    fn dispatch_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_with_options(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        )
+    }
+
+    fn dispatch_checked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_checked_with_options(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        )
+    }
+
+    fn dispatch_prechecked_with_options(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: &CheckedBindings<'_>,
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        self.default_queue().dispatch_prechecked_with_options(
+            encoder,
+            checked,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+            options,
+        )
+    }
+
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.default_queue().set_encoder_label(encoder, label)
+    }
+
+    fn begin_capture(
+        &self,
+        destination: &fandhe_silicon_core::capture::CaptureDestination,
+    ) -> Result<fandhe_silicon_core::capture::CaptureRegion, ContractError> {
+        self.default_queue().begin_capture(destination)
+    }
+
+    fn max_buffer_bytes(&self) -> u64 {
+        self.default_queue().max_buffer_bytes()
     }
 }
 
@@ -1507,9 +1857,18 @@ mod pure_tests {
                 "CommandQueue",
                 include_str!("../../core/src/execution/submit.rs"),
             ),
+            // 追加の列の操作は、`ProbeQueue` が引いた列へ渡す。
+            (
+                "ProbeQueue",
+                include_str!("../../core/src/execution/submit.rs"),
+            ),
         ] {
+            let (name, wrapper) = match name {
+                "ProbeQueue" => ("CommandQueue", "ProbeQueue<'_>"),
+                name => (name, "CallProbe"),
+            };
             let declared = block(source, &format!("pub trait {name}"));
-            let forwarded = block(probe, &format!("impl {name} for CallProbe"));
+            let forwarded = block(probe, &format!("impl {name} for {wrapper}"));
             let starts: Vec<usize> = (0..forwarded.len())
                 .filter(|&at| fn_name(forwarded[at]).is_some())
                 .collect();
@@ -1522,11 +1881,14 @@ mod pure_tests {
                 };
                 let end = starts.get(n + 1).copied().unwrap_or(forwarded.len());
                 let body = forwarded[starts[n]..end].concat().replace(' ', "");
-                // `memory()`・`queue()` だけは包み自身を返す。
+                // `memory()`・`queue()` だけは包み自身を返す。`CommandQueue` は、包みが既定の列の `ProbeQueue` に委ねる。
                 let want = match (name, method) {
                     ("Device", "memory" | "queue") => "{self}".to_owned(),
                     ("MemoryOps", _) => format!("self.inner.memory().{method}("),
-                    ("CommandQueue", _) => format!("self.inner.queue().{method}("),
+                    ("CommandQueue", _) if wrapper == "CallProbe" => {
+                        format!("self.default_queue().{method}(")
+                    }
+                    ("CommandQueue", _) => format!("self.target().{method}("),
                     _ => format!("self.inner.{method}("),
                 };
                 assert!(body.contains(&want), "{name}::{method}");
@@ -1603,5 +1965,18 @@ mod pure_tests {
             enclosing_functions(source, "newBuffer"),
             vec!["native_buffer(", "prepare_target_copy(", "issue_buffer("]
         );
+    }
+
+    /// 追加の列の操作は、`target` が引いた列へだけ渡る（TASK-326 のポインタ）。
+    #[test]
+    fn the_probe_queue_calls_only_its_target() {
+        let source = include_str!("dispatch_call_probe.rs");
+        let head = concat!("impl CommandQueue for ", "ProbeQueue<'_> {");
+        assert_eq!(source.matches(head).count(), 1);
+        let rest = &source[source.find(head).expect("head")..];
+        let body = &rest[..rest.find("\n}\n").expect("end of the block")];
+        assert!(body.contains("self.target()"));
+        assert!(!body.contains(".queue()"));
+        assert!(!body.contains(".inner"));
     }
 }
