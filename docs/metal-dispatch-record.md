@@ -289,7 +289,7 @@ compute パイプラインの中身の出どころを、作る口が device の�
 
 ## WGSL から作ったパイプラインの照らし（TASK-496 の 3/5）
 
-dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indirect_ex` が使う）は、WGSL から作ったパイプラインなら、`check_dispatch_args` が通った後に `check_wgsl_dispatch`（device に触らない純粋関数）で照らす。拒否は記録の前に返る。WGSL を MSL にする変換の口を持つのは単体試験のビルドだけなので、製品のビルドにこの照らしが働くパイプラインは無い。
+dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indirect_ex` が使う）は、WGSL から作ったパイプラインなら、`check_dispatch_args` が通った後に `check_wgsl_dispatch`（device に触らない純粋関数）で照らす。拒否は記録の前に返る。製品のビルドでも、`Wgsl` から作ったパイプラインにこの照らしが働く。記録の投入は、ほかのパイプラインと同じく `Unsupported`。
 
 | 項目 | 拒否の入力 | 値 |
 | ---- | ---------- | -- |

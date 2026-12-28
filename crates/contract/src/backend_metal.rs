@@ -163,6 +163,7 @@ use fandhe_silicon_core::memory::{
     validate_placement, validate_usage_for_role,
 };
 use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
+use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType, RecordedUse, ResolveLedger};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -298,9 +299,9 @@ type AcceptedPipelineInput<'a> = (&'a str, &'a str, &'a [FunctionConstant], bool
 /// `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` は取り出して返す
 /// （`Msl`・`MslWithOptions` の function constant は空の並びで、末尾は `false`。
 /// `MslSpecialized`・`MslSpecializedWithOptions` は並びが空でも末尾が `true`）。
-/// WGSL は、この背後実装が提供しない操作として `Unsupported` にする。
+/// WGSL は `Unsupported` にする（compute の作る操作の `Wgsl` は、`with_msl_input` が変換した MSL の入力で届く）。
 /// ほかの言語の成果物は `ArtifactRejected { kind: "unsupported-input", .. }` にし、理由に受け取った
-/// variant 名と受け付ける variant を英語で載せる。`PipelineInput` は `#[non_exhaustive]` なので、
+/// variant 名と受け付ける variant（描画の段と共通の、上の 4 つ）を英語で載せる。`PipelineInput` は `#[non_exhaustive]` なので、
 /// 知らない variant も `Unsupported` にする（fail-closed）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn classify_pipeline_input<'a>(
@@ -1907,8 +1908,8 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     Ok((msl, wgsl))
 }
 
-/// 検証を通した入口点を MSL にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる。単体試験のビルドだけにある（TASK-1627）。
-#[cfg(test)]
+/// 検証を通した入口点を MSL にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる（TASK-1627）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn translate_to_msl(
     validated: &ValidatedCompute,
     bounds_checks: bool,
@@ -1920,6 +1921,16 @@ fn translate_to_msl(
         entry_point,
         lengths,
     })
+}
+
+/// 単体試験のほかのビルドの、入力の種類ごとの変換の口。`Wgsl` だけが持ち、`WgslWithOptions` は選択によらず持たない（TASK-1627）。
+/// core の受け付けの表（`accepted_pipeline_inputs`）の `Metal` の列と同じ種類にする。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn wgsl_translator_of(kind: PipelineInputKind) -> Option<WgslToMsl> {
+    match kind {
+        PipelineInputKind::Wgsl => Some(translate_to_msl),
+        _ => None,
+    }
 }
 
 /// WGSL から作ったパイプラインが、投入の記録の照らしとコンパイルの情報のために持つもの。
@@ -22796,6 +22807,7 @@ mod imp {
     use fandhe_silicon_core::pipeline_compile_info::{
         CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
     };
+    use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
     use fandhe_silicon_core::query_set::{RecordedUse, ResolveLedger};
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -25188,7 +25200,7 @@ mod imp {
         /// 試験専用。`compile_function` が最後にコンパイルに使った計画。製品のビルドには存在しない。
         #[cfg(test)]
         last_compile_plan: Mutex<Option<CompilePlan>>,
-        /// 試験専用。WGSL を MSL にする変換の口。製品のビルドには存在しない。
+        /// 試験専用。WGSL を MSL にする変換の口の差し込み。ほかのビルドには存在しない（`wgsl_translator_of` を使う）。
         #[cfg(test)]
         wgsl_translator: Option<super::WgslToMsl>,
         /// 試験専用。`lock_buffers` でバッファの表の錠を取った回数の通算。製品のビルドには存在しない。
@@ -29324,15 +29336,16 @@ mod imp {
     }
 
     impl MetalDevice {
-        /// WGSL を MSL にする変換の口。製品のビルドでは `None`。
-        fn wgsl_translator(&self) -> Option<super::WgslToMsl> {
+        /// `kind` の入力の、WGSL を MSL にする変換の口。単体試験のビルドは種類によらず差し込みの欄、ほかのビルドは `wgsl_translator_of`。
+        fn wgsl_translator(&self, kind: PipelineInputKind) -> Option<super::WgslToMsl> {
             #[cfg(test)]
             {
+                let _ = kind;
                 self.wgsl_translator
             }
             #[cfg(not(test))]
             {
-                None
+                super::wgsl_translator_of(kind)
             }
         }
 
@@ -29437,7 +29450,7 @@ mod imp {
         ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
             with_msl_input(
-                self.wgsl_translator(),
+                self.wgsl_translator(input.kind()),
                 &input,
                 layout,
                 self,
@@ -29709,7 +29722,8 @@ mod imp {
 
         /// MSL のソースから compute パイプラインを作り、表に登録して返す。
         ///
-        /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`。
+        /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` と、MSL に変換してから同じ経路に入る `Wgsl`。
+        /// `WgslWithOptions` は `Unsupported`。
         /// オプション付きの入力は、`Safe` なら数学モードを設定し、`Fast` と `MslFloatFunctions::Fast` は
         /// 何も設定せず、`Precise` なら関数の精度を設定する。言語版は設定しない。設定の関数を持たない
         /// 環境では `Unsupported`。`Msl`・`MslSpecialized` は既定のオプションでコンパイルする。
@@ -29755,7 +29769,7 @@ mod imp {
         /// MSL のソースから、宣言を照らしたうえで compute パイプラインを作り、表に置いて handle を返す。
         ///
         /// 順は、ロスト（`DeviceLost`）、slot の重複・宣言の件数と次元数（`InvalidArgument`。
-        /// ここまで Metal の API は呼ばない）、（変換の口があれば）WGSL の検証と変換、コンパイルと状態の作成（失敗は `ArtifactRejected`）、
+        /// ここまで Metal の API は呼ばない）、（変換の口がある入力なら）WGSL の検証と変換、コンパイルと状態の作成（失敗は `ArtifactRejected`）、
         /// 状態の reflection と宣言の比べ（違えば `InvalidArgument`）、表への登録。WGSL から作るときに reflection と比べるのは、
         /// WGSL がバッファとして使う番号の宣言だけ。
         /// 拒否では表を変えない。
@@ -29770,7 +29784,7 @@ mod imp {
             validate_declared_operands(declared, layout)?;
             check_layout_matches_declared(declared, layout)?;
             with_msl_input(
-                self.wgsl_translator(),
+                self.wgsl_translator(input.kind()),
                 &input,
                 layout,
                 self,
@@ -29790,7 +29804,7 @@ mod imp {
         /// 能力の要求を照らしてから compute パイプラインを作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
         ///
         /// 順は、ロスト、宣言のまとめ、入力の分類、計画・slot・定数の検査、能力、Metal の API。
-        /// 変換の口があるときの `Wgsl`・`WgslWithOptions` は、宣言のまとめの後に選択、slot の重複、能力、WGSL の検証と変換の順に照らし、変換した MSL を上の順に通す。
+        /// 変換の口がある WGSL の入力は、宣言のまとめの後に選択、slot の重複、能力、WGSL の検証と変換の順に照らし、変換した MSL を上の順に通す。
         /// 不足は最初の 1 件の `CapabilityInsufficient` で、WGSL のソースを読まず、Metal の API も呼ばずに返す。
         fn create_pipeline_with_requirements(
             &self,
@@ -29801,7 +29815,7 @@ mod imp {
             self.check_not_lost()?;
             merge_requirements(&[], requirements)?;
             with_msl_input(
-                self.wgsl_translator(),
+                self.wgsl_translator(input.kind()),
                 &input,
                 layout,
                 self,
@@ -61126,6 +61140,7 @@ mod wgsl_input_tests {
     use fandhe_silicon_core::capability::LimitsTable;
     use fandhe_silicon_core::execution::{Binding, ConstantBinding};
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::pipeline_input_kind::accepted_pipeline_inputs;
     use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
@@ -61367,6 +61382,50 @@ mod wgsl_input_tests {
                 })
             );
         }
+    }
+
+    /// 単体試験のほかのビルドの口は、`Wgsl` だけを core の変換に通し、`WgslWithOptions` は選択によらず `Unsupported`。
+    #[test]
+    fn outside_unit_tests_only_the_plain_wgsl_input_is_translated() {
+        let create = |translator: Option<WgslToMsl>, input: &PipelineInput<'_>| {
+            with_msl_input(
+                translator,
+                input,
+                &BindingLayout::new(vec![2, 0]),
+                &LimitCaps(Some(1024)),
+                &[],
+                |input, wgsl| {
+                    classify_pipeline_input(input)?;
+                    Ok((see(input), wgsl))
+                },
+            )
+        };
+        let plain = wgsl(SOURCE, "k");
+        let made = create(wgsl_translator_of(plain.kind()), &plain);
+        assert!(matches!(made, Ok((Seen::SafeMsl(..), Some(_)))), "{made:?}");
+        assert_eq!(made, create(Some(translate_to_msl), &plain));
+        for (bounds_checks, loop_bounding) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let input = with_checks(SOURCE, bounds_checks, loop_bounding);
+            assert_eq!(
+                create(wgsl_translator_of(input.kind()), &input),
+                Err(ContractError::Unsupported {
+                    op: "create_pipeline",
+                    backend: BackendKind::Metal,
+                })
+            );
+        }
+        // 受け付けの表と同じ種類が口を持つ。
+        let accepted = accepted_pipeline_inputs(BackendKind::Metal);
+        for kind in [PipelineInputKind::Wgsl, PipelineInputKind::WgslWithOptions] {
+            assert_eq!(
+                wgsl_translator_of(kind).is_some(),
+                accepted.contains(kind),
+                "{kind:?}"
+            );
+        }
+        assert!(accepted.contains(PipelineInputKind::Wgsl));
     }
 
     #[test]

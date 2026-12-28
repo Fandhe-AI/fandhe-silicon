@@ -1138,20 +1138,38 @@ fn compact_code() -> String {
         .collect()
 }
 
-/// WGSL を MSL にする変換の口は、単体試験のビルドの外では `None` である。
+/// WGSL を MSL にする変換の口は、単体試験のほかのビルドでは `wgsl_translator_of` で、`Wgsl` だけに `translate_to_msl` を返す。
+/// 作る操作は、受けた入力の種類をそのまま口へ渡す。
 #[test]
-fn backend_metal_wgsl_translator_is_absent_outside_unit_tests() {
-    let expected = "fnwgsl_translator(&self)->Option<super::WgslToMsl>{\
-                    #[cfg(test)]{self.wgsl_translator}#[cfg(not(test))]{None}}";
-    assert_eq!(compact_code().matches(expected).count(), 1);
+fn backend_metal_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tests() {
+    let code = compact_code();
+    for (line, count) in [
+        (
+            "fnwgsl_translator(&self,kind:PipelineInputKind)->Option<super::WgslToMsl>{\
+                #[cfg(test)]{let_=kind;self.wgsl_translator}#[cfg(not(test))]{super::wgsl_translator_of(kind)}}",
+            1,
+        ),
+        (
+            "fnwgsl_translator_of(kind:PipelineInputKind)->Option<WgslToMsl>{\
+                matchkind{PipelineInputKind::Wgsl=>Some(translate_to_msl),_=>None,}}",
+            1,
+        ),
+        (
+            "with_msl_input(self.wgsl_translator(input.kind()),&input,",
+            3,
+        ),
+        ("self.wgsl_translator(", 3),
+    ] {
+        assert_eq!(code.matches(line).count(), count, "{line}");
+    }
 }
 
-/// core の変換を呼ぶ口は単体試験のビルドの `translate_to_msl` だけで、範囲の検査の有無は `WgslWithOptions` の選択から届く（`Wgsl` の選択は既定）。表に置く名前は、WGSL から作ったものでは WGSL の名前である。
+/// core の変換を呼ぶ口は `translate_to_msl` だけで、範囲の検査の有無は `WgslWithOptions` の選択から届く（`Wgsl` の選択は既定）。表に置く名前は、WGSL から作ったものでは WGSL の名前である。
 #[test]
-fn backend_metal_wgsl_translation_follows_the_selection_and_is_only_in_unit_tests() {
+fn backend_metal_wgsl_translation_follows_the_selection() {
     let code = compact_code();
     for line in [
-        "#[cfg(test)]fntranslate_to_msl(validated:&ValidatedCompute,bounds_checks:bool,)->Result<TranslatedMsl,&'staticstr>{\
+        "fntranslate_to_msl(validated:&ValidatedCompute,bounds_checks:bool,)->Result<TranslatedMsl,&'staticstr>{\
             let(source,entry_point,lengths)=fandhe_silicon_core::wgsl::__backend_translate_msl(validated,bounds_checks)?;",
         "PipelineInput::Wgsl{source,entry_point,}=>Some((source,entry_point,WgslOptions::new())),\
             PipelineInput::WgslWithOptions{source,entry_point,options,}=>Some((source,entry_point,options)),_=>None,",
@@ -1185,7 +1203,7 @@ fn backend_metal_wgsl_diagnostics_return_before_the_compilation() {
 fn backend_metal_wgsl_requirements_are_checked_before_the_translation() {
     let code = compact_code();
     for line in [
-        "with_msl_input(self.wgsl_translator(),&input,layout,self,requirements,|input,wgsl|{\
+        "with_msl_input(self.wgsl_translator(input.kind()),&input,layout,self,requirements,|input,wgsl|{\
             let(_,merged)=accept_compute_request(self,input,layout,requirements)?;",
         "__backend_check_wgsl_options(&options)?;check_unique_slots(&layout.slots)?;\
             check_requirements(caps,&merge_requirements(&[],requirements)?)?;\

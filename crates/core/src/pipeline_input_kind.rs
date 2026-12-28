@@ -156,6 +156,7 @@ pub const fn accepted_pipeline_inputs(backend: BackendKind) -> PipelineInputKind
     match backend {
         BackendKind::Metal => PipelineInputKinds::new()
             .with(PipelineInputKind::Msl)
+            .with(PipelineInputKind::Wgsl)
             .with(PipelineInputKind::MslSpecialized)
             .with(PipelineInputKind::MslWithOptions)
             .with(PipelineInputKind::MslSpecializedWithOptions),

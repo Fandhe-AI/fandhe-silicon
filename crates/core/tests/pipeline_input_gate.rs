@@ -309,6 +309,7 @@ fn default_query_follows_the_table() {
             .collect::<Vec<_>>(),
         [
             K::Msl,
+            K::Wgsl,
             K::MslSpecialized,
             K::MslWithOptions,
             K::MslSpecializedWithOptions
