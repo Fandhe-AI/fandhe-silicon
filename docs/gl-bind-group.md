@@ -1,6 +1,6 @@
 # GL の背後実装の束縛の組（TASK-2655）
 
-GL の背後実装が、束縛の組の項目を照らして GL に渡す値を選ぶ関数の所在と、模擬で確かめた動きを置く。
+GL の背後実装が、束縛の組の項目を照らして GL に渡す値を選ぶ関数と、組を記録先に設定する関数の所在と、模擬で確かめた動きを置く。
 対応は TASK-2655（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
@@ -10,8 +10,9 @@ GL の背後実装が、束縛の組の項目を照らして GL に渡す値を�
 | 組と項目の型 | `crates/contract/src/backend_gl/bind_group.rs` の `BindGroup`・`Entry`・`Resource`。共通の `BindingResource` はバッファだけなので、サンプラーとテクスチャを足した型を GL の内側に持つ | 同ファイル |
 | GL に渡す値 | 同じファイルの `Bound`。GL の名前でなく、device の表の識別子を持つ | 同ファイル |
 | 作る関数 | `crates/contract/src/backend_gl/device/bind_groups.rs` の `GlDevice::create_bind_group` | 同ファイル |
+| 設定する関数 | 同じファイルの `GlDevice::set_bind_group`。命令（[gl-command-encoder](gl-command-encoder.md)）を記録する | 同ファイル |
 | GL の呼び出し | 無い。組は GL の物を持たないので、破棄する操作も、数を数える所も無い | `a_group_maps_each_kind_to_its_object_without_calling_gl` |
-| 呼ぶ所 | 試験だけ | `grep -rn '\.create_bind_group(' crates/contract/src/backend_gl` |
+| 呼ぶ所 | 試験だけ | `grep -rnE '\.(create\|set)_bind_group\(' crates/contract/src/backend_gl` |
 | 照らさないもの | 束縛の数の上限（[binding-layout-limits-check](binding-layout-limits-check.md)） | 同ファイル |
 
 ## GL に渡す値
@@ -34,6 +35,7 @@ GL の背後実装が、束縛の組の項目を照らして GL に渡す値を�
 | 配置に無い番号・重なった番号・項目の無い宣言・違う種類の資源・配列の宣言・番号の重なった配置 | `InvalidArgument`（束縛の番号を載せる） | `entries_must_match_the_layout_one_to_one` |
 | 加速構造か外部テクスチャの宣言がある | 足りない機能を載せた `CapabilityInsufficient`。配置を作るとき（[gl-binding-slots](gl-binding-slots.md)）と同じ値 | `kinds_gl_does_not_have_are_named_by_their_feature` |
 | バッファの範囲・整列・大きさ・用途が合わない。整列と大きさの限界は、引数で受けた値で照らす | `InvalidArgument` | `ranges_and_usages_outside_the_rules_are_refused` |
+| GL の buffer を持たないバッファ（[gl-buffer-create](gl-buffer-create.md)） | `Unsupported`。設定するときも同じ | `a_buffer_without_a_gl_name_is_neither_bound_nor_recorded` |
 | サンプラーか view が宣言に合わない | `InvalidArgument` | `samplers_and_views_must_match_their_declarations` |
 | 標本化するテクスチャの view が、全部の層を指さないか、確保したときの target に合わない次元を持つ | `Unsupported`。GL は、どちらもそのままでは見せられない | `a_view_gl_cannot_show_is_refused` |
 | 標本化するテクスチャの view が、面を選ばずに、テクスチャと違う形式を持つ | `Unsupported` | `a_sampled_view_of_another_format_is_refused` |
@@ -49,6 +51,23 @@ GL の背後実装が、束縛の組の項目を照らして GL に渡す値を�
 - device の形式の問い合わせ（`texture_format_features`）は、どの形式にも「対応しない」と答える。このため、filter を通す小数の標本（`Float { filterable: true }`）の宣言は断る。同じ view でも `filterable: false` は通る（`samplers_and_views_must_match_their_declarations`）
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device::bind_groups`。
+
+## 記録先への設定
+
+パイプラインの配置・その中の組の番号・組・動的なオフセットを受け、項目 1 つにつき命令を 1 つ、束縛の番号の昇順に記録する。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 命令は、パイプラインの配置が割り当てた slot（[gl-binding-slots](gl-binding-slots.md)）と、GL に渡す値を持つ。GL を呼ばない | `a_set_group_is_recorded_at_the_slots_of_the_pipeline_layout` |
+| 動的なオフセットは、宣言の並びでなく、束縛の番号の昇順に受けて、範囲の始まりに足す。数・整列・足した後の範囲が合わなければ `InvalidArgument` | `dynamic_offsets_are_added_in_the_order_of_the_binding_numbers` |
+| パイプラインの配置のその番号に、組の配置と等しい配置が無ければ `InvalidArgument` | `a_group_is_set_only_where_the_pipeline_layout_has_its_layout` |
+| ほかの device のパイプラインの配置は `DeviceMismatch`、ほかの device の記録先は `InvalidArgument` | 同上 |
+| 組の項目をもう 1 回照らす。組を作った後に破棄した資源は `InvalidArgument`、ロストの後は `DeviceLost` | `a_group_is_checked_again_when_it_is_set` |
+| 断ると、命令を 1 つも記録しない | 上の 4 つの試験 |
+| 設定した後に破棄した資源は、投入が `InvalidArgument` で断る | `a_submission_with_a_set_group_is_refused_without_calling_gl` |
+| 命令を GL へ送る所が無いので、命令を含む投入は `Unsupported`（[gl-submit](gl-submit.md)） | 同上 |
+
+- サンプラーの命令が持つのは、sampler の slot。テクスチャの slot とは別に数えたもの
 
 ## 関連
 

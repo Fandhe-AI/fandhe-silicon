@@ -79,7 +79,7 @@
 | GL の buffer を持たないバッファ | 投入で束縛せず、破棄と device の片付けで GL の buffer を消さない | `a_buffer_without_a_gl_name_reaches_no_gl_function_but_the_mark` |
 | GL の buffer を持たないバッファの使い方 | `require_gl_buffer` が `Unsupported` を返す | `only_a_buffer_with_a_gl_name_is_a_binding_or_draw_buffer` |
 
-- index・vertex・間接引数・束縛を記録する操作は無いので、`require_gl_buffer` を呼ぶ製品のコードは無い
+- `require_gl_buffer` を呼ぶのは、束縛の組の作成と設定（[gl-bind-group](gl-bind-group.md)）だけ。index・vertex・間接引数を記録する操作は無い
 - CPU 側のメモリの内容を GL へ書く操作と、map の操作は無い
 - `require_gl_buffer` は公開の操作から呼ばない。この device は利用者のビルドでは作られない。試験は模擬の口だけを使う
 

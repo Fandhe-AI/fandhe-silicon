@@ -10,7 +10,7 @@ GL の背後実装が、束縛の組の配置とパイプラインの配置を�
 | 作る関数 | `crates/contract/src/backend_gl/binding.rs` の `create_bind_group_layout`・`create_pipeline_layout`。子モジュールは非公開で、`#![forbid(unsafe_code)]` | 同ファイル |
 | 割り当てる関数 | 同じファイルの `assign_slots`。束縛の組の番号ごとの表 `GroupSlots` を返す | 同ファイル |
 | GL の呼び出し | 無い。`Current`（[gl-backend-skeleton](gl-backend-skeleton.md)）を受け取らず、配置は GL の物を持たない | 同ファイルの `use` と署名 |
-| 呼ぶ所 | 同じファイルの中だけ（`create_pipeline_layout` と試験） | `grep -rnE 'create_(bind_group\|pipeline)_layout\|assign_slots' crates/contract/src/backend_gl` |
+| 呼ぶ所 | 配置を作る 2 つは試験だけ。`assign_slots` は `create_pipeline_layout` と、束縛の組の設定（[gl-bind-group](gl-bind-group.md)） | `grep -rnE 'create_(bind_group\|pipeline)_layout\|assign_slots' crates/contract/src/backend_gl` |
 | 照らさないもの | 宣言の数・束縛の番号・グループの数の上限と、`immediate_size`（[binding-layout-limits-check](binding-layout-limits-check.md)） | 同ファイル |
 | 試験 | `backend_gl::binding::tests` | 下のコマンド |
 
