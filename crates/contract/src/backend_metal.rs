@@ -34396,9 +34396,9 @@ mod imp {
                         .submit_render(ops.create_render_encoder(&target), &[])
                         .expect("clear");
                     device.queue().wait_blocking(cleared, None).expect("wait");
-                    let pixels = device
-                        .allocate(64 * 64 * 4, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
-                        .expect("allocate");
+                    // 写しの先には `UPLOAD` の用途が要る。
+                    let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+                    let pixels = device.allocate(64 * 64 * 4, usage).expect("allocate");
                     let mut encoder = queue.create_encoder();
                     ops.copy_target_to_buffer(&mut encoder, &target, &pixels, 0)
                         .expect("copy");
