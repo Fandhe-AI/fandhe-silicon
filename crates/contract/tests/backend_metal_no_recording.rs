@@ -231,6 +231,13 @@ const GATE_WAIT_LINE: &str = "buffer.encodeWaitForEvent_value(event, value);";
 const GATE_WAIT_FN: &str = "fn encode_gate_wait(";
 const GATE_WAIT_CFG: &str = "#[cfg(feature = \"fault-injection\")]";
 
+/// 投入をまたぐ待ちと合図を積む行（字句と、本体にある数）。`FORBIDDEN_WORDS` の照らしから除く。
+const SUBMISSION_EVENT_LINES: &[(&str, usize)] = &[
+    ("buffer.encodeWaitForEvent_value(shared, SIGNALED);", 1),
+    ("buffer.encodeSignalEvent_value(shared, SIGNALED);", 1),
+    (".encodeSignalEvent_value(shared, SIGNALED);", 1),
+];
+
 /// `contents()` の 2 つの `// SAFETY:` が含んでいなければならない、根拠の語句。
 const SAFETY_RATIONALE: &[&str] = &["使った投入がすべて完了していること", "表の錠"];
 
@@ -249,6 +256,35 @@ setters in src/backend_metal.rs (and the module-level comment) first, then updat
 Also revisit how `free` and `release_finished` hand buffers to the reuse pool (release only when every \
 submission that used the buffer has finished).";
 
+/// 待ちと合図の行は、決めた数だけある。待ちはどの encoder よりも前、合図は確定の前に積む。
+#[test]
+fn backend_metal_submission_events_are_encoded_around_the_work() {
+    let code: Vec<&str> = code_lines().map(|(_, line)| line.trim()).collect();
+    for (text, count) in SUBMISSION_EVENT_LINES {
+        assert_eq!(
+            code.iter().filter(|line| *line == text).count(),
+            *count,
+            "{text}"
+        );
+    }
+    let start = code
+        .iter()
+        .position(|line| line.starts_with("fn commit_records_inner("))
+        .expect("commit_records_inner");
+    let at = |needle: &str| {
+        start
+            + code[start..]
+                .iter()
+                .position(|line| line.contains(needle))
+                .expect(needle)
+    };
+    let wait = at("encodeWaitForEvent_value");
+    let signal = at("encodeSignalEvent_value");
+    assert!(wait < at("for step in steps"));
+    assert!(at("for step in steps") < signal);
+    assert!(signal < at("commit_or_hold"));
+}
+
 #[test]
 fn backend_metal_code_has_no_words_beyond_compute_dispatch() {
     let mut hits = Vec::new();
@@ -258,6 +294,13 @@ fn backend_metal_code_has_no_words_beyond_compute_dispatch() {
             .any(|(text, _, _)| line.trim().starts_with(text));
         for word in FORBIDDEN_WORDS {
             if *word == "encodeWaitForEvent" && line.trim() == GATE_WAIT_LINE {
+                continue;
+            }
+            if (*word == "encodeWaitForEvent" || *word == "encodeSignalEvent")
+                && SUBMISSION_EVENT_LINES
+                    .iter()
+                    .any(|(text, _)| line.trim() == *text)
+            {
                 continue;
             }
             if *word == "setFragment" && line.trim() == FRAGMENT_FUNCTION_LINE {

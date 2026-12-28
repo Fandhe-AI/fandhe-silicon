@@ -45,7 +45,7 @@ ext-interop = ["fandhe-silicon-core/ext-interop"]
 # 共通の crate の同名の feature（同期の request の口）へ転送する。背後実装の feature が有効にする。
 sync-request = ["fandhe-silicon-core/sync-request"]
 # backend-* は共通契約の入口（contract-core）を前提とする。artifact-inspection は Metal の成果物を検査するため backend-metal を要求する。
-backend-metal = ["contract-core", "sync-request", "dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-core-graphics", "wgsl"]
+backend-metal = ["contract-core", "sync-request", "dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-core-graphics", "wgsl", "objc2-metal?/MTLEvent"]
 backend-vulkan = ["contract-core", "sync-request", "dep:ash"]
 backend-cuda = ["contract-core", "sync-request", "dep:cudarc", "wgsl"]
 # DX12 の compute の背後実装の置き場（中身なし・名前は仮。形は spec TASK-222、
@@ -285,6 +285,10 @@ required-features = ["backend-metal"]
 [[test]]
 name = "backend_metal_device"
 required-features = ["backend-metal", "native-blocking-wait"]
+
+[[test]]
+name = "backend_metal_multi_queue"
+required-features = ["backend-metal", "graphics", "fault-injection", "native-blocking-wait"]
 
 [[test]]
 name = "backend_metal_device_lost"

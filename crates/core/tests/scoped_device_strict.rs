@@ -60,6 +60,7 @@ const GATED_OPS: &[(&str, &str)] = &[
     // 表の行は `exportable` を立てて呼ぶ。
     #[cfg(feature = "ext-interop")]
     ("submit_exportable", "submit_exportable"),
+    ("create_queue", "create_queue"),
 ];
 
 /// 口が出ないので呼べない操作。
