@@ -674,9 +674,9 @@ fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
         );
     }
     // 組の誤りは、置き場を扱うかより先に断る。
-    let host_path = AllocationDescriptor::new(64, BufferUsage::UPLOAD, MemoryPlacement::GpuOnly);
+    let bad_pair = of(MemoryPlacement::TileOnly).with_write_combined(true);
     assert!(matches!(
-        device.allocate_placed(&host_path),
+        device.allocate_placed(&bad_pair),
         Err(ContractError::InvalidArgument(_))
     ));
     device.free(buffer);
@@ -701,12 +701,15 @@ fn a_budgeted_allocation_is_refused_without_changing_anything() {
             // 0 埋めの完了を照らして、空きを使える側に移す。
             assert!(device.settle_pool());
         }
-        let before = (device.lock().pool.entries, device.memory_report());
+        // `memory_report` も同じ錠を取るので、件数は別の文で読んで錠を放す。
+        let entries = device.lock().pool.entries;
+        let before = (entries, device.memory_report());
         assert!(matches!(
             device.allocate_placed(&budgeted),
             Err(ContractError::BackendFailure { .. })
         ));
-        assert_eq!((device.lock().pool.entries, device.memory_report()), before);
+        let entries = device.lock().pool.entries;
+        assert_eq!((entries, device.memory_report()), before);
     }
     // 断った後も、指定の無い確保は通る。
     let buffer = device.allocate_placed(&desc).expect("allocate");
