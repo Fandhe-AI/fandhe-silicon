@@ -975,7 +975,14 @@ impl<'c> Current<'c> {
                 }
             },
             #[cfg(test)]
-            Calls::Simulated { simulation, .. } => {
+            Calls::Simulated { simulation, values } => {
+                // `glGetBufferSubData` は、版の文字列が GLES なら無いと答える。
+                let es = values
+                    .version
+                    .is_some_and(|version| version.starts_with("OpenGL ES"));
+                if es && matches!(path, ReadPath::GetSubData) {
+                    return Err(ReadFailure::MissingFunction);
+                }
                 return simulated_read(simulation, offset, into, path);
             }
         }

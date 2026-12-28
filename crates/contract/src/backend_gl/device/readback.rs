@@ -56,19 +56,17 @@ impl GlDevice {
         read: impl FnOnce(&[u8]) -> T,
     ) -> Result<T, ContractError> {
         self.check_not_lost()?;
-        let (has_name, last_use) = {
+        let last_use = {
             let buffers = self.lock_buffers();
             let buffer = self.lookup(&buffers, handle)?;
-            if buffer.memory.is_none() {
+            let Some(memory) = &buffer.memory else {
                 return Err(unsupported(OP));
+            };
+            if buffer.name.is_none() {
+                return Ok(read(memory));
             }
-            (buffer.name.is_some(), buffer.last_use)
+            buffer.last_use
         };
-        if !has_name {
-            let buffers = self.lock_buffers();
-            let memory = self.lookup(&buffers, handle)?.memory.as_deref();
-            return memory.map(read).ok_or_else(|| unsupported(OP));
-        }
 
         // 順番を持つ前に、区切って待つ。`glGetBufferSubData` と対応付けは、GPU の終わりを中で待つため。
         if last_use > 0 {
@@ -112,6 +110,7 @@ impl GlDevice {
         let errors = read_errors(&gl);
         match result {
             Ok(()) if errors.is_empty() => Ok(read(memory)),
+            Err(ReadFailure::MissingFunction) if errors.is_empty() => Err(unsupported(OP)),
             // 対応付けの失敗と、壊れた中身は、バッファの中身を当てにできない。
             Err(ReadFailure::NullMap | ReadFailure::Corrupted) => {
                 if errors.contains(&GL_OUT_OF_MEMORY) {
@@ -119,8 +118,7 @@ impl GlDevice {
                 }
                 Err(self.lose())
             }
-            Err(ReadFailure::MissingFunction) => Err(unsupported(OP)),
-            Ok(()) => Err(self.allocation_failure(OP, &errors)),
+            Ok(()) | Err(ReadFailure::MissingFunction) => Err(self.allocation_failure(OP, &errors)),
         }
     }
 
@@ -435,6 +433,35 @@ mod tests {
         assert_eq!((result, seen), (Err(expected), None));
         assert_eq!(bytes_of(&device, &handle).1, Some(vec![6; 4]));
         fixture.assert_all_used();
+    }
+
+    // GL-180
+    #[test]
+    fn without_the_read_function_the_errors_decide_the_result() {
+        const NO_FUNCTION: GlValues = GlValues {
+            version: Some("OpenGL ES 3.2"),
+            ..SAMPLE.gl
+        };
+        let named = ContractError::BackendFailure {
+            op: "read_back",
+            backend: BACKEND,
+            detail: "GL_INVALID_OPERATION".to_owned(),
+        };
+        // (読みの後に読むエラー, 失敗。無ければ `DeviceLost`)
+        for (errors, expected) in [
+            (&[0][..], Some(unsupported("read_back"))),
+            (&[0x0502, 0], Some(named)),
+            (&[CONTEXT_LOST, 0], None),
+        ] {
+            let errors = [&[0, 0, 0, 0], errors].concat();
+            let (fixture, device) = Fixture::open_valued(NO_FUNCTION, GL33, one_buffer(), &errors);
+            let handle = device.allocate(4, READ).unwrap();
+            let (result, calls) = fixture.during(|| bytes_of(&device, &handle));
+            let expected = expected.unwrap_or_else(|| lost(&device));
+            assert_eq!(result, (Err(expected), None));
+            assert!(!calls.iter().any(|logged| logged.call == GET_SUB_DATA));
+            fixture.assert_all_used();
+        }
     }
 
     // GL-183・GL-354

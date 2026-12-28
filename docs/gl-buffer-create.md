@@ -82,6 +82,7 @@
 | 待った後に同じバッファが投入されていたとき | `Timeout` で読まない | `a_submission_made_after_the_wait_stops_the_read` |
 | 使った投入が失敗したとき | その投入の `BackendFailure` を返し、読まない | `a_buffer_written_by_a_failed_submission_is_not_read` |
 | 読み戻しの GL のエラー | 読みの前後で読み切る。後のエラーがあれば中身を渡さない。続けられないエラーは `DeviceLost`、ほかは `BackendFailure` | `a_failed_read_hands_out_nothing_and_the_next_one_reads_again`・`a_lost_context_hands_out_neither_old_nor_unfilled_bytes` |
+| `glGetBufferSubData` が無いとき | 読みの後のエラーがあれば上の行と同じ。無ければ `Unsupported` | `without_the_read_function_the_errors_decide_the_result` |
 | 対応付けの null と `glUnmapBuffer` の偽 | `DeviceLost`。中身は渡さない | `a_null_map_or_a_corrupted_unmap_loses_the_device` |
 | GL の buffer を持たないバッファ | 投入で束縛せず、破棄と device の片付けで GL の buffer を消さない | `a_buffer_without_a_gl_name_reaches_no_gl_function_but_the_mark` |
 | GL の buffer を持たないバッファの使い方 | `require_gl_buffer` が `Unsupported` を返す | `only_a_buffer_with_a_gl_name_is_a_binding_or_draw_buffer` |
