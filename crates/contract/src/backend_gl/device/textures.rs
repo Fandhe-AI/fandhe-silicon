@@ -383,14 +383,6 @@ impl GlDevice {
             .ok_or_else(|| unknown("texture"))
     }
 
-    /// 発行済みのテクスチャの target。GL のテクスチャでなければ `None`。エラーは `with_texture` と同じ。
-    pub(super) fn texture_target(
-        &self,
-        handle: &TextureHandle,
-    ) -> Result<Option<texture::Target>, ContractError> {
-        self.with_texture(handle, |live| live.name.target())
-    }
-
     /// テクスチャの数。
     pub(super) fn texture_counts(&self) -> TextureCounts {
         let textures = self.lock_textures();

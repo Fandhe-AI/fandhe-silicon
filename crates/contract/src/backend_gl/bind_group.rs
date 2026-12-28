@@ -14,8 +14,8 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::SamplerHandle;
 use fandhe_silicon_core::texture::{
-    ResolvedTextureView, StorageTextureAccess, TextureAspect, TextureDimension, TextureHandle,
-    TextureViewDimension,
+    ResolvedTextureView, StorageTextureAccess, TextureAspect, TextureDescriptor, TextureDimension,
+    TextureView, TextureViewDimension,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 
@@ -29,12 +29,8 @@ use super::version::ContextVersion;
 pub(super) enum Resource<'a> {
     Buffer(BufferBinding<'a>),
     Sampler(&'a SamplerHandle),
-    /// 標本化するテクスチャと storage texture。
-    Texture {
-        texture: &'a TextureHandle,
-        /// `resolve_texture_view` が `texture` の記述子から返した値。
-        view: ResolvedTextureView,
-    },
+    /// 標本化するテクスチャと storage texture の view。
+    Texture(&'a TextureView<'a>),
 }
 
 /// 束縛の組の項目 1 件。
@@ -148,21 +144,22 @@ pub(super) fn pair<'g>(
         .collect()
 }
 
-/// view がテクスチャの全部の層を指すか。
-fn covers_all_layers(texture: &TextureHandle, view: &ResolvedTextureView) -> bool {
-    let layers = match texture.dimension() {
-        TextureDimension::D2 => texture.depth_or_array_layers(),
+/// view がテクスチャの全部の層を指すか。`source` は、テクスチャを作ったときの値。
+fn covers_all_layers(source: &TextureDescriptor<'_>, view: &ResolvedTextureView) -> bool {
+    let layers = match source.dimension {
+        TextureDimension::D2 => source.size.depth_or_array_layers,
         _ => 1,
     };
     view.base_array_layer() == 0 && view.array_layer_count() == layers
 }
 
-/// 標本化するテクスチャの値を選ぶ。`target` は、テクスチャを確保したときのもの。
+/// 標本化するテクスチャの値を選ぶ。`id`・`source`・`target` は、テクスチャの識別子、作ったときの値、確保したときの target。
 ///
 /// GL は層の一部だけを見せられず、確保したときの target と形式でしか束縛できない。全部の層を指さない view、
 /// 次元が `target` に合わない view、形式を読み替える view は、違う中身を黙って見せずに `Unsupported`。
 pub(super) fn sampled(
-    texture: &TextureHandle,
+    id: u64,
+    source: &TextureDescriptor<'_>,
     target: Target,
     view: &ResolvedTextureView,
 ) -> Result<Bound, ContractError> {
@@ -177,21 +174,21 @@ pub(super) fn sampled(
         _ => false,
     };
     // 面を選ぶ view の形式は面で決まるので、読み替えに当たらない。
-    let reinterprets = view.aspect() == TextureAspect::All && view.format() != texture.format();
-    if !matches || reinterprets || !covers_all_layers(texture, view) {
+    let reinterprets = view.aspect() == TextureAspect::All && view.format() != source.format;
+    if !matches || reinterprets || !covers_all_layers(source, view) {
         return Err(UNSUPPORTED);
     }
     let first = view.base_mip_level();
     let last = first.saturating_add(view.mip_level_count().saturating_sub(1));
     Ok(Bound::Texture {
-        id: texture.__backend_id(),
+        id,
         target,
         aspect: view.aspect(),
         levels: [gl_index(first)?, gl_index(last)?],
     })
 }
 
-/// storage texture の値を選ぶ。`target` は、テクスチャを確保したときのもの。`format` と `access` は、束縛の宣言のもの。
+/// storage texture の値を選ぶ。`id`・`source`・`target` は `sampled` と同じ。`format` と `access` は、束縛の宣言のもの。
 ///
 /// 層は、view の次元が 1 次元か 2 次元なら view の最初の 1 つ、ほかは全部。次は `Unsupported`。
 ///
@@ -199,7 +196,8 @@ pub(super) fn sampled(
 /// - 全部の層を指さない配列か cube の view（全部の層を束縛すると、view の外の層を読み書きする）。
 /// - 全部の層を束縛する view のうち、次元が `target` に合わないもの（画像の次元は `target` で決まる）。
 pub(super) fn image(
-    texture: &TextureHandle,
+    id: u64,
+    source: &TextureDescriptor<'_>,
     target: Target,
     view: &ResolvedTextureView,
     format: TextureFormat,
@@ -207,7 +205,7 @@ pub(super) fn image(
     context: ContextVersion,
 ) -> Result<Bound, ContractError> {
     let every_layer = |required: Target| {
-        let shown = target == required && covers_all_layers(texture, view);
+        let shown = target == required && covers_all_layers(source, view);
         shown.then_some(None).ok_or(UNSUPPORTED)
     };
     let layer = match view.dimension() {
@@ -221,11 +219,11 @@ pub(super) fn image(
         TextureViewDimension::D3 => every_layer(Target::D3)?,
         _ => return Err(UNSUPPORTED),
     };
-    if format::image_format(texture.format(), context).is_none() {
+    if format::image_format(source.format, context).is_none() {
         return Err(UNSUPPORTED);
     }
     Ok(Bound::Image {
-        id: texture.__backend_id(),
+        id,
         level: gl_index(view.base_mip_level())?,
         layer,
         access: match access {
