@@ -181,6 +181,41 @@ fn placed_allocations_obey_the_usage_limit() {
     device.free(buffer);
 }
 
+/// 予算の指定がある確保は、実際の予算の中なら通る。偽の予算を超える分は、Metal の確保を呼ばず、
+/// 再利用の一覧と数えた量を変えない。
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_budgeted_allocation_is_refused_without_changing_anything() {
+    use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
+    let device = new_device();
+    let kept = device.allocate(64, host()).expect("allocate");
+    device.free(kept);
+    let desc = place(64, host(), MemoryPlacement::CpuVisible).with_within_budget(true);
+    let calls = device.native_allocation_calls.load(Ordering::SeqCst);
+    let held = device.memory_report().held();
+    let fake = FaultInjecting::new(&device, FaultScript::SimulatedBudget { budget_bytes: 0 });
+    let refused = fake.allocate_placed_with(
+        &desc,
+        |device| device.memory_report(),
+        |device, desc| device.allocate_placed(desc),
+    );
+    assert_eq!(
+        refused.map(drop),
+        Err(ContractError::AllocationFailed {
+            requested_bytes: 64
+        })
+    );
+    assert_eq!(device.native_allocation_calls.load(Ordering::SeqCst), calls);
+    assert_eq!(device.memory_report().held(), held);
+    assert_eq!(
+        (device.test_pool_len(), device.test_pool_reuse_count()),
+        (1, 0)
+    );
+    let buffer = device.allocate_placed(&desc).expect("within the budget");
+    device.free(buffer);
+}
+
 /// 中身を移す・助言する・捨てる操作は扱わない。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]

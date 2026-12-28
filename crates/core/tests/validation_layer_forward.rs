@@ -91,11 +91,6 @@ fn every_declared_method_is_forwarded() {
     let graphics_src = include_str!("../src/validation_layer/graphics.rs");
     let ported = [
         ("MemoryOps", include_str!("../src/memory/ops.rs"), ops_src),
-        (
-            "CommandQueue",
-            include_str!("../src/execution/submit.rs"),
-            ops_src,
-        ),
         ("QuerySetOps", include_str!("../src/query_set.rs"), ops_src),
         (
             "ExternalInterop",
@@ -122,6 +117,31 @@ fn every_declared_method_is_forwarded() {
             assert!(
                 squeezed.contains(&format!(".{method}(")),
                 "{name}::{method} does not reach the inner method"
+            );
+        }
+    }
+}
+
+// DEV-174
+#[test]
+fn queue_methods_are_forwarded_for_the_default_and_the_added_queue() {
+    let src = include_str!("../src/execution/submit.rs");
+    let ops_src = include_str!("../src/validation_layer/ops.rs");
+    let methods = declared_methods(src, "CommandQueue");
+    assert!(!methods.is_empty(), "no methods found in CommandQueue");
+    for (ty, call) in [
+        ("ValidationQueue<'_>", "."),
+        ("ValidationLayer", "self.default_queue()."),
+    ] {
+        let squeezed = squeeze(impl_body(ops_src, "CommandQueue", ty));
+        for method in &methods {
+            let expected = methods.iter().filter(|m| *m == method).count();
+            let wrapped = squeezed.matches(&format!("fn{method}(")).count()
+                + squeezed.matches(&format!("fn{method}<")).count();
+            assert_eq!(wrapped, expected, "{ty}::{method} version count");
+            assert!(
+                squeezed.contains(&format!("{call}{method}(")),
+                "{ty}::{method} does not reach the inner method"
             );
         }
     }

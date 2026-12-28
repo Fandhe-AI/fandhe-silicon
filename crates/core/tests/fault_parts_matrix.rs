@@ -13,6 +13,10 @@ use fandhe_silicon_core::error::{
 };
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
+use fandhe_silicon_core::memory::{
+    AllocationDescriptor, BufferUsage, HeapKinds, HeapReport, HeldMemory, MemoryPlacement,
+    MemoryReport, MemoryValue,
+};
 
 const A: FeatureId = FeatureId("feature:A");
 const B: FeatureId = FeatureId("feature:B");
@@ -23,6 +27,7 @@ const BYTES: u64 = 4096;
 struct Calls {
     submit: u32,
     allocate: u32,
+    allocate_placed: u32,
     wait: u32,
     poll_ex: u32,
     poll: u32,
@@ -86,6 +91,7 @@ impl FaultHooks for Fake {
 struct Observed {
     submit: Result<u32, ContractError>,
     allocate: Result<u64, ContractError>,
+    allocate_placed: Result<u64, ContractError>,
     wait: Result<(), ContractError>,
     poll_ex: CompletionStateEx,
     poll: CompletionState,
@@ -112,6 +118,12 @@ fn scripts() -> Vec<(&'static str, FaultScript)> {
         ("CapabilityQueryFails", FaultScript::CapabilityQueryFails),
         ("AllocationFails", FaultScript::AllocationFails),
         (
+            "SimulatedBudget",
+            FaultScript::SimulatedBudget {
+                budget_bytes: BYTES - 1,
+            },
+        ),
+        (
             "CapabilityOverride",
             FaultScript::CapabilityOverride {
                 feature: A,
@@ -132,6 +144,17 @@ fn scripts() -> Vec<(&'static str, FaultScript)> {
     ]
 }
 
+/// 使用量が 0 の heap を 1 つ持つ報告。
+fn report() -> MemoryReport {
+    let heap = HeapReport::new(
+        HeapKinds::DEVICE_LOCAL,
+        MemoryValue::Bytes(BYTES),
+        MemoryValue::Bytes(BYTES),
+        MemoryValue::Bytes(0),
+    );
+    MemoryReport::new(vec![heap], HeldMemory::new(0, 0, 0, None), BYTES)
+}
+
 fn observe(script: FaultScript) -> Observed {
     let d = FaultInjecting::new(Fake::default(), script);
     let c = Cell::new(Calls::default());
@@ -148,6 +171,16 @@ fn observe(script: FaultScript) -> Observed {
         bump(|c| c.allocate += 1);
         Ok(n)
     });
+    let desc = AllocationDescriptor::new(BYTES, BufferUsage::STORAGE, MemoryPlacement::CpuVisible)
+        .with_within_budget(true);
+    let allocate_placed = d.allocate_placed_with(
+        &desc,
+        |_| report(),
+        |_, passed| {
+            bump(|c| c.allocate_placed += 1);
+            Ok(passed.byte_len())
+        },
+    );
     let wait = d.wait_blocking_with(|_| {
         bump(|c| c.wait += 1);
         Ok(())
@@ -174,6 +207,7 @@ fn observe(script: FaultScript) -> Observed {
     Observed {
         submit,
         allocate,
+        allocate_placed,
         wait,
         poll_ex,
         poll,
@@ -200,6 +234,7 @@ fn expected(script: &FaultScript) -> Observed {
     let mut o = Observed {
         submit: Ok(7),
         allocate: Ok(BYTES),
+        allocate_placed: Ok(BYTES),
         wait: Ok(()),
         poll_ex: CompletionStateEx::Complete,
         poll: CompletionState::Complete,
@@ -211,6 +246,7 @@ fn expected(script: &FaultScript) -> Observed {
         calls: Calls {
             submit: 1,
             allocate: 1,
+            allocate_placed: 1,
             wait: 1,
             poll_ex: 1,
             poll: 1,
@@ -270,6 +306,16 @@ fn expected(script: &FaultScript) -> Observed {
                 requested_bytes: BYTES,
             });
             o.calls.allocate = 0;
+            o.allocate_placed = Err(ContractError::AllocationFailed {
+                requested_bytes: BYTES,
+            });
+            o.calls.allocate_placed = 0;
+        }
+        FaultScript::SimulatedBudget { .. } => {
+            o.allocate_placed = Err(ContractError::AllocationFailed {
+                requested_bytes: BYTES,
+            });
+            o.calls.allocate_placed = 0;
         }
         FaultScript::RuntimeError { backend, detail } => {
             o.wait = Err(ContractError::BackendFailure {

@@ -9,8 +9,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 物 | 場所 |
 | -- | ---- |
 | 型と関数 | `crates/core/src/memory/usage_report.rs`（feature の条件なし。`unsafe` なし） |
-| 公開のパス | `fandhe_silicon_core::memory::{MemoryReport, HeapReport, HeapKinds, HeldMemory, MemoryValue, MemoryEvents, MemoryEvent, MemoryEventKind, check_memory_limit}` |
-| 試験 | `crates/core/tests/memory_usage_report.rs`（4 本）と doctest |
+| 公開のパス | `fandhe_silicon_core::memory::{MemoryReport, HeapReport, HeapKinds, HeldMemory, MemoryValue, MemoryEvents, MemoryEvent, MemoryEventKind, check_memory_limit, check_memory_budget}` |
+| 試験 | `crates/core/tests/memory_usage_report.rs`（6 本）と doctest |
 
 報告の値は、別の量を別の欄で持つ。
 
@@ -77,6 +77,20 @@ Metal の予算と物理メモリの大きさが 0 のときは `QueryFailed`。
 CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと、一時資源の空の領域（[transient-buffer](transient-buffer.md)）を数える。
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は上限を扱い、再利用の空きを持たない。
+
+### 予算を指定した確保
+
+置き場つきの確保の記述子の `with_within_budget(true)` は、予算を超えるなら確保を失敗させる指定。照らしは `check_memory_budget`（`crates/core/src/memory/usage_report.rs`）で、使用量とこの確保で増える量の和が予算を超えれば `AllocationFailed`、予算か使用量が `QueryFailed` なら `BackendFailure`、`Unsupported` なら `Unsupported`。順は、引数の検査、使用量の上限、予算。拒否は回収・再利用・確保より前で、件数と数えた量を変えない。
+
+| 実装 | 指定がある確保 |
+| ---- | -------------- |
+| Metal | `recommendedMaxWorkingSetSize` と `currentAllocatedSize` のその時点の値で照らす。再利用の一覧に同じ鍵の空きがあれば、増える量は 0。後からの確保（ほかの device・process を含む）で予算を超えないことは約束しない |
+| Vulkan・CUDA・GL | 置き場つきの確保を扱わないので、指定に依らず `Unsupported`（失った後は `DeviceLost`） |
+| `StubDevice` | heap を持たないので、上限の次に `BackendFailure` |
+
+模擬の予算は、`FaultScript::SimulatedBudget` と `FaultInjecting::allocate_placed_with`（feature `fault-injection`）。指定がある確保で、内側の報告の使用量と要求の大きさの和が偽の予算を超えれば、内側を呼ばない。
+
+試験は `memory_usage_report.rs`・`placed_allocation_stub.rs`・`fault_decorator_budget.rs`（core）、`backend_metal_budget_source.rs`（contract。ソースの字句）と、Metal の device の要る `a_budgeted_allocation_is_refused_without_changing_anything`。
 
 ### CUDA の上限と手放し
 

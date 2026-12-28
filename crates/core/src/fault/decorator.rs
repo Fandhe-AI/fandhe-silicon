@@ -31,6 +31,7 @@ use crate::error::{
 };
 use crate::instance_flags::InstanceFlags;
 use crate::limit_value::LimitValueQuery;
+use crate::memory::{AllocationDescriptor, MemoryReport, MemoryValue};
 use crate::value_key::ValueKey;
 
 /// デコレータが差し込む筋書き。
@@ -52,6 +53,12 @@ pub enum FaultScript {
     CapabilityQueryFails,
     /// 確保を失敗させる（内側を呼ばず `AllocationFailed` を返す。名前は仮）。
     AllocationFails,
+    /// 偽の予算を当てる。予算を指定した置き場つきの確保（`allocate_placed_with`）で、内側の報告の使用量と
+    /// 要求の大きさの和が `budget_bytes` を超えれば、内側を呼ばず `AllocationFailed` を返す。
+    SimulatedBudget {
+        /// 偽の予算（バイト）。
+        budget_bytes: u64,
+    },
     /// 完了の報告を実行時エラーにする（投入は内側へ通す。模擬であって実際の故障ではない。名前は仮）。
     RuntimeError {
         /// `wait_blocking` の `BackendFailure` に載せる背後実装の種類（デコレータは内側の種類を知れないため筋書きが持つ）。
@@ -154,6 +161,40 @@ impl<D> FaultInjecting<D> {
         }
     }
 
+    /// 置き場つきの確保の差し込み。`AllocationFails` は指定に依らず、`SimulatedBudget` は予算を指定した確保で
+    /// 偽の予算を超えるときに、`call_inner` を呼ばず `AllocationFailed` を返す。それ以外は内側の値をそのまま返す。
+    ///
+    /// 偽の予算の照らしでは、`read_report` の使用量の全部の heap の和に、要求の大きさを足す（内部の再利用の
+    /// 空きは見ない）。使用量を読めないときは内側へ渡す。内側の引数の検査より先に照らす。報告の値は差し替えない。
+    pub fn allocate_placed_with<T, R, F>(
+        &self,
+        desc: &AllocationDescriptor,
+        read_report: R,
+        call_inner: F,
+    ) -> Result<T, ContractError>
+    where
+        R: FnOnce(&D) -> MemoryReport,
+        F: FnOnce(&D, &AllocationDescriptor) -> Result<T, ContractError>,
+    {
+        let failed = || ContractError::AllocationFailed {
+            requested_bytes: desc.byte_len(),
+        };
+        match self.script {
+            FaultScript::AllocationFails => Err(failed()),
+            FaultScript::SimulatedBudget { budget_bytes } if desc.within_budget() => {
+                if let MemoryValue::Bytes(usage) = read_report(&self.inner).total_usage()
+                    && usage
+                        .checked_add(desc.byte_len())
+                        .is_none_or(|sum| sum > budget_bytes)
+                {
+                    return Err(failed());
+                }
+                call_inner(&self.inner, desc)
+            }
+            _ => call_inner(&self.inner, desc),
+        }
+    }
+
     /// 完了待ちの差し込み。`CompletionUnknown` なら `call_inner` を呼ばず `Err(Timeout)` を返す。
     /// `RuntimeError` なら `call_inner` を呼ばず、筋書きの `backend`・`detail` を載せた
     /// `Err(BackendFailure { op: "wait_blocking", .. })` を返す。
@@ -173,7 +214,8 @@ impl<D> FaultInjecting<D> {
             | FaultScript::CapabilityInsufficient { .. }
             | FaultScript::CapabilityQueryFails
             | FaultScript::CapabilityOverride { .. }
-            | FaultScript::AllocationFails => call_inner(&self.inner),
+            | FaultScript::AllocationFails
+            | FaultScript::SimulatedBudget { .. } => call_inner(&self.inner),
         }
     }
 
@@ -191,7 +233,8 @@ impl<D> FaultInjecting<D> {
             | FaultScript::CapabilityInsufficient { .. }
             | FaultScript::CapabilityQueryFails
             | FaultScript::CapabilityOverride { .. }
-            | FaultScript::AllocationFails => call_inner(&self.inner),
+            | FaultScript::AllocationFails
+            | FaultScript::SimulatedBudget { .. } => call_inner(&self.inner),
         }
     }
 
@@ -208,7 +251,8 @@ impl<D> FaultInjecting<D> {
             | FaultScript::CapabilityInsufficient { .. }
             | FaultScript::CapabilityQueryFails
             | FaultScript::CapabilityOverride { .. }
-            | FaultScript::AllocationFails => call_inner(&self.inner),
+            | FaultScript::AllocationFails
+            | FaultScript::SimulatedBudget { .. } => call_inner(&self.inner),
         }
     }
 
@@ -231,6 +275,7 @@ impl<D> FaultInjecting<D> {
             | FaultScript::CapabilityQueryFails
             | FaultScript::CapabilityOverride { .. }
             | FaultScript::AllocationFails
+            | FaultScript::SimulatedBudget { .. }
             | FaultScript::RuntimeError { .. } => call_inner(&self.inner),
         }
     }

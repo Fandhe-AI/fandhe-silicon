@@ -29,14 +29,14 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    93 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    94 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    63 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    64 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
@@ -146,7 +146,6 @@ fn every_declared_method_is_forwarded() {
         ("Device", include_str!("../src/device.rs")),
         ("Capabilities", include_str!("../src/capability.rs")),
         ("MemoryOps", include_str!("../src/memory/ops.rs")),
-        ("CommandQueue", include_str!("../src/execution/submit.rs")),
     ];
     for (name, src) in traits {
         let body = impl_body(wrapper, name, "ScopedDevice");
@@ -167,6 +166,26 @@ fn every_declared_method_is_forwarded() {
                 squeezed.contains(&format!(".{method}("))
             };
             assert!(reaches, "{name}::{method} does not reach the inner method");
+        }
+    }
+    // 列の操作は、`ScopedQueue` が中の列へ渡し、`ScopedDevice` は既定の列の `ScopedQueue` に委ねる。
+    let src = include_str!("../src/execution/submit.rs");
+    let methods = declared_methods(src, "CommandQueue");
+    assert!(!methods.is_empty(), "no methods found in CommandQueue");
+    for (ty, call) in [
+        ("ScopedQueue<'_>", "."),
+        ("ScopedDevice", "self.default_queue()."),
+    ] {
+        let squeezed = squeeze(impl_body(wrapper, "CommandQueue", ty));
+        for method in &methods {
+            let expected = methods.iter().filter(|m| *m == method).count();
+            let wrapped = squeezed.matches(&format!("fn{method}(")).count()
+                + squeezed.matches(&format!("fn{method}<")).count();
+            assert_eq!(wrapped, expected, "{ty}::{method} version count");
+            assert!(
+                squeezed.contains(&format!("{call}{method}(")),
+                "{ty}::{method} does not reach the inner method"
+            );
         }
     }
 }
@@ -735,7 +754,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    41 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    42 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 

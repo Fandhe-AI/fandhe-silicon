@@ -22,6 +22,7 @@ private spec 側の記録に従う（ポインタのみ）。
 この節は、骨組みの段の節の `memory()`・`queue()`・`query_sets()` の記述より後の動きを示す。
 
 - `memory()`・`queue()` は層自身を返し、`query_sets()` は中が `Some` のとき層自身を返す。`external_interop()`・`graphics()` は中の値のまま
+- `create_queue` は、中の device が返した追加の queue を層に通して返す。追加の queue の操作も、既定の queue と同じ用途の検査を通る（TASK-326 のポインタ。`crates/core/tests/added_queue.rs`）
 - 層が実装する trait は `MemoryOps`・`CommandQueue`・`QuerySetOps`。どの method も、既定の本体を持つ物を含めて中の同じ method を 1 回呼ぶ
 - 用途は `allocate` が `Ok` を返した時に層が覚え、`free` で外す。判定には `BufferHandle::usage()` を使わず、層が覚えた用途で決める
 - 食い違えば中を呼ばず、`ValidationFailed("<操作の名前>: …")` を返す。複数の引数は並びの順に照らし、最初の 1 件で返す。層が作った `Err` は呼んだスレッドの開いた範囲へ 1 回写す

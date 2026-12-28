@@ -59,6 +59,14 @@ mod ops;
 mod graphics;
 
 impl ValidationLayer {
+    /// 中の device の既定の列を、層を通して呼ぶ値。
+    fn default_queue(&self) -> ops::ValidationQueue<'_> {
+        ops::ValidationQueue {
+            layer: self,
+            added: None,
+        }
+    }
+
     /// `inner` を包む。
     ///
     /// ```
@@ -255,6 +263,17 @@ impl Device for ValidationLayer {
 
     fn queue(&self) -> &dyn crate::execution::CommandQueue {
         self
+    }
+
+    fn create_queue(
+        &self,
+        descriptor: &crate::execution::QueueDescriptor,
+    ) -> Result<Box<dyn crate::execution::CommandQueue + '_>, ContractError> {
+        let added = self.call(|_| self.inner.create_queue(descriptor))?;
+        Ok(Box::new(ops::ValidationQueue {
+            layer: self,
+            added: Some(added),
+        }))
     }
 
     fn diagnostics(&self) -> DeviceDiagnostics {

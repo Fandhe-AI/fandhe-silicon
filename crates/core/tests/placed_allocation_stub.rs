@@ -132,3 +132,33 @@ fn the_validation_layer_remembers_the_usage_of_a_placed_buffer() {
         Err(ContractError::ValidationFailed { .. })
     ));
 }
+
+/// heap を持たない試験用の device は、予算の指定がある確保を通さず、何も変えない。上限の拒否はその前に返す。
+#[test]
+fn a_budgeted_allocation_is_not_made_without_a_heap() {
+    let device = device();
+    let memory = device.memory();
+    let plain = AllocationDescriptor::new(8, BufferUsage::STORAGE, MemoryPlacement::CpuVisible);
+    let budgeted = plain.with_within_budget(true);
+    let before = memory.memory_report();
+    let refused = memory.allocate_placed(&budgeted).map(drop);
+    assert!(
+        matches!(
+            refused,
+            Err(ContractError::BackendFailure {
+                op: "allocate_placed",
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(memory.memory_report(), before);
+    assert_eq!(memory.set_memory_limit(Some(4)), Ok(()));
+    assert_eq!(
+        memory.allocate_placed(&budgeted).map(drop),
+        Err(ContractError::AllocationFailed { requested_bytes: 8 })
+    );
+    assert_eq!(memory.set_memory_limit(None), Ok(()));
+    let buffer = memory.allocate_placed(&plain).expect("without the flag");
+    memory.free(buffer);
+}

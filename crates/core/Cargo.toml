@@ -66,6 +66,10 @@ name = "fault_no_auto_retry"
 required-features = ["fault-injection"]
 
 [[test]]
+name = "fault_decorator_budget"
+required-features = ["fault-injection"]
+
+[[test]]
 name = "fault_decorator_oom"
 required-features = ["fault-injection"]
 
@@ -330,6 +334,10 @@ required-features = ["test-support"]
 
 [[test]]
 name = "stub_device_memory"
+required-features = ["test-support"]
+
+[[test]]
+name = "stub_device_map"
 required-features = ["test-support"]
 
 [[test]]

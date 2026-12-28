@@ -31,6 +31,7 @@ TASK-588 の作業の所在と、本リポの現状の事実を置く。spec の
 | 一括投入 | `submit_many(Vec<CommandEncoder>, &[SubmitToken], &[ImportedSemaphoreHandle])` を足した（TASK-592）。既定の本体を持たない必須のメソッドで、共通の crate は宣言だけを持つ | `crates/core/tests/submit_types.rs`（`dyn CommandQueue` 越しに呼べることまで） |
 | 常駐の集合を付ける投入 | `submit_with_residency_sets(Vec<CommandEncoder>, &[SubmitToken], &[ImportedSemaphoreHandle], &[&ResidencySetHandle])`（TASK-1826）。既定の本体を持たない必須のメソッド。詳しくは [memory-residency](memory-residency.md) | `crates/core/tests/memory_residency.rs` |
 | `Device::queue` | `Device` の必須のメソッドとして `queue(&self) -> &dyn CommandQueue` を足した（TASK-592）。既定の本体は無い | `crates/core/tests/device_trait_shape.rs`（`device_exposes_the_command_queue`） |
+| 追加の queue | `Device::create_queue(&QueueDescriptor)` は、device を借りる `Box<dyn CommandQueue>` を返す（TASK-326 のポインタ）。既定の本体は `Unsupported { op: "create_queue", backend }`。記述子は欄を持たない | `crates/core/tests/device_trait_shape.rs`（`create_queue_is_unsupported_by_default`）・`crates/core/tests/added_queue.rs`（包む型の転送） |
 | 記録先の識別子の源 | 背後実装向けの隠した口 `__backend_next_encoder_id() -> Option<u64>` を足した（1 から、背後実装・device をまたいで重ならず、0 を返さず、尽きたら `None`） | `crates/core/tests/submit_types.rs`（`backend_encoder_ids_are_unique_and_never_zero_across_threads`） |
 | 外部依存 | 足していない（`Cargo.lock`・`deps-approved.toml` は変更なし） | `make deps-check` |
 

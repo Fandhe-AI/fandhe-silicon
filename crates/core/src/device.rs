@@ -32,7 +32,7 @@ use core::fmt;
 use crate::adapter::{FeatureLevel, FeatureLevelSupport};
 use crate::capability::{BackendKind, Capabilities};
 use crate::error::{CompletionStateEx, ContractError};
-use crate::execution::CommandQueue;
+use crate::execution::{CommandQueue, QueueDescriptor};
 use crate::memory::MemoryOps;
 use crate::pipeline_input_kind::PipelineInputKinds;
 
@@ -171,6 +171,47 @@ pub trait Device: Capabilities + Any {
 
     /// この device の投入の窓口。記録先の作成・投入・完了の確認はここから行う（CMD-1 のポインタ）。
     fn queue(&self) -> &dyn CommandQueue;
+
+    /// 追加の列（queue）を作る。`queue` が返す既定の列は変わらない（TASK-326 のポインタ）。
+    ///
+    /// 既定の本体は `Unsupported { op: "create_queue", backend }` を返す。
+    ///
+    /// 返す値は device を借りる。値を手放した後は device を壊せる。
+    ///
+    /// ```no_run
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::execution::QueueDescriptor;
+    ///
+    /// fn f(device: Box<dyn Device>) {
+    ///     if let Ok(queue) = device.create_queue(&QueueDescriptor::default()) {
+    ///         let _ = queue.create_encoder();
+    ///     }
+    ///     device.destroy();
+    /// }
+    /// ```
+    ///
+    /// 値がある間の `destroy` は拒まれる。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::execution::QueueDescriptor;
+    ///
+    /// fn f(device: Box<dyn Device>) {
+    ///     let queue = device.create_queue(&QueueDescriptor::default());
+    ///     device.destroy();
+    ///     drop(queue);
+    /// }
+    /// ```
+    fn create_queue(
+        &self,
+        descriptor: &QueueDescriptor,
+    ) -> Result<Box<dyn CommandQueue + '_>, ContractError> {
+        let _ = descriptor;
+        Err(ContractError::Unsupported {
+            op: "create_queue",
+            backend: self.backend(),
+        })
+    }
 
     /// 診断の値。
     fn diagnostics(&self) -> DeviceDiagnostics;

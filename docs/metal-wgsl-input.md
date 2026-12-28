@@ -13,7 +13,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 入口 | `with_msl_input` が `Wgsl` を `translate_wgsl` で MSL（`TranslatedMsl`）にしてから、作る操作の本体へ渡す。変換の口は `wgsl_translator` が返す `WgslToMsl`、拒否の理由の前置きは `mark_translated_rejection`。`create_pipeline` と `create_pipeline_reported` の本体は `create_pipeline_of` | `git grep -n -e 'fn with_msl_input' -e 'fn translate_wgsl' -e 'fn wgsl_translator' -e 'type WgslToMsl' -e 'struct TranslatedMsl' -e 'fn mark_translated_rejection' -e 'fn create_pipeline_of' crates/contract/src/backend_metal.rs` |
+| 入口 | `with_msl_input` が `Wgsl`・`WgslWithOptions`（`wgsl_request` が選ぶ）を `translate_wgsl` で MSL（`TranslatedMsl`）にしてから、作る操作の本体へ渡す。変換の口は `wgsl_translator` が返す `WgslToMsl`、拒否の理由の前置きは `mark_translated_rejection`。`create_pipeline` と `create_pipeline_reported` の本体は `create_pipeline_of` | `git grep -n -e 'fn with_msl_input' -e 'fn translate_wgsl' -e 'fn wgsl_translator' -e 'type WgslToMsl' -e 'struct TranslatedMsl' -e 'fn mark_translated_rejection' -e 'fn create_pipeline_of' crates/contract/src/backend_metal.rs` |
 | 投入 | `WgslDispatch`・`WgslBuffer`・`check_wgsl_dispatch`・`is_passed`・`record_arguments`・`passed_bindings`・`record_dispatch` | `git grep -n -e 'struct WgslDispatch' -e 'struct WgslBuffer' -e 'fn check_wgsl_dispatch' -e 'fn is_passed' -e 'fn record_arguments' -e 'fn passed_bindings' -e 'fn record_dispatch' crates/contract/src/backend_metal.rs` |
 | 宣言 | `declared_for_kernel`（`create_pipeline_checked` が reflection と比べる宣言を選ぶ） | `git grep -n 'declared_for_kernel' crates/contract/src/backend_metal.rs` |
 | 診断 | `wgsl_diagnostics`（`compile_diagnostics` の `Wgsl` の分岐が呼ぶ） | `git grep -n 'wgsl_diagnostics' crates/contract/src/backend_metal.rs` |
@@ -24,7 +24,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 段の順
 
-`Wgsl` の入力が `with_msl_input` を通る作る操作は、`create_pipeline`・`create_pipeline_reported`・`create_pipeline_checked`・`create_pipeline_with_requirements` の 4 つ。
+`Wgsl`・`WgslWithOptions` の入力が `with_msl_input` を通る作る操作は、`create_pipeline`・`create_pipeline_reported`・`create_pipeline_checked`・`create_pipeline_with_requirements` の 4 つ。
 `create_pipeline_checked_with_requirements` は Metal では上書きが無い。core の既定の本体が `validate_declared_operands` で宣言を配置に照らしてから `create_pipeline_with_requirements` を呼び、reflection とは比べない。
 
 次の順に進み、失敗した段で止まる。
@@ -33,7 +33,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | -- | -- | ---- |
 | 1 | ロストの照らし | 各操作の `check_not_lost` |
 | 2 | 操作ごとの前の照らし。`create_pipeline_checked` は `slots` の重複・宣言の件数と次元数・配置との一致、`create_pipeline_with_requirements` は要求のまとめ | `check_unique_slots`・`validate_declared_operands`・`check_layout_matches_declared`・`merge_requirements` |
-| 3 | 変換の口の有無。無ければソースを読まずに、元の入力のまま本体へ渡す | `with_msl_input` |
+| 3 | 変換の口の有無。無ければ選択もソースも読まずに、元の入力のまま本体へ渡す。あれば続けて選択（`Wgsl` の選択は既定で、検査は 2 つともあり） | `with_msl_input` の `__backend_check_wgsl_options` |
 | 4 | 配置の `slots` の重複。続けて `create_pipeline_with_requirements` に渡した能力の要求（ほかの 3 つは空で、問い合わせない） | `with_msl_input` の `check_unique_slots`・`check_requirements` |
 | 5 | 検証（定数は空の列） | `translate_wgsl` の `validate_compute_for_slots` |
 | 6 | バッファの型の大きさと整列の読み出し | `translate_wgsl` の `storage_buffers` |
@@ -52,6 +52,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 段 | 条件 | 値 |
 | -- | ---- | -- |
 | 3 | 変換の口が無い（本体の入力の分類が返す） | `Unsupported { op: "create_pipeline", backend: Metal }` |
+| 3 | 選択がループの打ち切りなし | `InvalidCombination`。ソースは読まない |
 | 4 | `slots` の重複 | `InvalidArgument` |
 | 4 | 能力の要求の不足（最初の 1 件） | `CapabilityInsufficient`。ソースは読まない |
 | 5 | 入口点の名前に NUL がある | `InvalidArgument` |
@@ -104,9 +105,9 @@ WGSL から作ったパイプラインは、表の項目が `WgslDispatch`（`@w
 
 | 場所 | 件数 | `cfg` / feature | device |
 | ---- | ---- | --------------- | ------ |
-| `mod wgsl_input_tests` | 18（`ignore` 0）。base の後に `a_declared_shortage_is_returned_before_the_source_is_read`・`the_buffer_lengths_are_computed_from_the_bindings`・`a_length_index_that_is_taken_or_out_of_range_is_rejected`・`the_length_argument_is_not_compared_with_the_declarations` と、[wgsl-msl](./wgsl-msl.md) の「Metal の背後実装とのつなぎ」の表の `mod wgsl_input_tests` の 5 本を足した | `cfg(test)` | 触らない |
+| `mod wgsl_input_tests` | 18（`ignore` 0）。base の後に `a_declared_shortage_is_returned_before_the_source_is_read`・`the_buffer_lengths_are_computed_from_the_bindings`・`a_length_index_that_is_taken_or_out_of_range_is_rejected`・`the_length_argument_is_not_compared_with_the_declarations` と、[wgsl-msl](./wgsl-msl.md) の「Metal の背後実装とのつなぎ」の表の `mod wgsl_input_tests` の 9 本を足した | `cfg(test)` | 触らない |
 | `compile_diagnostics_parts_tests::wgsl_is_validated_in_order` | 1 | `cfg(test)` | 触らない |
-| `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_wgsl_*`（ソースの字句を照らす） | 4。base の後に `backend_metal_wgsl_requirements_are_checked_before_the_translation`・`backend_metal_wgsl_translation_is_checked_and_only_in_unit_tests` を足した | `backend-metal` | 触らない |
+| `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_wgsl_*`（ソースの字句を照らす） | 4。base の後に `backend_metal_wgsl_requirements_are_checked_before_the_translation`・`backend_metal_wgsl_translation_follows_the_selection_and_is_only_in_unit_tests` を足した | `backend-metal` | 触らない |
 | `device_tests::wgsl_input` | 3（全部 `ignore`） | `cfg(test)` と macOS | 要る |
 | `device_tests::wgsl_dispatch` | 4（全部 `ignore`） | `cfg(test)` と macOS | 要る |
 | `device_tests::wgsl_compute`（base の後に足した。[wgsl-msl](./wgsl-msl.md)） | 9（全部 `ignore`） | `cfg(test)` と macOS と `test-support` | 要る |

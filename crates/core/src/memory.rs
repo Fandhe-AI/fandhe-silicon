@@ -62,6 +62,6 @@ pub use usage_check::{UsageRole, validate_usage_for_role};
 pub use usage_mapping::BufferUsageKind;
 pub use usage_report::{
     HeapKinds, HeapReport, HeldMemory, MemoryEvent, MemoryEventKind, MemoryEvents, MemoryReport,
-    MemoryValue, check_memory_limit,
+    MemoryValue, check_memory_budget, check_memory_limit,
 };
 pub use virtual_block::{VirtualAllocation, VirtualBlock, VirtualEnd, VirtualStrategy};
