@@ -11,7 +11,7 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | 待ちと周期 | 同じファイルの `wait_submission`・`wait_idle`・`timestamp_period` | 同ファイル |
 | 呼ぶ所 | 試験だけ。公開の `submit`・`submit_many`・`wait_blocking` は `Unsupported`、`poll` は `Lost`、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_submission\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
 | 投入の表 | `Submissions`。番号・完了を確かめた番号・fence（[gl-fence](gl-fence.md)）・失敗を控えた投入を持つ | 同ファイル |
-| 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）だけで、これを含む投入は断る。動きは、試験の命令（バッファを束縛する命令と、使ったことだけを残す命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
+| 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）と、問合せの 3 つ（[gl-query-set](gl-query-set.md)）だけで、これを含む投入は断る。動きは、試験の命令（バッファを束縛する命令と、使ったことだけを残す命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
 
 ## 投入
 
@@ -23,13 +23,29 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | 全部の命令の後に、完了した sync を消し、新しい sync を作り、`glFlush` を呼び、`glGetError` を読み切る | 同上・`a_submission_deletes_the_completed_syncs_before_its_signal` |
 | 印の通し番号は 1 から増える。断った投入は番号を使わない | `a_submission_refused_by_its_arguments_calls_nothing` |
 | `after` の印の持ち主（`DeviceMismatch`・`DeviceLost`）、空の列（`InvalidArgument`）、空でない `wait`（`Unsupported`）、記録中でない記録先（`InvalidArgument`）の順に照らし、GL を呼ばずに断る。記録先は、断っても消費する | 同上 |
-| 命令はバッファ・テクスチャ・サンプラーの識別子を持ち、投入のときに device の表から引く。1 つでも解放されていれば、GL の関数を呼ばずに `InvalidArgument`。残っているほかの物は使用中にならない | `a_submission_that_uses_a_released_buffer_runs_nothing`・`a_released_object_leaves_the_others_unused` |
-| 束縛の命令を含む投入は `Unsupported`。GL の関数を呼ばず、番号を使わず、どの物も使用中にしない。解放された物を使っていれば、先にその `InvalidArgument` を返す | `device::bind_groups` の `a_submission_with_a_set_group_is_refused_without_calling_gl` |
+| 終えていない遮蔽の問合せが残る記録を含む投入は、順番を取る前に `InvalidArgument` | `device::query_sets` の `a_submission_with_an_open_query_is_refused_before_the_turn` |
+| 命令はバッファ・テクスチャ・サンプラー・問合せの組の識別子を持ち、投入のときに device の表から引く。1 つでも解放されていれば、GL の関数を呼ばずに `InvalidArgument`。残っているほかの物は使用中にならない | `a_submission_that_uses_a_released_buffer_runs_nothing`・`a_released_object_leaves_the_others_unused` |
+| 束縛か問合せの命令を含む投入は `Unsupported`。GL の関数を呼ばず、番号を使わず、どの物も使用中にしない。解放された物を使っていれば、先にその `InvalidArgument` を返す | `device::bind_groups` の `a_submission_with_a_set_group_is_refused_without_calling_gl`・`device::query_sets` の `a_submission_with_a_query_is_refused_without_calling_gl` |
 | 順番が来なければ `Timeout`。ロストにしない | `a_submission_without_the_turn_times_out_and_is_not_counted` |
 | 番号が尽きれば `BackendFailure` | `a_device_without_submission_numbers_left_runs_nothing` |
 | sync を作れなければ、エラーの種類によらず `DeviceLost` で、device は以後使えない。同じ context の別の device も使えなくなるのは、`GL_OUT_OF_MEMORY` を読んだときだけ | `a_sync_that_is_not_created_loses_the_device_and_keeps_what_it_used` |
 | 投入の後に読んだエラーが `GL_OUT_OF_MEMORY`・`GL_CONTEXT_LOST`・16 回読んでも無くならないものなら `DeviceLost` | `a_fatal_error_after_a_submission_loses_the_device` |
 | ほかのエラーでは印を返し、その投入の状態は、完了の後に `RuntimeError` になる。前に context へ取っておいたエラーも、その投入の分にする。ほかの投入の状態は変わらない | `another_error_fails_only_the_token_of_its_submission` |
+
+## 記録先の名前
+
+`CommandQueue::set_encoder_label` と鍵 `cap:LABEL_DELIVERY`（[debug-labels](debug-labels.md)）の GL の側。名前は記録先の表（`encoder.rs` の `OpenEncoders`）が持ち、投入で debug の組の名前にする。公開の `submit` は `Unsupported` のままなので、公開の操作だけでは名前は GL に届かない。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 最後に付けた名前が残る。名前のある記録先の命令を、`glPushDebugGroup` と `glPopDebugGroup` で囲む。空の名前も名前にする。名前の無い記録先は囲まない | `a_labelled_recording_runs_inside_a_debug_group_of_its_name` |
+| 照らす順は、ロスト（`DeviceLost`）、記録先（識別子が 0 なら `InvalidArgument`、別の device のものは `DeviceMismatch`）、途中の NUL（`InvalidArgument`）。断った名前は前の名前を変えず、GL を呼ばない | `a_label_is_checked_after_the_loss_and_the_encoder` |
+| debug の関数を使わない device と `DISCARD_HAL_LABELS` の device でも `Ok` を返し、組を作らない | `a_name_that_is_not_sent_is_accepted_and_makes_no_group` |
+| `GL_MAX_DEBUG_MESSAGE_LENGTH` 以上のバイト数の名前と、いまの深さが `GL_MAX_DEBUG_GROUP_STACK_DEPTH` 以上の組は、始めも終えもせず、命名の失敗の数に 1 足す。投入は続ける | `a_group_over_a_limit_is_counted_and_neither_started_nor_ended` |
+| GL が `glPushDebugGroup` を断れば、終えず、命名の失敗の数に 1 足す。このエラーは投入の失敗にしない。送る前に溜まっていたエラーは、この投入の失敗にする | `a_group_that_gl_refuses_is_counted_and_not_ended` |
+| `glPushDebugGroup` の後に続けられないエラーを読めば `DeviceLost` で、残りの命令は送らない | `a_fatal_error_from_the_group_call_loses_the_device` |
+| 記録先を投入せずに捨てると、名前も消える | `a_dropped_recording_leaves_no_name` |
+| `cap:LABEL_DELIVERY` は、debug の関数を使うと選び、組の 2 つの関数があるときに対応。`DISCARD_HAL_LABELS` では変わらない | `label_delivery_needs_the_debug_functions_and_ignores_the_discard_flag` |
 
 ## 完了の確かめ
 
@@ -69,11 +85,11 @@ GL の背後実装が、記録した命令を device の内側で実行して投
 | 投入が順番を持っている間に解放されたバッファは、命令から引き続き使え、その投入の完了を確かめてから消す | `a_buffer_released_while_its_submission_runs_keeps_its_name` |
 | 送った命令が使うバッファは、使った最後の投入の完了を確かめるまで残し、`pending_release_count` に数える。確かめた操作の中で消す | `a_buffer_in_use_is_deleted_after_its_last_submission_completes` |
 | 送った命令が使うテクスチャとサンプラーも、使った最後の投入の完了を確かめるまで残す。その間も、新しい投入では使えない | `a_texture_and_a_sampler_in_use_are_deleted_after_their_submission_completes` |
+| 送った命令が使う問合せの組も、同じ扱い | `device::query_sets` の `a_set_in_use_is_deleted_after_its_submission_completes` |
 | ロストになった投入が使ったバッファは、完了を知れないので、device を落とすまで残す | `a_sync_that_is_not_created_loses_the_device_and_keeps_what_it_used`・`a_fatal_error_after_a_submission_loses_the_device` |
 | device を落とすとき、完了を確かめていない投入があれば `glFinish` を呼んでから消す。無ければ呼ばない | `dropping_the_device_waits_only_when_a_submission_is_not_confirmed`・`dropping_the_device_waits_before_it_deletes_what_is_in_use` |
 
 - `glFinish` は、命令が終わるまで戻らない。待つ時間に上限は無い
-- 問合せの組を使う命令は無いので、組の破棄は投入を待たない
 - 模擬は、ドライバーの動きを持たない。照らすのは呼び出しの列と引数。本物の GL の context での結果は、この頁に無い
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device::submission`。

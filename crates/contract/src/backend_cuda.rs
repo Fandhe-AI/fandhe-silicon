@@ -30,7 +30,8 @@
 //! `allocate_transient` は、16 MiB の領域の中の場所を渡す（`transient_memory`）。手放した場所は、使った投入の完了と 0 で埋める仕事の
 //! 完了を確かめた後にだけ次の一時資源へ渡り、確かめられなければ二度と渡らない（TASK-352）。
 //!
-//! 表と一覧から外したバッファを GPU に返すのは `CudaDevice::release_slice` だけ（device の破棄は別）。memory pool を持つ device では
+//! 表と一覧から外した device のメモリのバッファを GPU に返すのは `CudaDevice::release_slice` だけ（device の破棄は別。managed の確保は、
+//! stream に積んだ印の完了か同期を確かめてから落とす）。memory pool を持つ device では
 //! 同じ stream に解放を積む。持たない device では stream の同期の成功を確かめてから解放し、確かめられなければ解放せずに手放す
 //! （TASK-340・TASK-346）。
 //!
@@ -113,7 +114,7 @@
 //! 失敗させない）。NVRTC の版を保持していない device では `CudaC`・`CudaCWithOptions` のキーが
 //! `None` で、`CudaC` の `create_pipeline` はライブラリが無ければ `Unsupported`、問合せの失敗は `BackendFailure` を返す（TASK-538）。
 //!
-//! `create_pipeline` は `Ptx` の入力を NVRTC に渡さず、テキストをそのままモジュールとして読み込む。`CudaC` の入力だけを
+//! `create_pipeline` は `Ptx` の入力を NVRTC に渡さず、テキストをそのままモジュールとして読み込む。`CudaC` の入力と、`Wgsl` から変換した CUDA C だけを
 //! device の NVRTC の呼び出し口 `compile_with_nvrtc` に渡し、試験のビルドの device はその呼び出し口に入った回数と、成功して返した PTX の SHA-256 を持つ（TASK-804・TASK-536）。
 //!
 //! `Wgsl` から作ったパイプラインの `dispatch_ex` は、バッファのポインタの並びの後に、同じ順・同じ数の「確保の長さ − `offset`」の
@@ -166,6 +167,7 @@
 
 mod buffer_memory;
 mod compute_extension;
+mod managed_memory;
 mod nvrtc_diagnostics;
 // 共有メモリの上限の宣言を確かめる device の要る試験（TASK-2066 のポインタ）。
 #[cfg(all(test, feature = "native-blocking-wait"))]
@@ -192,6 +194,7 @@ mod transient_memory_device_tests;
 
 use self::buffer_memory::{BufferMemory, Region};
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
+use self::managed_memory::ManagedSlice;
 use self::ptx_entries::{EntryLookup, lookup_entry};
 use self::transient_memory::TransientPlaces;
 use crate::placement_support::{
@@ -274,6 +277,7 @@ use fandhe_silicon_core::memory::{
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
 };
+use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::shader_runtime_checks::{__backend_check_wgsl_options, WgslOptions};
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
@@ -1068,6 +1072,8 @@ fn open_device_with(
             ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES)
                 .ok(),
         );
+        // 読めなければ、`Unified` の置き場の確保を `BackendFailure` にする。
+        let managed_memory = flag_of(ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY).ok());
         // 読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
         let shared_memory = compute_extension::shared_memory_limits_of(
             ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
@@ -1107,6 +1113,7 @@ fn open_device_with(
             workgroup_limits,
             unified_memory,
             managed_paradigm,
+            managed_memory,
             #[cfg(feature = "ext-interop")]
             physical_gpu_id,
             compute_capability: attributes.compute_capability,
@@ -1130,6 +1137,7 @@ fn open_device_with(
             delivering: Mutex::new(Vec::new()),
             readback_stream: Mutex::new(None),
             held: std::sync::atomic::AtomicUsize::new(0),
+            retiring: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             native_allocation_calls: AtomicU64::new(0),
             pipelines: Mutex::new(Pipelines::default()),
@@ -1528,13 +1536,6 @@ const fn preset_unsupported(reason: UnsupportedReason) -> CapabilityQuery {
     }
 }
 
-/// 段階が `S0` で、理由も根拠も無い値。
-const PRESET_UNKNOWN: CapabilityQuery = CapabilityQuery {
-    level: CapabilityLevel::S0,
-    unsupported_reason: None,
-    evidence: None,
-};
-
 /// device から捕捉した値も能力の表も読まずに答える鍵の値（TASK-1705・TASK-1569 のポインタ）。`cuda_capability_of` が表を引く前に呼ぶ。
 ///
 /// 固定の値を持つ鍵ならその値、ほかの鍵は `None`。
@@ -1546,13 +1547,12 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
     };
 
     match feature {
-        PIPELINE_CACHE_HIT_REQUIRED | PIPELINE_FROM_IDENTIFIER => {
+        PIPELINE_CACHE_HIT_REQUIRED | PIPELINE_FROM_IDENTIFIER | SHADER_LOG => {
             Some(preset_unsupported(UnsupportedReason::NoApi))
         }
         PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES => {
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         }
-        SHADER_LOG => Some(PRESET_UNKNOWN),
         _ => None,
     }
 }
@@ -1969,7 +1969,7 @@ impl Eq for AcceptedInput<'_> {}
 /// `create_pipeline` の入力を分類し、受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` の入力を返す。
 /// device にも下位の API にも触らない。`ComputeOps::create_pipeline` から最初に呼ばれる。
 /// `Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected { kind: "unsupported-input" }` で、理由に受け取った variant と
-/// 受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
+/// 受け付ける `CudaC`・`CudaCWithOptions`・`Ptx`・`Wgsl` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
 fn classify_pipeline_input<'a>(
     input: &PipelineInput<'a>,
 ) -> Result<AcceptedInput<'a>, ContractError> {
@@ -2030,7 +2030,7 @@ fn classify_pipeline_input<'a>(
     Err(ContractError::ArtifactRejected {
         kind: "unsupported-input",
         reason: format!(
-            "pipeline input {variant}{note} is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
+            "pipeline input {variant}{note} is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl"
         ),
     })
 }
@@ -2176,13 +2176,21 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     Ok((translated, merged))
 }
 
-/// 検証を通した入口点を CUDA C にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる。単体試験のビルドだけにある（TASK-1629）。
-#[cfg(test)]
+/// 検証を通した入口点を CUDA C にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる（TASK-1629）。
 fn translate_to_cuda_c(
     validated: &ValidatedCompute,
     bounds_checks: bool,
 ) -> Result<(String, String), &'static str> {
     fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated, bounds_checks)
+}
+
+/// 単体試験のほかのビルドの、入力の種類ごとの変換の口。`Wgsl` だけが持ち、`WgslWithOptions` は選択によらず持たない（TASK-1629）。
+/// core の受け付けの表（`accepted_pipeline_inputs`）の `Cuda` の列と同じ種類にする。
+fn wgsl_translator_of(kind: PipelineInputKind) -> Option<WgslToCudaC> {
+    match kind {
+        PipelineInputKind::Wgsl => Some(translate_to_cuda_c),
+        _ => None,
+    }
 }
 
 /// WGSL から作った CUDA C の拒否（`cuda-c`・`module`・`function`）の理由に前置きを付ける。ほかは変えない。
@@ -5106,6 +5114,33 @@ enum Hold {
     Length(u64),
 }
 
+/// 置き場つきの確保が managed のメモリを使うか。扱わない置き場は `Unsupported`、managed のメモリがあるかを読めていなければ
+/// `BackendFailure`。`managed_memory` は device を作るときに読んだ値。
+fn managed_placement(
+    desc: &AllocationDescriptor,
+    managed_memory: Option<bool>,
+) -> Result<bool, ContractError> {
+    let unsupported = || ContractError::Unsupported {
+        op: "allocate_placed",
+        backend: BACKEND,
+    };
+    match desc.placement() {
+        MemoryPlacement::GpuOnly => Ok(false),
+        // managed の確保には、write-combined に当たる指定が無い。
+        MemoryPlacement::Unified if desc.write_combined() => Err(unsupported()),
+        MemoryPlacement::Unified => match managed_memory {
+            Some(true) => Ok(true),
+            Some(false) => Err(unsupported()),
+            None => Err(ContractError::BackendFailure {
+                op: "allocate_placed",
+                backend: BACKEND,
+                detail: "whether the device has managed memory could not be read".into(),
+            }),
+        },
+        MemoryPlacement::CpuVisible | MemoryPlacement::TileOnly => Err(unsupported()),
+    }
+}
+
 /// `allocate` の入口で、使用量の上限を照らし、使う空きか増える長さを押さえる。断るときは何も変えない。
 ///
 /// 0 で埋め終えたことを確かめていないバッファは、空きに数えない。
@@ -5308,6 +5343,17 @@ struct Buffers {
     unconfirmed_resolve_transfer: bool,
     /// 一時資源の領域と、0 で埋めている場所（TASK-352 のポインタ）。
     transients: TransientPlaces<Region, CudaEvent>,
+    /// 手放した managed の確保のうち、stream の印の完了を待っている物。
+    retiring: Vec<RetiringManaged>,
+}
+
+/// 解放を待つ managed の確保 1 つ。
+struct RetiringManaged {
+    /// `BlockLedger` の鍵。
+    slot: u64,
+    /// 手放した時点の stream の印。完了すれば、先に積んだ命令はこの確保に触らない。
+    done: CudaEvent,
+    memory: ManagedSlice,
 }
 
 /// 手放しの行き先。
@@ -5552,6 +5598,8 @@ struct CudaDevice {
     unified_memory: Option<bool>,
     /// 作るときに読んだ managed のメモリの区分。決められなければ `None`。
     managed_paradigm: Option<ManagedParadigm>,
+    /// 作るときに読んだ「managed のメモリを確保できるか」。読めなければ `None`。
+    managed_memory: Option<bool>,
     /// `open_device_with` で 1 回だけ試した probe の結果。`None` は probe を実施していない。`query`・`query_ex` が読む。
     probe: Option<CudaProbeSnapshot>,
     /// probe が 1 行を試した回数。試験のビルドだけで数える。
@@ -5569,6 +5617,8 @@ struct CudaDevice {
     readback_stream: Mutex<Option<Arc<CudaStream>>>,
     /// 解放を保留しているバッファの数。バッファの表の錠の中で書き、回収の点は錠を取らずに 0 かを読む。
     held: std::sync::atomic::AtomicUsize,
+    /// `Buffers::retiring` の件数。錠を取らずに読む。
+    retiring: std::sync::atomic::AtomicUsize,
     /// バッファの確保と解放の累積。変えるのは、バッファの表の錠を持つ間だけ。
     counts: ResourceCounts,
     /// `allocate` が再利用の一覧から取り出せず、新しいバッファの確保へ進んだ回数。試験のビルドだけで数える。
@@ -7221,7 +7271,11 @@ impl CudaDevice {
         // 使った投入にこの投入を足すので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
         // この投入が番号を持たずに終わるときは保留しないが、`free` の後のゼロ化は同じ stream に積み、表から外したバッファの解放は
         // `release_slice` が、同じ stream に積む（`free_async`）か、stream の同期の成功を確かめてから行い、確かめられなければ
-        // 解放しない。device の `Drop` も同期の成功を確かめたときだけ解放する。だから積んだカーネルが走り終える前に解放は効かない。この device のバッファに触る命令は
+        // 解放しない。device の `Drop` も同期の成功を確かめたときだけ解放する。だから積んだカーネルが走り終える前に解放は効かない。
+        // 束縛のポインタには managed の確保（`Unified` の置き場）の番地も入る。投入の間の保留と device の `Drop` の条件は上と同じ。その解放は stream の順に
+        // 積まれないので、`release_managed_block` が、表から外した後に同じ stream へ印を積み、`settle_retiring` が印の完了を確かめてから落とす。表の錠の中で
+        // 積んだカーネルは、番号を持たずに終わった投入の分も印より前に並ぶ。印を積めないか完了を確かめられないときは、`release_managed_now` が stream の同期の
+        // 成功を確かめてから落とし、確かめられなければ解放しない。この device のバッファに触る命令は
         // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。`offset` は記録の時点に確保の長さ以下と照らした。
         // `Wgsl` から作ったパイプラインでは、`args` はポインタの並びの後に、同じ順・同じ数の束縛の長さが続く。長さは記録の時点に
         // `check_dispatch_record` が表の確保の長さから `offset` を引いた値で、`dispatch_ex` の引数に長さは無い。表の 1 件は確保（一時資源では領域の中の場所）の長さを変えず、識別子は使い回さず、
@@ -7273,7 +7327,7 @@ impl CudaDevice {
         };
         guard_memory_panic(OP, || {
             // SAFETY: 関数・モジュール・context・stream・`params`・束縛のポインタの条件は、`launch_kernel` の `unsafe` のブロックに書いた
-            // ものがそのまま成り立つ。`params` はその `launch_kernel` が同じ `launch` から組み立てた列で、個数と大きさは同じ照らしを通っている。
+            // ものがそのまま成り立つ（束縛のポインタが managed の確保の番地のときも含む）。`params` はその `launch_kernel` が同じ `launch` から組み立てた列で、個数と大きさは同じ照らしを通っている。
             // `config` と `attributes` はこの関数の局所の値で、呼び出しが戻るまで生きて動かない。`attrs` は `attributes` の先頭を、
             // `numAttrs` はその要素の数を指し、`attributes` は `config` を作った後に触らない。各要素の `value` は 64 バイト全部を初期化した値で、
             // `id` が読む欄（cluster の大きさは 3 つの符号なし整数、協調起動は 1 つの整数）は先頭に置いてある（`driver_attributes`）。
@@ -7375,10 +7429,11 @@ impl CudaDevice {
     /// 手放しを遅らせたバッファのうち、手放せるものを手放す。
     ///
     /// 行き先が一覧の項目は、使った投入の完了を全部確かめられたとき一覧へ回す。行き先がネイティブの項目は、
-    /// 解決の転送が残らないときだけ `release_slice` に渡す。
+    /// 解決の転送が残らないときだけ `release_entry` に渡す。
     ///
     /// 保留が無ければ錠を取らずに戻る。錠は「バッファの表 → 投入済みの表」の順に取り、解放と一覧への回しは錠を放してから行う。
     fn release_finished(&self) {
+        self.settle_retiring();
         if self.held.load(Ordering::Acquire) == 0 {
             return;
         }
@@ -7404,7 +7459,7 @@ impl CudaDevice {
     /// 表から外したバッファを、ゼロ化を積んで再利用の一覧へ回す。一覧に入れられなければ解放する。錠を持たずに呼ぶ。
     ///
     /// ゼロ化は stream に積むだけで host は待たない。解放は `release_slice` が行い、panic も外へ出さない。
-    /// 一時資源は一覧に入れず、`retire_transient` が場所を戻す。
+    /// 一時資源は一覧に入れず、`retire_transient` が場所を戻す。managed の確保も一覧に入れず、`release_managed_block` に渡す。
     fn retire_entry(&self, entry: BufferEntry) {
         let Some(entry) = self.hold_for_transfers(entry) else {
             return;
@@ -7416,6 +7471,11 @@ impl CudaDevice {
         let slice = match owned_slice(slice) {
             Some(BufferMemory::Own(slice)) => slice,
             Some(BufferMemory::Placed(place)) => return self.retire_transient(place),
+            // 再利用の一覧には入れない。
+            Some(BufferMemory::Managed(slice)) => {
+                self.release_managed_block(slot, slice);
+                return;
+            }
             None => return,
         };
         let byte_len = slice.len() as u64;
@@ -7523,6 +7583,9 @@ impl CudaDevice {
                 self.release_block(entry.slot, slice);
             }
             Some(BufferMemory::Placed(place)) => self.retire_transient(place),
+            Some(BufferMemory::Managed(slice)) => {
+                self.release_managed_block(entry.slot, slice);
+            }
             None => {}
         }
     }
@@ -7594,6 +7657,170 @@ impl CudaDevice {
         }
         let memory = BufferMemory::Own(slice);
         Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
+    }
+
+    /// managed の確保の本体。`allocate_placed` が呼ぶ。順は `allocate_device_memory` と同じで、再利用の一覧は使わない。
+    fn allocate_managed_memory(
+        &self,
+        byte_len: u64,
+        len: usize,
+        usage: BufferUsage,
+        generation: u64,
+        within_budget: bool,
+    ) -> Result<BufferHandle, ContractError> {
+        self.lock().blocks.reserve(byte_len, byte_len)?;
+        let mut admitted = self.admitted(Hold::Length(byte_len));
+        if within_budget {
+            self.check_allocation_budget(byte_len, byte_len)?;
+        }
+        self.release_finished();
+        self.drive_callbacks();
+        self.settle_pool();
+        self.check_not_lost()?;
+        let id = {
+            let mut buffers = self.lock();
+            buffers.next_id =
+                buffers
+                    .next_id
+                    .checked_add(1)
+                    .ok_or(ContractError::AllocationFailed {
+                        requested_bytes: byte_len,
+                    })?;
+            buffers.next_id
+        };
+        let (mut buffers, slice, slot) = self.new_managed_block(byte_len, len)?;
+        if let Some(hold) = admitted.hold.take() {
+            buffers.give_back(hold);
+        }
+        let memory = BufferMemory::Managed(slice);
+        Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
+    }
+
+    /// 全バイトが 0 の managed の確保を 1 つ作って台帳に載せる。返し方は `new_block` と同じ。
+    fn new_managed_block(
+        &self,
+        byte_len: u64,
+        len: usize,
+    ) -> Result<(MutexGuard<'_, Buffers>, ManagedSlice, u64), ContractError> {
+        #[cfg(test)]
+        self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
+        let mut slice = guard_memory_panic("alloc_unified", || {
+            self.driver_result(
+                "alloc_unified",
+                managed_memory::allocate_uninit(self.stream.context(), len),
+                |e| allocation_failure("alloc_unified", byte_len, e),
+            )
+        })?;
+        // 中身が決まらないまま返さない。0 埋めの失敗と panic では、積んだ命令がまだ触りうるので解放の経路に通す。
+        let zeroed = guard_memory_panic("memset_zeros", || {
+            let mut all = slice.try_slice_mut(0..len).ok_or_else(out_of_buffer)?;
+            self.driver_result("memset_zeros", self.stream.memset_zeros(&mut all), |e| {
+                allocation_failure("memset_zeros", byte_len, e)
+            })
+            .and_then(|()| {
+                self.driver_result("synchronize", self.stream.synchronize(), |e| {
+                    allocation_failure("synchronize", byte_len, e)
+                })
+            })
+        });
+        if let Err(e) = zeroed {
+            self.release_native(slice, false);
+            return Err(e);
+        }
+        let mut table = self.lock();
+        let Some(slot) = table.next_slot.checked_add(1) else {
+            drop(table);
+            self.release_native(slice, false);
+            return Err(ContractError::AllocationFailed {
+                requested_bytes: byte_len,
+            });
+        };
+        table.next_slot = slot;
+        table
+            .blocks
+            .record_new(&self.counts, slot, byte_len, byte_len);
+        Ok((table, slice, slot))
+    }
+
+    /// 台帳にある managed の確保を手放す。ここでは待たない。錠を持たずに呼ぶ。
+    ///
+    /// device の stream に印を積み、完了を確かめてから `settle_retiring` が解放する。印を積めなければ、その場で同期する。
+    fn release_managed_block(&self, slot: u64, memory: ManagedSlice) {
+        let recorded = catch_unwind(AssertUnwindSafe(|| {
+            self.driver_result("record_event", self.stream.record_event(None), |e| {
+                backend_failure("record_event", e)
+            })
+        }));
+        let Ok(Ok(done)) = recorded else {
+            self.release_managed_now(slot, memory);
+            return;
+        };
+        {
+            let mut buffers = self.lock();
+            buffers
+                .retiring
+                .push(RetiringManaged { slot, done, memory });
+            self.retiring
+                .store(buffers.retiring.len(), Ordering::Release);
+        }
+        self.settle_retiring();
+    }
+
+    /// 印が完了した managed の確保を解放する。待たない。錠を持たずに呼ぶ。
+    ///
+    /// ここで手放すと決めた物を全部返せたことを確かめられれば `true`。
+    fn settle_retiring(&self) -> bool {
+        if self.retiring.load(Ordering::Acquire) == 0 {
+            return true;
+        }
+        let (finished, failed) = catch_unwind(AssertUnwindSafe(|| {
+            let mut buffers = self.lock();
+            // 照らしは panic しうるので、全件を終えてから取り出す。取り出した物が巻き戻しで落ちると、同期なしの解放になる。
+            let states: Vec<_> = buffers
+                .retiring
+                .iter()
+                .map(|item| self.zeroing_done(&item.done))
+                .collect();
+            let mut finished = Vec::new();
+            let mut failed = Vec::new();
+            for (item, state) in std::mem::take(&mut buffers.retiring)
+                .into_iter()
+                .zip(states)
+            {
+                match state {
+                    Ok(true) => finished.push(item),
+                    Ok(false) => buffers.retiring.push(item),
+                    Err(()) => failed.push(item),
+                }
+            }
+            self.retiring
+                .store(buffers.retiring.len(), Ordering::Release);
+            (finished, failed)
+        }))
+        .unwrap_or_default();
+        // ドライバへの解放はロックの外で呼ぶ。
+        let mut all = true;
+        for item in finished {
+            // 印の完了を確かめたので、待たずに落とせる。
+            if self.release_native(item.memory, true) {
+                self.lock().blocks.record_returned(&self.counts, item.slot);
+            } else {
+                all = false;
+            }
+        }
+        for item in failed {
+            all &= self.release_managed_now(item.slot, item.memory);
+        }
+        all
+    }
+
+    /// stream の同期を確かめてから managed の確保を解放し、解放したときだけ台帳から外す。返したかを返す。
+    fn release_managed_now(&self, slot: u64, memory: ManagedSlice) -> bool {
+        let released = self.release_native(memory, false);
+        if released {
+            self.lock().blocks.record_returned(&self.counts, slot);
+        }
+        released
     }
 
     /// 予算の指定がある確保を、`memory_report` の予算と使用量に照らす。読めない値では通さない。
@@ -7747,9 +7974,14 @@ impl CudaDevice {
         #[cfg(test)]
         let stream_ordered =
             stream_ordered && !self.release_as_without_pools.load(Ordering::SeqCst);
+        self.release_native(slice, stream_ordered)
+    }
+
+    /// `release_slice` と managed の確保の解放の共通の本体。`stream_ordered` でなければ、stream の同期を確かめてから落とす。
+    fn release_native<B>(&self, buffer: B, stream_ordered: bool) -> bool {
         let released = release_confirmed(
             stream_ordered,
-            slice,
+            buffer,
             || self.take_record("release_synchronize"),
             || self.synchronize_observed("release_synchronize"),
         );
@@ -8103,10 +8335,11 @@ impl CudaDevice {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。続けて一時資源の場所を戻す。
+    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。続けて一時資源の場所を戻し、
+    /// 印が完了した managed の確保を手放す（`settle_retiring`。待たない）。
     /// `allocate`・`allocate_transient` の入口と `release_cached_memory` から呼ばれる。
     ///
-    /// ここで GPU に返すバッファと領域を全部返せたことを確かめられれば `true`。失敗を返すのは `release_cached_memory` だけ。
+    /// ここで GPU に返すバッファ・領域・managed の確保を全部返せたことを確かめられれば `true`。失敗を返すのは `release_cached_memory` だけ。
     fn settle_pool(&self) -> bool {
         let dropped = catch_unwind(AssertUnwindSafe(|| {
             self.lock().pool.settle(|event| self.zeroing_done(event))
@@ -8115,7 +8348,8 @@ impl CudaDevice {
         // ドライバへの解放はロックの外で呼ぶ。
         let released = release_all(dropped, |(slot, slice)| self.release_block(slot, slice));
         let transients_released = self.settle_transients();
-        released && transients_released
+        let managed_released = self.settle_retiring();
+        released && transients_released && managed_released
     }
 
     /// ハンドルの所属・表に記録した用途・範囲を順に検査して `[start, end)` を返す。`cudarc` の境界の panic に届く前に拒む。
@@ -9268,7 +9502,8 @@ impl MemoryOps for CudaDevice {
     /// コピー・クリア・dispatch の束縛で使った投入の完了を全部は確かめられていなければ、stream に何も積まずに保留して戻る。
     /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`poll_device`・`wait_blocking`・`wait_device`（後ろの 2 つは
     /// feature `native-blocking-wait` の下）の中で、完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
-    /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice` が守る。
+    /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice`
+    /// （managed の確保は `release_managed_block`）が守る。
     ///
     /// そのバッファの `download_async` が配達を待っていれば、取り消して `free` の中で callback を `InvalidArgument` で 1 回呼ぶ
     /// （ロストの後は `DeviceLost`）。別 device・世代違い・表に無いハンドルは何も取り消さない（TASK-344）。
@@ -9370,13 +9605,19 @@ impl MemoryOps for CudaDevice {
 
     /// 解放を保留しているバッファの数を返す。
     ///
-    /// 数えるのは `free` と破棄が手放しを遅らせたバッファの合計で、再利用の一覧で 0 にし終えるのを待つバッファは数えない。
+    /// 数えるのは `free` と破棄が手放しを遅らせたバッファの合計（解放を待つ managed の確保を含む）で、再利用の一覧で
+    /// 0 にし終えるのを待つバッファは数えない。
     /// 読むだけで回収はしない（TASK-345）。
     fn pending_release_count(&self) -> Option<u64> {
-        Some(u64::try_from(self.held.load(Ordering::Acquire)).unwrap_or(u64::MAX))
+        let held = self
+            .held
+            .load(Ordering::Acquire)
+            .saturating_add(self.retiring.load(Ordering::Acquire));
+        Some(u64::try_from(held).unwrap_or(u64::MAX))
     }
 
-    /// `GpuOnly` の置き場だけを扱う。ほかの置き場は `Unsupported` で、別の置き場に替えない。
+    /// `GpuOnly`（device のメモリ）と `Unified`（managed のメモリ）を扱う。ほかの置き場は `Unsupported` で、別の置き場に
+    /// 替えない。managed のメモリが無い device の `Unified` も `Unsupported`、あるかを読めなければ `BackendFailure`。
     ///
     /// 照らす順は、ロスト、大きさ、組の誤り、置き場、使用量の上限、予算。拒否では何も回収も確保もしない。
     /// 予算の指定がある確保は、予算と使用量を読めない間は `BackendFailure` になる。
@@ -9386,29 +9627,25 @@ impl MemoryOps for CudaDevice {
         self.check_not_lost()?;
         let len = self.checked_allocation_len(desc.byte_len())?;
         validate_placement(desc)?;
-        if desc.placement() != MemoryPlacement::GpuOnly {
-            return Err(ContractError::Unsupported {
-                op: "allocate_placed",
-                backend: BACKEND,
-            });
+        let managed = managed_placement(desc, self.managed_memory)?;
+        let (byte_len, usage) = (desc.byte_len(), desc.usage());
+        if managed {
+            self.allocate_managed_memory(byte_len, len, usage, generation, desc.within_budget())
+        } else {
+            self.allocate_device_memory(byte_len, len, usage, generation, desc.within_budget())
         }
-        self.allocate_device_memory(
-            desc.byte_len(),
-            len,
-            desc.usage(),
-            generation,
-            desc.within_budget(),
-        )
     }
 
-    /// CPU から見える置き場のバッファはまだ無いので、生きているハンドルは全部 `InvalidArgument`。
+    /// `Unified` のバッファは `false`（write-combined の指定は受けない）。ほかは `InvalidArgument`。
     fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
-        self.entry_of(&self.lock().map, buffer)?;
-        Err(ContractError::InvalidArgument(
-            "buffer was not allocated with a CPU-visible or unified placement".into(),
-        ))
+        match &*self.entry_of(&self.lock().map, buffer)?.slice {
+            BufferMemory::Managed(_) => Ok(false),
+            _ => Err(ContractError::InvalidArgument(
+                "buffer was not allocated with a CPU-visible or unified placement".into(),
+            )),
+        }
     }
 
     refuse_managed_memory_ops!(BACKEND);
@@ -9488,7 +9725,8 @@ impl MemoryOps for CudaDevice {
 
     /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファと、一時資源の空の領域を 1 つずつ GPU に返す。
     ///
-    /// 解放の保留は回収せず、0 で埋めている間のバッファと、完了を確かめられずに外したバッファは答えに入れない。
+    /// `free` と破棄が手放しを遅らせたバッファは回収しないが、解放を待つ managed の確保は、印の完了を確かめられた分を先の段
+    /// （`settle_pool`）で手放す。0 で埋めている間のバッファ、完了を確かめられずに外したバッファ、managed の確保は答えに入れない。
     /// 返せたことを確かめられなければ、そこで止めて失敗を返し、残りは一覧に置く。先に確かめる段（`settle_pool`）で
     /// 返せたことを確かめられないときは、一覧のバッファも空の領域も返さずに失敗を返す。
     fn release_cached_memory(&self) -> Result<u64, ContractError> {
@@ -9697,7 +9935,7 @@ impl ComputeOps for CudaDevice {
     /// 関数と配置の写しを device のパイプラインの表に登録してハンドルを返す。
     /// NVRTC のライブラリが無ければ `Unsupported`。
     /// 通った `Ptx` はテキストをそのまま読み込み、NVRTC の呼び出し口を通らない。
-    /// `Wgsl` は変換の口の無いビルドでは `Unsupported`（`create_pipeline_requiring`）。
+    /// `Wgsl` は CUDA C に変換してから `CudaC` と同じ経路に入る。`WgslWithOptions` は `Unsupported`（`create_pipeline_requiring`）。
     /// feature `fault-injection` のビルドで模擬のロストの後は、入力を照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す。
     fn create_pipeline(
         &self,
@@ -9737,7 +9975,7 @@ impl ComputeOps for CudaDevice {
 
     /// 照らす順は、ロスト、宣言の誤り、入力の分類、`slots` の重複、能力、NUL のバイトと NVRTC。
     /// 通れば、宣言をまとめた要求の列を印に持たせる。不足は最初の 1 件の `CapabilityInsufficient` で、
-    /// 下位の API を呼ばずに返す（TASK-178）。変換の口があるビルドの `Wgsl`・`WgslWithOptions` は、`slots` の重複の前に選択を照らし、能力の後に WGSL の検証と変換を行い、不足ではソースを読まない。
+    /// 下位の API を呼ばずに返す（TASK-178）。変換の口がある WGSL の入力は、`slots` の重複の前に選択を照らし、能力の後に WGSL の検証と変換を行い、不足ではソースを読まない。
     fn create_pipeline_with_requirements(
         &self,
         input: PipelineInput<'_>,
@@ -9870,7 +10108,7 @@ impl CudaDevice {
         match wgsl_request(&input) {
             Some((source, entry_point, options)) => {
                 let (translated, merged) = translate_wgsl(
-                    self.wgsl_translator(),
+                    self.wgsl_translator(input.kind()),
                     source,
                     entry_point,
                     &options,
@@ -9897,15 +10135,16 @@ impl CudaDevice {
         }
     }
 
-    /// WGSL の変換の口。製品のビルドは `None`。
-    fn wgsl_translator(&self) -> Option<WgslToCudaC> {
+    /// `kind` の入力の WGSL の変換の口。単体試験のビルドは種類によらず差し込みの欄、ほかのビルドは `wgsl_translator_of`。
+    fn wgsl_translator(&self, kind: PipelineInputKind) -> Option<WgslToCudaC> {
         #[cfg(test)]
         {
+            let _ = kind;
             self.wgsl_translator
         }
         #[cfg(not(test))]
         {
-            None
+            wgsl_translator_of(kind)
         }
     }
 
@@ -13726,7 +13965,7 @@ mod tests {
         };
         assert_eq!(
             reason,
-            "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
+            "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl"
         );
         let Err(ContractError::ArtifactRejected { reason, .. }) =
             classify_pipeline_input(&PipelineInput::MslSpecializedWithOptions {
@@ -13741,7 +13980,7 @@ mod tests {
         };
         assert_eq!(
             reason,
-            "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
+            "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl"
         );
     }
 
@@ -16442,6 +16681,32 @@ mod teardown_tests {
         assert_eq!((all, passed), (false, vec![1, 2, 3]));
         assert!(release_all([1, 2], |_| true));
         assert!(release_all(std::iter::empty::<u8>(), |_| false));
+    }
+
+    // TASK-1816 のポインタ。
+    #[test]
+    fn a_placement_is_managed_refused_or_unknown() {
+        let of = |placement, write_combined, managed| {
+            let desc = AllocationDescriptor::new(64, BufferUsage::STORAGE, placement)
+                .with_write_combined(write_combined);
+            managed_placement(&desc, managed)
+        };
+        let refused = Err(ContractError::Unsupported {
+            op: "allocate_placed",
+            backend: BACKEND,
+        });
+        for managed in [Some(true), Some(false), None] {
+            assert_eq!(of(MemoryPlacement::GpuOnly, false, managed), Ok(false));
+            assert_eq!(of(MemoryPlacement::CpuVisible, false, managed), refused);
+            assert_eq!(of(MemoryPlacement::TileOnly, false, managed), refused);
+            assert_eq!(of(MemoryPlacement::Unified, true, managed), refused);
+        }
+        assert_eq!(of(MemoryPlacement::Unified, false, Some(true)), Ok(true));
+        assert_eq!(of(MemoryPlacement::Unified, false, Some(false)), refused);
+        assert!(matches!(
+            of(MemoryPlacement::Unified, false, None),
+            Err(ContractError::BackendFailure { .. })
+        ));
     }
 
     /// 解放が stream の順に積まれない device では、同期の成功を確かめたときだけバッファを落とす。
@@ -22141,7 +22406,7 @@ mod pipeline_error_tests {
                     source: SOURCE,
                     entry_point: "k",
                 },
-                "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::MslSpecialized {
@@ -22149,7 +22414,7 @@ mod pipeline_error_tests {
                     entry_point: "k",
                     function_constants: &constants,
                 },
-                "pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::MslWithOptions {
@@ -22157,7 +22422,7 @@ mod pipeline_error_tests {
                     entry_point: "k",
                     math_mode: MslMathMode::Safe,
                 },
-                "pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::MslSpecializedWithOptions {
@@ -22167,21 +22432,21 @@ mod pipeline_error_tests {
                     math_mode: MslMathMode::Safe,
                     float_functions: MslFloatFunctions::Precise,
                 },
-                "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::SpirV {
                     words: &words,
                     entry_point: "k",
                 },
-                "pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
             (
                 PipelineInput::Dxil {
                     bytes: &bytes,
                     entry_point: "k",
                 },
-                "pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
+                "pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
         ];
         for (input, expected) in &cases {
@@ -23587,7 +23852,7 @@ mod dispatch_device_tests {
     const LIMIT: Duration = Duration::from_secs(30);
 
     /// `out[i] = inp[i] * k + bias` を n 要素で書く。引数の順は slot 0〜4。
-    const SCALE: &str = "extern \"C\" __global__ void scale(float* out, const float* inp, float k, float bias, unsigned int n) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { out[i] = inp[i] * k + bias; } }";
+    pub(super) const SCALE: &str = "extern \"C\" __global__ void scale(float* out, const float* inp, float k, float bias, unsigned int n) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { out[i] = inp[i] * k + bias; } }";
 
     /// ブロックごとに動的な共有メモリへ写し、ブロックの中で逆順に書き戻す。
     const REVERSE: &str = "extern \"C\" __global__ void reverse(float* out, const float* inp) { extern __shared__ float tile[]; unsigned int t = threadIdx.x; unsigned int base = blockIdx.x * blockDim.x; tile[t] = inp[base + t]; __syncthreads(); out[base + t] = tile[blockDim.x - 1 - t]; }";
@@ -23599,7 +23864,7 @@ mod dispatch_device_tests {
     const DIFF: &str = "extern \"C\" __global__ void diff(unsigned long long* out, const char* a, const char* b) { out[0] = (unsigned long long)b - (unsigned long long)a; }";
 
     /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
-    fn within(body: impl FnOnce() + Send + 'static) {
+    pub(super) fn within(body: impl FnOnce() + Send + 'static) {
         let (sender, receiver) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             body();
@@ -23634,7 +23899,7 @@ mod dispatch_device_tests {
         BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
     }
 
-    fn pipeline(
+    pub(super) fn pipeline(
         d: &CudaDevice,
         source: &'static str,
         entry: &'static str,
@@ -23657,7 +23922,7 @@ mod dispatch_device_tests {
         h
     }
 
-    fn read_floats(d: &CudaDevice, h: &BufferHandle) -> Vec<f32> {
+    pub(super) fn read_floats(d: &CudaDevice, h: &BufferHandle) -> Vec<f32> {
         let bytes = d.download_blocking(h, 0, h.size()).expect("download");
         let (words, rest) = bytes.as_chunks::<4>();
         assert!(rest.is_empty());
@@ -32391,7 +32656,7 @@ mod recovery_device_tests {
                 first,
                 Err(ContractError::ArtifactRejected {
                     kind: "unsupported-input",
-                    reason: "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
+                    reason: "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl"
                         .into()
                 })
             );
@@ -33232,13 +33497,13 @@ mod preset_query_tests {
         });
     }
 
-    /// シェーダーのログの鍵は、非対応とも、行の無い鍵とも違う値になる。
+    /// シェーダーのログの鍵の理由は `NoApi` で、行の無い鍵の理由とは違う。
     #[test]
-    fn the_shader_log_key_is_neither_supported_nor_refused() {
+    fn the_shader_log_key_answers_no_api_for_every_capture_and_probe() {
         for_every_capture_and_probe(|snapshot, probe| {
             let q = cuda_capability_with_probe(snapshot, probe, SHADER_LOG);
-            assert_eq!(q.level, CapabilityLevel::S0);
-            assert_eq!(q.unsupported_reason, None);
+            assert_eq!(q.level, CapabilityLevel::Unsupported);
+            assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
             assert_eq!(q.evidence, None);
             assert_eq!(cuda_query_level(snapshot, probe, SHADER_LOG), q.level);
             assert_ne!(q, UNLISTED_FEATURE_QUERY);
@@ -33344,8 +33609,8 @@ mod preset_query_device_tests {
             "{}: level={:?} reason={:?} evidence={:?}",
             SHADER_LOG.0, q.level, q.unsupported_reason, q.evidence
         );
-        assert_eq!(q.level, CapabilityLevel::S0);
-        assert_eq!(q.unsupported_reason, None);
+        assert_eq!(q.level, CapabilityLevel::Unsupported);
+        assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
         assert_eq!(q.evidence, None);
         assert_eq!(d.query(SHADER_LOG), q.level);
     }
@@ -35394,6 +35659,7 @@ mod wgsl_input_tests {
         BUILTIN_VALUES, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES, SPELLINGS, STAGES, TOP_K,
     };
     use fandhe_silicon_core::execution::DType;
+    use fandhe_silicon_core::pipeline_input_kind::accepted_pipeline_inputs;
     use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
@@ -36073,6 +36339,48 @@ mod wgsl_input_tests {
         assert_eq!(run(None, "not wgsl", "k", &[0], None), Err(unsupported()));
         // 重複した slot より先に、口の有無が当たる。
         assert_eq!(run(None, SOURCE, "k", &[0, 0], None), Err(unsupported()));
+    }
+
+    /// 単体試験のほかのビルドの口は、`Wgsl` だけを core の変換に通し、`WgslWithOptions` は選択によらず `Unsupported`。
+    #[test]
+    fn outside_unit_tests_only_the_plain_wgsl_input_is_translated() {
+        let plain = PipelineInput::Wgsl {
+            source: SOURCE,
+            entry_point: "k",
+        };
+        assert_eq!(
+            run_input(
+                wgsl_translator_of(plain.kind()),
+                &plain,
+                &[2, 0],
+                Some(1024)
+            ),
+            run(Some(translate_to_cuda_c), SOURCE, "k", &[2, 0], Some(1024))
+        );
+        for (bounds_checks, loop_bounding) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let input = with_checks(SOURCE, bounds_checks, loop_bounding);
+            assert_eq!(
+                run_input(
+                    wgsl_translator_of(input.kind()),
+                    &input,
+                    &[2, 0],
+                    Some(1024)
+                ),
+                Err(unsupported())
+            );
+        }
+        // 受け付けの表と同じ種類が口を持つ。
+        let accepted = accepted_pipeline_inputs(BACKEND);
+        for kind in [PipelineInputKind::Wgsl, PipelineInputKind::WgslWithOptions] {
+            assert_eq!(
+                wgsl_translator_of(kind).is_some(),
+                accepted.contains(kind),
+                "{kind:?}"
+            );
+        }
+        assert!(accepted.contains(PipelineInputKind::Wgsl));
     }
 
     #[test]

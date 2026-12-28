@@ -245,7 +245,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/texture-format-features.md` | 形式ごとの能力の値の型と問合せの所在と、本リポの現状の事実・型と組み立ての規則（1/4）・能力の問合せの口の操作（2/4）・形式の鍵ごとの値と非対応の device の試験（3/4）・公開 API の検査の走査と完了の条件の確かめ（4/4）（TASK-2566） |
 | `docs/complex-types.md` | 複素数の値の型・並び・ホストのバイト列との変換の所在（TASK-2742）・値の型と並び（1/6）・用途の区分の名前と符号反転・共役・取り出しと組み立ての参照（2/6）・比較と加減乗除・絶対値の参照（3/6）・書いて読み戻した値と取り出しの一致の試験（4/6）・比較と数学の演算の試験（5/6）・公開 API の検査と完了の条件の確かめ（6/6）・段の表 |
 | `docs/indirect-args-types.md` | 間接実行の引数の型（TASK-1878）の所在と、本リポの現状の事実・現状の形（2/6・3/6）・試験（4/6・5/6）・完了の条件の確かめ（6/6）・今の値の補い（base dd1a116）・今の値の補い（base 70ab958） |
-| `docs/dispatch-indirect.md` | グループの数をバッファから読む dispatch の操作（TASK-807・TASK-777）の所在・引数・既定の本体・包む型の転送・Metal の動き・CUDA の動き・試験・確かめ方 |
+| `docs/dispatch-indirect.md` | グループの数をバッファから読む dispatch の操作（TASK-807・TASK-777）の所在・引数・既定の本体・包む型の転送・Metal の動き・CUDA の動き・試験・確かめ方・Metal の確かめ |
 | `docs/launch-check-dry-run.md` | compute の起動の前の照らしの関数・dry run の入口・compute の指定の型・指定を受ける操作・総スレッド数の dispatch と最大スレッド数の問合せの口（TASK-2040）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/query-check.md` | 問合せの結果の配置と問合せの組・解決先の検査（TASK-1877）の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・段の表 |
 | `docs/query-set-types.md` | 問合せの組の型・操作の口・確かめた解決先の台帳（TASK-609）の所在・型の動き・台帳・試験用の device の動き・試験 |
@@ -271,11 +271,11 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/buffer-usage-check.md` | 用途の 12 値の対応表と用途と操作の対応の検査（TASK-1796）の所在・現状の振る舞い・対応するテスト・確かめ方・今の値の補い（base 2847d3c） |
 | `docs/buffer-size-usage-query.md` | バッファの大きさ・用途の問合せ（TASK-310）の所在と、本リポの現状の事実・今の値の補い（base 3e32680） |
 | `docs/residency-ledger.md` | 常駐の集合の帳簿（TASK-1824）の所在と、本リポの現状の事実・操作の判定 |
-| `docs/metal-residency.md` | Metal の常駐の集合と合計の上限（TASK-1824）の所在と、本リポの現状の事実・操作の返す値・投入に付ける集合・問合せの答え・試験 |
+| `docs/metal-residency.md` | Metal の常駐の集合と合計の上限（TASK-1824）の所在と、本リポの現状の事実・操作の返す値・投入に付ける集合・問合せの答え・試験・確かめ（8/8） |
 | `docs/buffer-slice.md` | バッファの部分範囲の型（TASK-311）の所在・部分範囲の型と作る口（1/5）・確かめ方・入れ子の絞りと解放の後の型検査（2/5）・境界の入力の試験（3/5）・入れ子と全体の範囲の試験（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 801a89d）・範囲と全体を束縛の値へ写す口（6/6） |
 | `docs/mapped-range.md` | 書き込み用のビューの型（TASK-312）の所在・書き込み用のビューの型と長さ・空の判定（1/4）・確かめ方・範囲の絞り（2/4）・境界の入力と絞りの試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/memory-pool-ranges.md` | 割り当ての方針の値と範囲の表の所在（TASK-1799）・位置を指定して置く口と続いた空き（TASK-1817） |
-| `docs/memory-usage-report.md` | device のメモリの使用量・予算・上限の報告（TASK-1827）の型・操作・数え方・試験 |
+| `docs/memory-usage-report.md` | device のメモリの使用量・予算・上限の報告（TASK-1827）の型・操作・数え方・試験・確かめ（8/8） |
 | `docs/buffer-map-ports.md` | バッファの対応付けの操作（TASK-2959）の所在・操作の形・実装ごとの返し・試験用の device の動き・`STRICT_WEBGPU_COMPLIANCE` を持たせた device・試験・確かめ方・完了の条件の確かめ（4/4） |
 | `docs/collective-group.md` | 名前を付けた group と rank の型・集合通信の完了の値と模擬の参加者の所在・完了の条件の確かめ（4/4）（TASK-1801） |
 | `docs/collective-ops.md` | 集合通信の要求の型と検査・投入の突き合わせの所在・拒否・試験・完了の条件の確かめ（5/5）（TASK-1802） |
@@ -495,7 +495,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-removed-api-check.md` | CUDA Toolkit で無くなる名前がソースに無いことと、古い compute capability の問合せの値の確かめの所在・無くなる名前が無いことの試験（2/4）・古い compute capability の問合せの値（3/4）・完了の条件の確かめ（4/4）（TASK-1498） |
 | `docs/cuda-buffer-destroy.md` | CUDA の背後実装のバッファの明示の破棄の内部の入口（TASK-350）の所在と、本リポの現状の事実・手放しの行き先と次の一歩・破棄したバッファの扱いの device の要る試験（2/4）・使用中のバッファの破棄と `free` との違いの device の要る試験（3/4）・完了の条件の確かめ（4/4）・共通の口を通す試験 |
 | `docs/cuda-zeroing-observation.md` | CUDA のゼロ化の完了待ちの数を読む試験（TASK-563）の所在と、本リポの現状の事実・所在・数える量・数える点・出力の行・device に触らない試験・device の要る試験・event に終わったかを聞く試験・確かめ方 |
-| `docs/cuda-residency.md` | CUDA の背後実装の常駐の操作（TASK-1826）の所在と、本リポの現状の事実・操作の返す値・問合せの返す値・試験 |
+| `docs/cuda-residency.md` | CUDA の背後実装の常駐の操作（TASK-1826）の所在と、本リポの現状の事実・操作の返す値・問合せの返す値・試験・確かめ（2/2） |
 | `docs/cuda-handle-check.md` | CUDA の背後実装のハンドルの検証と `free` の無視（TASK-343）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-create-pipeline-ptx.md` | CUDA の背後実装の PTX の入力のパイプラインの生成（TASK-804）の所在と、本リポの現状の事実・PTX の入力の受け付けと NVRTC の呼び出し口（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 3dd568de） |
 | `docs/cuda-lost-release.md` | CUDA の背後実装の模擬のロストの後の解放の保留と回収（TASK-348）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）・device の要る試験の強め（3/4）・完了の条件の確かめ（4/4）・3/4 の経過の照らしの点の補い |
@@ -605,10 +605,11 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/gl-command-encoder.md` | GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-fence.md` | GL の背後実装の fence（TASK-2692）と待ち（TASK-2693）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-texture-create.md` | GL の背後実装がテクスチャの記述子から target と確保の方式を選び、device の内側で確保して破棄する関数（TASK-2649・2650）の所在と、返す値・完了の条件の確かめ、GL の形式の対応表（TASK-2650） |
-| `docs/gl-query-set.md` | GL の背後実装の問合せの組の target の選び方・作成と破棄（TASK-2695）の所在と、模擬で確かめた動き |
+| `docs/gl-query-set.md` | GL の背後実装の問合せの組の target の選び方・作成と破棄・命令の記録（TASK-2695）の所在と、模擬で確かめた動き |
 | `docs/gl-sampler-create.md` | GL の背後実装のサンプラーの値の写し・作成と破棄（TASK-2653）の所在と、模擬で確かめた動き |
 | `docs/gl-bind-group.md` | GL の背後実装の束縛の組（TASK-2655）の所在と、模擬で確かめた動き |
 | `docs/gl-binding-slots.md` | GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ |
+| `docs/gl-texture-view.md` | GL の背後実装のテクスチャの view の作成と破棄（TASK-2652）の所在と、模擬で確かめた動き |
 | `docs/gl-buffer-create.md` | GL の背後実装のバッファの確保の呼び方の選び・GL の呼び出し・確保と解放（TASK-2646）・CPU 側のメモリ（TASK-2647）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2646 の 5/5） |
 | `docs/session-record.example.json` | 回ごとの記録のダミーの記入例（値はすべてダミー） |
 | `docs/run-record.example.json` | run ごとの記録のダミーの記入例（値はすべてダミー。書き出しの実物と一致） |

@@ -85,7 +85,7 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと
 | 実装 | 指定がある確保 |
 | ---- | -------------- |
 | Metal | `recommendedMaxWorkingSetSize` と `currentAllocatedSize` のその時点の値で照らす。再利用の一覧に同じ鍵の空きがあれば、増える量は 0。`GpuOnly` は 4 の倍数に切り上げた長さで数える。後からの確保（ほかの device・process を含む）で予算を超えないことは約束しない |
-| CUDA | `GpuOnly` の置き場つきの確保だけを扱う。予算と使用量が「取得の失敗」なので、指定がある確保は `BackendFailure`（失った後は `DeviceLost`） |
+| CUDA | `GpuOnly`・`Unified` の置き場つきの確保を扱う。予算と使用量が「取得の失敗」なので、指定がある確保は `BackendFailure`（失った後は `DeviceLost`） |
 | Vulkan・GL | 置き場つきの確保を扱わないので、指定に依らず `Unsupported`（失った後は `DeviceLost`） |
 | `StubDevice` | heap を持たないので、上限の次に `BackendFailure` |
 
@@ -95,7 +95,7 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと
 
 ### CUDA の上限と手放し
 
-`allocate` と `allocate_transient` は、長さの検査、使用量の上限の照らし、保留の回収と完了の callback、0 で埋め終えたことの確かめ、再利用、下位の確保の順に進む。この照らしで断るときは、解放の保留・再利用の一覧・下位の確保の回数・数えた量のどれも変えない。置き場を指定した確保（`allocate_placed` の `GpuOnly`。[memory-placement](memory-placement.md)）も、記述子の照らしの後は `allocate` と同じ順で同じ上限を照らし、増える量も `allocate` と同じ。
+`allocate` と `allocate_transient` は、長さの検査、使用量の上限の照らし、保留の回収と完了の callback、0 で埋め終えたことの確かめ、再利用、下位の確保の順に進む。この照らしで断るときは、解放の保留・再利用の一覧・下位の確保の回数・数えた量のどれも変えない。置き場を指定した確保（`allocate_placed` の `GpuOnly`。[memory-placement](memory-placement.md)）も、記述子の照らしの後は `allocate` と同じ順で同じ上限を照らし、増える量も `allocate` と同じ。`Unified` の置き場（managed のメモリ）も同じ上限を照らすが、再利用の一覧を使わないので、増える量は常に確保の長さになる。
 
 | 確保 | 増える量 |
 | ---- | -------- |
@@ -106,7 +106,7 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと
 
 照らしは入口の 1 回だけで、同じ錠の中で、増える長さか、使う空き（再利用の一覧の 1 件、または領域の場所）を押さえる。押さえた物は確保が終わるまで残り、失敗・callback の panic・device のロストで抜けたときも戻る。完了の callback の中や別のスレッドの確保は、押さえた分を引いた残りで照らされ、自分の入口で断られる。押さえた空きは `release_cached_memory` でも返らない。よって、入口を通った確保は後で上限で断られず、台帳の和は、確保が入口を通った時の上限を超えない。押さえた長さは `memory_report` の量に入らない。
 
-`release_cached_memory` は、0 で埋め終えたことを確かめてから、再利用の一覧のバッファと一時資源の空の領域を 1 つずつ GPU へ返し、その長さの和を返す。領域は全長（16 MiB）で数える。stream の完了を待つのは、memory pool を持たない device で GPU へ返すときだけ。
+`release_cached_memory` は、0 で埋め終えたことを確かめてから、再利用の一覧のバッファと一時資源の空の領域を 1 つずつ GPU へ返し、その長さの和を返す。領域は全長（16 MiB）で数える。再利用の一覧のバッファと空の領域で stream の完了を待つのは、memory pool を持たない device で GPU へ返すときだけ。
 
 | 物 | 扱い |
 | -- | ---- |
@@ -115,10 +115,11 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと
 | 0 で埋め終えたことを確かめられないバッファ | 一覧から外して GPU へ返すが、和に入れない。返せたことを確かめられなければ、一覧のバッファも空の領域も返さずに `BackendFailure` |
 | 0 で埋め終えて余った一時資源の領域 | GPU へ返すが、和に入れない。返せたことを確かめられなければ、一覧のバッファも空の領域も返さずに `BackendFailure` |
 | 空でない一時資源の領域 | 返さない |
+| 解放を待つ managed の確保（`Unified` の置き場） | 積んだ印の完了を確かめられた分は GPU へ返すが、和に入れない。未完了の分は待たずに保留に残す。印を確かめられない分は、stream の同期を確かめてから返す。返せたことを確かめられなければ、一覧のバッファも空の領域も返さずに `BackendFailure` |
 | 問合せの解決先で、転送の終わりを確かめていないバッファ | 保留にあるので返さない。ほかの空きは返す |
 | GPU へ返せたことを確かめられないバッファと空の領域 | そこで止めて `BackendFailure`。それは使用中に数え続け、残りは再利用の空きに置く |
 
-再利用の回数・保留の件数・最大は変わらない。
+再利用の回数と最大は変わらない。保留の件数（`pending_release_count`）は、解放を待つ managed の確保を手放した分だけ減りうる。
 
 ### Metal の上限と手放し
 
@@ -165,4 +166,121 @@ cargo test -p fandhe-silicon-core --features api-validation,test-support --test 
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib -- --ignored resource_report_device_tests
+```
+
+## 確かめ（8/8）
+
+base は `379cf402`。device の要る試験は、宣言の数だけを数える。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/8 | #23171 | `fba1f342` |
+| 2/8 | #23179 | `d92e817d` |
+| 3/8 | #23230 | `d19afb20` |
+| 4/8 | #23262 | `07f7f2f9` |
+| 5/8 | #23276 | `5e258e5d` |
+| 6/8 | #23284 | `efa07de5` |
+| 追加 1/1 | #23298 | `9448ca3d` |
+| 7/8 | #23348 | `757b828d` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | Metal の device の要る試験の宣言 | base の 3 つのファイルの `#[test]`・`#[ignore` の属性の行を数える | 出力 (1)。どの試験にも `#[ignore` がある（ファイルの全部の数） |
+| (2) | device に触らない試験 | 出力 (2) のコマンド | 出力 (2)。失敗は 0 |
+| (3) | 依存と CI の設定 | 8 つの squash の親との差と `make deps-check` の終了コード | 出力 (3)。差は `757b828d` の `crates/core/Cargo.toml` の `[[test]]` の 1 項目（空行を入れて 4 行）で、依存の行は同じ |
+| (4) | unsafe | 8 つの squash の親との `crates` の差の、`unsafe` を含む行を数える | 出力 (4)。どれも 0 行 |
+| (5) | CI | `4e7ae725` の main の push の run | 出力 (5)。success |
+
+出力 (1):
+
+```text
+$ for f in src/backend_metal/imp/resource_report_device_tests.rs src/backend_metal/imp/transient_heap_device_tests.rs src/backend_metal/imp/placement_device_tests.rs; do echo "$f $(git show 379cf402:crates/contract/$f | grep -c '^ *#\[test\]') $(git show 379cf402:crates/contract/$f | grep -c '^ *#\[ignore')"; done
+src/backend_metal/imp/resource_report_device_tests.rs 15 15
+src/backend_metal/imp/transient_heap_device_tests.rs 9 9
+src/backend_metal/imp/placement_device_tests.rs 10 10
+```
+
+出力 (2)（Linux で実行。`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-core --all-features --test memory_usage_report
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-core --all-features --test device_resource_report
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-core --all-features --test placed_allocation_stub
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-core --all-features --test fault_decorator_budget
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-metal,backend-vulkan --lib -- resource_ledger transient_region metal_heap cached_memory pool_drain pool_contains
+running 24 tests
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 1064 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_budget_source
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in fba1f342 d92e817d d19afb20 07f7f2f9 5e258e5d efa07de5 9448ca3d 757b828d; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml deny.toml Cargo.toml '*/Cargo.toml' .github | cut -c2-; done
+== fba1f342
+== d92e817d
+== d19afb20
+== 07f7f2f9
+== 5e258e5d
+== efa07de5
+== 9448ca3d
+== 757b828d
+crates/core/Cargo.toml | 4 ++++
+1 file changed, 4 insertions(+)
+$ git diff -U0 757b828d^ 757b828d -- crates/core/Cargo.toml | grep '^[-+][^-+]'
++[[test]]
++name = "fault_decorator_budget"
++required-features = ["fault-injection"]
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in fba1f342 d92e817d d19afb20 07f7f2f9 5e258e5d efa07de5 9448ca3d 757b828d; do echo "$c $(git diff -U0 $c^ $c -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe)"; done
+fba1f342 0
+d92e817d 0
+d19afb20 0
+07f7f2f9 0
+5e258e5d 0
+efa07de5 0
+9448ca3d 0
+757b828d 0
+```
+
+出力 (5)（squash が run の commit の祖先であることの終了コードと、run の結果と、macOS の job のログにある試験の名前の数。名前は重なりを除く）:
+
+```text
+$ for c in fba1f342 d92e817d d19afb20 07f7f2f9 5e258e5d efa07de5 9448ca3d 757b828d; do git merge-base --is-ancestor $c 4e7ae725; echo "$c exit=$?"; done
+fba1f342 exit=0
+d92e817d exit=0
+d19afb20 exit=0
+07f7f2f9 exit=0
+5e258e5d exit=0
+efa07de5 exit=0
+9448ca3d exit=0
+757b828d exit=0
+$ gh run view 52300449091 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+4e7ae725a93b12110bb7e1952ec2cab541dadc1a
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+$ gh run view --job 161752299202 --log | grep -oE '(resource_ledger::tests|transient_region::tests|backend_metal::imp::(resource_report|transient_heap|placement)_device_tests)::[a-z0-9_]+ \.\.\. (ok|ignored|FAILED)' | sort -u | sed 's/::[a-z0-9_]* \.\.\. / /' | sort | uniq -c | sed "s/^ *//"
+10 backend_metal::imp::placement_device_tests ignored
+15 backend_metal::imp::resource_report_device_tests ignored
+9 backend_metal::imp::transient_heap_device_tests ignored
+9 resource_ledger::tests ok
+11 transient_region::tests ok
 ```

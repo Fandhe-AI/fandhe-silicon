@@ -41,14 +41,14 @@ private spec 側の記録に従う（ポインタのみ）。
 - 要求・`slots`・能力の照らしは 1 回だけで、7 では照らし直さない。ほかの入力は、7 の前に `accept_pipeline_request` で同じ順に照らす
 - `c2_gate` は 7 で照らすので、変換より後になる
 - 変換の口が受け取るのは、検証を通った型 `ValidatedCompute` だけで、ソースの文字列は受け取らない
-- 変換の口は、製品のビルドでは `None`（`wgsl_translator`）。差し込みは `CudaDevice` の `#[cfg(test)]` の欄だけで行う
+- 変換の口（`wgsl_translator`）は、単体試験のビルドでは `CudaDevice` の欄、ほかのビルドでは `wgsl_translator_of`。後者は `Wgsl` だけに core の変換を返す
 - 3〜6 で止まる呼び出しは、NVRTC と driver を呼ばず、パイプラインの表を変えない（device の要る試験 `inputs_that_stop_before_compilation_change_nothing` は、検証の拒否・受けない束縛・入口名の NUL・変換の失敗で、`a_shortage_comes_before_validation_on_both_paths` は、能力の不足と `slots` の重複で照らす）
 
 ## 失敗の値
 
 | 段 | 条件 | 値 |
 | -- | ---- | -- |
-| 3 | 変換の口が無い（選択もソースも読まない） | `Unsupported { op: "create_pipeline", backend: Cuda }` |
+| 3 | 変換の口が無い。単体試験のほかのビルドでは `WgslWithOptions`（選択もソースも読まない） | `Unsupported { op: "create_pipeline", backend: Cuda }` |
 | 3 | 選択がループの打ち切りなし（ソースは読まない） | `InvalidCombination` |
 | 4 | `slots` の重複 | `InvalidArgument` |
 | 4 | 能力の要求の不足（最初の 1 件） | `CapabilityInsufficient`。ソースは読まない |
@@ -341,7 +341,7 @@ $ gh run view --job 158819675513 --log | grep -oE 'backend_cuda::wgsl_(input_tes
 | ------ | --------------- |
 | `wgsl_dispatch_device_tests` | 3 → 7（全部 `ignore`） |
 | `wgsl_input_device_tests` | 5 → 7（全部 `ignore`） |
-| `wgsl_input_tests` | 8 → 22 |
+| `wgsl_input_tests` | 8 → 23 |
 | `wgsl_compute_device_tests`（feature `test-support` も要る。[wgsl-cuda-c](./wgsl-cuda-c.md)） | 0 → 8（全部 `ignore`） |
 | `dispatch_record_tests` の行 | 6 本の並び → `wgsl_record_appends_the_lengths_in_the_order_of_the_pointers`・`a_record_of_another_input_has_no_lengths`・`wgsl_record_rejects_an_offset_beyond_the_buffer` を足した 9 本 |
 | `declared_param_tests` の行 | 1 本 → `translated_params_are_pointers_followed_by_lengths` を足した 2 本 |

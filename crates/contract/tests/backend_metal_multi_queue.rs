@@ -2,7 +2,7 @@
 //!
 //! どの試験も device に触るので ignore の属性を付ける。macOS 以外では 0 件になる。
 //! 先の投入を未完了にするには試験用の門（`arm_gate`。500 ms で開く）を使う。
-//! `cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-injection,native-blocking-wait --test backend_metal_multi_queue -- --ignored`
+//! `cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --test backend_metal_multi_queue -- --ignored`
 #![cfg(target_os = "macos")]
 
 use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
@@ -15,13 +15,7 @@ use fandhe_silicon_core::execution::{
     BindingLayout, CommandEncoder, CommandQueue, PipelineInput, QueueDescriptor, SubmitToken,
 };
 use fandhe_silicon_core::fault::{HookFault, inject};
-use fandhe_silicon_core::graphics::PixelFormat;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
-use objc2::runtime::ProtocolObject;
-use objc2_metal::{
-    MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue, MTLCreateSystemDefaultDevice,
-    MTLDevice, MTLEvent, MTLSharedEvent,
-};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -123,8 +117,9 @@ fn ordered_across(first: &dyn CommandQueue, second: &dyn CommandQueue, device: &
         .submit(copy(device, first, &src, &mid), &[])
         .expect("first");
     let later = after(second, copy(device, second, &mid, &dst), earlier).expect("second");
-    second.wait_blocking(later, None).expect("wait");
+    // 後の投入の呼び出しは、先の投入が終わるまで戻らない。
     assert_eq!(second.poll(earlier), CompletionState::Complete);
+    second.wait_blocking(later, None).expect("wait");
     assert_eq!(read(device, &dst), [7; LEN as usize]);
 }
 
@@ -216,50 +211,6 @@ fn a_failed_submission_fails_the_submission_that_waited_on_it() {
 
 #[test]
 #[ignore = "requires a Metal device"]
-fn more_waiting_submissions_than_the_queue_holds_all_complete() {
-    within(|| {
-        let device = new_device();
-        let queue = added(&*device);
-        arm_gate(&*device);
-        let earlier = device
-            .queue()
-            .submit(device.queue().create_encoder(), &[])
-            .expect("first");
-        // 枠（64）より多く積む。途中の呼び出しは、門が開くまで錠の外で待つ。
-        let tokens: Vec<SubmitToken> = (0..100)
-            .map(|_| after(&*queue, queue.create_encoder(), earlier).expect("waiter"))
-            .collect();
-        for token in tokens {
-            queue.wait_blocking(token, None).expect("wait");
-        }
-    });
-}
-
-#[test]
-#[ignore = "requires a Metal device"]
-fn a_dropped_or_forgotten_queue_does_not_stop_destroy() {
-    within(|| {
-        for forget in [false, true] {
-            let device = new_device();
-            let queue = added(&*device);
-            arm_gate(&*device);
-            let earlier = device
-                .queue()
-                .submit(device.queue().create_encoder(), &[])
-                .expect("first");
-            after(&*queue, queue.create_encoder(), earlier).expect("waiter");
-            if forget {
-                std::mem::forget(queue);
-            } else {
-                drop(queue);
-            }
-            device.destroy();
-        }
-    });
-}
-
-#[test]
-#[ignore = "requires a Metal device"]
 fn a_lost_device_refuses_create_queue() {
     within(|| {
         let device = new_device();
@@ -316,78 +267,4 @@ fn a_lost_device_answers_before_the_queue_of_the_encoder_is_checked() {
             Err(ContractError::DeviceLost { .. })
         ));
     });
-}
-
-/// 投入 `WAIT_AT` 個で、次の command buffer を作る呼び出しが古い投入を待つ数。
-const WAIT_AT: usize = 48;
-
-fn graphics_device() -> Box<dyn Device> {
-    let request = DeviceRequest {
-        backend: BackendKind::Metal,
-        profile: Profile::Graphics,
-        ownership: DeviceOwnership::ProductIndependent,
-    };
-    MetalDeviceProvider::request(request).expect("request")
-}
-
-/// `first` の門で止めた投入を待つ投入を、`waiting` へ `WAIT_AT` 個積み、止めた投入の印を返す。
-fn fill_slots(
-    device: &dyn Device,
-    first: &dyn CommandQueue,
-    waiting: &dyn CommandQueue,
-) -> SubmitToken {
-    arm_gate(device);
-    let earlier = first.submit(first.create_encoder(), &[]).expect("first");
-    for _ in 0..WAIT_AT {
-        after(waiting, waiting.create_encoder(), earlier).expect("waiter");
-    }
-    earlier
-}
-
-#[test]
-#[ignore = "requires a Metal device"]
-fn creating_a_render_recording_waits_for_a_slot() {
-    within(|| {
-        let device = graphics_device();
-        let ops = device.graphics().expect("graphics ops");
-        let queue = added(&*device);
-        let target = ops
-            .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
-            .expect("target");
-        let earlier = fill_slots(&*device, &*queue, device.queue());
-        assert_eq!(queue.poll(earlier), CompletionState::Pending);
-        let encoder = ops.create_render_encoder(&target);
-        assert!(encoder.__backend_rejected().is_none());
-        // 呼び出しが戻るのは、古い投入が終わった後。
-        assert_eq!(queue.poll(earlier), CompletionState::Complete);
-    });
-}
-
-/// event の待ちが、何秒まで時間切れにならないかを出力する。`--nocapture` で読む。
-#[test]
-#[ignore = "requires a Metal device; takes about two minutes"]
-fn how_long_an_event_wait_lasts() {
-    let device = MTLCreateSystemDefaultDevice().expect("default device");
-    let queue = device.newCommandQueue().expect("queue");
-    for seconds in [1, 5, 15, 30, 60] {
-        let event = device.newSharedEvent().expect("event");
-        let buffer = queue.commandBuffer().expect("command buffer");
-        let shared: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
-        buffer.encodeWaitForEvent_value(shared, 1);
-        buffer.commit();
-        std::thread::sleep(Duration::from_secs(seconds));
-        event.setSignaledValue(1);
-        buffer.waitUntilCompleted();
-        let status = buffer.status();
-        println!(
-            "event wait of {seconds}s: {status:?} {:?}",
-            buffer.error().map(|e| e.code())
-        );
-        if seconds == 1 {
-            assert_eq!(status, MTLCommandBufferStatus::Completed);
-        }
-        if status != MTLCommandBufferStatus::Completed {
-            break;
-        }
-    }
 }

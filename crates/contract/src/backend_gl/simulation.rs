@@ -70,6 +70,8 @@ calls! {
         GetSynciv = "glGetSynciv",
         DeleteSync = "glDeleteSync",
         ObjectLabel = "glObjectLabel",
+        PushDebugGroup = "glPushDebugGroup",
+        PopDebugGroup = "glPopDebugGroup",
         ClientWaitSync = "glClientWaitSync",
         Flush = "glFlush",
         Finish = "glFinish",

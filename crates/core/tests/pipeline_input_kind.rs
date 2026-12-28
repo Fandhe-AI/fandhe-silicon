@@ -145,7 +145,7 @@ fn table_values() {
     );
     assert_eq!(
         listed(accepted_pipeline_inputs(BackendKind::Cuda)),
-        vec![K::CudaC, K::Ptx, K::CudaCWithOptions]
+        vec![K::CudaC, K::Ptx, K::Wgsl, K::CudaCWithOptions]
     );
     assert!(accepted_pipeline_inputs(BackendKind::Vulkan).is_empty());
     assert!(accepted_pipeline_inputs(BackendKind::Dx12Compute).is_empty());
@@ -164,7 +164,7 @@ fn tail(backend: BackendKind) -> &'static str {
         BackendKind::Metal => {
             "accepted inputs are Msl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions"
         }
-        BackendKind::Cuda => "accepted inputs are CudaC, Ptx, CudaCWithOptions",
+        BackendKind::Cuda => "accepted inputs are CudaC, Ptx, Wgsl, CudaCWithOptions",
         _ => "it accepts no inputs",
     }
 }

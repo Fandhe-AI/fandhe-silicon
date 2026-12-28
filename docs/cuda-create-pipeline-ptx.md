@@ -210,3 +210,12 @@ $ gh run view 44660780805 --log --job "$JOB" | grep -oE 'test backend_cuda::ptx_
 | 同じ 2 行の理由の文の受け付ける入力の並び | `accepted inputs are CudaC and Ptx` → `accepted inputs are CudaC, CudaCWithOptions and Ptx`（`Msl` は `pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx`。TASK-526 の 3/8） | `cuda_c_and_ptx_are_accepted_and_other_inputs_are_classified`・`unsupported_inputs_name_the_variant_and_the_accepted_inputs` |
 
 「完了の条件の確かめ（3/3）」の節の出力（行番号・`filtered out` の数）は時点のコミット `b745ad06` の記録で、この節では補わない。
+
+## 今の値の補い（base 0703d22f）
+
+記録時点の表と既存の節は書き換えない。以下は base `0703d22f` に対するこの変更の後の今の値（TASK-1629）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「PTX の入力の受け付けと NVRTC の呼び出し口（1/3）」の `Wgsl` の行 | `create_pipeline` の値は `Unsupported` → CUDA C に変換してから `CudaC` と同じ経路に入る（[wgsl-cuda-c](wgsl-cuda-c.md)）。`classify_pipeline_input` に渡したときの値は同じ | `outside_unit_tests_only_the_plain_wgsl_input_is_translated` |
+| 理由の文の受け付ける入力の並び | `accepted inputs are CudaC, CudaCWithOptions and Ptx` → `accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` | `unsupported_inputs_name_the_variant_and_the_accepted_inputs` |

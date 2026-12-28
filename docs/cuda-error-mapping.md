@@ -21,12 +21,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 入力 | `reason` |
 | ---- | -------- |
-| `Msl` | `pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
-| `MslSpecialized` | `pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
-| `MslWithOptions` | `pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
-| `MslSpecializedWithOptions` | `pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
-| `SpirV` | `pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
-| `Dxil` | `pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
+| `Msl` | `pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
+| `MslSpecialized` | `pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
+| `MslWithOptions` | `pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
+| `MslSpecializedWithOptions` | `pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
+| `SpirV` | `pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
+| `Dxil` | `pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
 
 失敗を写す関数が返す値と試験:
 
@@ -286,3 +286,9 @@ $ git diff 3dd568dec28b556be7b014adcf235cea8e90de29^ 298023cab4e686ba9487b1ad926
 記録時点の表と既存の節は書き換えない。以下は base `336ad85b` で確かめた今の値。
 
 「受け付けない入力の表の補い」（base f3990c4c）の `PipelineInput::Wgsl` の経路は、今のコードと違う。`create_pipeline` は `Wgsl` を `classify_pipeline_input` に渡さず、先に分けて `translate_wgsl` に渡す。WGSL を CUDA C に変える口が無いビルド（単体試験のほかのビルド）では、`translate_wgsl` が同じ `Unsupported { op: "create_pipeline", backend: Cuda }` を返す。`compile_diagnostics` も `Wgsl` を先に分け、WGSL の検証の結果を返す。`classify_pipeline_input` に `Wgsl` を渡したときの値は変わらない。
+
+## 今の値の補い（base 0703d22f）
+
+記録時点の表と既存の節は書き換えない。以下は base `0703d22f` に対するこの変更の後の今の値（TASK-1629）。
+
+単体試験のほかのビルドの `create_pipeline` は、`PipelineInput::Wgsl` を CUDA C に変換して `CudaC` と同じ経路に通す。`WgslWithOptions` は、同じ `Unsupported { op: "create_pipeline", backend: Cuda }` を返す。

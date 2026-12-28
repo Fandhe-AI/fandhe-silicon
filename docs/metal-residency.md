@@ -70,3 +70,95 @@ device の要る試験は、macOS で次を流す。
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib residency_device_tests -- --ignored --test-threads=1
 ```
+
+## 確かめ（8/8）
+
+base は `379cf402`。device の要る試験は、宣言の数だけを数える。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/8 | #23225 | `a20c09b2` |
+| 2/8 | #23237 | `5fdf7f3a` |
+| 3/8 | #23248 | `b44e02d2` |
+| 追加 1/1 | #23277 | `f6f9b576` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | base の `backend_metal.rs` の 2 つの module と、`residency.rs`・`transient_heap_device_tests.rs` の `#[test]`・`#[ignore` の属性の行を数える | 出力 (1)。`residency_rule_tests` は 3・0 行、`residency_device_tests` は 12・12 行、`residency.rs` は 9・0 行、`transient_heap_device_tests.rs` は 9・9 行（ファイルの全部。合計と上限の試験は 1 本） |
+| (2) | device に触らない試験 | 出力 (2) のコマンド | 出力 (2)。失敗は 0 |
+| (3) | 依存と CI の設定 | 4 つの squash の親との差と `make deps-check` の終了コード | 出力 (3)。差は `5fdf7f3a` の `objc2-metal` の feature の 1 語で、crate・版・`Cargo.lock` は同じ |
+| (4) | unsafe | 4 つの squash の親との `crates` の差の、`unsafe` を含む行を数える | 出力 (4)。どれも 0 行 |
+| (5) | CI | `4e7ae725` の main の push の run | 出力 (5)。success |
+
+出力 (1):
+
+```text
+$ git show 379cf402:crates/contract/src/backend_metal.rs | awk '/^mod residency_rule_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -oE '^ *#\[(test\]|ignore)' | tr -d ' ' | sort | uniq -c | sed "s/^ *//"
+3 #[test]
+$ git show 379cf402:crates/contract/src/backend_metal.rs | awk '/^    mod residency_device_tests \{$/{f=1} f{print} f&&/^    }$/{exit}' | grep -oE '^ *#\[(test\]|ignore)' | tr -d ' ' | sort | uniq -c | sed "s/^ *//"
+12 #[ignore
+12 #[test]
+$ for f in src/backend_metal/residency.rs src/backend_metal/imp/transient_heap_device_tests.rs; do echo "$f $(git show 379cf402:crates/contract/$f | grep -c '^ *#\[test\]') $(git show 379cf402:crates/contract/$f | grep -c '^ *#\[ignore')"; done
+src/backend_metal/residency.rs 9 0
+src/backend_metal/imp/transient_heap_device_tests.rs 9 9
+```
+
+出力 (2)（Linux で実行。`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-core --all-features --test memory_residency_ledger
+running 22 tests
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib residency
+running 12 tests
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in a20c09b2 5fdf7f3a b44e02d2 f6f9b576; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml deny.toml Cargo.toml '*/Cargo.toml' .github | cut -c2-; done
+== a20c09b2
+== 5fdf7f3a
+crates/contract/Cargo.toml | 2 +-
+1 file changed, 1 insertion(+), 1 deletion(-)
+== b44e02d2
+== f6f9b576
+$ git diff --word-diff=porcelain 5fdf7f3a^ 5fdf7f3a -- crates/contract/Cargo.toml | grep '^[-+][^-+]'
++"MTLResidencySet",
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in a20c09b2 5fdf7f3a b44e02d2 f6f9b576; do echo "$c $(git diff -U0 $c^ $c -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe)"; done
+a20c09b2 0
+5fdf7f3a 0
+b44e02d2 0
+f6f9b576 0
+```
+
+出力 (5)（squash が run の commit の祖先であることの終了コードと、run の結果と、macOS の job のログにある試験の名前の数。名前は重なりを除く）:
+
+```text
+$ for c in a20c09b2 5fdf7f3a b44e02d2 f6f9b576; do git merge-base --is-ancestor $c 4e7ae725; echo "$c exit=$?"; done
+a20c09b2 exit=0
+5fdf7f3a exit=0
+b44e02d2 exit=0
+f6f9b576 exit=0
+$ gh run view 52300449091 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+4e7ae725a93b12110bb7e1952ec2cab541dadc1a
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+$ gh run view --job 161752299202 --log | grep -oE 'backend_metal::(residency::tests|residency_rule_tests|imp::residency_device_tests)::[a-z0-9_]+ \.\.\. (ok|ignored|FAILED)' | sort -u | sed 's/::[a-z0-9_]* \.\.\. / /' | sort | uniq -c | sed "s/^ *//"
+12 backend_metal::imp::residency_device_tests ignored
+9 backend_metal::residency::tests ok
+3 backend_metal::residency_rule_tests ok
+```

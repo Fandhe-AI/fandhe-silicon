@@ -162,6 +162,7 @@ pub const fn accepted_pipeline_inputs(backend: BackendKind) -> PipelineInputKind
         BackendKind::Cuda => PipelineInputKinds::new()
             .with(PipelineInputKind::CudaC)
             .with(PipelineInputKind::Ptx)
+            .with(PipelineInputKind::Wgsl)
             .with(PipelineInputKind::CudaCWithOptions),
         BackendKind::Vulkan => PipelineInputKinds::new(),
         BackendKind::Dx12Compute => PipelineInputKinds::new(),

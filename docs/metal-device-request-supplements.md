@@ -203,8 +203,8 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignore
 - 所在: 描画の記録先は [metal-render-encoder](metal-render-encoder.md)（TASK-843）、問合せの組は [metal-query-set](metal-query-set.md)（TASK-609）
 - `backend_metal_no_recording.rs` の試験の数は 16。確かめ方: `grep -c '^#\[test\]' crates/contract/tests/backend_metal_no_recording.rs`、`cargo test -p fandhe-silicon-contract --test backend_metal_no_recording`
 
-## 今の値の補い（base 5c8ab500）
+## 今の値の補い（base 379cf402）
 
-記録時点の表と既存の節は書き換えない。以下は base `5c8ab500` に対するこの変更の後の今の値。
+記録時点の表と既存の節は書き換えない。以下は base `379cf402` に対するこの変更の後の今の値。
 
-- 冒頭の「振る舞い」の投入の行の「`after` は照合だけで、追加の待ちは入れない」は今は当たらない。`after` に渡した投入が終わるまで待つ側は未完了で、渡した投入の失敗は待った側の失敗になる。所在と試験は [metal-multi-queue](metal-multi-queue.md)（TASK-326 のポインタ）
+- 冒頭の「振る舞い」の投入の行の「`after` は照合だけで、追加の待ちは入れない」は今は当たらない。別の queue の印を渡した投入の呼び出しは、先の投入が終わるまで戻らない。同じ queue の印では待たずに戻り、先の投入が終わるまで後の投入は未完了と答える。どちらも、先の投入の失敗は後の投入の失敗になる。所在と試験は [metal-multi-queue](metal-multi-queue.md)（TASK-326 のポインタ）

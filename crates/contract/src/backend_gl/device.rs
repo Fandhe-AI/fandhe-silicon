@@ -26,8 +26,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
-    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    BackendKind, CUSTOM_PORT_AVAILABLE, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId,
+    LimitsTable,
 };
+use fandhe_silicon_core::debug_capability_key::LABEL_DELIVERY;
 use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest, Profile,
 };
@@ -335,6 +337,8 @@ pub(super) struct GlDevice {
     adapter_name: String,
     /// 名前を GL へ送るか。
     pub(super) labels: Labels,
+    /// 名前が GPU の側の道具から見えるか。開くときに決め、名前を捨てる旗では変わらない。
+    label_delivery: bool,
     /// 名前を付けそこなった回数。
     naming_failures: AtomicU64,
     errors: ErrorRouter,
@@ -367,6 +371,7 @@ impl GlDevice {
         }
         let texture_support = textures::read_support(&gl, context);
         let objects = Objects::open(&gl, &part.context, srgb_clear).map_err(unavailable)?;
+        let label_delivery = labels.functions_used() && gl.has_debug_groups();
         drop(gl);
         Ok(Self {
             objects,
@@ -386,6 +391,7 @@ impl GlDevice {
             ownership: request.ownership,
             adapter_name,
             labels,
+            label_delivery,
             naming_failures: AtomicU64::new(0),
             errors: ErrorRouter::new(),
             part,
@@ -423,6 +429,43 @@ impl GlDevice {
             self.naming_failures.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
+    }
+
+    /// `label` を名前にした debug の組を始める。始めたら `true` で、呼び手が終える。順番を取っている間に呼ぶ。
+    ///
+    /// - 前提: `label` は `Labels::prepare` が返したもの。
+    /// - `GL_MAX_DEBUG_MESSAGE_LENGTH` 以上のバイト数の名前と、いまの深さが `GL_MAX_DEBUG_GROUP_STACK_DEPTH` 以上の組は、
+    ///   送らずに命名の失敗に数える。送った呼び出しを GL が断っても同じで、`false` を返す。関数が無い context では送らず、数えない。
+    /// - 送る前に溜まっていたエラーは context に取っておく（`keep_earlier_errors`）。名前のエラーは、投入の失敗にしない。
+    /// - エラー: 続けられない GL のエラーは、確保の失敗と同じ扱い。
+    fn begin_group(
+        &self,
+        op: &'static str,
+        gl: &Current<'_>,
+        label: &CStr,
+    ) -> Result<bool, ContractError> {
+        if !gl.has_debug_groups() {
+            return Ok(false);
+        }
+        let limit = gl.integer(IntegerName::MAX_DEBUG_MESSAGE_LENGTH);
+        // 読めなかった値は 0 なので、送らない側になる。
+        let fits = usize::try_from(limit).is_ok_and(|limit| label.to_bytes().len() < limit)
+            && gl.integer(IntegerName::DEBUG_GROUP_STACK_DEPTH)
+                < gl.integer(IntegerName::MAX_DEBUG_GROUP_STACK_DEPTH);
+        if fits {
+            self.keep_earlier_errors(op, gl)?;
+            // 関数が在ることは上で確かめた。
+            let _ = gl.push_debug_group(label);
+            let errors = read_errors(gl);
+            if is_fatal(&errors) {
+                return Err(self.allocation_failure(op, &errors));
+            }
+            if errors.is_empty() {
+                return Ok(true);
+            }
+        }
+        self.naming_failures.fetch_add(1, Ordering::Relaxed);
+        Ok(false)
     }
 
     /// 表の錠を取る。panic したスレッドが持っていても、中身はどの操作の間でも整っているので使う。
@@ -557,8 +600,6 @@ impl GlDevice {
     }
 
     /// 解放を受け付けたバッファ・テクスチャ・サンプラー・問合せの組のうち、GPU が使い終えた物を GL から消す。
-    ///
-    /// 問合せの組を使う命令は無いので、組は待たずに消す。
     fn delete_unused(&self, gl: &Current<'_>) {
         let confirmed = self.confirmed_submission();
         let mut buffers = self.lock_buffers();
@@ -572,7 +613,7 @@ impl GlDevice {
         drop(buffers);
         self.lock_textures().delete_doomed(gl, confirmed);
         self.lock_samplers().delete_doomed(gl, confirmed);
-        self.lock_query_sets().delete_doomed(gl);
+        self.lock_query_sets().delete_doomed(gl, confirmed);
     }
 
     /// 順番が取れれば、解放を受け付けた物を GL から消す。取れなければ、次に順番を取ったときに消す。
@@ -658,7 +699,10 @@ impl Capabilities for GlDevice {
         &LIMITS
     }
 
-    fn query_ex(&self, _: FeatureId) -> CapabilityQuery {
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        if feature == LABEL_DELIVERY && self.label_delivery {
+            return CUSTOM_PORT_AVAILABLE;
+        }
         NOT_SUPPORTED
     }
 }
@@ -1062,6 +1106,21 @@ impl CommandQueue for GlDevice {
         _: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
         Err(self.refuse("dispatch_ex"))
+    }
+
+    /// 記録先の名前を置き換える。投入のときに、その記録先の命令を、この名前の debug の組で囲む。GL は呼ばない。
+    ///
+    /// 照らす順は、ロスト（`DeviceLost`）、記録先（識別子が 0 なら `InvalidArgument`、別の device のものは
+    /// `DeviceMismatch`）、名前の途中の NUL（`InvalidArgument`）。拒否は前の名前を変えない。空の名前は受ける。
+    /// 名前を送らない device でも照らしは同じで、`Ok` を返す。
+    fn set_encoder_label(
+        &self,
+        encoder: &mut CommandEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        self.encoders
+            .set_label(encoder.__backend_id(), || self.labels.prepare(label))
     }
 
     fn max_buffer_bytes(&self) -> u64 {

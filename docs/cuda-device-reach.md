@@ -139,3 +139,11 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | ------ | --------------- | -------------- |
 | 「完了の条件の確かめ」の (5) の行と出力（`backend-cuda --lib backend_cuda`） | `running 72 tests`・`57 passed; 0 failed; 15 ignored` → `running 76 tests`・`57 passed; 0 failed; 19 ignored; 0 measured; 13 filtered out` | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda` |
 | (1) の行の `fn compute(` の所在 | `1661:` → 同じ（`1661:`）。`backend_cuda_reach` の宣言（`running 4 tests`・`0 passed; 0 failed; 4 ignored`）も同じ | `grep -n 'fn compute(' crates/contract/src/backend_cuda.rs`、`cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_reach` |
+
+## 今の値の補い（base 0703d22f）
+
+記録時点の表と既存の節は書き換えない。以下は base `0703d22f` に対するこの変更の後の今の値（TASK-1629）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| (2)・(4) の行の `backend_cuda_reach` の宣言 | `running 4 tests`・`4 ignored` → `running 5 tests`・`5 ignored`。足したのは `a_wgsl_source_makes_a_pipeline_that_is_not_launched`（[wgsl-cuda-c](wgsl-cuda-c.md)） | `cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_reach` |

@@ -6,6 +6,7 @@
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fandhe_silicon_core::error::ContractError;
@@ -18,6 +19,12 @@ use super::bind_group::Bound;
 pub(super) enum Command {
     /// 種類ごとの slot に、束縛の組の資源を 1 つ束縛する。sampler の slot は、テクスチャの slot と別に数えたもの。
     Bind { slot: u8, bound: Bound },
+    /// `set` の組の `index` 番の query で、遮蔽の問合せを始める。
+    BeginQuery { set: u64, index: u32 },
+    /// 始まっている遮蔽の問合せを終える。`set` は始めた命令の組で、GL に渡す target を引くために持つ。
+    EndQuery { set: u64 },
+    /// `set` の組の `index` 番の query に、時刻を書く。
+    WriteTimestamp { set: u64, index: u32 },
     /// 試験で列の順を見分ける命令。
     #[cfg(test)]
     Numbered(u32),
@@ -35,6 +42,17 @@ pub(super) enum Used {
     Buffer(u64),
     Texture(u64),
     Sampler(u64),
+    QuerySet(u64),
+}
+
+/// 記録の中で、始まって終わっていない遮蔽の問合せの組。同時に始められるのは 1 つだけ。
+pub(super) fn open_query(recorded: &[Command]) -> Option<u64> {
+    let last = recorded.iter().rev().find_map(|command| match *command {
+        Command::BeginQuery { set, .. } => Some(Some(set)),
+        Command::EndQuery { .. } => Some(None),
+        _ => None,
+    });
+    last.flatten()
 }
 
 impl Command {
@@ -46,6 +64,9 @@ impl Command {
                 Bound::Sampler { id } => Used::Sampler(id),
                 Bound::Texture { id, .. } | Bound::Image { id, .. } => Used::Texture(id),
             }),
+            Self::BeginQuery { set, .. }
+            | Self::EndQuery { set }
+            | Self::WriteTimestamp { set, .. } => Some(Used::QuerySet(set)),
             #[cfg(test)]
             Self::Numbered(_) => None,
             #[cfg(test)]
@@ -56,16 +77,54 @@ impl Command {
     }
 }
 
-/// device の記録中の表。記録先の識別子ごとに、命令の列を持つ。
+/// device の記録中の表。記録先の識別子ごとに、命令の列と、GL へ送る名前を持つ。
 ///
 /// `CommandEncoder` が落ちると、共通の crate が `close` を呼んで、その記録を消す。
 #[derive(Default)]
-pub(super) struct OpenEncoders(Mutex<BTreeMap<u64, Vec<Command>>>);
+pub(super) struct OpenEncoders(
+    Mutex<BTreeMap<u64, Vec<Command>>>,
+    /// 名前を持つ記録先だけが載る。錠は、命令の列、名前の順に取る。
+    Mutex<BTreeMap<u64, CString>>,
+);
 
 impl OpenEncoders {
     /// 表の錠を取る。panic したスレッドが持っていても、中身はどの操作の間でも整っているので使う。
     fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, Vec<Command>>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 名前の表の錠を取る。扱いは `lock` と同じ。
+    fn lock_labels(&self) -> MutexGuard<'_, BTreeMap<u64, CString>> {
+        self.1.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `id` の記録先の名前を `label` に置き換える。`None` は名前なし。`label` は、記録先を照らした後にだけ呼ぶ。
+    ///
+    /// 識別子はプロセス全体で重ならないので、0 でなくこの表に無い記録先は別の device のもの（`DeviceMismatch`）。
+    /// 0 は `InvalidArgument`。`label` の失敗はそのまま返し、前の名前を変えない。
+    pub(super) fn set_label(
+        &self,
+        id: u64,
+        label: impl FnOnce() -> Result<Option<CString>, ContractError>,
+    ) -> Result<(), ContractError> {
+        let open = self.lock();
+        if id == 0 {
+            return Err(not_open());
+        }
+        if !open.contains_key(&id) {
+            return Err(ContractError::DeviceMismatch);
+        }
+        match label()? {
+            Some(label) => self.lock_labels().insert(id, label),
+            None => self.lock_labels().remove(&id),
+        };
+        Ok(())
+    }
+
+    /// `ids` の記録先の名前を、渡した順に外して返す。
+    pub(super) fn take_labels(&self, ids: &[u64]) -> Vec<Option<CString>> {
+        let mut labels = self.lock_labels();
+        ids.iter().map(|id| labels.remove(id)).collect()
     }
 
     /// `id` の記録を空の列で始める。`id` は `__backend_next_encoder_id` が払い出した値。
@@ -76,6 +135,21 @@ impl OpenEncoders {
     /// `id` の列の末尾に命令を足す。記録中でなければ `InvalidArgument`。
     pub(super) fn record(&self, id: u64, command: Command) -> Result<(), ContractError> {
         self.record_all(id, [command])
+    }
+
+    /// `id` の列を `command` に渡し、返した命令を末尾に足す。記録中でなければ `command` を呼ばずに `InvalidArgument`。
+    ///
+    /// `command` がエラーを返せば、何も足さない。表の錠を持って呼ぶので、`command` の中でこの表を使わないこと。
+    pub(super) fn record_with(
+        &self,
+        id: u64,
+        command: impl FnOnce(&[Command]) -> Result<Command, ContractError>,
+    ) -> Result<(), ContractError> {
+        let mut open = self.lock();
+        let recorded = open.get_mut(&id).ok_or_else(not_open)?;
+        let command = command(recorded)?;
+        recorded.push(command);
+        Ok(())
     }
 
     /// `id` の列の末尾に、命令を順に足す。間にほかの命令は入らない。記録中でなければ `InvalidArgument` で、1 つも足さない。
@@ -113,9 +187,11 @@ impl OpenEncoders {
 }
 
 impl __BackendSharedEncoderCloser for OpenEncoders {
-    /// `id` の記録を消す。記録中でなければ何もしない。
+    /// `id` の記録と名前を消す。記録中でなければ何もしない。
     fn close(&self, id: u64) {
-        self.lock().remove(&id);
+        let mut open = self.lock();
+        open.remove(&id);
+        self.lock_labels().remove(&id);
     }
 }
 

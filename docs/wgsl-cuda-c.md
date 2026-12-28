@@ -9,7 +9,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ファイル | `crates/core/src/wgsl/` の `program.rs`（検証から変換へ渡す材料）・`cuda_c.rs`（型の宣言・関数・入口・モジュールの `var`・名前・文・上限）・`cuda_c_expr.rs`（値と場所・演算・定数・呼び出し・組み込み関数・型の構築と変換・代入・バッファ・組み込み値）・`dialect.rs`（出力の言語ごとに違う字句。64 ビットの整数・小数のリテラル・数学の関数・ポインタと参照の型・関数の宣言の頭・組み込み値の綴り）。試験は `cuda_c_tests.rs` |
 | 共用 | 文と式の組み立ては [MSL への変換](./wgsl-msl.md) と同じ |
 | 公開 | 背後実装だけが使う `__backend_translate_cuda_c`（`#[doc(hidden)]`）。feature `wgsl` の裏 |
-| 呼び出し元 | CUDA の背後実装の `translate_to_cuda_c`（単体試験のビルドだけ）と試験 |
+| 呼び出し元 | CUDA の背後実装の `translate_to_cuda_c` と試験 |
 | 入力と出力 | `ValidatedCompute` を受け、CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句で、入力の綴りと位置を持たない |
 
 ## 入口の宣言
@@ -22,8 +22,8 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## CUDA の背後実装とのつなぎ
 
-`crates/contract/src/backend_cuda.rs` の `translate_to_cuda_c` が、受けた `bounds_checks` をそのまま渡して呼ぶ。`#[cfg(test)]` の関数で、製品のビルドの変換の口（`wgsl_translator`）は `None`。
-`bounds_checks` は、`WgslWithOptions` では [選択](./shader-runtime-checks.md) の範囲の検査の有無、`Wgsl` では `true`。製品のビルドの CUDA の背後実装は、どちらの入力も `Unsupported` で断る。
+`crates/contract/src/backend_cuda.rs` の `translate_to_cuda_c` が、受けた `bounds_checks` をそのまま渡して呼ぶ。単体試験のほかのビルドの変換の口（`wgsl_translator_of`）は、`Wgsl` だけにこの関数を返す。
+`bounds_checks` は、`WgslWithOptions` では [選択](./shader-runtime-checks.md) の範囲の検査の有無、`Wgsl` では `true`。単体試験のほかのビルドの作る操作は、`Wgsl` を受け、`WgslWithOptions` を選択によらず `Unsupported` で断る。作ったパイプラインの投入は、ほかの入力から作ったものと同じく `Unsupported { op: "submit" }`。
 作る操作の順と失敗の値は [CUDA の WGSL の入力](./cuda-wgsl-input.md) と同じ。
 
 | 名前 | 使う所 |
@@ -35,7 +35,9 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ------ | ---------- |
 | `the_translated_kernel_takes_the_pointers_and_then_the_lengths` | 触らない | 仮引数が番号の昇順のポインタと同じ順の長さだけで、`main` は `wgsl_entry` に置き換わり、WGSL の名前は別に残る |
 | `a_construct_the_translation_does_not_take_is_rejected` | 触らない | 受けない語は `ArtifactRejected { kind: "wgsl-translate" }` で、理由に入力の綴りが無い |
-| `backend_cuda_wgsl_translator_is_absent_outside_unit_tests` | 触らない | 製品のビルドの口が `None` で、core の変換の呼び出しは `#[cfg(test)]` の付いた `translate_to_cuda_c` の 1 つだけ。選択から変換の口までの受け渡しと、検査なしの device の試験が選択つきの入力で作ることの字句も照らす |
+| `outside_unit_tests_only_the_plain_wgsl_input_is_translated` | 触らない | `wgsl_translator_of` は `Wgsl` を core の変換に通し、`WgslWithOptions` は選択の 4 組とも `Unsupported`。口を持つ種類は受け付けの表と同じ |
+| `a_wgsl_source_makes_a_pipeline_that_is_not_launched`（`crates/contract/tests/backend_cuda_reach.rs`） | 要る | `Wgsl` の作成が通り、投入は `Unsupported`。`WgslWithOptions` の作成は `Unsupported` |
+| `backend_cuda_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tests` | 触らない | 単体試験のほかのビルドの口は `wgsl_translator_of` で、`Wgsl` だけに `translate_to_cuda_c` を返す。core の変換の呼び出しはその関数の 1 つだけ。選択から変換の口までの受け渡しと、検査なしの device の試験が選択つきの入力で作ることの字句も照らす |
 | `the_translation_receives_the_selected_bounds_checks`・`only_the_selection_without_bounds_checks_changes_the_cuda_c` | 触らない | 変換の口が受ける `bounds_checks` が選択の値（`Wgsl` は `true`）で、検査なしの選択だけが違う CUDA C になる |
 | `a_selection_without_loop_bounding_is_refused_before_the_source_is_read` | 触らない | ループの打ち切りなしは、`slots` の重複・能力の不足・読めないソースより先に `InvalidCombination` で、変換を呼ばない |
 | `without_a_translator_every_selection_is_unsupported` | 触らない | 変換の口が無ければ、選択の 4 組のどれも `Unsupported` |
@@ -225,3 +227,84 @@ CUDA の背後実装は、`Wgsl` から作ったパイプラインの投入の�
 ## 試験
 
 試験は `crates/core/src/wgsl/cuda_c_tests.rs`。`cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::cuda_c` で流す。
+
+## 束縛した範囲の外の添字の確かめ（TASK-1687 の 4/4）
+
+base は `0703d22f`。device の要る試験は、宣言の数だけを数える。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/4 | #23332 | `13b39bc4` |
+| 2/4 | #23334 | `ab8606dd` |
+| 3/4 | #23341 | `78bb5f4d` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | base の 2 つの module の `#[test]`・`#[ignore` の属性の行を数える | 出力 (1) |
+| (2) | device に触らない試験 | 出力 (2) のコマンド（Linux で実行） | 出力 (2)。どれも通る |
+| (3) | 依存と CI の設定 | 3 つの squash の親との差と `make deps-check` の終了コード | 出力 (3)。差は無い |
+| (4) | unsafe | 3 つの squash の親との差の `unsafe` を含む行を数える | 出力 (4)。どれも 0 行 |
+| (5) | CI | base の main の push の run | 出力 (5)。success |
+
+出力 (1):
+
+```text
+$ for m in wgsl_input_tests wgsl_compute_device_tests; do for p in '#\[test\]' '#\[ignore'; do echo "$m $p $(git show 0703d22f:crates/contract/src/backend_cuda.rs | awk "/^mod $m \\{\$/{f=1} f{print} f&&/^}\$/{exit}" | grep -c "^[[:space:]]*$p")"; done; done
+wgsl_input_tests #\[test\] 22
+wgsl_input_tests #\[ignore 0
+wgsl_compute_device_tests #\[test\] 8
+wgsl_compute_device_tests #\[ignore 8
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib backend_cuda::wgsl_
+running 44 tests
+test result: ok. 22 passed; 0 failed; 22 ignored; 0 measured; 1154 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib wgsl_compute_cases::
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 1191 filtered out
+$ cargo test -p fandhe-silicon-contract --test backend_cuda_dispatch_gate
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in 13b39bc4 ab8606dd 78bb5f4d; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== 13b39bc4
+== ab8606dd
+== 78bb5f4d
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in 13b39bc4 ab8606dd 78bb5f4d; do echo "$c $(git diff -U0 $c^ $c -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe)"; done
+13b39bc4 0
+ab8606dd 0
+78bb5f4d 0
+```
+
+出力 (5)（ignore の理由の文は省く）:
+
+```text
+$ gh run view 52276049652 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+0703d22faef2509a348a23e4cacc3ea5daae5cf7
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view --job 161664486448 --log | grep -oE '(backend_cuda::wgsl_compute_device|wgsl_compute_cases::translation)_tests::[a-z_]*(checks|outside)[a-z_]* \.\.\. (ok|ignored)' | sort | uniq -c
+      1 backend_cuda::wgsl_compute_device_tests::accesses_outside_the_bound_ranges_read_zero_and_write_nothing ... ignored
+      1 backend_cuda::wgsl_compute_device_tests::accesses_without_checks_stay_inside_the_bound_ranges ... ignored
+      1 wgsl_compute_cases::translation_tests::every_outside_access_is_compared_and_every_loop_is_bounded ... ok
+      1 wgsl_compute_cases::translation_tests::without_checks_every_outside_access_is_clamped_and_every_loop_is_bounded ... ok
+```
