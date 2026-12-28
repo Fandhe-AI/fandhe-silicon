@@ -86,6 +86,19 @@ private spec 側の記録に従う（ポインタのみ）。
 | 4 | 動きの 2 つの表の試験（手元） | 表の試験の名前と、この頁のコマンド 2 本の出力にある試験の名前との照らし | 表の 16 個がすべてあり、ok。2 本はどちらも終了コード 0（`backend_gl::fence` は 11 passed、`backend_gl::gl` は 24 passed。0 failed） |
 | 5 | main の push の CI | `gh run view 52117198703` と `git merge-base --is-ancestor 47e680d3 fb67c5e93e89c03eae0f82223ba26ed26aab9778` | run `52117198703`（headSha `fb67c5e93e89c03eae0f82223ba26ed26aab9778`）は completed / success。祖先の確かめは終了コード 0 |
 
+## 完了の条件の確かめ（TASK-2693 の 4/4）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `fe1e133f0db1dacb59861f5a6d783b60b7bc49d3`。手元の確かめは、このコミットにこの頁の変更を当てた作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 1/4・2/4・3/4 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `d0e07c63`（#23312）・`80e65be0`（#23318）・`273606fa`（#23322）。どれも終了コード 0 |
+| 2 | この頁のコマンド 2 本（手元） | `backend-gl` だけの組の `--lib backend_gl::fence` と `--lib backend_gl::gl` | どちらも終了コード 0。順に 28 passed・31 passed。どちらも 0 failed |
+| 3 | `docs/gl-device.md` の context の順番のコマンド（手元） | `backend-gl` だけの組の `--lib backend_gl::context` | 終了コード 0。14 passed、0 failed |
+| 4 | この頁の表と、`gl-device.md` の「context の順番」の表の試験 | 表の試験の名前と、2・3 の出力にある試験の名前との照らし | この頁の 38 個と `gl-device.md` の 14 個がすべてあり、ok |
+| 5 | main の push の CI | `gh run view 52149762328` と `git merge-base --is-ancestor 273606fa 273606fa7c007459481da2ed513678ff93d09885` | run `52149762328`（headSha `273606fa7c007459481da2ed513678ff93d09885`）は completed / success。祖先の確かめは終了コード 0 |
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
