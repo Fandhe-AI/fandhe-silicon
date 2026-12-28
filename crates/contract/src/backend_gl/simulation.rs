@@ -96,6 +96,9 @@ calls! {
         DeleteSamplers = "glDeleteSamplers",
         GenQueries = "glGenQueries",
         DeleteQueries = "glDeleteQueries",
+        BeginQuery = "glBeginQuery",
+        EndQuery = "glEndQuery",
+        QueryCounter = "glQueryCounter",
         GetQueryObjectuiv = "glGetQueryObjectuiv",
         GetQueryObjectui64v = "glGetQueryObjectui64v",
     }
