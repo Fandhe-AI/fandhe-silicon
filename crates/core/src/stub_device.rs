@@ -515,6 +515,18 @@ fn copy_range(data: &[u8], offset: u64, len: u64) -> Result<Vec<u8>, ContractErr
     Ok(out)
 }
 
+/// `value` を `len` 個並べた列。確保できなければ `AllocationFailed`。
+fn filled<T: Copy>(len: u64, value: T) -> Result<Vec<T>, ContractError> {
+    let failed = || ContractError::AllocationFailed {
+        requested_bytes: len,
+    };
+    let len = usize::try_from(len).map_err(|_| failed())?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| failed())?;
+    out.resize(len, value);
+    Ok(out)
+}
+
 impl MemoryOps for StubMemory {
     fn copy_buffer_to_buffer(
         &self,
@@ -711,13 +723,7 @@ impl MemoryOps for StubMemory {
                 "a write view of the buffer is still alive",
             ));
         }
-        let failed = || ContractError::AllocationFailed {
-            requested_bytes: len,
-        };
-        let n = usize::try_from(len).map_err(|_| failed())?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(n).map_err(|_| failed())?;
-        bytes.resize(n, MaybeUninit::new(0u8));
+        let bytes = filled(len, MaybeUninit::new(0u8))?;
         let loan = guard.lend(id, len)?;
         guard.write_lent.insert(id);
         drop(guard);
@@ -3156,6 +3162,15 @@ mod tests {
                 requested_bytes: 32
             })
         ));
+    }
+
+    #[test]
+    fn a_write_area_that_cannot_be_reserved_is_an_allocation_failure() {
+        let failed = Err(ContractError::AllocationFailed {
+            requested_bytes: u64::MAX,
+        });
+        assert_eq!(filled(u64::MAX, 0u8), failed);
+        assert_eq!(filled(3, 7u8), Ok(vec![7; 3]));
     }
 
     #[test]
