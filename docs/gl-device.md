@@ -104,7 +104,7 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 | 続けられないエラー | 作った物を消して、確保の失敗にする。context のロストとメモリ不足は `DeviceLost` | `textures::tests::a_fatal_error_after_the_label_call_deletes_the_texture_and_loses_the_device`・`samplers::tests::a_fatal_error_after_the_label_call_deletes_the_sampler` |
 | 途中の NUL | GL を呼ぶ前に `InvalidArgument`。問合せの組も同じ | `textures::tests::a_nul_byte_in_a_label_is_refused_before_any_gl_call` |
 
-- 関数のポインタが無い context では送らない。命名の失敗には数えない
+- 上限（`GL_MAX_LABEL_LENGTH`）より短い名前は、関数のポインタが無い context では送らず、命名の失敗に数えない
 - バッファは名前を受ける引数が無く、付けない。問合せの組の query は、使うまで GL の物でないので付けない
 - 基盤が内側で使う物（vertex array object・0 で埋めたバッファ・framebuffer・シェーダーとプログラム）と sync には付けない
 - グループを GL に積む関数は無い
