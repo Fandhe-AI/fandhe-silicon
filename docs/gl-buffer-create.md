@@ -49,7 +49,7 @@
 | 順番が来ないとき | 確保は `Timeout` で、ロストにしない。解放は受け付けて残し、次に順番を取った確保か解放か device の片付けで消す | `without_the_turn_an_allocation_times_out_and_a_release_waits_for_the_next_one`・`dropping_the_device_deletes_every_buffer_that_is_left` |
 | 印を作れないとき | ロストになる。確保は `DeviceLost`、解放は残す | `a_missing_mark_loses_the_device_and_a_release_still_deletes_later` |
 | ロストの後 | `allocate`・`allocate_transient`・`upload`・`download_async`（callback で受ける）・`download_blocking`・`copy_buffer_to_buffer`・`clear_buffer`・`submit`・`submit_many`・`wait_blocking`（`download_blocking` と `wait_blocking` は feature `native-blocking-wait`）・`dispatch_ex`・`submit_with_residency_sets`（集合あり）・常駐の集合の作成と足す・外す・反映・`set_residency_priority`・`set_residency_limit`・`set_memory_limit`・`release_cached_memory`・`allocate_placed`・`is_write_combined`・`prefetch_buffer`・`advise_buffer`・`discard_buffer`・`discard_and_prefetch_buffer`・`map_async`（callback で受ける）・`unmap`・`mapped_range`・`mapped_range_mut` は GL を呼ばずに `DeviceLost`（`take_memory_events` は `Unsupported`）、投入の印の問合せは `Lost`。世代は 1 回だけ変わる。前の世代のハンドルも解放できる | 同上 |
-| 記録中の命令 | 製品の命令はバッファを持てない（記録の操作は `Unsupported`）ので、記録中の記録先があっても、解放は待たずに消す | `no_command_can_hold_a_buffer` |
+| 記録中の命令 | 公開の記録の操作は `Unsupported`。内側の `set_bind_group` が記録する束縛の命令（[gl-bind-group](gl-bind-group.md)）は解放を遅らせないので、記録中の記録先があっても、解放は待たずに消す。解放した物を使う投入は `InvalidArgument` | `a_release_does_not_wait_for_an_open_recording`・`device::bind_groups` の `a_submission_with_a_set_group_is_refused_without_calling_gl` |
 | 数え上げ | 確保と解放を数え、割り当ての報告に載せる（[device-resource-report](device-resource-report.md)）。失敗した確保は数えない | 確保と解放の行の試験 |
 | メモリの報告 | 数えた量は、GL から消していないバッファの確保の長さの和と、その最大。再利用の空きと上限は無く、heap の一覧は空。ロストの後も同じ値を返す | `a_buffer_is_allocated_zeroed_counted_and_deleted_once`・`a_missing_mark_loses_the_device_and_a_release_still_deletes_later` |
 
@@ -79,7 +79,7 @@
 | GL の buffer を持たないバッファ | 投入で束縛せず、破棄と device の片付けで GL の buffer を消さない | `a_buffer_without_a_gl_name_reaches_no_gl_function_but_the_mark` |
 | GL の buffer を持たないバッファの使い方 | `require_gl_buffer` が `Unsupported` を返す | `only_a_buffer_with_a_gl_name_is_a_binding_or_draw_buffer` |
 
-- index・vertex・間接引数・束縛を記録する操作は無いので、`require_gl_buffer` を呼ぶ製品のコードは無い
+- `require_gl_buffer` を呼ぶのは、束縛の組の作成と設定（[gl-bind-group](gl-bind-group.md)）だけ。index・vertex・間接引数を記録する操作は無い
 - CPU 側のメモリの内容を GL へ書く操作と、map の操作は無い
 - `require_gl_buffer` は公開の操作から呼ばない。この device は利用者のビルドでは作られない。試験は模擬の口だけを使う
 

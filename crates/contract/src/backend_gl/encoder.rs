@@ -11,9 +11,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::__BackendSharedEncoderCloser;
 
+use super::bind_group::Bound;
+
 /// 記録した GL の命令 1 つ。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Command {
+    /// 種類ごとの slot に、束縛の組の資源を 1 つ束縛する。sampler の slot は、テクスチャの slot と別に数えたもの。
+    Bind { slot: u8, bound: Bound },
     /// 試験で列の順を見分ける命令。
     #[cfg(test)]
     Numbered(u32),
@@ -37,6 +41,11 @@ impl Command {
     /// 使う物。ここで返した物だけが、投入の完了まで GL から消されずに残る。
     pub(super) fn used(&self) -> Option<Used> {
         match *self {
+            Self::Bind { ref bound, .. } => Some(match *bound {
+                Bound::Buffer { id, .. } => Used::Buffer(id),
+                Bound::Sampler { id } => Used::Sampler(id),
+                Bound::Texture { id, .. } | Bound::Image { id, .. } => Used::Texture(id),
+            }),
             #[cfg(test)]
             Self::Numbered(_) => None,
             #[cfg(test)]
@@ -66,8 +75,17 @@ impl OpenEncoders {
 
     /// `id` の列の末尾に命令を足す。記録中でなければ `InvalidArgument`。
     pub(super) fn record(&self, id: u64, command: Command) -> Result<(), ContractError> {
+        self.record_all(id, [command])
+    }
+
+    /// `id` の列の末尾に、命令を順に足す。間にほかの命令は入らない。記録中でなければ `InvalidArgument` で、1 つも足さない。
+    pub(super) fn record_all(
+        &self,
+        id: u64,
+        commands: impl IntoIterator<Item = Command>,
+    ) -> Result<(), ContractError> {
         let mut open = self.lock();
-        open.get_mut(&id).ok_or_else(not_open)?.push(command);
+        open.get_mut(&id).ok_or_else(not_open)?.extend(commands);
         Ok(())
     }
 

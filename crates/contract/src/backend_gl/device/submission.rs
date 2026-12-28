@@ -178,7 +178,9 @@ impl GlDevice {
         Ok(())
     }
 
-    /// 番号を取り、命令が使う物を使用中にする。1 つでも解放されていれば、番号も取らずに `InvalidArgument`。
+    /// 番号を取り、命令が使う物を使用中にする。
+    ///
+    /// 1 つでも解放されていれば `InvalidArgument`、束縛の命令があれば `Unsupported` で、番号も取らない。
     ///
     /// 順番を取っている間に呼ぶので、番号を取るスレッドは 1 つだけ。
     fn start_submission(&self, recordings: &[Vec<Command>]) -> Result<u64, ContractError> {
@@ -201,6 +203,11 @@ impl GlDevice {
             for used in used() {
                 tables.last_use(used)?;
             }
+            // 束縛を GL へ送る所が無い。捨てて実行すると、違う資源を読み書きする。
+            let is_bind = |command: &Command| matches!(command, Command::Bind { .. });
+            if recordings.iter().flatten().any(is_bind) {
+                return Err(unsupported(OP));
+            }
             for used in used() {
                 *tables.last_use(used)? = number;
             }
@@ -220,10 +227,11 @@ impl GlDevice {
     /// 命令を 1 つ実行する。使う物は `start_submission` が確かめていて、順番を放すまで消えない。
     #[cfg_attr(
         not(test),
-        expect(unused_variables, reason = "every command is for tests")
+        expect(unused_variables, reason = "only the commands for tests call GL")
     )]
     fn run(&self, gl: &Current<'_>, command: &Command) {
         match *command {
+            Command::Bind { .. } => unreachable!("start_submission refuses it"),
             #[cfg(test)]
             Command::Numbered(_) | Command::Use(_) => {}
             #[cfg(test)]
