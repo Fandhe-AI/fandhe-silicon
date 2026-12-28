@@ -21,12 +21,13 @@ use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::compute_extension::SyncCombination;
 use fandhe_silicon_core::cuda_tile::TileEntry;
 use fandhe_silicon_core::device::{Device, DeviceRequest};
+use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::diagnostic_message::{DiagnosticMessage, LogKind};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::{
     Adapter, BackendError, Instance, InstanceDescriptor, RequestAdapterCallback,
-    RequestDeviceCallback,
+    RequestDeviceCallback, ShaderLogOptions,
 };
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::instance::{AdapterList, SyncAdapter, SyncInstance};
@@ -43,6 +44,27 @@ use part::{AdapterPart, BackendPart, PartContext, PartCtor, PartList};
 
 /// 部品の無い背後実装の失敗の理由。
 const NOT_PROVIDED: &str = "adapter enumeration is not provided";
+
+/// シェーダーのログを受け取る device を作れる背後実装の集合。
+///
+/// 無い背後実装の名指しは、部品を作る前に断る。背後実装の `SHADER_LOG` の答えに `S2` がありうるものだけを入れる。
+#[cfg(feature = "sync-request")]
+const SHADER_LOG_BACKENDS: BackendSet = BackendSet::empty();
+
+/// ログを受け取れない背後実装・device が断る指定か。
+///
+/// 受け取る指定のほか、既定と違う大きさの指定も含む。使わない大きさを黙って無視しない。
+fn asks_for_shader_log(options: &ShaderLogOptions) -> bool {
+    options.enabled || options.buffer_bytes != ShaderLogOptions::DEFAULT_BUFFER_BYTES
+}
+
+/// シェーダーのログの受け取りを断る値。
+fn shader_log_unsupported(backend: BackendKind) -> ContractError {
+    ContractError::Unsupported {
+        op: "request(shader log)",
+        backend,
+    }
+}
 
 /// 背後実装ごとの部品を 1 つに束ねた instance。
 ///
@@ -74,6 +96,7 @@ impl BundledInstance {
     /// # Errors
     ///
     /// - 積が空: `ContractError::InvalidCombination`
+    /// - `shader_log.buffer_bytes` が範囲の外: `ContractError::InvalidArgument`
     /// - 部品を 1 つも作れない: `ContractError::DeviceUnavailable`
     ///
     /// ```
@@ -117,6 +140,7 @@ impl BundledInstance {
                 "none of the requested backends {requested:?} is included in this build"
             )));
         }
+        descriptor.shader_log.check()?;
 
         let mut created = Vec::new();
         let mut failures = Vec::new();
@@ -146,6 +170,7 @@ impl BundledInstance {
                 context: PartContext {
                     flags: descriptor.flags,
                     memory_budget_thresholds: descriptor.memory_budget_thresholds,
+                    shader_log: descriptor.shader_log,
                 },
             }),
         })
@@ -217,6 +242,9 @@ impl BundledInstance {
 /// # Errors
 ///
 /// - `req.backend` が記述子の集合かビルドの集合に無い: `ContractError::InvalidCombination`
+/// - `shader_log.buffer_bytes` が範囲の外: `ContractError::InvalidArgument`
+/// - `shader_log.enabled` を立てるか `shader_log.buffer_bytes` を既定から変え、名指した背後実装か device がログを受け取れない:
+///   `ContractError::Unsupported`
 /// - 部品を作れない・列挙の失敗・adapter が 0 件: `ContractError::DeviceUnavailable`
 /// - 部品の device の作成の失敗: 部品が返した値のまま
 ///
@@ -243,15 +271,22 @@ pub fn request_with(
     descriptor: &InstanceDescriptor,
     req: DeviceRequest,
 ) -> Result<Box<dyn Device>, ContractError> {
-    request_from_parts(descriptor, enabled_backends(), &[], req)
+    request_from_parts(
+        descriptor,
+        enabled_backends(),
+        &[],
+        SHADER_LOG_BACKENDS,
+        req,
+    )
 }
 
-/// `request_with` の本体。ビルドの集合 `enabled` と部品を作る関数 `parts` を引数で受ける。
+/// `request_with` の本体。ビルドの集合 `enabled`・部品を作る関数 `parts`・ログを受け取れる背後実装の集合 `loggable` を引数で受ける。
 #[cfg(feature = "sync-request")]
 fn request_from_parts(
     descriptor: &InstanceDescriptor,
     enabled: BackendSet,
     parts: &[(BackendKind, &PartCtor)],
+    loggable: BackendSet,
     req: DeviceRequest,
 ) -> Result<Box<dyn Device>, ContractError> {
     let named = BackendSet::from_kind(req.backend);
@@ -266,6 +301,10 @@ fn request_from_parts(
             "backend {:?} is not included in this build",
             req.backend
         )));
+    }
+    descriptor.shader_log.check()?;
+    if asks_for_shader_log(&descriptor.shader_log) && !loggable.contains(named) {
+        return Err(shader_log_unsupported(req.backend));
     }
     // ビルドの集合の位置に名指しだけを渡し、ほかの背後実装の部品を作らない。
     let instance = BundledInstance::from_parts(descriptor, named, parts)?;
@@ -423,6 +462,7 @@ impl BundledAdapter {
     /// # Errors
     ///
     /// - `req.backend` が adapter の背後実装と違う: `ContractError::InvalidCombination`
+    /// - ログを受け取る指定か、既定と違うログの大きさの指定で、adapter の `SHADER_LOG` が `S2` でない: `ContractError::Unsupported`
     /// - 消費済みか、別の作成の最中: `ContractError::InvalidArgument`
     /// - 部品の失敗: 部品が返した値のまま（呼び直せる）
     fn create_device(&self, req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
@@ -432,6 +472,11 @@ impl BundledAdapter {
                 "{backend:?} adapter cannot serve backend {:?}",
                 req.backend
             )));
+        }
+        if asks_for_shader_log(&self.context.shader_log)
+            && self.gate.query_ex(SHADER_LOG).level != CapabilityLevel::S2
+        {
+            return Err(shader_log_unsupported(backend));
         }
         let attempt = self.consumption.try_begin("request_device")?;
         let device = self.part().create_device(req, self.context)?;

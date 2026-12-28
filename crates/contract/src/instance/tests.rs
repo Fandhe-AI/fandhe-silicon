@@ -17,7 +17,7 @@ use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::CommandQueue;
 use fandhe_silicon_core::feature_key::{FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC};
 use fandhe_silicon_core::instance::{
-    MemoryBudgetThresholds, as_custom_adapter, as_custom_instance,
+    MemoryBudgetThresholds, ShaderLogOptions, as_custom_adapter, as_custom_instance,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::{LimitValue, XLIMIT_SIMD_WIDTH};
@@ -154,6 +154,8 @@ struct MockAdapter {
     fits_calls: AtomicUsize,
     calls: Mutex<Vec<&'static str>>,
     creation: Creation,
+    /// `SHADER_LOG` の答え。
+    shader_log: CapabilityQuery,
 }
 
 impl MockAdapter {
@@ -173,8 +175,11 @@ impl Capabilities for MockAdapter {
         &MOCK_LIMITS
     }
 
-    fn query_ex(&self, _: FeatureId) -> CapabilityQuery {
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         self.record("query_ex");
+        if feature == SHADER_LOG {
+            return self.shader_log;
+        }
         MOCK_ROW
     }
 
@@ -280,6 +285,17 @@ fn mock_tile_entry() -> TileEntry {
 
 /// `id` をベンダーの番号に持つ adapter。
 fn adapter(id: u32, backend: BackendKind, device_type: DeviceType, fits: bool) -> Arc<MockAdapter> {
+    adapter_with_log(id, backend, device_type, fits, MOCK_ROW)
+}
+
+/// `SHADER_LOG` に `shader_log` を答える adapter。
+fn adapter_with_log(
+    id: u32,
+    backend: BackendKind,
+    device_type: DeviceType,
+    fits: bool,
+    shader_log: CapabilityQuery,
+) -> Arc<MockAdapter> {
     let mut info = AdapterInfo::new(backend, device_type);
     info.vendor = InfoValue::Known(id);
     Arc::new(MockAdapter {
@@ -288,6 +304,7 @@ fn adapter(id: u32, backend: BackendKind, device_type: DeviceType, fits: bool) -
         fits_calls: AtomicUsize::new(0),
         calls: Mutex::new(Vec::new()),
         creation: Creation::default(),
+        shader_log,
     })
 }
 
@@ -1164,6 +1181,7 @@ fn flagged() -> (InstanceDescriptor, (BackendKind, Profile, PartContext)) {
     let context = PartContext {
         flags: descriptor.flags,
         memory_budget_thresholds: thresholds,
+        shader_log: descriptor.shader_log,
     };
     (
         descriptor,
@@ -1473,7 +1491,7 @@ fn requested(
     enabled: BackendSet,
     parts: &[(BackendKind, &PartCtor)],
 ) -> Result<(), ContractError> {
-    request_from_parts(descriptor, enabled, parts, request()).map(|_| ())
+    request_from_parts(descriptor, enabled, parts, SHADER_LOG_BACKENDS, request()).map(|_| ())
 }
 
 // DEV-218
@@ -1583,7 +1601,8 @@ fn request_uses_the_first_adapter_and_passes_flags_and_thresholds() {
         Ok(vec![Arc::clone(&first), Arc::clone(&second)]),
     );
     let parts: [(BackendKind, &PartCtor); 1] = [(BackendKind::Metal, &*metal)];
-    let device = request_from_parts(&descriptor, three(), &parts, request()).unwrap();
+    let device =
+        request_from_parts(&descriptor, three(), &parts, SHADER_LOG_BACKENDS, request()).unwrap();
     assert_eq!(device.backend(), BackendKind::Metal);
     assert_rejects_exportable(&*device);
     assert_eq!(*first.creation.calls.lock().unwrap(), [expected]);
@@ -1605,6 +1624,7 @@ fn request_uses_the_first_adapter_and_passes_flags_and_thresholds() {
         &descriptor,
         BackendSet::DX12_COMPUTE,
         &[(BackendKind::Dx12Compute, &*part)],
+        SHADER_LOG_BACKENDS,
         req,
     );
     assert_eq!(result.map(|_| ()), Ok(()));
@@ -1645,6 +1665,7 @@ fn named_device_keeps_its_part_alive() {
         &descriptor(BackendSet::all()),
         BackendSet::METAL,
         &[(BackendKind::Metal, &*ctor)],
+        SHADER_LOG_BACKENDS,
         request(),
     )
     .unwrap();
@@ -1652,6 +1673,139 @@ fn named_device_keeps_its_part_alive() {
     assert_eq!(device.generation(), 1);
     drop(device);
     assert_eq!(*drops.lock().unwrap(), ["device", "part"]);
+}
+
+/// ログを受け取る指定の記述子。
+fn logging_descriptor() -> InstanceDescriptor {
+    log_descriptor(true, 4096)
+}
+
+fn log_descriptor(enabled: bool, buffer_bytes: u32) -> InstanceDescriptor {
+    let mut descriptor = descriptor(BackendSet::all());
+    descriptor.shader_log.enabled = enabled;
+    descriptor.shader_log.buffer_bytes = buffer_bytes;
+    descriptor
+}
+
+fn log_refusal() -> ContractError {
+    ContractError::Unsupported {
+        op: "request(shader log)",
+        backend: BackendKind::Metal,
+    }
+}
+
+// ERR-71
+#[test]
+fn a_shader_log_request_needs_the_adapter_to_answer_s2() {
+    let unsupported = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NotSupported),
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    let level = |level| CapabilityQuery {
+        level,
+        unsupported_reason: None,
+        evidence: None,
+    };
+    for (answer, accepted) in [
+        (MOCK_ROW, true),
+        (level(CapabilityLevel::S0), false),
+        (level(CapabilityLevel::S1), false),
+        (unsupported, false),
+    ] {
+        let part = adapter_with_log(1, BackendKind::Metal, DeviceType::DiscreteGpu, true, answer);
+        let expected = if accepted { Ok(()) } else { Err(log_refusal()) };
+        let default = ShaderLogOptions::DEFAULT_BUFFER_BYTES;
+        // 大きさだけを既定から変えた指定も、同じ答えで決まる。
+        for (enabled, bytes) in [(true, default), (true, 4096), (false, 4096)] {
+            let logging = log_descriptor(enabled, bytes);
+            let adapter = picked_adapter(&metal_instance(&logging, &part));
+            let result = created(&adapter, request());
+            assert_eq!(result, expected, "{answer:?} {enabled} {bytes}");
+            let calls = std::mem::take(&mut *part.creation.calls.lock().unwrap());
+            let options: Vec<ShaderLogOptions> = calls.iter().map(|(.., c)| c.shader_log).collect();
+            assert_eq!(options, vec![logging.shader_log; usize::from(accepted)]);
+        }
+
+        // 指定が無ければ、答えに依らず作れ、鍵を問わない。
+        let plain = descriptor(BackendSet::all());
+        let adapter = picked_adapter(&metal_instance(&plain, &part));
+        part.calls.lock().unwrap().clear();
+        assert_eq!(created(&adapter, request()), Ok(()), "{answer:?}");
+        assert!(part.calls.lock().unwrap().is_empty());
+    }
+}
+
+// ERR-71
+#[test]
+fn a_refused_shader_log_request_does_not_consume_the_adapter() {
+    let mut row = MOCK_ROW;
+    row.level = CapabilityLevel::S0;
+    let part = adapter_with_log(1, BackendKind::Metal, DeviceType::DiscreteGpu, true, row);
+    let adapter = picked_adapter(&metal_instance(&logging_descriptor(), &part));
+    for _ in 0..2 {
+        assert_eq!(created(&adapter, request()), Err(log_refusal()));
+    }
+    assert_eq!(creations(&part), 0);
+}
+
+// ERR-71
+#[test]
+fn the_strict_compliance_flag_refuses_a_shader_log_request() {
+    let mut descriptor = logging_descriptor();
+    descriptor.flags = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
+    let part = discrete(1, BackendKind::Metal);
+    let adapter = picked_adapter(&metal_instance(&descriptor, &part));
+    assert_eq!(created(&adapter, request()), Err(log_refusal()));
+    assert_eq!(creations(&part), 0);
+}
+
+// ERR-71
+#[test]
+fn a_shader_log_buffer_size_outside_the_range_builds_no_part() {
+    for enabled in [false, true] {
+        for bytes in [0, ShaderLogOptions::MAX_BUFFER_BYTES + 1] {
+            let log = Log::default();
+            let metal = ctor(&log, BackendKind::Metal, None);
+            let parts: [(BackendKind, &PartCtor); 1] = [(BackendKind::Metal, &*metal)];
+            let mut descriptor = descriptor(BackendSet::all());
+            descriptor.shader_log.enabled = enabled;
+            descriptor.shader_log.buffer_bytes = bytes;
+            let expected = descriptor.shader_log.check().unwrap_err();
+            assert!(matches!(expected, ContractError::InvalidArgument(_)));
+            let result = BundledInstance::from_parts(&descriptor, three(), &parts);
+            assert_eq!(result.err(), Some(expected.clone()), "{enabled} {bytes}");
+            #[cfg(feature = "sync-request")]
+            assert_eq!(
+                requested(&descriptor, three(), &parts),
+                Err(expected),
+                "{enabled} {bytes}"
+            );
+            assert!(log.borrow().is_empty());
+        }
+    }
+}
+
+// ERR-71
+#[cfg(feature = "sync-request")]
+#[test]
+fn a_named_backend_that_cannot_receive_shader_logs_is_refused_before_its_part() {
+    for (loggable, expected, built) in [
+        (BackendSet::empty(), Err(log_refusal()), 0),
+        (BackendSet::VULKAN, Err(log_refusal()), 0),
+        (BackendSet::METAL, Ok(()), 1),
+    ] {
+        for descriptor in [logging_descriptor(), log_descriptor(false, 4096)] {
+            let part = discrete(1, BackendKind::Metal);
+            let log = Log::default();
+            let metal = listing_ctor(&log, BackendKind::Metal, Ok(vec![Arc::clone(&part)]));
+            let parts: [(BackendKind, &PartCtor); 1] = [(BackendKind::Metal, &*metal)];
+            let result = request_from_parts(&descriptor, three(), &parts, loggable, request());
+            assert_eq!(result.map(|_| ()), expected, "{loggable:?}");
+            assert_eq!(log.borrow().len(), built);
+            assert_eq!(creations(&part), built);
+        }
+    }
 }
 
 /// 利用者が実装した adapter。束ねた adapter を包む。

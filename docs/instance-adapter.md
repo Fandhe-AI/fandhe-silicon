@@ -4,7 +4,7 @@
 
 - 実装: `crates/core/src/instance.rs`
 - 公開のパス: `fandhe_silicon_core::instance`
-- 型と trait（feature の条件なし）: `InstanceDescriptor`・`MemoryBudgetThresholds`・`BackendError`・`RequestAdapterCallback`・`RequestDeviceCallback`・`Adapter`・`Instance`
+- 型と trait（feature の条件なし）: `InstanceDescriptor`・`MemoryBudgetThresholds`・`ShaderLogOptions`（[shader-log-request](shader-log-request.md)）・`BackendError`・`RequestAdapterCallback`・`RequestDeviceCallback`・`Adapter`・`Instance`
 - 型と trait（feature `sync-request` の裏）: `SyncAdapter`・`AdapterList`・`SyncInstance`
 - 試験: `crates/core/tests/instance_descriptor.rs`・`crates/core/tests/instance_traits.rs`
 - 背後実装を束ねる型 `BundledInstance`（`contract-core` の裏）: `crates/contract/src/instance.rs`・`crates/contract/src/instance/part.rs`・`crates/contract/src/instance/select.rs`。公開のパスは `fandhe_silicon_contract::instance`
@@ -16,14 +16,14 @@
 
 | 型 | 欄 | 既定 | derive・`Default` | 作り方 |
 | -- | -- | ---- | ----------------- | ------ |
-| `InstanceDescriptor` | `backends: BackendSet`・`flags: InstanceFlags`・`memory_budget_thresholds: MemoryBudgetThresholds` | `BackendSet::all()`・空・2 欄とも `None` | `Debug`・`Clone`・`PartialEq`・`Eq`。`Default` は手書き | `default()` の後に欄へ代入する。構造体の式では作れない |
+| `InstanceDescriptor` | `backends: BackendSet`・`flags: InstanceFlags`・`memory_budget_thresholds: MemoryBudgetThresholds`・`shader_log: ShaderLogOptions` | `BackendSet::all()`・空・2 欄とも `None`・受け取らない | `Debug`・`Clone`・`PartialEq`・`Eq`。`Default` は手書き | `default()` の後に欄へ代入する。構造体の式では作れない |
 | `MemoryBudgetThresholds` | `for_resource_creation: Option<u8>`・`for_device_loss: Option<u8>` | 2 欄とも `None` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`・`Default` | `default()` の後に欄へ代入する。構造体の式では作れない |
 
 どちらの型も値を持つだけで、背後実装を呼ぶ動きは持たない。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `descriptor_defaults_to_all_backends_no_flags_no_thresholds` | 既定の 3 欄の値 |
+| `descriptor_defaults_to_all_backends_no_flags_no_thresholds` | `shader_log` のほかの 3 欄の既定の値 |
 | `thresholds_keep_every_assigned_value` | 閾値の 2 欄に 0・100・255・`None` を代入すると、その値がそのまま返り、もう一方の欄は変わらない |
 | `values_differing_in_one_field_are_not_equal` | 欄が 1 つだけ違う値は等しくない |
 
@@ -156,12 +156,13 @@ CUDA の adapter は性能の高低を見分ける手段が無く、`HighPerform
 | 順 | 照らすこと | 外れたときの戻り値 |
 | -- | ---------- | ------------------ |
 | 1 | `req.backend` が adapter の `info().backend` と同じ | `InvalidCombination`（`Metal adapter cannot serve backend Vulkan`）。部品は呼ばず、消費もしない |
+| 1 の後 | `shader_log` の 2 欄のどちらかを既定から変えた記述子では、ログを受け取れる adapter | `Unsupported`（[shader-log-request](shader-log-request.md)）。部品は呼ばず、消費もしない |
 | 2 | adapter の値が消費済みでも、別の作成の最中でもない | `InvalidArgument`（`request_device: adapter is already consumed`）。部品は呼ばない |
 | 3 | 部品の device の作成が成功する | 部品の失敗の値そのまま。呼び直せる |
 
 成功すると adapter の値は消費済みになる。消費の印は値ごとで、`request_adapter` を呼び直して得た別の値からは作れる。
 
-部品には、要求の `DeviceRequest` と、記述子の `flags`・`memory_budget_thresholds` を渡す。`flags` は、部品の作成にも device の作成にも `InstanceFlags::effective` を当てた値（`GPU_BASED_VALIDATION` があれば `VALIDATION` も立つ）を渡す。返す device は部品を共有所有で持ち、instance と adapter の値を破棄した後も使える。
+部品には、要求の `DeviceRequest` と、記述子の `flags`・`memory_budget_thresholds`・`shader_log` を渡す。`flags` は、部品の作成にも device の作成にも `InstanceFlags::effective` を当てた値（`GPU_BASED_VALIDATION` があれば `VALIDATION` も立つ）を渡す。返す device は部品を共有所有で持ち、instance と adapter の値を破棄した後も使える。
 
 adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGate`（`fandhe_silicon_core::strict_gate`）で当てる。
 
@@ -217,13 +218,14 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | -- | ---------- | ------------------ |
 | 1 | `req.backend` が記述子の `backends` にある | `InvalidCombination`（`backend Metal is not included in the descriptor`）。部品は作らない |
 | 2 | `req.backend` がビルドの集合にある | `InvalidCombination`（`backend Metal is not included in this build`）。部品は作らない |
+| 2 の後 | `shader_log` を受けられる | `InvalidArgument` か `Unsupported`（[shader-log-request](shader-log-request.md)）。部品は作らない |
 | 3 | 名指した背後実装の部品を作れる（ほかの部品は作らない） | `DeviceUnavailable`（`no backend could be created (Metal: <理由>)`） |
 | 4 | 列挙に adapter がある | `DeviceUnavailable`（`no adapters found (backend Metal)`。列挙の失敗は後ろに `; Metal: <理由>`） |
 | 5 | 列挙の先頭の adapter で device を作れる | adapter からの device の作成（6/8）と同じ値 |
 
 先頭の adapter には、選択の条件（段階・好みなど）を当てない。
-記述子の `flags`・`memory_budget_thresholds` は部品に届く。
-`request_with` はどの背後実装の部品も渡さないので、順 1・2 を通ると `DeviceUnavailable`（理由は `adapter enumeration is not provided`）を返す。
+記述子の `flags`・`memory_budget_thresholds`・`shader_log` は部品に届く。
+`request_with` はどの背後実装の部品も渡さないので、順 1・2 と `shader_log` の照らしを通ると `DeviceUnavailable`（理由は `adapter enumeration is not provided`）を返す。
 
 単体の試験は模擬の部品を使い、すべて `sync-request` の裏にある。
 
@@ -237,7 +239,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `adapter_of_another_backend_from_the_named_part_is_rejected` | 部品が別の背後実装の adapter を返すと、device を作らずに拒む |
 | `named_device_keeps_its_part_alive` | 戻った後も部品が残り、破棄は device の後 |
 
-公開の口の試験は次の 2 つ（`sync-request`）。
+公開の口の試験は次の 2 つ（`sync-request`）と、[shader-log-request](shader-log-request.md) の 1 つ。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
