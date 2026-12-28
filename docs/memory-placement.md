@@ -45,7 +45,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | -------- | ---------------- | ----------- |
 | Metal | `hasUnifiedMemory` が真なら `S2`、偽なら `Unsupported`（`NotSupported`）。能力の捕捉に失敗していれば `S0` | `Unsupported`（`NoApi`） |
 | Vulkan | `S0`（値を読む手段をつないでいない） | `Unsupported`（`NoApi`） |
-| CUDA | 属性 `CU_DEVICE_ATTRIBUTE_INTEGRATED` が 1 なら `S2`、0 なら `Unsupported`（`NotSupported`）。読めなければ `S0` | 当てはまる 1 つが `S2`、ほかの 3 つは `Unsupported`（`NotSupported`）。区分を決められなければ 4 つとも `S0` |
+| CUDA | 属性 `CU_DEVICE_ATTRIBUTE_INTEGRATED` が 1 なら `S2`、0 なら `Unsupported`（`NotSupported`）。読めないか、0・1 のどちらでもなければ `S0` | 当てはまる 1 つが `S2`、ほかの 3 つは `Unsupported`（`NotSupported`）。区分を決められなければ 4 つとも `S0` |
 | GL | `Unsupported`（`NotSupported`） | 同左 |
 
 `STRICT_WEBGPU_COMPLIANCE` の旗があるとき、6 つとも非対応（理由 `NotSupported`）になる。旗を持つ包みは、下の操作の 6 つの method を、中の device を呼ばずに `Unsupported` で拒む。

@@ -771,26 +771,28 @@ fn the_unified_memory_keys_answer_what_is_known() {
     let integrated = read(Attr::CU_DEVICE_ATTRIBUTE_INTEGRATED);
     let unified = match integrated {
         0 => CapabilityLevel::Unsupported,
-        _ => CapabilityLevel::S2,
+        1 => CapabilityLevel::S2,
+        _ => CapabilityLevel::S0,
     };
     assert_eq!(device.query(UNIFIED_MEMORY), unified);
     let concurrent = read(Attr::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS);
     let pageable = read(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS);
     let tables = read(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES);
-    // `MANAGED_MEMORY_KEYS` の中の位置（明示だけ・ソフトウェア・ハードウェア・制限あり）。
+    // `MANAGED_MEMORY_KEYS` の中の位置（明示だけ・ソフトウェア・ハードウェア・制限あり）。決まらなければ `None`。
     let expected = match (concurrent, pageable, tables) {
-        (0, _, _) => 3,
-        (_, 0, _) => 0,
-        (_, _, 0) => 1,
-        _ => 2,
+        (0, _, _) => Some(3),
+        (1, 0, _) => Some(0),
+        (1, 1, 0) => Some(1),
+        (1, 1, 1) => Some(2),
+        _ => None,
     };
     for (index, &key) in MANAGED_MEMORY_KEYS.iter().enumerate() {
         let level = device.query(key);
         assert_eq!(device.query_ex(key).level, level);
-        let want = if index == expected {
-            CapabilityLevel::S2
-        } else {
-            CapabilityLevel::Unsupported
+        let want = match expected {
+            None => CapabilityLevel::S0,
+            Some(at) if at == index => CapabilityLevel::S2,
+            Some(_) => CapabilityLevel::Unsupported,
         };
         assert_eq!(level, want, "{index}");
     }

@@ -313,7 +313,8 @@ mod tests {
 #[cfg(test)]
 mod managed_paradigm_tests {
     use super::{ManagedMemory, ManagedParadigm, managed_paradigm_of, unified_memory_query};
-    use fandhe_silicon_core::capability::CapabilityLevel;
+    use fandhe_silicon_core::capability::{CapabilityEvidence, CapabilityLevel};
+    use fandhe_silicon_core::error::UnsupportedReason;
     use fandhe_silicon_core::memory::MANAGED_MEMORY_KEYS;
 
     // TASK-1816 のポインタ。
@@ -343,11 +344,14 @@ mod managed_paradigm_tests {
                 let q = unified_memory_query(None, ManagedMemory::Read(Some(paradigm)), key)
                     .expect("listed");
                 let expected = if index == at {
-                    CapabilityLevel::S2
+                    (CapabilityLevel::S2, None)
                 } else {
-                    CapabilityLevel::Unsupported
+                    let reason = Some(UnsupportedReason::NotSupported);
+                    (CapabilityLevel::Unsupported, reason)
                 };
-                assert_eq!(q.level, expected, "{paradigm:?} {index}");
+                let got = (q.level, q.unsupported_reason);
+                assert_eq!(got, expected, "{paradigm:?} {index}");
+                assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi));
             }
         }
     }
