@@ -2,10 +2,11 @@
 //!
 //! device には触らない。値の 3 つの区別・heap の和・上限の境界とあふれを照らす。
 
+use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{
     HeapKinds, HeapReport, HeldMemory, MemoryEvent, MemoryEventKind, MemoryReport, MemoryValue,
-    check_memory_limit,
+    check_memory_budget, check_memory_limit,
 };
 
 use MemoryValue::{Bytes, QueryFailed, Unsupported};
@@ -99,6 +100,50 @@ fn the_limit_is_inclusive_and_overflow_is_refused() {
             check_memory_limit(held, growth, limit, 7),
             expected,
             "{held} + {growth} within {limit:?}"
+        );
+    }
+}
+
+/// 予算の照らしは、ちょうどの和を通し、超える和とあふれを断る。
+#[test]
+fn the_budget_refuses_only_what_exceeds_it() {
+    let check = |budget, usage, growth| {
+        let (budget, usage) = (Bytes(budget), Bytes(usage));
+        check_memory_budget(budget, usage, growth, 9, "op", BackendKind::Metal)
+    };
+    let over = Err(ContractError::AllocationFailed { requested_bytes: 9 });
+    assert_eq!(check(64, 60, 4), Ok(()));
+    assert_eq!(check(64, 60, 5), over);
+    // 使用量がすでに超えていれば、量が増えない確保も断る。
+    assert_eq!(check(64, 65, 0), over);
+    assert_eq!(check(u64::MAX, u64::MAX, 1), over);
+}
+
+/// 読めない値は通さない。読み取りの失敗は、非対応より先に返す。
+#[test]
+fn the_budget_fails_closed_on_an_unread_value() {
+    let check = |budget, usage| check_memory_budget(budget, usage, 0, 1, "op", BackendKind::Metal);
+    for (budget, usage) in [
+        (QueryFailed, Bytes(0)),
+        (Bytes(1), QueryFailed),
+        (QueryFailed, Unsupported),
+        (Unsupported, QueryFailed),
+    ] {
+        assert!(
+            matches!(
+                check(budget, usage),
+                Err(ContractError::BackendFailure { op: "op", .. })
+            ),
+            "{budget:?} {usage:?}"
+        );
+    }
+    for (budget, usage) in [(Unsupported, Bytes(0)), (Bytes(1), Unsupported)] {
+        assert_eq!(
+            check(budget, usage),
+            Err(ContractError::Unsupported {
+                op: "op",
+                backend: BackendKind::Metal
+            })
         );
     }
 }

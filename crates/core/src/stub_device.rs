@@ -69,8 +69,8 @@ use crate::memory::{
     AllocationDescriptor, BufferHandle, BufferUsage, HeldMemory, MEMORY_PLACEMENT, MapMode,
     MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps,
     MemoryPlacement, MemoryReport, ResidencyPriority, ResidencySetHandle, UsageRole,
-    check_memory_limit, validate_allocation_size, validate_buffer_range, validate_placement,
-    validate_usage_for_role,
+    check_memory_budget, check_memory_limit, validate_allocation_size, validate_buffer_range,
+    validate_placement, validate_usage_for_role,
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
@@ -475,11 +475,29 @@ impl MemoryOps for StubMemory {
     }
 
     /// 扱う置き場は `CpuVisible` だけ。write-combined の指定は、値を覚えるだけで動きは変わらない。
+    /// この device は heap を持たないので、予算の指定がある確保は、使用量の上限を照らした後に必ず失敗する。
     fn allocate_placed(&self, desc: &AllocationDescriptor) -> Result<BufferHandle, ContractError> {
         validate_allocation_size(desc.byte_len(), LIMITS.max_buffer_bytes)?;
         validate_placement(desc)?;
         if desc.placement() != MemoryPlacement::CpuVisible {
             return Err(self.unsupported("allocate_placed"));
+        }
+        if desc.within_budget() {
+            // 上限の拒否を先に返す。錠は報告を作る前に放す。
+            {
+                let guard = lock(&self.buffers);
+                let len = desc.byte_len();
+                check_memory_limit(guard.held(), len, guard.limit, len)?;
+            }
+            let report = self.memory_report();
+            check_memory_budget(
+                report.total_budget(),
+                report.total_usage(),
+                desc.byte_len(),
+                desc.byte_len(),
+                "allocate_placed",
+                self.backend,
+            )?;
         }
         let buffer = self.allocate(desc.byte_len(), desc.usage())?;
         lock(&self.buffers)

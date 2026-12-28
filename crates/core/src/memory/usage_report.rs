@@ -4,6 +4,7 @@
 
 use core::ops::BitOr;
 
+use crate::capability::BackendKind;
 use crate::error::ContractError;
 
 /// 下位の API から読む 1 つの値。読めないときを 0 で表さない。
@@ -375,6 +376,60 @@ impl MemoryEvents {
     #[must_use]
     pub const fn dropped(&self) -> u64 {
         self.dropped
+    }
+}
+
+/// 確保で増える量を足しても heap の予算を超えないかを照らす純粋関数。予算を指定した確保が、確保の前に呼ぶ。
+///
+/// `budget`・`usage` は確保が入る heap の値、`growth` はこの確保で増える量（再利用の空きを使うなら 0）、
+/// `requested_bytes` は誤りに載せる確保の長さ。予算とちょうど等しい和は通す。使用量が予算を超えていれば、
+/// `growth` が 0 でも通さない。`op`・`backend` は誤りに載せる値。
+///
+/// # Errors
+///
+/// 次の順に照らす。
+///
+/// - `budget` か `usage` が `QueryFailed` なら `BackendFailure`
+/// - どちらかが `Unsupported` なら `Unsupported`
+/// - 和が予算を超えるか、和が `u64` に入らなければ `AllocationFailed`
+///
+/// ```
+/// use fandhe_silicon_core::capability::BackendKind;
+/// use fandhe_silicon_core::memory::{MemoryValue, check_memory_budget};
+///
+/// let check = |usage, growth| {
+///     let budget = MemoryValue::Bytes(64);
+///     check_memory_budget(budget, usage, growth, 8, "allocate_placed", BackendKind::Metal)
+/// };
+/// assert!(check(MemoryValue::Bytes(60), 4).is_ok());
+/// assert!(check(MemoryValue::Bytes(60), 5).is_err());
+/// assert!(check(MemoryValue::QueryFailed, 0).is_err());
+/// ```
+pub fn check_memory_budget(
+    budget: MemoryValue,
+    usage: MemoryValue,
+    growth: u64,
+    requested_bytes: u64,
+    op: &'static str,
+    backend: BackendKind,
+) -> Result<(), ContractError> {
+    match (budget, usage) {
+        (MemoryValue::Bytes(budget), MemoryValue::Bytes(usage)) => {
+            match usage.checked_add(growth) {
+                Some(sum) if sum <= budget => Ok(()),
+                _ => Err(ContractError::AllocationFailed { requested_bytes }),
+            }
+        }
+        (MemoryValue::QueryFailed, _) | (_, MemoryValue::QueryFailed) => {
+            Err(ContractError::BackendFailure {
+                op,
+                backend,
+                detail: "the memory budget or usage could not be read".into(),
+            })
+        }
+        (MemoryValue::Unsupported, _) | (_, MemoryValue::Unsupported) => {
+            Err(ContractError::Unsupported { op, backend })
+        }
     }
 }
 

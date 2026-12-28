@@ -63,6 +63,20 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib resource_l
 | `release_cached_memory` | 同上。返せたことを確かめられなければ `BackendFailure` |
 | `take_memory_events` | 出来事を受けない device は `Unsupported` |
 
+### 予算を指定した確保
+
+置き場つきの確保の記述子の `with_within_budget(true)` は、予算を超えるなら確保を失敗させる指定。照らしは `check_memory_budget`（`crates/core/src/memory/usage_report.rs`）で、使用量とこの確保で増える量の和が予算を超えれば `AllocationFailed`、予算か使用量が `QueryFailed` なら `BackendFailure`、`Unsupported` なら `Unsupported`。順は、引数の検査、使用量の上限、予算。拒否は回収・再利用・確保より前で、件数と数えた量を変えない。
+
+| 実装 | 指定がある確保 |
+| ---- | -------------- |
+| Metal | `recommendedMaxWorkingSetSize` と `currentAllocatedSize` のその時点の値で照らす。再利用の一覧に同じ鍵の空きがあれば、増える量は 0。後からの確保（ほかの device・process を含む）で予算を超えないことは約束しない |
+| Vulkan・CUDA・GL | 置き場つきの確保を扱わないので、指定に依らず `Unsupported`（失った後は `DeviceLost`） |
+| `StubDevice` | heap を持たないので、上限の次に `BackendFailure` |
+
+模擬の予算は、`FaultScript::SimulatedBudget` と `FaultInjecting::allocate_placed_with`（feature `fault-injection`）。指定がある確保で、内側の報告の使用量と要求の大きさの和が偽の予算を超えれば、内側を呼ばない。
+
+試験は `memory_usage_report.rs`・`placed_allocation_stub.rs`・`fault_decorator_budget.rs`（core）、`backend_metal_budget_source.rs`（contract。ソースの字句）と、Metal の device の要る `a_budgeted_allocation_is_refused_without_changing_anything`。
+
 `memory_report` は読むだけで回収しない。device を失った後は、読めていた下位の値が `QueryFailed` になり、数えた量・heap の種類・確保の上限は残る。
 
 | 背後実装 | heap の一覧 | 予算・使用量 | 上限・手放し | 出来事 |
