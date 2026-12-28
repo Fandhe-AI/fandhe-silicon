@@ -40,7 +40,7 @@ device を作るときに、Apple の GPU family（`MTLGPUFamily::Apple9` から
 
 `NotSupported` は `Unsupported`・`NotSupported`・`RuntimeApi` の値、`Unlisted` は core の `UNLISTED_FEATURE_QUERY` と同じ値を返す。
 
-バッファの対応付けの 4 つの操作は、`FEATURE_MAPPABLE_PRIMARY_BUFFERS` が `Unsupported` でない device で使える（[buffer-map-ports](buffer-map-ports.md)）。
+バッファの対応付けの 4 つの操作は、`FEATURE_MAPPABLE_PRIMARY_BUFFERS` が `Unsupported` でも `S0` でもない device で使える（[buffer-map-ports](buffer-map-ports.md)）。
 
 返す値:
 

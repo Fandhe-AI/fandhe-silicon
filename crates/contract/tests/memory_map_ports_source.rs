@@ -168,13 +168,21 @@ fn metal_checks_before_it_lends_memory() {
     // 対応付けを始める前の拒否。取り込んだバッファ・対応付け中・確かめていない解決先・読み戻しの待ち・storage。
     let begin = squeeze(body(src, "fn begin_map("));
     for part in [
-        "matches!(entry.origin, BufferOrigin::Imported) {\n return self.map_unsupported(",
+        "matches!(entry.origin, BufferOrigin::Imported) {\n return Err(ContractError::Unsupported {",
         "self.maps.check_not_mapped(entry.slot)?;",
         "buffers.resolves.check_host_access(id)?;",
         "self.lock_reads().is_waiting(id) {\n return Err(",
         "check_cpu_access(&entry.buffer)?;",
     ] {
         assert!(begin.contains(&squeeze(part)), "begin_map {part}");
+    }
+    // ロストの確かめ直しは利用者の関数を呼びうるので、表の錠を取った後では行わない。
+    for head in ["fn begin_map(", "fn lend_view("] {
+        let whole = squeeze(body(src, head));
+        let (_, locked) = whole.split_once("self.lock_buffers();").expect("lock");
+        for part in ["map_unsupported(", "check_not_lost(", "check_mappable("] {
+            assert!(!locked.contains(part), "{head} {part}");
+        }
     }
     let lend = squeeze(body(src, "fn lend_view("));
     let storage = lend.find("check_cpu_access(buffer)?;").expect("check");

@@ -33,7 +33,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | `ScopedDevice`（`__backend_scoped` の包み） | 引数を変えずに中の device へ渡す。記録つきなら 1 行を書く。`map_async` の行は結果が届いた時点で書き、`write` は書き込みの向きなら 1 |
 | `ValidationLayer` | 引数を変えずに中の device へ渡す。`map_async` だけ、渡す前に用途を照らす（読み出しは `MAP_READ`、書き込みは `MAP_WRITE`）。食い違えばコールバックに `ValidationFailed` を渡し、中の device を呼ばない |
 
-`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の問合せの値（[metal-capability-query](metal-capability-query.md)・[cuda-capability-query](cuda-capability-query.md)）は device の性質から決まり、Metal と CUDA では `S2` になる device がある。Metal は、この値が `Unsupported` でない device で対応付けを持つ。CUDA は、`S2` の device でも 4 つの操作が `Unsupported` を返す。
+`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の問合せの値（[metal-capability-query](metal-capability-query.md)・[cuda-capability-query](cuda-capability-query.md)）は device の性質から決まり、Metal と CUDA では `S2` になる device がある。Metal は、この値が `Unsupported` でも `S0` でもない device で対応付けを持つ。CUDA は、`S2` の device でも 4 つの操作が `Unsupported` を返す。
 
 ## Metal の背後実装の動き
 

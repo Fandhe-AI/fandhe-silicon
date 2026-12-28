@@ -26701,8 +26701,12 @@ mod imp {
                     entry.allocation_len,
                 )?;
                 // 取り込んだバッファは、呼び出し元も同じ物を持つので、CPU へ貸さない。
+                // 表の錠を持っているので、ロストを確かめ直す `map_unsupported` は呼ばない。
                 if matches!(entry.origin, BufferOrigin::Imported) {
-                    return self.map_unsupported("map_async");
+                    return Err(ContractError::Unsupported {
+                        op: "map_async",
+                        backend: BACKEND,
+                    });
                 }
                 let role = match mode {
                     MapMode::Read => UsageRole::MapRead,
