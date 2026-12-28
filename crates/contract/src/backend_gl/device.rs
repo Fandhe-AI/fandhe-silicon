@@ -1,6 +1,6 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
 //! 束縛の組は子の `bind_groups`、テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets`、
-//! 投入は子の `submission` にある。
+//! 投入は子の `submission`、CPU 側のメモリは子の `readback` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
 //! `GlDevice` が本体を持つ転送・投入の `Result` の操作は、ロストの後は `DeviceLost`、それまでは `Unsupported` と答える。
@@ -679,7 +679,7 @@ impl MemoryOps for GlDevice {
     /// - `glBufferStorage` を使えない context では、map の read か write を含むバッファは CPU 側のメモリも持つ。
     ///   write を含むものは GL の buffer を作らない。CPU 側のメモリを取れなければ `AllocationFailed`。
     /// - 長さ 0 と `i32` に収まらない長さは `InvalidArgument`、順番が来なければ `Timeout`。どちらも GL を呼ばない。
-    /// - 名前を作れてエラーも無いときだけ `Ok`。確保の前から溜まっていたエラーは、context に取っておく。
+    /// - GL の buffer を作る場合は、名前を作れてエラーも無いときだけ `Ok`。確保の前から溜まっていたエラーは、context に取っておく。
     /// - GL のメモリ不足・context のロスト・読み切れないエラー・名前もエラーも無いときは `DeviceLost` で、以後は使えない。
     /// - 確保を始めた後のほかのエラーは、作った物を消して `BackendFailure`。device は使い続けられる。
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {

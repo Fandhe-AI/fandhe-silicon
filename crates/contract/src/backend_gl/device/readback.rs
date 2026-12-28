@@ -1,6 +1,6 @@
 //! GL の device の、CPU 側のメモリ（TASK-2647 のポインタ）。
 //!
-//! 公開の操作からは呼ばない。
+//! `zeroed` は `MemoryOps::allocate` が呼ぶ。`require_gl_buffer` と `lookup` は、公開の操作からは呼ばない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
@@ -217,6 +217,20 @@ mod tests {
             1,
             "{second:?}"
         );
+    }
+
+    // GL-179
+    #[test]
+    fn freeing_a_buffer_without_a_gl_name_returns_its_block() {
+        let (fixture, device) = Fixture::open(ES30, no_buffer(), &[]);
+        let buffer = device.allocate(4, WRITE).unwrap();
+        assert_eq!(device.memory_report().held().in_use_bytes(), 4);
+        let ((), calls) = fixture.during(|| device.free(buffer));
+        let deleted = |call: &Logged| call.call == Call::Gl(GlCall::DeleteBuffers);
+        assert!(!calls.iter().any(deleted), "{calls:?}");
+        assert_eq!(device.memory_report().held().in_use_bytes(), 0);
+        assert_eq!(device.pending_release_count(), Some(0));
+        fixture.assert_all_used();
     }
 
     // GL-336
