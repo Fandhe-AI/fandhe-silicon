@@ -17,6 +17,10 @@ mod memory_report_ops_stub;
 #[path = "../../core/tests/common/placement_ops.rs"]
 mod placement_ops;
 
+#[macro_use]
+#[path = "../../core/tests/common/map_ops_stub.rs"]
+mod map_ops_stub;
+
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
     CommandEncoder, CommandQueue, ImportedSemaphoreHandle, SubmitToken,
@@ -159,6 +163,8 @@ impl MemoryOps for Stub {
     memory_report_ops_stub!();
 
     placement_ops_stub!();
+
+    map_ops_stub!();
 }
 
 impl CommandQueue for Stub {

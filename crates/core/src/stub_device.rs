@@ -66,10 +66,11 @@ use crate::graphics::{
     Viewport, check_debug_label,
 };
 use crate::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, HeldMemory, MEMORY_PLACEMENT, MemoryAdvice,
-    MemoryEvents, MemoryLocation, MemoryOps, MemoryPlacement, MemoryReport, ResidencyPriority,
-    ResidencySetHandle, UsageRole, check_memory_limit, validate_allocation_size,
-    validate_buffer_range, validate_placement, validate_usage_for_role,
+    AllocationDescriptor, BufferHandle, BufferUsage, HeldMemory, MEMORY_PLACEMENT, MapMode,
+    MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps,
+    MemoryPlacement, MemoryReport, ResidencyPriority, ResidencySetHandle, UsageRole,
+    check_memory_limit, validate_allocation_size, validate_buffer_range, validate_placement,
+    validate_usage_for_role,
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
@@ -417,6 +418,52 @@ impl MemoryOps for StubMemory {
     ) {
         let result = self.read_range(src, src_offset, byte_len);
         callback(result);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn map_async(
+        &self,
+        _buffer: &BufferHandle,
+        _mode: MapMode,
+        _offset: u64,
+        _len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        callback(Err(self.unsupported("map_async")));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn map_async(
+        &self,
+        _buffer: &BufferHandle,
+        _mode: MapMode,
+        _offset: u64,
+        _len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    ) {
+        callback(Err(self.unsupported("map_async")));
+    }
+
+    fn unmap(&self, _buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        Err(self.unsupported("unmap"))
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        _buffer: &'a BufferHandle,
+        _offset: u64,
+        _len: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        Err(self.unsupported("mapped_range"))
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        _buffer: &'a mut BufferHandle,
+        _offset: u64,
+        _len: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        Err(self.unsupported("mapped_range_mut"))
     }
 
     fn free(&self, buffer: BufferHandle) {

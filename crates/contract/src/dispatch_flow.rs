@@ -792,6 +792,8 @@ mod pure_tests {
         ) -> Result<fandhe_silicon_core::memory::MemoryEvents, ContractError> {
             self.inner.memory().take_memory_events()
         }
+
+        map_ops_stub!();
     }
 
     impl CommandQueue for HostDevice {

@@ -61,6 +61,7 @@ GL の背後実装の、完了した値と、待っている sync の一覧を�
 | 状態を読む（`sync_signaled`） | `glGetSynciv` の値が `GL_SIGNALED` のときだけ `Some(true)`。値が書かれなければ `Some(false)` | `a_sync_is_signaled_only_when_the_driver_says_so` |
 | 待つ（`client_wait_sync`） | `glClientWaitSync` に `GL_SYNC_FLUSH_COMMANDS_BIT` と、`i32::MAX` を超えない時間を渡す | `a_wait_flushes_and_passes_at_most_the_largest_signed_timeout` |
 | 待った結果 | `ALREADY_SIGNALED`・`CONDITION_SATISFIED` は `Signaled`、`TIMEOUT_EXPIRED` は `TimedOut`、`WAIT_FAILED` は `Failed`、ほかの値は `Unexpected` | `a_wait_tells_the_four_results_and_any_other_apart` |
+| 送り出す・終わるまで待つ（`flush`・`finish`） | `glFlush`・`glFinish` を呼ぶ | `flush_and_finish_reach_their_own_functions` |
 | 消す（`delete_sync`） | `glDeleteSync` に名前を渡す | `driver_syncs_pass_their_names` |
 | 模擬の待ち | 名前と時間を順に記録し、失敗の差し込みは `Failed` | `simulated_waits_are_logged_with_their_names_and_timeouts` |
 | 違う context の印 | 状態の読みは `None`、待ちは `OtherContext`、消す呼び出しは渡した sync を返し、どれも GL の関数を呼ばない | `a_sync_of_another_function_table_reaches_no_gl_function`・`a_sync_of_another_simulation_reaches_no_gl_function` |

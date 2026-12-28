@@ -9,7 +9,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode, MemoryOps};
 use fandhe_silicon_core::stub_device::StubDeviceProvider;
 
 const LIMIT: u64 = 1 << 28;
@@ -280,4 +280,35 @@ fn download_blocking_matches_download_async() {
         mem.download_blocking(&h, 3, 2),
         Err(ContractError::InvalidArgument(_))
     ));
+}
+
+/// 対応付けの 4 つの操作は、自分の名前を `op` にした `Unsupported` を返す（TASK-2959 のポインタのみ）。
+#[test]
+fn mapping_operations_are_unsupported_by_name() {
+    let d = device();
+    let mem = d.memory();
+    let mut h = mem.allocate(4, BufferUsage::MAP_READ).expect("alloc");
+    let unsupported = |op| ContractError::Unsupported {
+        op,
+        backend: BackendKind::Metal,
+    };
+    let slot: Arc<Mutex<Vec<Result<(), ContractError>>>> = Arc::default();
+    let sink = Arc::clone(&slot);
+    mem.map_async(
+        &h,
+        MapMode::Read,
+        0,
+        4,
+        Box::new(move |r| sink.lock().expect("lock").push(r)),
+    );
+    assert_eq!(*slot.lock().expect("lock"), [Err(unsupported("map_async"))]);
+    assert_eq!(mem.unmap(&mut h), Err(unsupported("unmap")));
+    assert_eq!(
+        mem.mapped_range(&h, 0, 4).err(),
+        Some(unsupported("mapped_range"))
+    );
+    assert_eq!(
+        mem.mapped_range_mut(&mut h, 0, 4).err(),
+        Some(unsupported("mapped_range_mut"))
+    );
 }
