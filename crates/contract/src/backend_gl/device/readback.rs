@@ -1,11 +1,15 @@
-//! GL の device の、CPU 側のメモリ（TASK-2647 のポインタ）。
+//! GL の device の、CPU 側のメモリと読み戻し（TASK-2647 のポインタ）。
 //!
-//! `zeroed` は `MemoryOps::allocate` が呼ぶ。`require_gl_buffer` と `lookup` は、公開の操作からは呼ばない。
+//! `zeroed` は `MemoryOps::allocate` が呼ぶ。`require_gl_buffer`・`read_back`・`lookup` は、公開の操作からは呼ばない。
+//! CPU 側のメモリの中身は `GlDevice::read_back` だけが渡し、読み戻しに失敗したときは渡さない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+use super::super::gl::{ReadFailure, ReadPath};
 use super::*;
+
+const OP: &str = "read_back";
 
 /// 大きさ分の 0 を持つ CPU 側のメモリ。取れなければ `AllocationFailed`。
 pub(super) fn zeroed(byte_len: u64) -> Result<Vec<u8>, ContractError> {
@@ -37,6 +41,89 @@ impl GlDevice {
         }
     }
 
+    /// `handle` の中身を CPU 側のメモリにそろえ、そろったときだけ `read` に全体を渡す。
+    ///
+    /// - GL の buffer を持つバッファは、使う投入の完了を待ってから（上限は `wait_submission` のとおり）、全体を読み戻す。
+    ///   持たないバッファは GL を呼ばない。
+    /// - `read` は表の錠を持ったまま呼ぶ。device の操作を呼ばないこと。呼ぶスレッドは、順番を持たないこと。
+    /// - エラー: CPU 側のメモリを持たないバッファは `Unsupported`。表に無いハンドルは `InvalidArgument`。
+    ///   投入の失敗は `wait_submission` の値。待つ間にほかのスレッドが同じバッファを投入したら `Timeout`。
+    ///   読み戻しの GL のエラーは、続けられないものは `DeviceLost`、ほかは `BackendFailure`。
+    ///   対応付けの null と `glUnmapBuffer` の偽は `DeviceLost`。
+    pub(super) fn read_back<T>(
+        &self,
+        handle: &BufferHandle,
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, ContractError> {
+        self.check_not_lost()?;
+        let (has_name, last_use) = {
+            let buffers = self.lock_buffers();
+            let buffer = self.lookup(&buffers, handle)?;
+            if buffer.memory.is_none() {
+                return Err(unsupported(OP));
+            }
+            (buffer.name.is_some(), buffer.last_use)
+        };
+        if !has_name {
+            let buffers = self.lock_buffers();
+            let memory = self.lookup(&buffers, handle)?.memory.as_deref();
+            return memory.map(read).ok_or_else(|| unsupported(OP));
+        }
+
+        // 順番を持つ前に、区切って待つ。`glGetBufferSubData` と対応付けは、GPU の終わりを中で待つため。
+        if last_use > 0 {
+            let token = SubmitToken::__backend_new(self.generation(), last_use, self.id);
+            self.wait_submission(token, None)?;
+        }
+        self.read_waited(handle, last_use, read)
+    }
+
+    /// `last_use` の番号の投入の完了を確かめた後に、順番を取って読み戻す。
+    ///
+    /// 表の番号が `last_use` と違えば、GL を読まず `Timeout`。
+    fn read_waited<T>(
+        &self,
+        handle: &BufferHandle,
+        last_use: u64,
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, ContractError> {
+        let gl = self.enter()?;
+        self.delete_doomed(&gl)?;
+        self.keep_earlier_errors(OP, &gl)?;
+
+        let id = handle.__backend_id();
+        let mut buffers = self.lock_buffers();
+        self.lookup(&buffers, handle)?;
+        let buffer = buffers.live.get_mut(&id).expect("the lookup found it");
+        // 投入は順番を取って番号を付けるので、ここから先は増えない。
+        if buffer.last_use != last_use {
+            return Err(ContractError::Timeout);
+        }
+        let (Some(name), Some(memory)) = (&buffer.name, &mut buffer.memory) else {
+            return Err(unsupported(OP));
+        };
+        let path = match self.context {
+            ContextVersion::Desktop(..) => ReadPath::GetSubData,
+            ContextVersion::Es(_) => ReadPath::Map,
+        };
+        gl.bind_buffer(Target::CopyRead, Some(name));
+        let result = gl.read_buffer(0, memory, path);
+        gl.bind_buffer(Target::CopyRead, None);
+        let errors = read_errors(&gl);
+        match result {
+            Ok(()) if errors.is_empty() => Ok(read(memory)),
+            // 対応付けの失敗と、壊れた中身は、バッファの中身を当てにできない。
+            Err(ReadFailure::NullMap | ReadFailure::Corrupted) => {
+                if errors.contains(&GL_OUT_OF_MEMORY) {
+                    self.part.context.set_out_of_memory();
+                }
+                Err(self.lose())
+            }
+            Err(ReadFailure::MissingFunction) => Err(unsupported(OP)),
+            Ok(()) => Err(self.allocation_failure(OP, &errors)),
+        }
+    }
+
     /// この device が発行し、解放していないバッファ。
     fn lookup<'a>(
         &self,
@@ -59,20 +146,37 @@ mod tests {
 
     use fandhe_silicon_core::instance_flags::InstanceFlags;
 
-    use super::super::super::checks::assert_calls;
+    use super::super::super::checks::{Row, assert_calls};
     use super::super::super::context::MarkSource;
     use super::super::super::debug::DebugChoice;
     use super::super::super::encoder::Command;
-    use super::super::super::simulation::{Call, GlCall, Logged, SimulatedMarks, Simulation};
+    use super::super::super::simulation::{
+        Call, EglCall, GlCall, Logged, SimulatedMarks, Simulation, When,
+    };
     use super::super::super::values::{GlValues, SAMPLE};
+    use super::super::super::version::ContextProfile::Core;
     use super::*;
 
     const ES30: ContextVersion = ContextVersion::Es((3, 0));
+    const GL33: ContextVersion = ContextVersion::Desktop((3, 3), Core);
 
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
+    const GET_SUB_DATA: Call = Call::Gl(GlCall::GetBufferSubData);
+    const MAP: Call = Call::Gl(GlCall::MapBufferRange);
+    const UNMAP: Call = Call::Gl(GlCall::UnmapBuffer);
     const GET_SYNC: Call = Call::Gl(GlCall::GetSynciv);
+    const WAIT: Call = Call::Gl(GlCall::ClientWaitSync);
+    const MARK: Row<'_> = Row::passes(Call::Egl(EglCall::MakeCurrent), "");
+    const READ_ERROR: Row<'_> = Row::passes(GET_ERROR, "");
+    const BIND_61: Row<'_> = Row::passes(Call::Gl(GlCall::BindBuffer), "0x8F36 61");
+    const UNBIND: Row<'_> = Row::passes(Call::Gl(GlCall::BindBuffer), "0x8F36 0");
 
+    /// `glGetSynciv`・`glClientWaitSync` が返す値。
+    const SIGNALED: u64 = 0x9119;
     const PENDING: u64 = 0x9118;
+    const SATISFIED: u64 = 0x911C;
+    const EXPIRED: u64 = 0x911B;
+    const CONTEXT_LOST: u64 = 0x0507;
 
     const READ: BufferUsage = BufferUsage::MAP_READ;
     const WRITE: BufferUsage = BufferUsage::MAP_WRITE;
@@ -147,6 +251,33 @@ mod tests {
         no_buffer().answering(Call::Gl(GlCall::GenBuffers), &[61])
     }
 
+    fn lost(device: &GlDevice) -> ContractError {
+        ContractError::DeviceLost {
+            generation: device.generation(),
+        }
+    }
+
+    /// 読み戻しを呼び、渡ったバイト列を返す。渡らなければ `None` のまま。
+    fn bytes_of(
+        device: &GlDevice,
+        handle: &BufferHandle,
+    ) -> (Result<(), ContractError>, Option<Vec<u8>>) {
+        let mut seen = None;
+        let result = device.read_back(handle, |bytes| seen = Some(bytes.to_vec()));
+        (result, seen)
+    }
+
+    /// `handle` を使う命令を 1 つ投入する。
+    fn submit_using(device: &GlDevice, handle: &BufferHandle) -> SubmitToken {
+        let encoder = device.create_encoder();
+        let command = Command::BindBuffer(handle.__backend_id());
+        device
+            .encoders
+            .record(encoder.__backend_id(), command)
+            .unwrap();
+        device.submit_recorded(vec![encoder], &[], &[]).unwrap()
+    }
+
     // GL-176・GL-179・GL-180
     #[test]
     fn the_extensions_and_the_usage_decide_where_the_contents_live() {
@@ -195,14 +326,13 @@ mod tests {
             .answering(GET_SYNC, &[PENDING, PENDING]);
         let (fixture, device) = Fixture::open(ES30, simulation, &[0]);
         let first = device.allocate(4, WRITE).unwrap();
-        let encoder = device.create_encoder();
-        let command = Command::BindBuffer(first.__backend_id());
-        device
-            .encoders
-            .record(encoder.__backend_id(), command)
-            .unwrap();
-        let (token, calls) = fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
-        token.unwrap();
+        let ((), calls) = fixture.during(|| {
+            let (result, seen) = bytes_of(&device, &first);
+            assert_eq!(result, Ok(()));
+            assert_eq!(seen, Some(vec![0; 4]));
+        });
+        assert_calls(&calls, &[]);
+        let (_, calls) = fixture.during(|| submit_using(&device, &first));
         // 持たない名前は束縛せず、0 を束縛するだけ。
         let bound =
             |call: &Logged| call.call == Call::Gl(GlCall::BindBuffer) && call.args != "0x8F36 0";
@@ -233,6 +363,182 @@ mod tests {
         fixture.assert_all_used();
     }
 
+    // GL-180・GL-187
+    #[test]
+    fn each_context_reads_the_whole_buffer_its_own_way() {
+        for (context, read, answers) in [
+            (
+                GL33,
+                vec![Row::passes(GET_SUB_DATA, "0 4")],
+                &[(GET_SUB_DATA, 5)][..],
+            ),
+            (
+                ES30,
+                vec![Row::passes(MAP, "0 4"), Row::passes(UNMAP, "")],
+                &[(MAP, 5), (UNMAP, 1)],
+            ),
+        ] {
+            let simulation = answers
+                .iter()
+                .fold(one_buffer(), |simulation, (call, value)| {
+                    simulation.answering(*call, &[*value])
+                });
+            let (fixture, device) = Fixture::open(context, simulation, &[0, 0, 0, 0, 0]);
+            let handle = device.allocate(4, READ).unwrap();
+            let ((), calls) = fixture.during(|| {
+                let (result, seen) = bytes_of(&device, &handle);
+                assert_eq!(result, Ok(()));
+                assert_eq!(seen, Some(vec![5; 4]));
+            });
+            let mut expected = vec![MARK, READ_ERROR, BIND_61];
+            expected.extend(read);
+            expected.extend([UNBIND, READ_ERROR]);
+            assert_calls(&calls, &expected);
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-180・GL-354
+    #[test]
+    fn a_lost_context_hands_out_neither_old_nor_unfilled_bytes() {
+        let simulation =
+            one_buffer()
+                .answering(GET_SUB_DATA, &[5])
+                .failing(GET_SUB_DATA, When::Nth(2), 0x0507);
+        let errors = [0, 0, 0, 0, 0, 0, CONTEXT_LOST, 0];
+        let (fixture, device) = Fixture::open(GL33, simulation, &errors);
+        let handle = device.allocate(4, READ).unwrap();
+        assert_eq!(bytes_of(&device, &handle).1, Some(vec![5; 4]));
+        let (result, seen) = bytes_of(&device, &handle);
+        assert_eq!((result, seen), (Err(lost(&device)), None));
+        let ((), calls) = fixture.during(|| {
+            let (result, seen) = bytes_of(&device, &handle);
+            assert_eq!((result, seen), (Err(lost(&device)), None));
+        });
+        assert_calls(&calls, &[]);
+        fixture.assert_all_used();
+    }
+
+    // GL-180・GL-329
+    #[test]
+    fn a_failed_read_hands_out_nothing_and_the_next_one_reads_again() {
+        let simulation = one_buffer().answering(GET_SUB_DATA, &[5, 6]);
+        let errors = [0, 0, 0, 0, 0x0502, 0, 0, 0];
+        let (fixture, device) = Fixture::open(GL33, simulation, &errors);
+        let handle = device.allocate(4, READ).unwrap();
+        let (result, seen) = bytes_of(&device, &handle);
+        let expected = ContractError::BackendFailure {
+            op: "read_back",
+            backend: BACKEND,
+            detail: "GL_INVALID_OPERATION".to_owned(),
+        };
+        assert_eq!((result, seen), (Err(expected), None));
+        assert_eq!(bytes_of(&device, &handle).1, Some(vec![6; 4]));
+        fixture.assert_all_used();
+    }
+
+    // GL-183・GL-354
+    #[test]
+    fn a_null_map_or_a_corrupted_unmap_loses_the_device() {
+        for answers in [&[(MAP, 0)][..], &[(MAP, 5), (UNMAP, 0)]] {
+            let simulation = answers
+                .iter()
+                .fold(one_buffer(), |simulation, (call, value)| {
+                    simulation.answering(*call, &[*value])
+                });
+            let (fixture, device) = Fixture::open(ES30, simulation, &[0, 0, 0, 0, 0]);
+            let handle = device.allocate(4, READ).unwrap();
+            let (result, seen) = bytes_of(&device, &handle);
+            assert_eq!((result, seen), (Err(lost(&device)), None), "{answers:?}");
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-180・GL-305
+    #[test]
+    fn a_read_waits_for_the_submission_that_uses_the_buffer() {
+        let simulation = one_buffer()
+            .answering(Call::Gl(GlCall::FenceSync), &[81])
+            .answering(WAIT, &[EXPIRED; 1])
+            .answering(GET_SUB_DATA, &[5]);
+        // 確保 3 回・投入 1 回・完了の確かめ 1 回・読み戻しの前後。
+        let simulation = simulation
+            .answering(WAIT, &[SATISFIED])
+            .answering(GET_SYNC, &[SIGNALED]);
+        let errors = [0, 0, 0, 0, 0, 0, 0];
+        let (fixture, device) = Fixture::open(GL33, simulation, &errors);
+        let handle = device.allocate(4, READ).unwrap();
+        submit_using(&device, &handle);
+        let (result, calls) = fixture.during(|| bytes_of(&device, &handle));
+        assert_eq!(result, (Ok(()), Some(vec![5; 4])));
+        // 読み戻しは、待ちが終わった後。
+        let at = |call: Call| {
+            calls
+                .iter()
+                .rposition(|logged| logged.call == call)
+                .unwrap()
+        };
+        assert!(at(WAIT) < at(GET_SUB_DATA), "{calls:?}");
+        assert!(at(GET_SYNC) < at(GET_SUB_DATA), "{calls:?}");
+        fixture.assert_all_used();
+    }
+
+    // GL-305
+    #[test]
+    fn a_read_of_an_unfinished_submission_times_out_without_reading() {
+        let answers = [EXPIRED; 300];
+        let simulation = one_buffer()
+            .answering(Call::Gl(GlCall::FenceSync), &[81])
+            .answering(WAIT, &answers);
+        // 確保の前後・投入・時間切れの後の 1 回ずつ。
+        let (fixture, device) = Fixture::open(GL33, simulation, &[0, 0, 0, 0, 0]);
+        let handle = device.allocate(4, READ).unwrap();
+        submit_using(&device, &handle);
+        let (result, calls) = fixture.during(|| bytes_of(&device, &handle));
+        assert_eq!(result, (Err(ContractError::Timeout), None));
+        assert!(!calls.iter().any(|logged| logged.call == GET_SUB_DATA));
+    }
+
+    // GL-305
+    #[test]
+    fn a_submission_made_after_the_wait_stops_the_read() {
+        let simulation = one_buffer()
+            .answering(Call::Gl(GlCall::FenceSync), &[81])
+            .answering(GET_SYNC, &[PENDING]);
+        let (fixture, device) = Fixture::open(GL33, simulation, &[0, 0, 0, 0, 0]);
+        let handle = device.allocate(4, READ).unwrap();
+        // 待った番号は 0（使う投入が無かった）。その後に投入が入る。
+        submit_using(&device, &handle);
+        let mut seen = false;
+        let (result, calls) = fixture.during(|| device.read_waited(&handle, 0, |_| seen = true));
+        assert_eq!((result, seen), (Err(ContractError::Timeout), false));
+        let read = |logged: &Logged| {
+            logged.call == GET_SUB_DATA || logged.call == Call::Gl(GlCall::BindBuffer)
+        };
+        assert!(!calls.iter().any(read), "{calls:?}");
+        fixture.assert_all_used();
+    }
+
+    // GL-329
+    #[test]
+    fn a_buffer_written_by_a_failed_submission_is_not_read() {
+        let simulation = one_buffer()
+            .answering(Call::Gl(GlCall::FenceSync), &[81])
+            .answering(WAIT, &[SATISFIED])
+            .answering(GET_SYNC, &[SIGNALED]);
+        let errors = [0, 0, 0, 0x0502, 0, 0];
+        let (fixture, device) = Fixture::open(GL33, simulation, &errors);
+        let handle = device.allocate(4, READ).unwrap();
+        submit_using(&device, &handle);
+        let (result, seen) = bytes_of(&device, &handle);
+        assert!(matches!(
+            result,
+            Err(ContractError::BackendFailure { op: "submit", .. })
+        ));
+        assert_eq!(seen, None);
+        fixture.assert_all_used();
+    }
+
     // GL-336
     #[test]
     fn only_a_buffer_with_a_gl_name_is_a_binding_or_draw_buffer() {
@@ -245,6 +551,37 @@ mod tests {
                 Err(unsupported("set_vertex_buffer"))
             );
             assert_eq!(device.require_gl_buffer(&with, "set_vertex_buffer"), Ok(()));
+        });
+        assert_calls(&calls, &[]);
+    }
+
+    #[test]
+    fn a_handle_without_cpu_memory_or_not_held_reads_nothing() {
+        let (fixture, device) = Fixture::open(ES30, one_buffer(), &[0, 0, 0, 0]);
+        let plain = device.allocate(4, BufferUsage::STORAGE).unwrap();
+        let released = device.allocate(4, WRITE).unwrap();
+        let gone = BufferHandle::__backend_new(
+            device.generation(),
+            released.__backend_id(),
+            device.id,
+            4,
+            WRITE,
+        );
+        device.free(released);
+        let foreign = BufferHandle::__backend_new(
+            device.generation(),
+            plain.__backend_id(),
+            device.id + 1,
+            4,
+            WRITE,
+        );
+        let ((), calls) = fixture.during(|| {
+            assert_eq!(bytes_of(&device, &plain).0, Err(unsupported("read_back")));
+            for handle in [&gone, &foreign] {
+                let (result, seen) = bytes_of(&device, handle);
+                assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+                assert_eq!(seen, None);
+            }
         });
         assert_calls(&calls, &[]);
     }

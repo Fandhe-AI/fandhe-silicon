@@ -60,7 +60,7 @@
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device`。
 
-## CPU 側のメモリ
+## CPU 側のメモリと読み戻し
 
 `crates/contract/src/backend_gl/device.rs` の `allocate` と `device/readback.rs` にある（TASK-2647 のポインタ）。`glBufferStorage` を使えない context で、上の確保の動きが変わる。
 
@@ -76,12 +76,21 @@
 | ---- | ---- | ---- |
 | 確保の分かれ方 | 上の表のとおり。割り当ての報告には、どれも要求した長さで載る | `the_extensions_and_the_usage_decide_where_the_contents_live` |
 | CPU 側のメモリを取れないとき | GL の物を作る前に `AllocationFailed`。device は使い続けられる | `a_length_the_host_cannot_hold_is_an_allocation_failure`（メモリを取る関数の試験） |
+| 中身の渡し方 | `read_back` が、そろったときだけ全体を渡す。GL の buffer が無ければ GL を呼ばない | `a_buffer_without_a_gl_name_reaches_no_gl_function_but_the_mark` |
+| 読み方 | デスクトップの GL は `glGetBufferSubData`、GLES は `glMapBufferRange`（read）で写して `glUnmapBuffer` | `each_context_reads_the_whole_buffer_its_own_way`・`gl::tests::driver_reads_fill_the_slice_through_both_paths` |
+| 使う投入の完了を確かめていないとき | 順番を持たずに区切って待ち、終わってから読む。待ちの上限を超えれば `Timeout` で読まない | `a_read_waits_for_the_submission_that_uses_the_buffer`・`a_read_of_an_unfinished_submission_times_out_without_reading` |
+| 待った後に同じバッファが投入されていたとき | `Timeout` で読まない | `a_submission_made_after_the_wait_stops_the_read` |
+| 使った投入が失敗したとき | その投入の `BackendFailure` を返し、読まない | `a_buffer_written_by_a_failed_submission_is_not_read` |
+| 読み戻しの GL のエラー | 読みの前後で読み切る。後のエラーがあれば中身を渡さない。続けられないエラーは `DeviceLost`、ほかは `BackendFailure` | `a_failed_read_hands_out_nothing_and_the_next_one_reads_again`・`a_lost_context_hands_out_neither_old_nor_unfilled_bytes` |
+| 対応付けの null と `glUnmapBuffer` の偽 | `DeviceLost`。中身は渡さない | `a_null_map_or_a_corrupted_unmap_loses_the_device` |
 | GL の buffer を持たないバッファ | 投入で束縛せず、破棄と device の片付けで GL の buffer を消さない | `a_buffer_without_a_gl_name_reaches_no_gl_function_but_the_mark` |
 | GL の buffer を持たないバッファの使い方 | `require_gl_buffer` が `Unsupported` を返す | `only_a_buffer_with_a_gl_name_is_a_binding_or_draw_buffer` |
+| 持っていないハンドルと CPU 側のメモリの無いバッファ | `InvalidArgument` と `Unsupported`。GL を呼ばない | `a_handle_without_cpu_memory_or_not_held_reads_nothing` |
 
 - `require_gl_buffer` を呼ぶのは、束縛の組の作成と設定（[gl-bind-group](gl-bind-group.md)）だけ。index・vertex・間接引数を記録する操作は無い
+- 長さ 0 では GL を呼ばない（`gl::tests::driver_reads_of_nothing_or_without_the_function_call_no_gl`）
 - CPU 側のメモリの内容を GL へ書く操作と、map の操作は無い
-- `require_gl_buffer` は公開の操作から呼ばない。この device は利用者のビルドでは作られない。試験は模擬の口だけを使う
+- `require_gl_buffer` と `read_back` は公開の操作から呼ばない。この device は利用者のビルドでは作られない。試験は模擬の口だけを使う
 
 ## 完了の条件の確かめ（TASK-2646 の 5/5）
 
