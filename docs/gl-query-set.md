@@ -44,7 +44,7 @@ GL の背後実装が、問合せの種類から GL の target を選ぶ関数�
 | 数は `query_set_counts` が、query ではなく組で答える。公開の計数器（`internal_counters`）には載せない | `a_set_is_created_with_its_target_counted_and_deleted_once` |
 
 - `Timestamp` を使える context かは、作成では見ない
-- 名前（ラベル）は GL へ送らない
+- 名前（ラベル）は GL へ送らない。query は使うまで GL の物でないため。途中の NUL は `InvalidArgument`
 - 模擬は、ドライバーの動きを持たない。照らすのは呼び出しの列と引数
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device::query_sets`。

@@ -3926,10 +3926,19 @@ impl<B> PendingReleases<B> {
 
     /// 使った投入が全部終わった項目を積んだ順に外して返す。残りは相対の順を保って残す（先頭で止めない）。
     fn take_finished(&mut self, is_finished: impl Fn(u64) -> bool) -> Vec<B> {
+        self.take_finished_unless(is_finished, |_| false)
+    }
+
+    /// `take_finished` のうち、`held` が真の項目は残す。
+    fn take_finished_unless(
+        &mut self,
+        is_finished: impl Fn(u64) -> bool,
+        held: impl Fn(&B) -> bool,
+    ) -> Vec<B> {
         let mut finished = Vec::new();
         let mut kept = Vec::new();
         for (uses, item) in self.items.drain(..) {
-            if uses.in_use(&is_finished) {
+            if uses.in_use(&is_finished) || held(&item) {
                 kept.push((uses, item));
             } else {
                 finished.push(item);
@@ -4445,6 +4454,25 @@ mod map_ledger_tests {
         assert!(!ledger.discard(2));
         assert!(ledger.check_not_mapped(2).is_ok());
         assert!(!ledger.discard(3));
+    }
+
+    /// 使った投入が終わっていても、残す判定が真の項目は外れない。
+    #[test]
+    fn a_held_release_stays_until_the_view_returns() {
+        let ledger = MapLedger::default();
+        mapped(&ledger, 1, MapMode::Read);
+        let loan = ledger.lend(1, MapMode::Read, 8, 8).expect("loan");
+        assert!(ledger.discard(1));
+        let mut pending = PendingReleases::new();
+        pending.push(InFlightUses::default(), 1u64);
+        pending.push(InFlightUses::default(), 2u64);
+        let taken = pending.take_finished_unless(|_| true, |slot| ledger.is_lent(*slot));
+        assert_eq!(taken, [2]);
+        assert_eq!(pending.len(), 1);
+        ledger.release(loan);
+        let taken = pending.take_finished_unless(|_| true, |slot| ledger.is_lent(*slot));
+        assert_eq!(taken, [1]);
+        assert_eq!(pending.len(), 0);
     }
 
     #[test]
@@ -22794,7 +22822,7 @@ mod imp {
     use super::{ArgList, BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
     use super::{
         BufState, BufferOrigin, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord,
-        GroupState, OpenEncoders, PendingReleases, PipelineReflection, RecordSegment,
+        GroupState, MapLedger, OpenEncoders, PendingReleases, PipelineReflection, RecordSegment,
         RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions, TransferEntry,
         TransferOperand, TransferRecord, check_clear_record, check_copy_record,
         check_declared_operands, check_dispatch_args, check_handle_record,
@@ -24967,6 +24995,40 @@ mod imp {
     /// `free` が読み戻しの待ちを取り消すときに callback へ渡す文言。
     const CANCELLED_READ: &str = "download_async was cancelled because the buffer was freed";
 
+    /// 2 つの panic の中身から最初のものを残し、後のものは `discard_panic` で捨てる。
+    fn first_of(
+        first: Option<Box<dyn std::any::Any + Send>>,
+        second: Option<Box<dyn std::any::Any + Send>>,
+    ) -> Option<Box<dyn std::any::Any + Send>> {
+        match (first, second) {
+            (Some(first), Some(second)) => {
+                discard_panic(second);
+                Some(first)
+            }
+            (first, second) => first.or(second),
+        }
+    }
+
+    /// `map_async` の callback。
+    type MapCallback = Box<dyn FnOnce(Result<(), ContractError>) + Send>;
+
+    /// 解除・`free` が待ちを取り消すときに callback へ渡す文言。
+    const CANCELLED_MAP: &str = "map_async was cancelled before it completed";
+
+    /// `map_async` の待ちの 1 件（識別子は一覧側が持つ）。
+    // 作る所（`map_async`）は次の段で足す。
+    #[allow(dead_code)]
+    struct MapRequest {
+        buffer_generation: u64,
+        /// バッファの slot と、`MapLedger::begin` が返した番号。
+        slot: u64,
+        ticket: u64,
+        callback: MapCallback,
+    }
+
+    /// 決まった待ち 1 件（バッファ、要求、結果）。
+    type SettledMap = (u64, MapRequest, ReadOutcome<Option<String>>);
+
     /// `download_async` の待ちの 1 件。ハンドルは作り直せるよう、払い出しの世代・大きさ・用途を持つ（識別子は一覧側が持つ）。
     struct ReadRequest {
         buffer_generation: u64,
@@ -25142,6 +25204,10 @@ mod imp {
         /// `download_async` の待ちの一覧。錠の順は、バッファの表、この一覧、投入済みの表、葉の錠（解決の表・差し込みの表）。
         /// callback と `read_range` は、どの錠も持たずに呼ぶ。
         reads: Mutex<PendingReads<ReadRequest>>,
+        /// 対応付けと、ビューの貸し出しの数え。ビューは戻し先としてこの値だけを持つ。
+        maps: Arc<MapLedger>,
+        /// 投入の完了を待つ `map_async`。`reads` と同じ駆動の点で配達する。錠は `reads` と同じ順の位置。
+        map_waits: Mutex<PendingReads<MapRequest>>,
         /// 投入ごとの、完了の後に CPU が行う問合せの結果の解決。投入済みの表の錠の中から取る葉の錠で、持つ間にほかの錠を取らない
         /// （Metal の読み出しと解決先への書き込みはこの錠を握ったまま行い、書き終わるまで同じ列の分類を待たせる）。
         cpu_resolves: Mutex<CpuResolves>,
@@ -26619,6 +26685,33 @@ mod imp {
             }
         }
 
+        /// `Drop` の最後で呼ぶ。ビューが戻っていないバッファがあれば、その実体と親を解放せずに残す。
+        ///
+        /// safe な呼び出しでは、ビューは device を借りているので、ここで残るのは落とさずに忘れたビューの分だけ。
+        /// 参照を 1 つ増やして忘れるので、表と一覧が落ちても Metal の物は解放されない。
+        fn keep_lent_memory(&mut self) {
+            let buffers = self.buffers.get_mut().unwrap_or_else(|e| e.into_inner());
+            let maps = &self.maps;
+            let mut kept = false;
+            let held = buffers
+                .map
+                .values()
+                .chain(buffers.pending.items.iter().map(|(_, (entry, _))| entry))
+                .filter(|entry| maps.is_lent(entry.slot));
+            for entry in held {
+                std::mem::forget(entry.buffer.clone());
+                kept = true;
+            }
+            if kept {
+                std::mem::forget(self.device.clone());
+                // 一時資源の領域（ヒープ）も残す。
+                std::mem::forget(std::mem::replace(
+                    &mut buffers.regions,
+                    TransientRegions::new(transient_heap::REGION_BYTES),
+                ));
+            }
+        }
+
         /// 読み戻しの待ちの一覧の錠を取る。一覧は壊れない更新だけなので、汚れていても中身を使う。
         fn lock_reads(&self) -> MutexGuard<'_, PendingReads<ReadRequest>> {
             self.reads.lock().unwrap_or_else(|e| e.into_inner())
@@ -26682,11 +26775,11 @@ mod imp {
             (callback, result)
         }
 
-        /// 待っている投入が終わった読み戻しを、呼んだスレッドで 1 回ずつ配達する。
+        /// 待っている投入が終わった読み戻しと `map_async` の待ちを、呼んだスレッドで 1 回ずつ配達する。
         ///
         /// 先にロストの印を確かめてから判定する。callback が panic しても残りを配達し切り、最初の panic を最後に伝える。
         fn drive_reads(&self) {
-            if self.lock_reads().len() == 0 {
+            if self.lock_reads().len() == 0 && self.lock_map_waits().len() == 0 {
                 return;
             }
             self.observe_pending();
@@ -26707,9 +26800,121 @@ mod imp {
                 );
                 settled
             };
-            if let Some(payload) = self.deliver_all(settled) {
+            // 対応付けの待ちも、読み戻しの callback より前に取り出す。
+            let maps = self.take_settled_maps();
+            let reads = self.deliver_all(settled);
+            let maps = self.deliver_maps(maps);
+            if let Some(payload) = first_of(reads, maps) {
                 std::panic::resume_unwind(payload);
             }
+        }
+
+        /// 対応付けの待ちの一覧の錠を取る。一覧は壊れない更新だけなので、汚れていても中身を使う。
+        fn lock_map_waits(&self) -> MutexGuard<'_, PendingReads<MapRequest>> {
+            self.map_waits.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 待つ投入の結果が決まった対応付けを、一覧から外して返す。
+        fn take_settled_maps(&self) -> Vec<SettledMap> {
+            let mut waits = self.lock_map_waits();
+            let subs = self.lock_submissions();
+            let current = self.current_generation();
+            waits.take_settled(current, |sequence| {
+                subs.waited_state(sequence, |group| self.group_state_settled(group))
+            })
+        }
+
+        /// 対応付けの結果を決め、状態を進めるか取り下げる。どの錠も持たずに呼ぶ。
+        ///
+        /// 世代が進んでいれば `DeviceLost`、待った投入が失敗なら `BackendFailure`、待つ間に解除されていれば
+        /// `InvalidArgument`。成功でない結果は、対応付けを残さない。
+        fn resolve_map(
+            &self,
+            buffer: u64,
+            request: MapRequest,
+            outcome: ReadOutcome<Option<String>>,
+        ) -> (MapCallback, Result<(), ContractError>) {
+            let MapRequest {
+                buffer_generation,
+                slot,
+                ticket,
+                callback,
+            } = request;
+            let current = self.current_generation();
+            let outcome = if buffer_generation < current {
+                ReadOutcome::Lost
+            } else {
+                outcome
+            };
+            let result = match outcome {
+                ReadOutcome::Lost => Err(ContractError::DeviceLost {
+                    generation: current,
+                }),
+                ReadOutcome::Failed(detail) => Err(ContractError::BackendFailure {
+                    op: "map_async",
+                    backend: BACKEND,
+                    detail: detail.unwrap_or_else(|| "the submission ended with an error".into()),
+                }),
+                // 投入が正常でも、CPU の解決が書き終わっていない解決先は対応付けない。
+                ReadOutcome::Read => self
+                    .lock_buffers()
+                    .resolves
+                    .check_host_access(buffer)
+                    .and_then(|()| {
+                        if self.maps.complete(slot, ticket) {
+                            Ok(())
+                        } else {
+                            Err(ContractError::InvalidArgument(CANCELLED_MAP.into()))
+                        }
+                    }),
+            };
+            if result.is_err() {
+                self.maps.abort(slot, ticket);
+            }
+            (callback, result)
+        }
+
+        /// 決まった対応付けを、1 件ずつ状態を決めてから配達する（先の callback の解除が後の結果に効く）。
+        /// callback が panic しても残りを配達し切り、最初の panic の中身を返す。どの錠も持たずに呼ぶ。
+        fn deliver_maps(&self, items: Vec<SettledMap>) -> Option<Box<dyn std::any::Any + Send>> {
+            let mut first_panic = None;
+            for (buffer, request, outcome) in items {
+                let (callback, result) = self.resolve_map(buffer, request, outcome);
+                let delivered =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(result)));
+                first_panic = first_of(first_panic, delivered.err());
+            }
+            first_panic
+        }
+
+        /// 取り消した対応付けの待ちを `InvalidArgument` で 1 回ずつ呼ぶ。最初の panic の中身を返す。
+        /// どの錠も持たずに呼ぶ。
+        fn cancel_maps(&self, cancelled: Vec<MapRequest>) -> Option<Box<dyn std::any::Any + Send>> {
+            let mut first_panic = None;
+            for request in cancelled {
+                let callback = request.callback;
+                let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    callback(Err(ContractError::InvalidArgument(CANCELLED_MAP.into())))
+                }));
+                first_panic = first_of(first_panic, delivered.err());
+            }
+            first_panic
+        }
+
+        /// 対応付けの待ちの間と対応付け中のバッファを使う記録を `InvalidArgument` で拒む。
+        ///
+        /// 記録の操作が、引数を照らした後、表の錠を持たない所で呼ぶ。投入の時点でも同じく照らす。
+        fn check_recording_unmapped<'b>(
+            &self,
+            handles: impl IntoIterator<Item = &'b BufferHandle>,
+        ) -> Result<(), ContractError> {
+            let buffers = self.lock_buffers();
+            for handle in handles {
+                if let Some(entry) = buffers.map.get(&handle.__backend_id()) {
+                    self.maps.check_not_mapped(entry.slot)?;
+                }
+            }
+            Ok(())
         }
 
         /// 決まった読み戻しを順に配達する。callback が panic しても残りを配達し切り、最初の panic の中身を返す
@@ -26784,17 +26989,24 @@ mod imp {
             first_panic
         }
 
-        /// 待っている読み戻しを全部外して `DeviceLost` で配達する（`destroy` 用）。最初の panic の中身を返す。
+        /// 待っている読み戻しと `map_async` の待ちを全部外して `DeviceLost` で配達する（`destroy` 用）。最初の panic の中身を返す。
         fn lose_all_reads(&self) -> Option<Box<dyn std::any::Any + Send>> {
             let all = self.lock_reads().take_all();
-            self.deliver_all(
+            let maps = self.lock_map_waits().take_all();
+            let reads = self.deliver_all(
                 all.into_iter()
                     .map(|(buffer, request)| (buffer, request, ReadOutcome::Lost))
                     .collect(),
-            )
+            );
+            let maps = self.deliver_maps(
+                maps.into_iter()
+                    .map(|(buffer, request)| (buffer, request, ReadOutcome::Lost))
+                    .collect(),
+            );
+            first_of(reads, maps)
         }
 
-        /// 投入の完了を待った後に残る読み戻しを 1 回ずつ配達する（`Drop` 用）。決まったものはその結果で、
+        /// 投入の完了を待った後に残る読み戻しと `map_async` の待ちを 1 回ずつ配達する（`Drop` 用）。決まったものはその結果で、
         /// 決まらないものは `DeviceLost` で渡す。ロストの通知は呼ばない。callback の panic は捨てる。
         fn finish_reads(&self) {
             let settled = {
@@ -26819,7 +27031,16 @@ mod imp {
                 rest.into_iter()
                     .map(|(buffer, request)| (buffer, request, ReadOutcome::Lost)),
             );
-            if let Some(payload) = self.deliver_all(items) {
+            let mut maps = self.take_settled_maps();
+            maps.extend(
+                self.lock_map_waits()
+                    .take_all()
+                    .into_iter()
+                    .map(|(buffer, request)| (buffer, request, ReadOutcome::Lost)),
+            );
+            let reads = self.deliver_all(items);
+            let maps = self.deliver_maps(maps);
+            if let Some(payload) = first_of(reads, maps) {
                 discard_panic(payload);
             }
         }
@@ -27032,6 +27253,12 @@ mod imp {
                 let reads = self.lock_reads();
                 if touched_ids.iter().any(|id| reads.is_waiting(*id)) {
                     return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+                }
+            }
+            // 対応付けの待ちの間と対応付け中のバッファを使う投入も、同じく拒む。
+            for id in &touched_ids {
+                if let Some(entry) = buffers.map.get(id) {
+                    self.maps.check_not_mapped(entry.slot)?;
                 }
             }
             let touched_set_ids = touched_query_set_ids(records);
@@ -27494,6 +27721,8 @@ mod imp {
                 lose_in_slot_wait: AtomicBool::new(false),
                 next_queue: AtomicU64::new(1),
                 reads: Mutex::new(PendingReads::new()),
+                maps: Arc::default(),
+                map_waits: Mutex::new(PendingReads::new()),
                 cpu_resolves: Mutex::new(HashMap::new()),
                 query_support,
                 timestamp_counter_set,
@@ -27907,6 +28136,7 @@ mod imp {
         }
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
+        /// ビューを貸しているバッファは、使った投入が終わっていても残し、ビューが戻った後の回収で外す。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
         ///
@@ -27919,9 +28149,11 @@ mod imp {
             let finished = {
                 let mut buffers = self.lock_buffers();
                 let subs = self.lock_submissions();
-                buffers.pending.take_finished(|sequence| {
-                    subs.is_finished(sequence, |group| self.group_state_settled(group))
-                })
+                buffers.pending.take_finished_unless(
+                    |sequence| subs.is_finished(sequence, |group| self.group_state_settled(group)),
+                    // ビューが戻るまで、実体を手放さない。
+                    |(entry, _)| self.maps.is_lent(entry.slot),
+                )
             };
             for (entry, to) in finished {
                 self.finish_release(entry, to);
@@ -28076,7 +28308,10 @@ mod imp {
             }
             buffers.resolves.check_host_access(id)?;
             match buffers.map.get_mut(&id) {
-                Some(entry) => f(entry),
+                Some(entry) => {
+                    self.maps.check_not_mapped(entry.slot)?;
+                    f(entry)
+                }
                 None => Err(ContractError::InvalidArgument(
                     "buffer handle is not in this device's table".into(),
                 )),
@@ -28198,6 +28433,7 @@ mod imp {
             );
             // 待っていた投入は全部終わった。残る読み戻しにも 1 回ずつ渡す。
             self.finish_reads();
+            self.keep_lent_memory();
         }
     }
 
@@ -29672,6 +29908,12 @@ mod imp {
                     return Err(ContractError::InvalidArgument(PENDING_READ.into()));
                 }
             }
+            self.check_recording_unmapped(
+                bindings
+                    .iter()
+                    .map(|binding| binding.buffer)
+                    .chain(size.buffer()),
+            )?;
 
             let (recorded, constants) =
                 record_arguments(bindings, args.bindings, consts, wgsl.as_deref())?;
@@ -31455,6 +31697,7 @@ mod imp {
                     check_requirements(self, pipeline.__backend_requirements())
                 },
             )?;
+            self.check_recording_unmapped([vertex_buffer])?;
             let count = to_usize(vertex_count)?;
             let mut binds: Vec<(usize, &[u8])> = Vec::with_capacity(constants.len());
             for constant in constants {
@@ -31589,6 +31832,11 @@ mod imp {
                 let reads = self.lock_reads();
                 if buffer_ids.iter().any(|id| reads.is_waiting(*id)) {
                     return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+                }
+            }
+            for id in &buffer_ids {
+                if let Some(entry) = buffers.map.get(id) {
+                    self.maps.check_not_mapped(entry.slot)?;
                 }
             }
             if self.has_unsettled_resolves(touch) {
@@ -32545,6 +32793,7 @@ mod imp {
                         "resolve_query_set: destination buffer is not CPU-writable".into(),
                     ));
                 }
+                self.check_recording_unmapped([destination])?;
                 self.open.record(encoder.__backend_id(), record)?;
                 encoder.__backend_record();
             }
@@ -33176,6 +33425,7 @@ mod imp {
             if self.lock_reads().is_waiting(dst.__backend_id()) {
                 return Err(ContractError::InvalidArgument(PENDING_READ.into()));
             }
+            self.check_recording_unmapped([dst])?;
             self.open.record(encoder.__backend_id(), record)?;
             encoder.__backend_record();
             Ok(())
@@ -33217,6 +33467,7 @@ mod imp {
                     return Err(ContractError::InvalidArgument(PENDING_READ.into()));
                 }
             }
+            self.check_recording_unmapped([src, dst])?;
             self.open.record(encoder.__backend_id(), record)?;
             encoder.__backend_record();
             Ok(())
@@ -33246,6 +33497,7 @@ mod imp {
             if self.lock_reads().is_waiting(buffer.__backend_id()) {
                 return Err(ContractError::InvalidArgument(PENDING_READ.into()));
             }
+            self.check_recording_unmapped([buffer])?;
             self.open.record(encoder.__backend_id(), record)?;
             encoder.__backend_record();
             Ok(())
@@ -33932,7 +34184,7 @@ mod imp {
             if buffer.__backend_device_id() != self.id {
                 return;
             }
-            let (entry, cancelled) = {
+            let (entry, cancelled, cancelled_maps) = {
                 let mut buffers = self.lock_buffers();
                 // ロストの後でも、払い出したときの世代と一致するハンドルなら外して解放する（device の世代とは比べない）。
                 let removed = remove_issued(
@@ -33955,6 +34207,7 @@ mod imp {
                 buffers.resolves.release(buffer.__backend_id());
                 // 待っている読み戻しは取り消す。表の錠の下で外すので、取り消しの後に登録が入らない（錠の順は表 → 待ちの一覧）。
                 let cancelled = self.lock_reads().cancel_buffer(buffer.__backend_id());
+                let cancelled_maps = self.lock_map_waits().cancel_buffer(buffer.__backend_id());
                 // 錠の順は表 → 投入済みの表。
                 let in_use = {
                     let subs = self.lock_submissions();
@@ -33962,19 +34215,23 @@ mod imp {
                         subs.is_finished(used, |group| self.group_state_settled(group))
                     })
                 };
-                if in_use {
+                // ビューが戻っていない間は、対応付けの解除と実体の手放しを回収の点まで遅らせる。
+                let lent = self.maps.discard(entry.slot);
+                if in_use || lent {
                     let uses = std::mem::take(&mut entry.in_flight);
                     buffers.pending.push(uses, (entry, to));
-                    (None, cancelled)
+                    (None, cancelled, cancelled_maps)
                 } else {
-                    (Some(entry), cancelled)
+                    (Some(entry), cancelled, cancelled_maps)
                 }
             };
             // どの錠も持たずに、ここで手放す。
             if let Some(entry) = entry {
                 self.finish_release(entry, to);
             }
-            if let Some(payload) = self.cancel_reads(cancelled) {
+            let reads = self.cancel_reads(cancelled);
+            let maps = self.cancel_maps(cancelled_maps);
+            if let Some(payload) = first_of(reads, maps) {
                 std::panic::resume_unwind(payload);
             }
         }

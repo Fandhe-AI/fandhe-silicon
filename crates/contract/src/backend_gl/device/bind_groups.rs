@@ -1,12 +1,12 @@
-//! GL の device の束縛の組の作成（TASK-2655 のポインタ）。
+//! GL の device の束縛の組の作成と、記録先への設定（TASK-2655 のポインタ）。
 //!
 //! 組は GL の物を持たないので、表も破棄の操作も無く、数も数えない。GL は呼ばず、context の順番も取らない。
 
 use fandhe_silicon_core::binding::{
     BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingDeclaration,
-    BindingResource, BindingType, BufferBindingLimits, BufferBindingType, ResolvedBufferBinding,
-    check_sampler_binding, check_storage_texture_binding, check_texture_binding,
-    validate_bind_group_buffers,
+    BindingResource, BindingType, BufferBindingLimits, BufferBindingType, PipelineLayout,
+    ResolvedBufferBinding, check_sampler_binding, check_storage_texture_binding,
+    check_texture_binding, validate_bind_group_buffers, validate_dynamic_offsets,
 };
 use fandhe_silicon_core::memory::{UsageRole, validate_usage_for_role};
 use fandhe_silicon_core::texture::TextureHandle;
@@ -14,6 +14,8 @@ use fandhe_silicon_core::texture::TextureHandle;
 use super::super::bind_group::{
     BindGroup, Bound, BufferTarget, Entry, Resource, image, pair, refused, sampled,
 };
+use super::super::binding::assign_slots;
+use super::super::encoder::Command;
 use super::super::texture::Target;
 use super::*;
 
@@ -22,7 +24,7 @@ impl GlDevice {
     ///
     /// - `limits`: バッファの束縛の整列と大きさの限界。
     /// - エラー: ロストの後は `DeviceLost`、ほかの device の配置と資源は `DeviceMismatch`、GL が持たない種類の宣言は
-    ///   `CapabilityInsufficient`、GL で見せられない view は `Unsupported`。項目が配置に合わない・ハンドルが表に無い・
+    ///   `CapabilityInsufficient`、GL で見せられない view と GL の buffer を持たないバッファは `Unsupported`。項目が配置に合わない・ハンドルが表に無い・
     ///   範囲や用途が合わないときは `InvalidArgument`。
     /// - 束縛の数の上限は照らさない（配置を作る側が照らす）。
     pub(super) fn create_bind_group<'a>(
@@ -36,14 +38,57 @@ impl GlDevice {
             layout,
             entries,
         };
-        self.resolve(&group, limits)?;
+        self.resolve(&group, None, limits)?;
         Ok(group)
     }
 
+    /// `encoder` の記録に、`layout` の `index` 番の組として `group` を束縛する命令を足す。
+    ///
+    /// - `offsets`: 動的なオフセットを持つ宣言の、束縛の番号の昇順の値。範囲の始まりに足す。
+    /// - 資源は組を作った後にも破棄できるので、組の項目をもう 1 回照らす。エラーは `create_bind_group` と同じ。
+    /// - ほかのエラー: ほかの device の `layout` は `DeviceMismatch`。`layout` の `index` 番に、組の配置と等しい配置が無い・
+    ///   `offsets` の数や値が合わない・`encoder` が記録中でないときは `InvalidArgument`。
+    /// - 失敗すると、命令を 1 つも足さない。
+    pub(super) fn set_bind_group(
+        &self,
+        encoder: &CommandEncoder,
+        layout: &PipelineLayout,
+        index: u32,
+        group: &BindGroup<'_>,
+        offsets: &[u32],
+        limits: &BufferBindingLimits,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        if layout.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let bound = self.resolve(group, Some(offsets), limits)?;
+        let layouts = layout.bind_group_layouts();
+        let slots = assign_slots(layouts.iter().map(Option::as_ref))?;
+        let mut groups = layouts.iter().zip(&slots);
+        let slots = match groups.nth(index as usize) {
+            Some((Some(layout), Some(slots))) if layout == group.layout => Some(slots),
+            _ => None,
+        };
+        let slots = slots.ok_or_else(|| {
+            ContractError::InvalidArgument(format!(
+                "bind group {index} does not have the layout that the pipeline layout has there"
+            ))
+        })?;
+        let commands = bound.into_iter().map(|(binding, bound)| Command::Bind {
+            slot: slots.slot(binding),
+            bound,
+        });
+        self.encoders.record_all(encoder.__backend_id(), commands)
+    }
+
     /// 組の全部の項目を照らし、GL に渡す値を束縛の番号の昇順に返す。エラーは `create_bind_group` と同じ。
+    ///
+    /// `offsets` があれば、その数と値を照らして、バッファの範囲に足す。
     fn resolve(
         &self,
         group: &BindGroup<'_>,
+        offsets: Option<&[u32]>,
         limits: &BufferBindingLimits,
     ) -> Result<Vec<(u32, Bound)>, ContractError> {
         self.check_not_lost()?;
@@ -52,7 +97,7 @@ impl GlDevice {
             return Err(ContractError::DeviceMismatch);
         }
         let pairs = pair(layout, &group.entries)?;
-        let ranges = self.buffer_ranges(&pairs, limits)?;
+        let ranges = self.buffer_ranges(&pairs, offsets, limits)?;
         pairs
             .iter()
             .map(|(declaration, resource)| {
@@ -62,7 +107,9 @@ impl GlDevice {
                             .iter()
                             .find(|range| range.binding == declaration.binding)
                             .ok_or_else(|| refused(declaration.binding, "has no buffer range"))?;
-                        bound_buffer(buffer.buffer, ty, range)?
+                        let bound = bound_buffer(buffer.buffer, ty, range)?;
+                        self.require_gl_buffer(buffer.buffer, "create_bind_group")?;
+                        bound
                     }
                     (BindingType::Sampler { ty, .. }, Resource::Sampler(sampler)) => {
                         check_sampler_binding(*ty, &self.sampler_value(sampler)?)?;
@@ -116,6 +163,7 @@ impl GlDevice {
     fn buffer_ranges(
         &self,
         pairs: &[(&BindingDeclaration, &Resource<'_>)],
+        offsets: Option<&[u32]>,
         limits: &BufferBindingLimits,
     ) -> Result<Vec<ResolvedBufferBinding>, ContractError> {
         let buffers = pairs.iter().filter_map(|(declaration, resource)| {
@@ -130,7 +178,23 @@ impl GlDevice {
         let (declared, entries): (Vec<_>, Vec<_>) = buffers.unzip();
         let layout =
             BindGroupLayout::__backend_new(self.id, &BindGroupLayoutDescriptor::new(&declared));
-        validate_bind_group_buffers(&layout, &entries, |handle| self.byte_len(handle), limits)
+        let ranges =
+            validate_bind_group_buffers(&layout, &entries, |handle| self.byte_len(handle), limits)?;
+        let Some(offsets) = offsets else {
+            return Ok(ranges);
+        };
+        let byte_len = |binding| {
+            let handle = pairs
+                .iter()
+                .find_map(|(declaration, resource)| match resource {
+                    Resource::Buffer(buffer) if declaration.binding == binding => {
+                        Some(buffer.buffer)
+                    }
+                    _ => None,
+                });
+            self.byte_len(handle.ok_or_else(|| refused(binding, "has no buffer"))?)
+        };
+        validate_dynamic_offsets(&layout, &ranges, offsets, byte_len, limits)
     }
 
     /// 発行済みのバッファの長さ。
@@ -189,7 +253,8 @@ mod tests {
     use std::time::Duration;
 
     use fandhe_silicon_core::binding::{
-        BufferBinding, SamplerBindingType, ShaderStageSet, TextureSampleType,
+        BufferBinding, PipelineLayoutDescriptor, SamplerBindingType, ShaderStageSet,
+        TextureSampleType,
     };
     use fandhe_silicon_core::feature_key::{
         FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_EXTERNAL_TEXTURE,
@@ -267,6 +332,7 @@ mod tests {
                 .answering(Call::Gl(GlCall::GenTextures), &names)
                 .answering(Call::Gl(GlCall::GenRenderbuffers), &names)
                 .answering(Call::Gl(GlCall::GenSamplers), &names)
+                .answering(Call::Gl(GlCall::FenceSync), &[81])
                 .answering(Call::Gl(GlCall::GetError), &[0; 64]);
             let values = SAMPLE.gl;
             let source = Arc::new(SimulatedMarks { simulation, values });
@@ -375,7 +441,7 @@ mod tests {
     ) -> Result<Vec<(u32, Bound)>, ContractError> {
         let layout = layout(device, declared);
         let group = device.create_bind_group(&layout, entries(given), &LIMITS)?;
-        device.resolve(&group, &LIMITS)
+        device.resolve(&group, None, &LIMITS)
     }
 
     #[track_caller]
@@ -384,6 +450,29 @@ mod tests {
             panic!("{result:?}");
         };
         assert!(message.contains(reason), "{message}");
+    }
+
+    /// `groups` の順の配置と `group` を組ませて、`index` 番に設定し、記録した命令を返す。
+    fn set(
+        device: &GlDevice,
+        groups: &[Option<&BindGroupLayout>],
+        index: u32,
+        group: &BindGroup<'_>,
+        offsets: &[u32],
+    ) -> Result<Vec<Command>, ContractError> {
+        let layout = pipeline_layout(device, groups);
+        let encoder = device.create_encoder();
+        let result = device.set_bind_group(&encoder, &layout, index, group, offsets, &LIMITS);
+        let id = encoder.__backend_id();
+        let recorded = device.encoders.finish(&[id]).unwrap().remove(0);
+        if result.is_err() {
+            assert_eq!(recorded, [], "a refused group records nothing");
+        }
+        result.map(|()| recorded)
+    }
+
+    fn pipeline_layout(device: &GlDevice, groups: &[Option<&BindGroupLayout>]) -> PipelineLayout {
+        PipelineLayout::__backend_new(device.id, &PipelineLayoutDescriptor::new(groups, 0))
     }
 
     const UINT: TextureSampleType = TextureSampleType::Uint;
@@ -752,6 +841,38 @@ mod tests {
         assert_refused(bind(&device, &declared, given), "length is 64");
     }
 
+    // GL-336
+    #[test]
+    fn a_buffer_without_a_gl_name_is_neither_bound_nor_recorded() {
+        let device = Fixture::new().open();
+        let layout = layout(&device, &[(0, BindingType::buffer(STORAGE))]);
+        for (map, held) in [
+            (BufferUsage::MAP_READ, true),
+            (BufferUsage::MAP_WRITE, false),
+        ] {
+            let buffer = device.allocate(64, map | BufferUsage::STORAGE).unwrap();
+            let expected = if held {
+                Ok(())
+            } else {
+                Err(unsupported("create_bind_group"))
+            };
+            let given = || entries([(0, whole(&buffer))]);
+            let made = device.create_bind_group(&layout, given(), &LIMITS);
+            assert_eq!(made.map(drop), expected, "{map:?}");
+            // 作成を通らずに組んだ値でも、設定で断る。
+            let group = BindGroup {
+                device_id: device.id,
+                layout: &layout,
+                entries: given(),
+            };
+            let recorded = set(&device, &[Some(&layout)], 0, &group, &[]);
+            assert_eq!(
+                recorded.map(|commands| commands.len()),
+                expected.map(|()| 1)
+            );
+        }
+    }
+
     #[test]
     fn samplers_and_views_must_match_their_declarations() {
         use TextureViewDimension::{D2, D2Array};
@@ -954,5 +1075,234 @@ mod tests {
         let lost = device.lose();
         let group = device.create_bind_group(&layout, Vec::new(), &LIMITS);
         assert_eq!(group.unwrap_err(), lost);
+    }
+
+    // GL-219
+    #[test]
+    fn a_set_group_is_recorded_at_the_slots_of_the_pipeline_layout() {
+        let fixture = Fixture::new();
+        let device = fixture.open();
+        let (buffer, sampler) = (buffer(&device, 64), sampler(&device, None));
+        let (texture, desc) = texture(&device, TextureDimension::D2, 1, SHADER, |_| {});
+        let view = view(&desc, TextureViewDimension::D2, [0, 1], [0, 1]);
+        let layout = layout(&device, &one_of_each());
+        let texture_id = texture.__backend_id();
+        let texture = &texture;
+        let given = [
+            (2, Resource::Texture { texture, view }),
+            (1, Resource::Sampler(&sampler)),
+            (0, whole(&buffer)),
+        ];
+        let group = device
+            .create_bind_group(&layout, entries(given), &LIMITS)
+            .unwrap();
+        // 前の組の宣言の分だけ、種類ごとに slot が進む。
+        let before = self::layout(
+            &device,
+            &[
+                (0, BindingType::buffer(STORAGE)),
+                (1, BindingType::buffer(STORAGE)),
+                (2, sampled_type(TextureViewDimension::D2)),
+            ],
+        );
+        let groups = [Some(&before), None, Some(&layout)];
+        let (commands, calls) = fixture.during(|| set(&device, &groups, 2, &group, &[]).unwrap());
+        let buffer = Bound::Buffer {
+            id: buffer.__backend_id(),
+            target: BufferTarget::Storage,
+            offset: 0,
+            size: 64,
+        };
+        let sampler = Bound::Sampler {
+            id: sampler.__backend_id(),
+        };
+        let texture = Bound::Texture {
+            id: texture_id,
+            target: Target::D2,
+            aspect: TextureAspect::All,
+            levels: [0, 0],
+        };
+        let expected = [(2, buffer), (0, sampler), (1, texture)];
+        let expected = expected.map(|(slot, bound)| Command::Bind { slot, bound });
+        assert_eq!(commands, expected);
+        assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    // GL-219
+    #[test]
+    fn dynamic_offsets_are_added_in_the_order_of_the_binding_numbers() {
+        let fixture = Fixture::new();
+        let device = fixture.open();
+        let buffer = buffer(&device, 1024);
+        let moving = BindingType::buffer_with_dynamic_offset;
+        let declared = [
+            (4, moving(STORAGE)),
+            (1, moving(UNIFORM)),
+            (3, BindingType::buffer(STORAGE)),
+        ];
+        let layout = layout(&device, &declared);
+        let given = [
+            (4, part_of(&buffer, 32, Some(16))),
+            (3, part_of(&buffer, 64, Some(16))),
+            (1, part_of(&buffer, 256, Some(16))),
+        ];
+        let group = device
+            .create_bind_group(&layout, entries(given), &LIMITS)
+            .unwrap();
+        let attempt = |offsets: &[u32]| set(&device, &[Some(&layout)], 0, &group, offsets);
+        let offsets: Vec<i32> = attempt(&[512, 96])
+            .unwrap()
+            .iter()
+            .map(|command| match command {
+                Command::Bind {
+                    bound: Bound::Buffer { offset, size, .. },
+                    ..
+                } => {
+                    assert_eq!(*size, 16);
+                    *offset
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(offsets, [768, 64, 128]);
+
+        for (offsets, reason) in [
+            (&[512][..], "takes 2 dynamic offsets"),
+            (&[512, 96, 0], "takes 2 dynamic offsets"),
+            (&[128, 96], "not a multiple of 256"),
+            (&[512, 16], "not a multiple of 32"),
+            (&[768, 96], "the buffer length is 1024"),
+        ] {
+            assert_refused(attempt(offsets), reason);
+        }
+    }
+
+    // GL-219
+    #[test]
+    fn a_group_is_set_only_where_the_pipeline_layout_has_its_layout() {
+        let fixture = Fixture::new();
+        let [device, other] = [fixture.open(), fixture.open()];
+        let buffer = buffer(&device, 64);
+        let storage = layout(&device, &[(0, BindingType::buffer(STORAGE))]);
+        let uniform = layout(&device, &[(0, BindingType::buffer(UNIFORM))]);
+        let given = entries([(0, whole(&buffer))]);
+        let group = device.create_bind_group(&storage, given, &LIMITS).unwrap();
+        let groups = [Some(&uniform), None, Some(&storage)];
+        assert!(set(&device, &groups, 2, &group, &[]).is_ok());
+        for index in [0, 1, 3, u32::MAX] {
+            let reason = format!("bind group {index} does not have the layout");
+            assert_refused(set(&device, &groups, index, &group, &[]), &reason);
+        }
+
+        let encoder = device.create_encoder();
+        let far = pipeline_layout(&other, &[Some(&storage)]);
+        let result = device.set_bind_group(&encoder, &far, 0, &group, &[], &LIMITS);
+        assert_eq!(result, Err(ContractError::DeviceMismatch));
+        // ほかの device の記録先には積めない。
+        let near = pipeline_layout(&device, &[Some(&storage)]);
+        let encoder = other.create_encoder();
+        let result = device.set_bind_group(&encoder, &near, 0, &group, &[], &LIMITS);
+        assert_refused(result, "encoder is not open");
+    }
+
+    #[test]
+    fn a_group_is_checked_again_when_it_is_set() {
+        let fixture = Fixture::new();
+        let device = fixture.open();
+        let (buffer, sampler) = (buffer(&device, 64), sampler(&device, None));
+        let (texture, desc) = texture(&device, TextureDimension::D2, 1, SHADER, |_| {});
+        let view = view(&desc, TextureViewDimension::D2, [0, 1], [0, 1]);
+        let layout = layout(&device, &one_of_each());
+        let handle = &texture;
+        let given = [
+            (0, whole(&buffer)),
+            (1, Resource::Sampler(&sampler)),
+            (
+                2,
+                Resource::Texture {
+                    texture: handle,
+                    view,
+                },
+            ),
+        ];
+        let group = device
+            .create_bind_group(&layout, entries(given), &LIMITS)
+            .unwrap();
+        let attempt = || set(&device, &[Some(&layout)], 0, &group, &[]);
+        assert!(attempt().is_ok());
+        device.destroy_texture(&texture);
+        assert_refused(attempt(), "unknown texture");
+        device.destroy_sampler(&sampler);
+        assert_refused(attempt(), "unknown sampler");
+        let lost = device.lose();
+        assert_eq!(attempt(), Err(lost));
+    }
+
+    #[test]
+    fn a_submission_with_a_set_group_is_refused_without_calling_gl() {
+        let released = ["nothing", "buffer", "sampler", "texture", "storage texture"];
+        for released in released {
+            let fixture = Fixture::new();
+            let device = fixture.open();
+            let (buffer, sampler) = (buffer(&device, 64), sampler(&device, None));
+            let (texture, desc) = self::texture(&device, TextureDimension::D2, 1, SHADER, |_| {});
+            let (image, image_desc) =
+                self::texture(&device, TextureDimension::D2, 1, IMAGE, |_| {});
+            let d2 = TextureViewDimension::D2;
+            let mut declared = one_of_each().to_vec();
+            let format = TextureFormat::R32Uint;
+            let access = StorageTextureAccess::WriteOnly;
+            declared.push((3, BindingType::storage_texture(access, format, d2)));
+            let layout = layout(&device, &declared);
+            let shown = |texture, desc| Resource::Texture {
+                texture,
+                view: view(desc, d2, [0, 1], [0, 1]),
+            };
+            let given = [
+                (0, whole(&buffer)),
+                (1, Resource::Sampler(&sampler)),
+                (2, shown(&texture, &desc)),
+                (3, shown(&image, &image_desc)),
+            ];
+            let group = device
+                .create_bind_group(&layout, entries(given), &LIMITS)
+                .unwrap();
+            let encoder = device.create_encoder();
+            let pipeline = pipeline_layout(&device, &[Some(&layout)]);
+            device
+                .set_bind_group(&encoder, &pipeline, 0, &group, &[], &LIMITS)
+                .unwrap();
+            drop(group);
+            let mut buffer = Some(buffer);
+            match released {
+                "buffer" => device.free(buffer.take().unwrap()),
+                "sampler" => device.destroy_sampler(&sampler),
+                "texture" => device.destroy_texture(&texture),
+                "storage texture" => device.destroy_texture(&image),
+                _ => {}
+            }
+            let (result, calls) =
+                fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+            let kind = released.trim_start_matches("storage ");
+            match released {
+                "nothing" => assert_eq!(result, Err(unsupported("submit"))),
+                _ => assert_refused(result, &format!("a recorded {kind} was released")),
+            }
+            // 順番を取るだけで、残っている物も使用中にしない。
+            assert_eq!(calls.len(), 1, "{calls:?}");
+            device.destroy_texture(&texture);
+            device.destroy_texture(&image);
+            device.destroy_sampler(&sampler);
+            if let Some(buffer) = buffer {
+                device.free(buffer);
+            }
+            assert_eq!(device.pending_release_count(), Some(0));
+            assert_eq!(device.texture_counts().pending, 0);
+            assert_eq!(device.sampler_counts().pending, 0);
+            // 番号も使わない。
+            let encoders = vec![device.create_encoder()];
+            let token = device.submit_recorded(encoders, &[], &[]).unwrap();
+            assert_eq!(token.sequence, 1);
+        }
     }
 }

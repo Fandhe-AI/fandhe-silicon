@@ -88,7 +88,26 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 | 途中に NUL を含む名前 | 送るかどうかに依らず `InvalidArgument`。文に載せるのは NUL の位置だけで、名前の中身は載せない | `backend_gl::debug::tests::a_nul_byte_is_rejected_whether_or_not_the_label_is_sent` |
 | 空の名前・ASCII でない名前 | 受ける | 同上 |
 
-- 門を通した名前を GL に渡すコードは無い
+- 門を通した名前は、次の節のとおり物に付ける
+
+## 物に名前を付ける
+
+`device.rs` の `GlDevice::name_object` が、作ったばかりの物に `glObjectLabel` で付ける（TASK-2610 のポインタ）。
+
+| 項目 | 事実 | 試験（`backend_gl::device::` の下） |
+| ---- | ---- | ---- |
+| 付ける物 | テクスチャ・renderbuffer・サンプラー | `textures::tests::a_label_is_attached_after_the_storage_is_allocated`・`samplers::tests::a_sampler_takes_its_label_after_the_settings` |
+| 時点 | 物の確保か設定をして、GL のエラーを読み切った後 | 同上 |
+| 送らないとき | 門が閉じているか、名前が無ければ、GL を呼ばない | `textures::tests::without_the_gate_or_a_name_no_label_call_is_made` |
+| 長さ | バイト数が `GL_MAX_LABEL_LENGTH` 以上なら送らない。作成は成功し、命名の失敗の数（`internal_counters`）に 1 足す | `textures::tests::a_label_of_the_limit_or_longer_is_counted_and_not_sent` |
+| 呼んだ後のエラー | 続けられないエラーでなければ、作成は成功し、命名の失敗の数に 1 足す | `textures::tests::an_error_of_the_label_call_is_counted_and_keeps_the_texture` |
+| 続けられないエラー | 作った物を消して、確保の失敗にする。context のロストとメモリ不足は `DeviceLost` | `textures::tests::a_fatal_error_after_the_label_call_deletes_the_texture_and_loses_the_device`・`samplers::tests::a_fatal_error_after_the_label_call_deletes_the_sampler` |
+| 途中の NUL | GL を呼ぶ前に `InvalidArgument`。問合せの組も同じ | `textures::tests::a_nul_byte_in_a_label_is_refused_before_any_gl_call`・`samplers::tests::a_nul_byte_in_a_label_is_refused_before_any_gl_call` |
+
+- 上限（`GL_MAX_LABEL_LENGTH`）より短い名前は、関数のポインタが無い context では送らず、命名の失敗に数えない
+- バッファは名前を受ける引数が無く、付けない。問合せの組の query は、使うまで GL の物でないので付けない
+- 基盤が内側で使う物（vertex array object・0 で埋めたバッファ・framebuffer・シェーダーとプログラム）と sync には付けない
+- グループを GL に積む関数は無い
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
 

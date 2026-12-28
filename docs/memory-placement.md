@@ -45,10 +45,20 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | -------- | ---------------- | ----------- |
 | Metal | `hasUnifiedMemory` が真なら `S2`、偽なら `Unsupported`（`NotSupported`）。能力の捕捉に失敗していれば `S0` | `Unsupported`（`NoApi`） |
 | Vulkan | `S0`（値を読む手段をつないでいない） | `Unsupported`（`NoApi`） |
-| CUDA | `S0`（同上） | `S0`（同上） |
+| CUDA | 属性 `CU_DEVICE_ATTRIBUTE_INTEGRATED` が 1 なら `S2`、0 なら `Unsupported`（`NotSupported`）。読めないか、0・1 のどちらでもなければ `S0` | 当てはまる 1 つが `S2`、ほかの 3 つは `Unsupported`（`NotSupported`）。区分を決められなければ 4 つとも `S0` |
 | GL | `Unsupported`（`NotSupported`） | 同左 |
 
 `STRICT_WEBGPU_COMPLIANCE` の旗があるとき、6 つとも非対応（理由 `NotSupported`）になる。旗を持つ包みは、下の操作の 6 つの method を、中の device を呼ばずに `Unsupported` で拒む。
+
+### CUDA の区分の決め方
+
+`crates/contract/src/placement_support.rs` の `managed_paradigm_of`。device を作るときに属性を読む。
+
+- `CONCURRENT_MANAGED_ACCESS` が 0 なら `MANAGED_MEMORY_LIMITED`
+- それが 1 で `PAGEABLE_MEMORY_ACCESS` が 0 なら `MANAGED_MEMORY_EXPLICIT_ONLY`
+- どちらも 1 なら、`PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES` が 0 で `MANAGED_MEMORY_SOFTWARE_COHERENT`、1 で `MANAGED_MEMORY_HARDWARE_COHERENT`
+
+前の値で区分が決まるときは、後ろの値を見ない。決めるのに使う値が読めないか、0・1 のどちらでもないときは、近い区分に寄せない。
 
 ## 操作
 
@@ -111,7 +121,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | CUDA の `resource_report_device_tests.rs` の `a_lost_device_refuses_placed_allocations` | device を失った後の置き場つきの確保・`is_write_combined`・上の 4 つの操作が `DeviceLost` を返すこと（feature `fault-injection`。device が要るので `#[ignore]`） |
 | `crates/contract/tests/backend_cuda_budget_source.rs` | CUDA の予算の照らしが、回収と下位の確保より前にあること（ソースの字句。device に触らない） |
 | `crates/contract/src/placement_support.rs` の単体試験 | 鍵の値の区別 |
-| 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`） |
+| 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`）。CUDA は属性を読み直して照らし、読んだ値を出力する |
 | `backend_metal.rs` の `taking_the_cache_takes_every_buffer_class` | 再利用の空きを手放すとき、確保の種類に依らず全部を取り出すこと（device に触らない） |
 | `backend_metal.rs` の `pool_growth_counts_another_class_as_new_memory` | 使用量の上限の照らしに渡す増分が、同じ鍵の空きがあるときだけ 0 になること（device に触らない） |
 | `backend_metal.rs` の `pool_reuses_only_the_same_class`・`only_a_gpu_only_buffer_rounds_its_native_length_up`・`retire_disposition_keeps_gpu_only_buffers_out_of_the_pool`・`a_class_tells_a_wrong_argument_an_unsupported_placement_and_an_unknown_answer_apart` | 再利用の鍵・下位に求める長さ・解放のときの扱い・置き場の照らし（device に触らない） |

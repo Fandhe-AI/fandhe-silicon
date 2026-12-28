@@ -73,3 +73,50 @@ fn every_backend_checks_its_loss_before_it_rejects() {
         );
     }
 }
+
+/// Metal の背後実装が、対応付けと貸し出しの数えを照らす所（TASK-323 のポインタ）。
+///
+/// ホストの読み書きの入口、投入の 2 つの道、手放し、回収、`Drop` のどれか 1 つでも外れると、
+/// 貸したメモリを別の道が読み書きするか解放する。
+#[test]
+fn metal_checks_the_mapping_on_every_path_that_touches_a_buffer() {
+    let src = BACKENDS[1].1;
+    for (head, part) in [
+        (
+            "fn with_host_buffer<R>(",
+            "self.maps.check_not_mapped(entry.slot)?;",
+        ),
+        (
+            "fn commit_records_inner(",
+            "self.maps.check_not_mapped(entry.slot)?;",
+        ),
+        (
+            "fn commit_render_inner(",
+            "self.maps.check_not_mapped(entry.slot)?;",
+        ),
+        (
+            "fn check_recording_unmapped<",
+            "self.maps.check_not_mapped(entry.slot)?;",
+        ),
+        ("fn release_buffer(", "self.maps.discard(entry.slot)"),
+        ("fn release_buffer(", "ifin_use||lent{"),
+        ("fn release_finished(", "self.maps.is_lent(entry.slot)"),
+        (
+            "fn keep_lent_memory(",
+            "std::mem::forget(entry.buffer.clone());",
+        ),
+    ] {
+        assert!(
+            squeeze(body(src, head)).contains(&squeeze(part)),
+            "{head} {part}"
+        );
+    }
+    assert!(squeeze(src).contains("self.finish_reads();self.keep_lent_memory();"));
+    // 記録の 6 つの入口（compute の dispatch、コピー、クリア、描画先からの写し、問合せの解決、描画）。
+    assert_eq!(
+        squeeze(src)
+            .matches("self.check_recording_unmapped(")
+            .count(),
+        6
+    );
+}

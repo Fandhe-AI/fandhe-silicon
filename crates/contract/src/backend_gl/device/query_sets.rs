@@ -86,7 +86,8 @@ impl GlDevice {
     /// `desc.count` 個の query を持つ組を作る。1 つでも作れなければ、作った分を消して失敗を返す。
     ///
     /// - 1〜4096 でない個数は `InvalidArgument`、`query::target` が断る種類はそのエラー。どちらも GL を呼ばない。
-    /// - `Timestamp` を使える context かは見ない。名前（`desc.label`）は GL へ送らない。
+    /// - `Timestamp` を使える context かは見ない。
+    /// - 名前（`desc.label`）は GL へ送らない。query は、使うまで GL の物でないため。途中の NUL は `InvalidArgument`。
     /// - 順番・溜まっていたエラー・作成の失敗の扱いは、バッファの `allocate` と同じ。
     pub(super) fn create_query_set(
         &self,
@@ -95,6 +96,7 @@ impl GlDevice {
         self.check_not_lost()?;
         validate_query_set_count(desc.count)?;
         let target = query::target(desc.ty, self.context)?;
+        self.prepare_label(desc.label)?;
         let id = next_id(OP)?;
 
         let gl = self.enter()?;

@@ -194,7 +194,9 @@ use self::buffer_memory::{BufferMemory, Region};
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
 use self::ptx_entries::{EntryLookup, lookup_entry};
 use self::transient_memory::TransientPlaces;
-use crate::placement_support::{ManagedMemory, unified_memory_query};
+use crate::placement_support::{
+    ManagedMemory, ManagedParadigm, flag_of, managed_paradigm_of, unified_memory_query,
+};
 use crate::shared_device::{SharedDevice, SharedTable};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
@@ -1056,6 +1058,16 @@ fn open_device_with(
         // 読み取りの失敗は device の作成を失敗させず、その機能の値だけを `S0` にする。
         let can_map_host_memory =
             can_map_host_memory_of(|| ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY));
+        // 読み取りの失敗は device の作成を失敗させず、統合メモリの鍵の値だけを `S0` にする。
+        let unified_memory = flag_of(ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_INTEGRATED).ok());
+        let managed_paradigm = managed_paradigm_of(
+            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS)
+                .ok(),
+            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS)
+                .ok(),
+            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES)
+                .ok(),
+        );
         // 読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
         let shared_memory = compute_extension::shared_memory_limits_of(
             ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
@@ -1093,6 +1105,8 @@ fn open_device_with(
                 max_texture_size: 0,
             },
             workgroup_limits,
+            unified_memory,
+            managed_paradigm,
             #[cfg(feature = "ext-interop")]
             physical_gpu_id,
             compute_capability: attributes.compute_capability,
@@ -5534,6 +5548,10 @@ struct CudaDevice {
     extensions: compute_extension::ExtensionSnapshot,
     /// 1 組のスレッドの上限の 4 つ。
     workgroup_limits: WorkgroupLimits,
+    /// 作るときに読んだ「統合メモリの device か」。読めなければ `None`。
+    unified_memory: Option<bool>,
+    /// 作るときに読んだ managed のメモリの区分。決められなければ `None`。
+    managed_paradigm: Option<ManagedParadigm>,
     /// `open_device_with` で 1 回だけ試した probe の結果。`None` は probe を実施していない。`query`・`query_ex` が読む。
     probe: Option<CudaProbeSnapshot>,
     /// probe が 1 行を試した回数。試験のビルドだけで数える。
@@ -8708,6 +8726,14 @@ const SUPPORTED_INSTANCE_FLAGS: InstanceFlags = InstanceFlags::DISCARD_HAL_LABEL
     .union(InstanceFlags::VALIDATION_INDIRECT_CALL)
     .union(InstanceFlags::STRICT_WEBGPU_COMPLIANCE);
 
+impl CudaDevice {
+    /// 統合メモリの 5 つの鍵の値。`query` と `query_ex` が使う。
+    fn unified_query(&self, feature: FeatureId) -> Option<CapabilityQuery> {
+        let managed = ManagedMemory::Read(self.managed_paradigm);
+        unified_memory_query(self.unified_memory, managed, feature)
+    }
+}
+
 impl Capabilities for CudaDevice {
     fn query(&self, feature: FeatureId) -> CapabilityLevel {
         if let Some(q) = listed_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
@@ -8719,7 +8745,7 @@ impl Capabilities for CudaDevice {
         if let Some(q) = crate::placement_support::placement_query(true, feature) {
             return q.level;
         }
-        if let Some(q) = unified_memory_query(None, ManagedMemory::Unread, feature) {
+        if let Some(q) = self.unified_query(feature) {
             return q.level;
         }
         cuda_query_level(&self.capabilities, self.probe.as_ref(), feature)
@@ -8747,8 +8773,7 @@ impl Capabilities for CudaDevice {
         if let Some(q) = crate::placement_support::placement_query(true, feature) {
             return q;
         }
-        // 統合メモリかを読む手段はつないでいないので、`UNIFIED_MEMORY` は `S0`。
-        if let Some(q) = unified_memory_query(None, ManagedMemory::Unread, feature) {
+        if let Some(q) = self.unified_query(feature) {
             return q;
         }
         cuda_capability_with_probe(&self.capabilities, self.probe.as_ref(), feature)

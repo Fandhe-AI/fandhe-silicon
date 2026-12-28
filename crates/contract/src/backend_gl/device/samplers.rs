@@ -116,8 +116,18 @@ impl GlDevice {
         &self,
         resolved: &ResolvedSampler,
     ) -> Result<SamplerHandle, ContractError> {
+        self.create_labelled_sampler(resolved, None)
+    }
+
+    /// `create_sampler` に名前を足したもの。名前の扱いは `create_texture` と同じ。
+    pub(super) fn create_labelled_sampler(
+        &self,
+        resolved: &ResolvedSampler,
+        label: Option<&str>,
+    ) -> Result<SamplerHandle, ContractError> {
         self.check_not_lost()?;
         let settings = sampler::settings(resolved)?;
+        let label = self.prepare_label(label)?;
         let id = next_id(OP)?;
         let waits_for_deletion = {
             let samplers = self.lock_samplers();
@@ -129,7 +139,7 @@ impl GlDevice {
             self.delete_doomed(&gl)?;
         }
         self.lock_samplers().reserve()?;
-        let created = self.create_reserved(id, *resolved, settings);
+        let created = self.create_reserved(id, *resolved, settings, label);
         if created.is_err() {
             self.lock_samplers().reserved -= 1;
         }
@@ -142,6 +152,7 @@ impl GlDevice {
         id: u64,
         resolved: ResolvedSampler,
         settings: Vec<sampler::Setting>,
+        label: Option<CString>,
     ) -> Result<SamplerHandle, ContractError> {
         let gl = self.enter()?;
         self.delete_doomed(&gl)?;
@@ -153,6 +164,12 @@ impl GlDevice {
             gl.set_sampler(&name, setting);
         }
         if let Err(errors) = check_errors(&gl) {
+            gl.delete_sampler(name);
+            return Err(self.allocation_failure(OP, &errors));
+        }
+        if let Some(label) = label
+            && let Err(errors) = self.name_object(&gl, Named::Sampler(&name), &label)
+        {
             gl.delete_sampler(name);
             return Err(self.allocation_failure(OP, &errors));
         }
@@ -234,10 +251,11 @@ mod tests {
     use super::super::super::simulation::{
         Call, EglCall, GlCall, Logged, SimulatedMarks, Simulation, When,
     };
-    use super::super::super::values::SAMPLE;
+    use super::super::super::values::{GlValues, SAMPLE};
     use super::*;
 
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
+    const GL_INVALID_VALUE: u32 = 0x0501;
     const GEN_SAMPLERS: Call = Call::Gl(GlCall::GenSamplers);
     const INTEGER: Call = Call::Gl(GlCall::SamplerParameteri);
     const FLOATS: Call = Call::Gl(GlCall::SamplerParameterfv);
@@ -275,6 +293,16 @@ mod tests {
     impl Fixture {
         /// `errors` は、`devices` 個の device を開いた後に読む値。
         fn new(devices: usize, simulation: Simulation, errors: &[u64]) -> Self {
+            Self::valued(SAMPLE.gl, devices, simulation, errors)
+        }
+
+        /// `new` の、模擬が返す GL の値を選ぶもの。
+        fn valued(
+            values: GlValues,
+            devices: usize,
+            simulation: Simulation,
+            errors: &[u64],
+        ) -> Self {
             let simulation = (0..devices)
                 .fold(simulation, |simulation, _| {
                     simulation
@@ -283,7 +311,6 @@ mod tests {
                         .answering(Call::Gl(GlCall::GenFramebuffers), &[33, 44])
                 })
                 .answering(GET_ERROR, &[&vec![0; devices], errors].concat());
-            let values = SAMPLE.gl;
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
             let part = Arc::new(GlPart {
@@ -676,6 +703,74 @@ mod tests {
         assert_calls(&calls, &[]);
         let ((), calls) = fixture.during(|| device.destroy_sampler(&handle));
         assert_calls(&calls, &[MARK, DELETE_71]);
+        fixture.assert_all_used();
+    }
+
+    // GL-71
+    #[test]
+    fn a_sampler_takes_its_label_after_the_settings() {
+        for (code, failures) in [(0, 0), (u64::from(GL_INVALID_VALUE), 1)] {
+            let integers = vec![(IntegerName::MAX_LABEL_LENGTH, 8)].leak();
+            let values = GlValues {
+                integers,
+                ..SAMPLE.gl
+            };
+            let simulation = Simulation::new().answering(GEN_SAMPLERS, &[71]);
+            let errors: &[u64] = if code == 0 {
+                &[0, 0, 0]
+            } else {
+                &[0, 0, code, 0]
+            };
+            let fixture = Fixture::valued(values, 1, simulation, errors);
+            let mut device = fixture.open();
+            device.labels = Labels::new(DebugChoice::Use, InstanceFlags::empty());
+            let create = || device.create_labelled_sampler(&plain(), Some("name"));
+            let (result, calls) = fixture.during(create);
+            result.unwrap();
+            let label = Row::passes(Call::Gl(GlCall::ObjectLabel), "0x82E6 71 \"name\"");
+            let limit = Row::passes(Call::Gl(GlCall::GetIntegerv), "0x82E8");
+            let at = calls.len() - if code == 0 { 3 } else { 4 };
+            assert_calls(
+                &calls[at - 1..at + 3],
+                &[READ_ERROR, limit, label, READ_ERROR],
+            );
+            assert_eq!(device.internal_counters().naming_failures(), failures);
+            assert_eq!(counts(&device), [1, 0]);
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-71
+    #[test]
+    fn a_nul_byte_in_a_label_is_refused_before_any_gl_call() {
+        let fixture = Fixture::new(1, Simulation::new(), &[]);
+        let device = fixture.open();
+        let create = || device.create_labelled_sampler(&plain(), Some("a\0b"));
+        let (result, calls) = fixture.during(create);
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_calls(&calls, &[]);
+        assert_eq!(counts(&device), [0, 0]);
+        fixture.assert_all_used();
+    }
+
+    // GL-71・GL-329
+    #[test]
+    fn a_fatal_error_after_the_label_call_deletes_the_sampler() {
+        let integers = vec![(IntegerName::MAX_LABEL_LENGTH, 8)].leak();
+        let values = GlValues {
+            integers,
+            ..SAMPLE.gl
+        };
+        let simulation = Simulation::new().answering(GEN_SAMPLERS, &[71]);
+        let errors = [0, 0, u64::from(GL_CONTEXT_LOST), 0];
+        let fixture = Fixture::valued(values, 1, simulation, &errors);
+        let mut device = fixture.open();
+        device.labels = Labels::new(DebugChoice::Use, InstanceFlags::empty());
+        let create = || device.create_labelled_sampler(&plain(), Some("name"));
+        let (result, calls) = fixture.during(create);
+        assert_eq!(result.err(), Some(lost(&device)));
+        assert_calls(&calls[calls.len() - 1..], &[DELETE_71]);
+        assert_eq!(counts(&device), [0, 0]);
         fixture.assert_all_used();
     }
 }
