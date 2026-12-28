@@ -38,16 +38,19 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 
 | 試験 | 確かめること |
 | ---- | ------------ |
+| `crates/core/tests/stub_device_memory.rs` の `mapping_operations_are_unsupported_by_name` | 試験用の device の 4 つの返し |
 | `crates/core/tests/memory_map_ports.rs` | 包む 2 つの型で、引数・返しの値・ビューの中身・失敗の値が変わらない |
 | `crates/core/tests/device_trace_ops.rs` の `a_mapping_line_carries_the_direction_and_the_range` | 記録の行の字句 |
 | `crates/core/tests/validation_layer_checks.rs` の `map_async_checks_the_usage_of_its_direction`・`a_loss_reported_by_unmap_or_a_view_stops_the_checks` | 用途の照らしと、`DeviceLost` を受けた後に照らしが止まること |
-| `crates/contract/tests/memory_map_ports_source.rs` | 3 つの背後実装の本体が上の表の形であること（ソースを読む。device は開かない） |
+| `crates/contract/tests/memory_map_ports_source.rs` | Metal・Vulkan・CUDA の背後実装の本体が上の表の形であること（ソースを読む。device は開かない） |
+| `crates/contract/src/backend_gl/device.rs` の単体試験 `every_other_operation_is_unsupported_and_calls_no_gl_function`・`a_missing_mark_loses_the_device_and_a_release_still_deletes_later` | GL の背後実装の返し（ロストの前は `Unsupported`、後は `DeviceLost`）。模擬の GL を使う |
 
 ## 確かめ方
 
 ```sh
-cargo test -p fandhe-silicon-core --all-features --test memory_map_ports --test device_trace_ops --test validation_layer_checks
+cargo test -p fandhe-silicon-core --all-features --test memory_map_ports --test device_trace_ops --test validation_layer_checks --test stub_device_memory
 cargo test -p fandhe-silicon-contract --test memory_map_ports_source
+cargo test -p fandhe-silicon-contract --features backend-gl --lib backend_gl::device
 cargo test -p fandhe-silicon-core --all-features --doc memory::ops
 make doctest-error-code-check
 ```
