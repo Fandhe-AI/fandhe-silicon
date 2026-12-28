@@ -19,6 +19,7 @@ mod submission;
 mod textures;
 
 use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
 use std::mem;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -49,7 +50,8 @@ use super::context::{EnterError, Entered, SharedContext};
 use super::debug::Labels;
 use super::encoder::OpenEncoders;
 use super::gl::{
-    Buffer, Current, Framebuffer, MissingFunction, PixelAlignment, Program, VertexArray,
+    Buffer, Current, Framebuffer, IntegerName, MissingFunction, Named, PixelAlignment, Program,
+    VertexArray,
 };
 use super::texture::Support;
 use super::version::ContextVersion;
@@ -333,6 +335,8 @@ pub(super) struct GlDevice {
     adapter_name: String,
     /// 名前を GL へ送るか。
     pub(super) labels: Labels,
+    /// 名前を付けそこなった回数。
+    naming_failures: AtomicU64,
     errors: ErrorRouter,
     /// 部品と、その context を生かす。
     part: Arc<GlPart>,
@@ -382,9 +386,43 @@ impl GlDevice {
             ownership: request.ownership,
             adapter_name,
             labels,
+            naming_failures: AtomicU64::new(0),
             errors: ErrorRouter::new(),
             part,
         })
+    }
+
+    /// 記述子の名前を、GL へ送る形にする。物を作る GL の呼び出しより前に呼ぶ。扱いは `Labels::prepare` のとおり。
+    fn prepare_label(&self, label: Option<&str>) -> Result<Option<CString>, ContractError> {
+        label.map_or(Ok(None), |label| self.labels.prepare(label))
+    }
+
+    /// 作ったばかりの物に名前を付ける。名前を付けられなくても作成は失敗にせず、回数を数える。
+    ///
+    /// - 前提: 呼ぶ前の GL のエラーは読み切ってある。
+    /// - `GL_MAX_LABEL_LENGTH` 以上のバイト数の名前は送らずに数える。送った呼び出しのエラーも数える。
+    /// - 上限より短い名前は、関数が無い context では送らず、数えない。
+    /// - 戻り値: `Err` は続けられない GL のエラー。呼び手は物を消して、確保の失敗にする。
+    fn name_object(
+        &self,
+        gl: &Current<'_>,
+        object: Named<'_>,
+        label: &CStr,
+    ) -> Result<(), Vec<u32>> {
+        let limit = usize::try_from(gl.integer(IntegerName::MAX_LABEL_LENGTH)).unwrap_or(0);
+        let fits = label.to_bytes().len() < limit;
+        if fits {
+            // 関数が無ければ送らないだけにする。
+            let _ = gl.set_object_label(object, label);
+        }
+        let errors = read_errors(gl);
+        if is_fatal(&errors) {
+            return Err(errors);
+        }
+        if !fits || !errors.is_empty() {
+            self.naming_failures.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     /// 表の錠を取る。panic したスレッドが持っていても、中身はどの操作の間でも整っているので使う。
@@ -661,7 +699,9 @@ impl Device for GlDevice {
     ///
     /// 開くときに作る 0 で埋めたバッファは、呼び出し元のバッファではないので数えない。
     fn internal_counters(&self) -> InternalCounters {
-        self.counts.snapshot(self.pending_release_count())
+        let mut counters = self.counts.snapshot(self.pending_release_count());
+        counters.set_naming_failures(self.naming_failures.load(Ordering::Relaxed));
+        counters
     }
 
     /// 発行済みのバッファを割り当てに、GL から消していないバッファをブロックに載せる。

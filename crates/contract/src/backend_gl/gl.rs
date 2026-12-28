@@ -24,6 +24,9 @@ type GetString = unsafe extern "system" fn(name: u32) -> *const u8;
 type GetStringi = unsafe extern "system" fn(name: u32, index: u32) -> *const u8;
 /// `glGetIntegerv`。
 type GetIntegerv = unsafe extern "system" fn(name: u32, data: *mut i32);
+/// `glObjectLabel`。
+type ObjectLabel =
+    unsafe extern "system" fn(identifier: u32, name: u32, length: i32, label: *const c_char);
 /// `glGetError`。
 type GetError = unsafe extern "system" fn() -> u32;
 /// `glPixelStorei`。
@@ -169,6 +172,8 @@ impl IntegerName {
     pub(super) const CONTEXT_PROFILE_MASK: Self = Self(0x9126);
     /// `GL_MAX_SHADER_STORAGE_BLOCK_SIZE`。
     pub(super) const MAX_SHADER_STORAGE_BLOCK_SIZE: Self = Self(0x90DE);
+    /// `GL_MAX_LABEL_LENGTH`。debug の関数を持つ context にだけ在る。
+    pub(super) const MAX_LABEL_LENGTH: Self = Self(0x82E8);
 }
 
 /// 画素の行をそろえるバイト数の名前。
@@ -202,6 +207,25 @@ pub(super) struct VertexArray(NonZeroU32);
 /// 作ったバッファの名前。扱いは `VertexArray` と同じ。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Buffer(NonZeroU32);
+
+/// 名前を付ける相手。GL の物として在る（束縛か設定をした後の）ものだけを渡す。
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Named<'a> {
+    Texture(&'a Texture),
+    Renderbuffer(&'a Renderbuffer),
+    Sampler(&'a Sampler),
+}
+
+impl Named<'_> {
+    /// `glObjectLabel` に渡す種類と名前。
+    fn parts(self) -> (u32, u32) {
+        match self {
+            Self::Texture(object) => (GL_TEXTURE, object.0.get()),
+            Self::Renderbuffer(object) => (GL_RENDERBUFFER, object.0.get()),
+            Self::Sampler(object) => (GL_SAMPLER, object.0.get()),
+        }
+    }
+}
 
 /// context が持たない GL の関数を要した。GL は呼んでいない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +278,8 @@ pub(super) struct Sampler(NonZeroU32);
 pub(super) struct Query(NonZeroU32);
 
 const GL_RENDERBUFFER: u32 = 0x8D41;
+const GL_TEXTURE: u32 = 0x1702;
+const GL_SAMPLER: u32 = 0x82E6;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_NEAREST: i32 = 0x2600;
@@ -417,6 +443,8 @@ pub(super) struct FunctionPointers {
     pub(super) client_wait_sync: ClientWaitSync,
     /// `glDeleteSync`。在る版は `glFenceSync` と同じ。
     pub(super) delete_sync: DeleteSync,
+    /// `glObjectLabel`。GLES 3.2 より前の版が拡張 `GL_KHR_debug` で持つときは `glObjectLabelKHR`。無ければ `None`。
+    pub(super) object_label: Option<ObjectLabel>,
     /// `glFlush`。
     pub(super) flush: WithoutArguments,
     /// `glFinish`。
@@ -618,6 +646,31 @@ impl<'c> Current<'c> {
                 })
                 .unwrap_or(None),
         }
+    }
+
+    /// `object` に名前を付ける。関数が無い context では、GL を呼ばずに `Err` を返す。
+    ///
+    /// 長さの上限は見ない。GL が受けない名前と相手は `error` にだけ出る。
+    pub(super) fn set_object_label(
+        &self,
+        object: Named<'_>,
+        label: &CStr,
+    ) -> Result<(), MissingFunction> {
+        let (identifier, name) = object.parts();
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let object_label = functions.0.object_label.ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）。`label` は呼び出しの間だけ有効な NUL 終端の文字列で、
+                // 長さ -1 は NUL まで読むことを指し、GL は呼び出しの中で写し終える。
+                unsafe { object_label(identifier, name, -1, label.as_ptr()) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{identifier:#06X} {name} {label:?}");
+                simulated_call(simulation, GlCall::ObjectLabel, args);
+            }
+        }
+        Ok(())
     }
 
     /// 整数を 1 つ読む。ドライバーが値を書かなかったときは 0。
@@ -1629,6 +1682,22 @@ mod tests {
         unsafe { names.write(if name == 0 { 0 } else { name + K }) };
     }
 
+    /// `glObjectLabel` の模擬。受けた値と文字列を記録する。
+    ///
+    /// # Safety
+    ///
+    /// `label` は、呼び出しの間は有効な NUL 終端の文字列を指すこと。
+    unsafe extern "system" fn object_label_of(
+        identifier: u32,
+        name: u32,
+        length: i32,
+        label: *const c_char,
+    ) {
+        // SAFETY: `Current::set_object_label` だけが呼び、生きている NUL 終端の文字列を渡す。
+        let label = unsafe { CStr::from_ptr(label) };
+        receive(format!("label {identifier:#06X} {name} {length} {label:?}"));
+    }
+
     /// `glDelete*` の模擬。受けた名前を控える。
     ///
     /// # Safety
@@ -1941,6 +2010,7 @@ mod tests {
                 get_synciv: sync_status_of,
                 client_wait_sync: client_wait_sync_of,
                 delete_sync: delete_sync_of,
+                object_label: Some(object_label_of),
                 flush: without_arguments_of::<1>,
                 finish: without_arguments_of::<2>,
                 gen_textures: generate_of::<4>,
@@ -2328,6 +2398,31 @@ mod tests {
             gl.set_sampler(&sampler, setting);
         }
         gl.delete_sampler(sampler);
+    }
+
+    // GL-71
+    #[test]
+    fn driver_labels_pass_the_kind_the_name_and_the_text() {
+        let mut functions = functions();
+        let name = |value| NonZeroU32::new(value).unwrap();
+        let (texture, renderbuffer) = (Texture(name(4)), Renderbuffer(name(5)));
+        let sampler = Sampler(name(6));
+        for (object, expected) in [
+            (Named::Texture(&texture), "label 0x1702 4 -1 \"a b\""),
+            (
+                Named::Renderbuffer(&renderbuffer),
+                "label 0x8D41 5 -1 \"a b\"",
+            ),
+            (Named::Sampler(&sampler), "label 0x82E6 6 -1 \"a b\""),
+        ] {
+            assert_eq!(driver(&functions).set_object_label(object, c"a b"), Ok(()));
+            assert_eq!(RECEIVED.take(), [expected]);
+        }
+        functions.0.object_label = None;
+        let gl = driver(&functions);
+        let result = gl.set_object_label(Named::Sampler(&sampler), c"a");
+        assert_eq!(result, Err(MissingFunction));
+        assert_eq!(RECEIVED.take(), Vec::<String>::new());
     }
 
     // GL-205・GL-206・GL-210
