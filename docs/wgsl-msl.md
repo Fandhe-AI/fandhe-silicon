@@ -108,6 +108,87 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 - 束縛しないバッファが、束縛したバッファと隣り合う番地になるとは限らない
 - 確保の終わりから 256 バイトより遠い添字は、device の試験では使わない
 
+### 束縛した範囲の外の添字の確かめ（TASK-1685 の 4/4）
+
+base は `060e386d`。device の要る試験は流していない（`#[ignore]`）。宣言の数だけを数える。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/4 | #23328 | `f3864658` |
+| 2/4 | #23330 | `8de39787` |
+| 3/4 | #23338 | `54de5fb7` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | base の 2 つの module の `#[test]`・`#[ignore` の属性の行を数える | 出力 (1) |
+| (2) | device に触らない試験 | 出力 (2) のコマンド（Linux で実行） | 出力 (2)。どれも通る |
+| (3) | 依存と CI の設定 | 3 つの squash の親との差と、base の `make deps-check` の終了コード | 出力 (3)。差は無い |
+| (4) | unsafe | 3 つの squash の親との差の `unsafe` を含む行を数える | 出力 (4)。どれも 0 行 |
+| (5) | CI | base の main の push の run | 出力 (5)。success |
+
+出力 (1):
+
+```text
+$ for m in wgsl_input_tests wgsl_compute; do for p in '#\[test\]' '#\[ignore'; do echo "$m $p $(git show 060e386d:crates/contract/src/backend_metal.rs | awk "/^ *mod $m \\{\$/{f=1; e=\$0; sub(/mod.*/, \"}\", e)} f{print} f&&\$0==e{exit}" | grep -c "^[[:space:]]*$p")"; done; done
+wgsl_input_tests #\[test\] 31
+wgsl_input_tests #\[ignore 0
+wgsl_compute #\[test\] 9
+wgsl_compute #\[ignore 9
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,test-support --lib wgsl_input_tests
+running 31 tests
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 873 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,test-support --lib wgsl_compute_cases
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 897 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal --test backend_metal_no_recording backend_metal_wgsl_
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out
+$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in f3864658 8de39787 54de5fb7; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== f3864658
+== 8de39787
+== 54de5fb7
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in f3864658 8de39787 54de5fb7; do echo "$c $(git diff -U0 $c^ $c -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe)"; done
+f3864658 0
+8de39787 0
+54de5fb7 0
+```
+
+出力 (5)（ignore の理由の文は省く）:
+
+```text
+$ gh run view 52292586478 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+060e386dd9693b7b03bb56791c2f175b2fdbac6e
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view --job 161733205790 --log | grep -oE '(device_tests::wgsl_compute|wgsl_compute_cases::translation_tests)::[a-z_]*(checks|outside)[a-z_]* \.\.\. (ok|ignored)' | sort -u
+device_tests::wgsl_compute::accesses_outside_the_bound_ranges_read_zero_and_write_nothing ... ignored
+device_tests::wgsl_compute::accesses_without_checks_stay_inside_the_bound_ranges ... ignored
+wgsl_compute_cases::translation_tests::every_outside_access_is_compared_and_every_loop_is_bounded ... ok
+wgsl_compute_cases::translation_tests::without_checks_every_outside_access_is_clamped_and_every_loop_is_bounded ... ok
+```
+
 ## CUDA C と違う綴り
 
 | CUDA C | MSL |
