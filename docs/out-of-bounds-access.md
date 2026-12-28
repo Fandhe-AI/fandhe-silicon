@@ -455,3 +455,22 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib out_of_bound
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::out_of_bounds_query_device_tests -- --ignored --nocapture
 ```
+
+## CUDA の鍵の値の確かめ（TASK-1591 の 4/4）
+
+2/4 の squash（`cb73ab15`）が変えたファイル。`Cargo.lock`・`deps-approved.toml`・`crates/contract/tests/` の差は無く、`crates/` の足した行に `unsafe` は無い。
+
+```sh
+git diff --name-only cb73ab15^ cb73ab15
+```
+
+```text
+README.md
+crates/contract/src/backend_cuda.rs
+docs/out-of-bounds-access.md
+docs/repo-structure/docs-contract-types.md
+```
+
+`cb73ab15` を祖先に持つ main の push の CI の run `52289772010` は `success`（`headSha` は `7ee74c80`）。
+
+`#[ignore]` の `the_five_keys_and_a_stronger_tier_over_the_device` は、この節では流していない。
