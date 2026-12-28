@@ -49,7 +49,7 @@ GL の背後実装が、サンプラーの値を GL の番号へ写す関数と�
 | ロストの後の作成は、GL を呼ばずに `DeviceLost`。破棄はできる | `a_lost_device_creates_nothing_and_still_deletes` |
 | 数は `sampler_counts` が答える。公開の計数器（`internal_counters`）には載せない | `a_sampler_is_created_with_its_settings_counted_and_deleted_once` |
 
-- 名前（ラベル）は GL へ送らない
+- 名前は `create_labelled_sampler` が受け、[gl-device](gl-device.md) の「物に名前を付ける」のとおり扱う。`create_sampler` は名前を渡さない
 - 模擬は、ドライバーの動きを持たない。照らすのは呼び出しの列と引数
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device::samplers`。

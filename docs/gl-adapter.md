@@ -98,7 +98,7 @@ sRGB のテクスチャを、GL の clear の代わりにシェーダーでク�
 | 読めないとき | `GL_RENDERER` が読めなければ `mali` を含むときと同じ。拡張の名前が 1 つでも読めなければ、拡張は無いものとする | `an_unreadable_string_never_turns_the_debug_functions_on` |
 
 - 選んだ結果は、device を開くときに [gl-device](gl-device.md) の「名前を送るかの門」へ渡る
-- debug の関数を呼ぶコードは無い。見るのは版と拡張の名前だけで、関数ポインタは見ない
+- 選び方が見るのは版と拡張の名前だけで、関数ポインタは見ない。呼ぶ側は [gl-device](gl-device.md) の「物に名前を付ける」
 
 ## 完了の条件の確かめ（TASK-2596 の 4/4）
 

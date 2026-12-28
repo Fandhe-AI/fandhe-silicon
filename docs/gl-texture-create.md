@@ -110,6 +110,7 @@ GL の背後実装が、テクスチャの記述子から GL の target と確�
 | 数は `texture_counts` が答える。公開の計数器（`internal_counters`）には載せない | `a_texture_is_allocated_counted_and_deleted_once` |
 | 既定の framebuffer を表すテクスチャは、mip と層が 1、幅と高さが 0。作るときも破棄するときも、その GL の物を作らず消さない | `the_default_framebuffer_is_an_empty_texture_that_gl_never_deletes` |
 
+- 名前（`desc.label`）の扱いは [gl-device](gl-device.md) の「物に名前を付ける」
 - 確保した中身は決まっていない
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device::textures`。

@@ -51,6 +51,15 @@ impl Name {
             Self::DefaultFramebuffer => {}
         }
     }
+
+    /// 名前を付ける相手。既定の framebuffer は、この device の物でないので付けない。
+    fn named(&self) -> Option<Named<'_>> {
+        match self {
+            Self::Texture { name, .. } => Some(Named::Texture(name)),
+            Self::Renderbuffer(name) => Some(Named::Renderbuffer(name)),
+            Self::DefaultFramebuffer => None,
+        }
+    }
 }
 
 /// 発行済みのテクスチャ 1 つ。
@@ -177,12 +186,14 @@ impl GlDevice {
     ///
     /// - 作り方を選べない記述子は、GL を呼ばずに `texture::plan` のエラー。
     /// - 順番・溜まっていたエラー・確保の失敗の扱いは、バッファの `allocate` と同じ。
+    /// - 名前（`desc.label`）は、`Labels` が送ると決めた device だけが、確保の後に付ける。途中の NUL は `InvalidArgument`。
     pub(super) fn create_texture(
         &self,
         desc: &TextureDescriptor<'_>,
     ) -> Result<TextureHandle, ContractError> {
         self.check_not_lost()?;
         let plan = plan(desc, self.texture_support)?;
+        let label = self.prepare_label(desc.label)?;
         let id = next_id(OP)?;
 
         let gl = self.enter()?;
@@ -203,6 +214,12 @@ impl GlDevice {
             }
             None => return Err(self.allocation_failure(OP, &errors)),
         };
+        if let (Some(label), Some(object)) = (&label, name.named())
+            && let Err(errors) = self.name_object(&gl, object, label)
+        {
+            name.delete(&gl);
+            return Err(self.allocation_failure(OP, &errors));
+        }
         Ok(self.issue_texture(id, name, desc))
     }
 
@@ -313,6 +330,7 @@ mod tests {
     const GL43: ContextVersion = ContextVersion::Desktop((4, 3), Core);
 
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
+    const GL_INVALID_VALUE: u32 = 0x0501;
     const GEN_TEXTURES: Call = Call::Gl(GlCall::GenTextures);
     const GEN_RENDERBUFFERS: Call = Call::Gl(GlCall::GenRenderbuffers);
     const MARK: Row<'_> = Row::passes(Call::Egl(EglCall::MakeCurrent), "");
@@ -358,6 +376,17 @@ mod tests {
             simulation: Simulation,
             errors: &[u64],
         ) -> Self {
+            Self::valued(SAMPLE.gl, context, devices, simulation, errors)
+        }
+
+        /// `new` の、模擬が返す GL の値を選ぶもの。
+        fn valued(
+            values: GlValues,
+            context: ContextVersion,
+            devices: usize,
+            simulation: Simulation,
+            errors: &[u64],
+        ) -> Self {
             let simulation = (0..devices)
                 .fold(simulation, |simulation, _| {
                     simulation
@@ -366,7 +395,6 @@ mod tests {
                         .answering(Call::Gl(GlCall::GenFramebuffers), &[33, 44])
                 })
                 .answering(GET_ERROR, &[&vec![0; devices], errors].concat());
-            let values = SAMPLE.gl;
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
             let part = Arc::new(GlPart {
@@ -815,5 +843,137 @@ mod tests {
     fn the_device_offers_no_texture_operations() {
         let fixture = Fixture::new(ES30, 1, Simulation::new(), &[]);
         assert!(fixture.open().textures().is_none());
+    }
+
+    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
+
+    const LIMIT_QUERY: Row<'_> = Row::passes(Call::Gl(GlCall::GetIntegerv), "0x82E8");
+    const LABEL: Call = Call::Gl(GlCall::ObjectLabel);
+
+    /// 名前の長さの上限を `limit` と答える context に、名前を送る device を開く。
+    fn labelled(limit: i32, simulation: Simulation, errors: &[u64]) -> (Fixture, GlDevice) {
+        let integers = vec![(IntegerName::MAX_LABEL_LENGTH, limit)].leak();
+        let values = GlValues {
+            integers,
+            ..SAMPLE.gl
+        };
+        let fixture = Fixture::valued(values, ES30, 1, simulation, errors);
+        let mut device = fixture.open();
+        device.labels = Labels::new(DebugChoice::Use, InstanceFlags::empty());
+        (fixture, device)
+    }
+
+    fn named<'a>(label: &'a str, mut desc: TextureDescriptor<'a>) -> TextureDescriptor<'a> {
+        desc.label = Some(label);
+        desc
+    }
+
+    // GL-71
+    #[test]
+    fn a_label_is_attached_after_the_storage_is_allocated() {
+        let renderbuffer = descriptor([8, 4, 1], ATTACHMENT, (1, 1));
+        for (generated, desc, args) in [
+            (GEN_TEXTURES, plain(), "0x1702 71 \"name\""),
+            (GEN_RENDERBUFFERS, renderbuffer, "0x8D41 71 \"name\""),
+        ] {
+            let simulation = Simulation::new().answering(generated, &[71]);
+            let (fixture, device) = labelled(8, simulation, &[0, 0, 0]);
+            let (result, calls) = fixture.during(|| device.create_texture(&named("name", desc)));
+            result.unwrap();
+            let tail = [LIMIT_QUERY, Row::passes(LABEL, args), READ_ERROR];
+            assert_calls(&calls[calls.len() - 3..], &tail);
+            // 名前は、確保の後のエラーを読み切ってから付ける。
+            assert_calls(&calls[calls.len() - 4..calls.len() - 3], &[READ_ERROR]);
+            assert_eq!(device.internal_counters().naming_failures(), 0);
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-71
+    #[test]
+    fn without_the_gate_or_a_name_no_label_call_is_made() {
+        for (send, label) in [(false, Some("name")), (true, None)] {
+            let simulation = Simulation::new().answering(GEN_TEXTURES, &[71]);
+            let fixture = Fixture::new(ES30, 1, simulation, &[0, 0]);
+            let mut device = fixture.open();
+            if send {
+                device.labels = Labels::new(DebugChoice::Use, InstanceFlags::empty());
+            }
+            let mut desc = plain();
+            desc.label = label;
+            let (result, calls) = fixture.during(|| device.create_texture(&desc));
+            result.unwrap();
+            assert_eq!(calls.len(), 7, "{send} {label:?}");
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-71
+    #[test]
+    fn a_label_of_the_limit_or_longer_is_counted_and_not_sent() {
+        // 長さはバイトで数える。「名名名」は 9 バイト。
+        for (limit, label, sent) in [
+            (8, "1234567", true),
+            (8, "12345678", false),
+            (8, "名名名", false),
+            (0, "", false),
+        ] {
+            let simulation = Simulation::new().answering(GEN_TEXTURES, &[71]);
+            let (fixture, device) = labelled(limit, simulation, &[0, 0, 0]);
+            let (result, calls) = fixture.during(|| device.create_texture(&named(label, plain())));
+            result.unwrap();
+            assert_eq!(calls.iter().any(|call| call.call == LABEL), sent, "{label}");
+            let failures = device.internal_counters().naming_failures();
+            assert_eq!(failures, u64::from(!sent), "{label}");
+            assert_eq!(counts(&device), [1, 0]);
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-71
+    #[test]
+    fn an_error_of_the_label_call_is_counted_and_keeps_the_texture() {
+        let simulation = Simulation::new().answering(GEN_TEXTURES, &[71, 71]);
+        let invalid = u64::from(GL_INVALID_VALUE);
+        let (fixture, device) = labelled(8, simulation, &[0, 0, invalid, 0, 0, 0, 0]);
+        device.create_texture(&named("name", plain())).unwrap();
+        assert_eq!(device.internal_counters().naming_failures(), 1);
+        // 読んだエラーは、次の作成にも投入にも持ち越さない。
+        device.create_texture(&named("name", plain())).unwrap();
+        assert_eq!(device.internal_counters().naming_failures(), 1);
+        assert_eq!(device.part.context.take_kept_errors(), [0_u32; 0]);
+        fixture.assert_all_used();
+    }
+
+    // GL-71・GL-329
+    #[test]
+    fn a_fatal_error_after_the_label_call_deletes_the_texture_and_loses_the_device() {
+        for code in [GL_OUT_OF_MEMORY, GL_CONTEXT_LOST] {
+            let simulation = Simulation::new().answering(GEN_TEXTURES, &[71]);
+            let (fixture, device) = labelled(8, simulation, &[0, 0, u64::from(code), 0]);
+            let (result, calls) = fixture.during(|| device.create_texture(&named("name", plain())));
+            assert_eq!(result.err(), Some(lost(&device)), "{code:#06X}");
+            assert_calls(&calls[calls.len() - 1..], &[DELETE_TEXTURE]);
+            assert_eq!(counts(&device), [0, 0]);
+            let out_of_memory = device.part.context.is_out_of_memory();
+            assert_eq!(out_of_memory, code == GL_OUT_OF_MEMORY);
+            fixture.assert_all_used();
+        }
+    }
+
+    // GL-71
+    #[test]
+    fn a_nul_byte_in_a_label_is_refused_before_any_gl_call() {
+        let fixture = Fixture::new(ES30, 1, Simulation::new(), &[]);
+        let device = fixture.open();
+        let (result, calls) = fixture.during(|| device.create_texture(&named("a\0b", plain())));
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_calls(&calls, &[]);
+        let mut desc = QuerySetDescriptor::new(QueryType::Occlusion, 1);
+        desc.label = Some("a\0b");
+        let (result, calls) = fixture.during(|| device.create_query_set(&desc));
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_calls(&calls, &[]);
+        fixture.assert_all_used();
     }
 }

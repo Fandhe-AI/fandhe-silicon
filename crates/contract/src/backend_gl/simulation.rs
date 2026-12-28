@@ -69,6 +69,7 @@ calls! {
         FenceSync = "glFenceSync",
         GetSynciv = "glGetSynciv",
         DeleteSync = "glDeleteSync",
+        ObjectLabel = "glObjectLabel",
         ClientWaitSync = "glClientWaitSync",
         Flush = "glFlush",
         Finish = "glFinish",
