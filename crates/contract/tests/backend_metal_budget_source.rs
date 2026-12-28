@@ -25,6 +25,25 @@ fn the_budget_is_checked_after_the_limit_and_before_the_reclaim() {
 }
 
 #[test]
+fn the_budget_counts_the_length_asked_from_metal() {
+    let body = SOURCE
+        .split_once("fn check_allocation_budget(")
+        .and_then(|(_, rest)| rest.split_once("fn issue_buffer("))
+        .map(|(body, _)| body)
+        .expect("check_allocation_budget");
+    let positions: Vec<usize> = [
+        ".pool.growth(PoolKey { byte_len, class })",
+        "let growth = class.native_len(growth).unwrap_or(u64::MAX);",
+        "check_memory_budget(",
+        "                growth,\n",
+    ]
+    .iter()
+    .map(|step| body.find(step).expect(step))
+    .collect();
+    assert!(positions.is_sorted(), "{positions:?}");
+}
+
+#[test]
 fn no_placement_reaches_the_allocation_around_the_budget_check() {
     let body = SOURCE
         .split_once("fn allocate_placed(")

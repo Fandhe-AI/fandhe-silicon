@@ -32509,12 +32509,14 @@ mod imp {
         /// 前に呼ぶ。予算は `recommendedMaxWorkingSetSize`、使用量は `currentAllocatedSize` のこの時点の値。
         ///
         /// 再利用の一覧にある大きさと種類は、使用量に入っているので、増える量を 0 にする。
+        /// 増える量は、下位に確保を求める長さ（`native_len`）で数える。
         fn check_allocation_budget(
             &self,
             byte_len: u64,
             class: BufferClass,
         ) -> Result<(), ContractError> {
             let growth = self.lock_buffers().pool.growth(PoolKey { byte_len, class });
+            let growth = class.native_len(growth).unwrap_or(u64::MAX);
             let heap = super::metal_heap(
                 self.device.hasUnifiedMemory(),
                 NSProcessInfo::processInfo().physicalMemory(),
