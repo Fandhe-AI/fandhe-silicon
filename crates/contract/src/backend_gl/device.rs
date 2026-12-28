@@ -557,8 +557,6 @@ impl GlDevice {
     }
 
     /// 解放を受け付けたバッファ・テクスチャ・サンプラー・問合せの組のうち、GPU が使い終えた物を GL から消す。
-    ///
-    /// 問合せの組を使う命令は無いので、組は待たずに消す。
     fn delete_unused(&self, gl: &Current<'_>) {
         let confirmed = self.confirmed_submission();
         let mut buffers = self.lock_buffers();
@@ -572,7 +570,7 @@ impl GlDevice {
         drop(buffers);
         self.lock_textures().delete_doomed(gl, confirmed);
         self.lock_samplers().delete_doomed(gl, confirmed);
-        self.lock_query_sets().delete_doomed(gl);
+        self.lock_query_sets().delete_doomed(gl, confirmed);
     }
 
     /// 順番が取れれば、解放を受け付けた物を GL から消す。取れなければ、次に順番を取ったときに消す。

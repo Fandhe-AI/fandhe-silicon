@@ -8,7 +8,7 @@ GL の背後実装が、記録先（`CommandEncoder`）ごとに命令の列を�
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 記録中の表 | `crates/contract/src/backend_gl/encoder.rs` の `OpenEncoders`。記録先の識別子ごとに命令の列を持つ。子モジュールは非公開で、`#![forbid(unsafe_code)]` | 同ファイル |
-| 命令 | 同じファイルの `Command`。束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）と、試験のビルドにだけ在る `Numbered`・`BindBuffer`・`Use`。`Command::used` が、使う物（`Used`）を答える | 同ファイル |
+| 命令 | 同じファイルの `Command`。束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）、問合せの `BeginQuery`・`EndQuery`・`WriteTimestamp`（[gl-query-set](gl-query-set.md)）と、試験のビルドにだけ在る `Numbered`・`BindBuffer`・`Use`。`Command::used` が、使う物（`Used`）を答える | 同ファイル |
 | 記録先を作る所 | `crates/contract/src/backend_gl/device.rs` の `create_encoder`。device（[gl-device](gl-device.md)）が表を 1 つ持つ | 同ファイル |
 | 列を取り出す所 | `OpenEncoders::finish`。呼ぶのは device の内側の投入（[gl-submit](gl-submit.md)）と試験だけ。device の `submit` は `Unsupported` を返す | `grep -rn 'encoders.finish' crates/contract/src/backend_gl` |
 | GL の呼び出し | 無い。`encoder.rs` は `Current`（[gl-backend-skeleton](gl-backend-skeleton.md)）を受け取らない | 同ファイルの `use` と署名 |
@@ -20,6 +20,7 @@ GL の背後実装が、記録先（`CommandEncoder`）ごとに命令の列を�
 | ---- | ---- | ---- |
 | 始める（`begin`） | 空の命令の列を表に入れる | `encoder` の `a_finished_recording_returns_its_commands_in_order` |
 | 記録する（`record`） | 列の末尾に命令を足す。表に無い識別子は `InvalidArgument` | 同上・`a_closed_recording_is_gone_and_the_others_stay` |
+| 列を見て記録する（`record_with`） | 列を渡した関数が返した命令を、末尾に足す。関数がエラーを返せば何も足さず、表に無い識別子では関数を呼ばずに `InvalidArgument` | `device::query_sets` の `one_occlusion_query_is_open_at_a_time_in_a_recording`・`a_query_the_set_does_not_hold_is_not_recorded` |
 | まとめて記録する（`record_all`） | 列の末尾に命令を順に足す。間にほかの命令は入らない。表に無い識別子では `InvalidArgument` | `device::bind_groups` の `a_set_group_is_recorded_at_the_slots_of_the_pipeline_layout`・`a_group_is_set_only_where_the_pipeline_layout_has_its_layout` |
 | 終える（`finish`） | 渡した識別子の順に列を取り出し、表から外す | `a_finished_recording_returns_its_commands_in_order`・`a_finished_recording_takes_no_more_commands` |
 | 終えられない | 表に無い識別子か、同じ識別子が 2 回あれば `InvalidArgument`。どの列も表に残る | `a_rejected_finish_ends_no_recording` |

@@ -18,6 +18,12 @@ use super::bind_group::Bound;
 pub(super) enum Command {
     /// 種類ごとの slot に、束縛の組の資源を 1 つ束縛する。sampler の slot は、テクスチャの slot と別に数えたもの。
     Bind { slot: u8, bound: Bound },
+    /// `set` の組の `index` 番の query で、遮蔽の問合せを始める。
+    BeginQuery { set: u64, index: u32 },
+    /// 始まっている遮蔽の問合せを終える。`set` は始めた命令の組で、GL に渡す target を引くために持つ。
+    EndQuery { set: u64 },
+    /// `set` の組の `index` 番の query に、時刻を書く。
+    WriteTimestamp { set: u64, index: u32 },
     /// 試験で列の順を見分ける命令。
     #[cfg(test)]
     Numbered(u32),
@@ -35,6 +41,17 @@ pub(super) enum Used {
     Buffer(u64),
     Texture(u64),
     Sampler(u64),
+    QuerySet(u64),
+}
+
+/// 記録の中で、始まって終わっていない遮蔽の問合せの組。同時に始められるのは 1 つだけ。
+pub(super) fn open_query(recorded: &[Command]) -> Option<u64> {
+    let last = recorded.iter().rev().find_map(|command| match *command {
+        Command::BeginQuery { set, .. } => Some(Some(set)),
+        Command::EndQuery { .. } => Some(None),
+        _ => None,
+    });
+    last.flatten()
 }
 
 impl Command {
@@ -46,6 +63,9 @@ impl Command {
                 Bound::Sampler { id } => Used::Sampler(id),
                 Bound::Texture { id, .. } | Bound::Image { id, .. } => Used::Texture(id),
             }),
+            Self::BeginQuery { set, .. }
+            | Self::EndQuery { set }
+            | Self::WriteTimestamp { set, .. } => Some(Used::QuerySet(set)),
             #[cfg(test)]
             Self::Numbered(_) => None,
             #[cfg(test)]
@@ -76,6 +96,21 @@ impl OpenEncoders {
     /// `id` の列の末尾に命令を足す。記録中でなければ `InvalidArgument`。
     pub(super) fn record(&self, id: u64, command: Command) -> Result<(), ContractError> {
         self.record_all(id, [command])
+    }
+
+    /// `id` の列を `command` に渡し、返した命令を末尾に足す。記録中でなければ `command` を呼ばずに `InvalidArgument`。
+    ///
+    /// `command` がエラーを返せば、何も足さない。表の錠を持って呼ぶので、`command` の中でこの表を使わないこと。
+    pub(super) fn record_with(
+        &self,
+        id: u64,
+        command: impl FnOnce(&[Command]) -> Result<Command, ContractError>,
+    ) -> Result<(), ContractError> {
+        let mut open = self.lock();
+        let recorded = open.get_mut(&id).ok_or_else(not_open)?;
+        let command = command(recorded)?;
+        recorded.push(command);
+        Ok(())
     }
 
     /// `id` の列の末尾に、命令を順に足す。間にほかの命令は入らない。記録中でなければ `InvalidArgument` で、1 つも足さない。
