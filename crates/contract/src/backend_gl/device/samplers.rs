@@ -110,7 +110,7 @@ impl GlDevice {
     ///
     /// - 写し方の無い値は、GL を呼ばずに `sampler::settings` のエラー。
     /// - GL に在る数が `CAPACITY` なら `CapacityExceeded`。device は使い続けられる。破棄を受け付けた物が残っているときだけ、
-    ///   断る前に順番を取って、使い終えた物を消す。残っていなければ、順番を待たず、GL も呼ばない。
+    ///   断る前に順番を取って、使い終えた物を消す（取れなければ `Timeout`）。残っていなければ、順番を待たず、GL も呼ばない。
     /// - 順番・溜まっていたエラー・作成の失敗の扱いは、バッファの `allocate` と同じ。
     pub(super) fn create_sampler(
         &self,
@@ -124,8 +124,9 @@ impl GlDevice {
             samplers.is_full() && !samplers.doomed.is_empty()
         };
         if waits_for_deletion {
-            self.flush_doomed();
-            self.check_not_lost()?;
+            // 順番が取れないことやロストを、上限のせいにしない。
+            let gl = self.enter()?;
+            self.delete_doomed(&gl)?;
         }
         self.lock_samplers().reserve()?;
         let created = self.create_reserved(id, *resolved, settings);
@@ -480,6 +481,32 @@ mod tests {
         assert_calls(&calls, &[MARK]);
         assert_eq!(counts(&device), [3_999, 1]);
         fixture.assert_all_used();
+    }
+
+    #[test]
+    fn a_full_device_names_the_reason_it_could_not_make_room() {
+        let simulation = Simulation::new().answering(GEN_SAMPLERS, &[71]);
+        let fixture = Fixture::new(1, simulation, &[0; 2]);
+        let device = fixture.open();
+        device.create_sampler(&plain()).unwrap();
+        {
+            let mut samplers = device.lock_samplers();
+            let (_, sampler) = samplers.live.pop_first().unwrap();
+            samplers.doomed.push(sampler);
+            samplers.reserved = 3_999;
+        }
+        // 順番が取れない。
+        let turn = fixture.part.context.enter().unwrap();
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| device.create_sampler(&plain()).map(|_| ()));
+            assert_eq!(waiting.join().unwrap(), Err(ContractError::Timeout));
+        });
+        drop(turn);
+        // 同じ context のメモリ不足。
+        fixture.part.context.set_out_of_memory();
+        assert_eq!(device.create_sampler(&plain()).err(), Some(lost(&device)));
+        // 断った作成は、枠を取っていない。
+        assert_eq!(device.lock_samplers().reserved, 3_999);
     }
 
     // GL-329
