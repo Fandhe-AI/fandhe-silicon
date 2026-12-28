@@ -679,6 +679,12 @@ fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
         device.allocate_placed(&bad_pair),
         Err(ContractError::InvalidArgument(_))
     ));
+    crate::placement_support::assert_managed_memory_ops(&device, &buffer, |op| {
+        ContractError::Unsupported {
+            op,
+            backend: BACKEND,
+        }
+    });
     device.free(buffer);
 }
 
@@ -706,6 +712,11 @@ fn a_lost_device_refuses_placed_allocations() {
         device.is_write_combined(&buffer),
         Err(ContractError::DeviceLost { .. })
     ));
+    crate::placement_support::assert_managed_memory_ops(&device, &buffer, |_| {
+        ContractError::DeviceLost {
+            generation: device.current_generation(),
+        }
+    });
     device.destroy(buffer);
 }
 
