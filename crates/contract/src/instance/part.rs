@@ -6,7 +6,7 @@ use fandhe_silicon_core::adapter::{AdapterInfo, PowerPreference};
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::device::{Device, DeviceRequest};
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::instance::{InstanceDescriptor, MemoryBudgetThresholds};
+use fandhe_silicon_core::instance::{InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
 /// device を作るときに部品へ渡す、記述子の値。`flags` は `InstanceFlags::effective` を当てた値。
@@ -14,6 +14,8 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 pub(crate) struct PartContext {
     pub(crate) flags: InstanceFlags,
     pub(crate) memory_budget_thresholds: MemoryBudgetThresholds,
+    /// `check` を通った値。`enabled` は、adapter の `SHADER_LOG` が `S2` のときだけ立つ。
+    pub(crate) shader_log: ShaderLogOptions,
 }
 
 /// 背後実装 1 つ分の部品。

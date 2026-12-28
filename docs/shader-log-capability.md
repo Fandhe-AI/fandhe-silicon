@@ -1,6 +1,6 @@
 # シェーダーのログの能力の鍵（TASK-1569）
 
-シェーダー（カーネル）の中から出したログを、診断の口で受け取れるかを能力の問合せで問う鍵と、CUDA の背後実装が返す値の所在を置く。診断の口とメッセージの型は [diagnostic-message](diagnostic-message.md)。
+シェーダー（カーネル）の中から出したログを、診断の口で受け取れるかを能力の問合せで問う鍵と、CUDA の背後実装が返す値の所在を置く。診断の口とメッセージの型は [diagnostic-message](diagnostic-message.md)、ログを受け取る指定は [shader-log-request](shader-log-request.md)。
 
 ## 所在
 

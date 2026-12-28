@@ -78,3 +78,31 @@ fn named_backend_in_the_build_is_unavailable() {
         );
     }
 }
+
+// ERR-71
+#[cfg(feature = "sync-request")]
+#[test]
+fn a_shader_log_request_to_a_backend_that_cannot_receive_it_is_unsupported() {
+    let mut logging = InstanceDescriptor::default();
+    logging.shader_log.enabled = true;
+    let mut resized = InstanceDescriptor::default();
+    resized.shader_log.buffer_bytes = 4096;
+    let mut oversized = logging.clone();
+    oversized.shader_log.buffer_bytes = u32::MAX;
+    for backend in enabled_backends().iter().filter_map(BackendSet::to_kind) {
+        for descriptor in [&logging, &resized] {
+            assert_eq!(
+                requested(descriptor, backend),
+                Err(ContractError::Unsupported {
+                    op: "request(shader log)",
+                    backend,
+                })
+            );
+        }
+        let result = requested(&oversized, backend);
+        assert!(
+            matches!(result, Err(ContractError::InvalidArgument(_))),
+            "{backend:?}: {result:?}"
+        );
+    }
+}
