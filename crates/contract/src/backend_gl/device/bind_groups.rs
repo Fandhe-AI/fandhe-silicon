@@ -98,9 +98,9 @@ impl GlDevice {
                         },
                         Resource::Texture { texture, view },
                     ) => {
-                        self.bindable_target(declaration.binding, texture)?;
+                        let target = self.bindable_target(declaration.binding, texture)?;
                         check_storage_texture_binding(*format, *view_dimension, view)?;
-                        image(texture, view, *format, *access, self.context)?
+                        image(texture, target, view, *format, *access, self.context)?
                     }
                     _ => {
                         let reason = "is declared as another kind of resource";
@@ -492,7 +492,7 @@ mod tests {
     // GL-204
     #[test]
     fn a_storage_texture_is_an_image_of_one_level() {
-        use TextureViewDimension::{D2, D2Array, D3};
+        use TextureViewDimension::{CubeArray, D2, D2Array, D3};
         let device = Fixture::new().open();
         let (layers, desc) = texture(&device, TextureDimension::D2, 4, IMAGE, |_| {});
         let (volume, volume_desc) = texture(&device, TextureDimension::D3, 8, IMAGE, |_| {});
@@ -550,6 +550,49 @@ mod tests {
             let refused = Err(unsupported("create_bind_group"));
             assert_eq!(bind(&device, &declared, given), refused, "{range:?}");
         }
+
+        // 正方形で層数が 6 の倍数のテクスチャは cube で確保するので、2 次元の配列としては束縛しない。
+        for (count, dimension, shown) in [
+            (6, D2Array, false),
+            (12, D2Array, false),
+            (6, CubeArray, false),
+            (12, CubeArray, true),
+        ] {
+            let (texture, desc) = texture(&device, TextureDimension::D2, count, IMAGE, |_| {});
+            let view = view(&desc, dimension, [0, 1], [0, count]);
+            let declared = [(4, BindingType::storage_texture(access, format, dimension))];
+            let texture = &texture;
+            let given = [(4, Resource::Texture { texture, view })];
+            let bound = bind(&device, &declared, given);
+            if shown {
+                let layer = match bound.as_deref() {
+                    Ok([(_, Bound::Image { layer, .. })]) => *layer,
+                    _ => panic!("{count} {dimension:?}: {bound:?}"),
+                };
+                assert_eq!(layer, None);
+            } else {
+                let refused = Err(unsupported("create_bind_group"));
+                assert_eq!(bound, refused, "{count} {dimension:?}");
+            }
+        }
+
+        // 層を 1 つに絞る view は、cube で確保したテクスチャでもその面を束縛する。
+        let (cube, desc) = texture(&device, TextureDimension::D2, 6, IMAGE, |_| {});
+        let view = view(&desc, D2, [0, 1], [3, 1]);
+        let declared = [(4, BindingType::storage_texture(access, format, D2))];
+        let texture = &cube;
+        let bound = bind(
+            &device,
+            &declared,
+            [(4, Resource::Texture { texture, view })],
+        );
+        assert!(
+            matches!(
+                bound.as_deref(),
+                Ok([(_, Bound::Image { layer: Some(3), .. })])
+            ),
+            "{bound:?}"
+        );
     }
 
     #[test]

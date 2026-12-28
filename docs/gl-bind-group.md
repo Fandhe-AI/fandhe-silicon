@@ -38,6 +38,7 @@ GL の背後実装が、束縛の組の項目を照らして GL に渡す値を�
 | 標本化するテクスチャの view が、全部の層を指さないか、確保したときの target に合わない次元を持つ | `Unsupported`。GL は、どちらもそのままでは見せられない | `a_view_gl_cannot_show_is_refused` |
 | 標本化するテクスチャの view が、面を選ばずに、テクスチャと違う形式を持つ | `Unsupported` | `a_sampled_view_of_another_format_is_refused` |
 | storage texture の view が、全部の層を指さない配列 | `Unsupported` | `a_storage_texture_is_an_image_of_one_level` |
+| storage texture の配列の view が、確保したときの target に合わない次元を持つ（cube で確保したテクスチャの 2 次元の配列の view を含む） | `Unsupported` | 同上 |
 | storage texture のテクスチャか宣言の形式が、context で画像に束縛できない | `Unsupported` | `a_format_gl_cannot_bind_as_an_image_is_refused`・`backend_gl::format::tests::image_formats_depend_on_the_context` |
 | renderbuffer か既定の framebuffer を渡した | `InvalidArgument` | `images_that_are_no_gl_texture_are_refused` |
 | ほかの device の配置か資源 | `DeviceMismatch` | `handles_the_device_does_not_hold_are_refused` |
