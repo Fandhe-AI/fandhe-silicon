@@ -100,9 +100,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `crates/core/tests/placed_allocation_stub.rs` | `StubDevice` と `ValidationLayer` での操作の値 |
 | `crates/core/tests/scoped_device_forward.rs`・`validation_layer_forward.rs` | 包む型が中の値を変えずに返すこと |
 | `crates/contract/src/backend_gl/device.rs` の `every_other_operation_is_unsupported_and_calls_no_gl_function` | GL の返し |
-| `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | 背後実装が使う返しのマクロの 6 つの操作（Metal が使うのは、中身を移す・助言する・捨てる 4 つ）が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
+| `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | 背後実装が使う返しのマクロの 6 つの操作（Metal と CUDA が使うのは、中身を移す・助言する・捨てる 4 つ）が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
 | Vulkan の `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused`・`a_budgeted_allocation_is_refused_without_changing_anything` | CUDA の置き場の扱いと、予算の指定がある確保の拒否（device が要るので `#[ignore]`） |
+| CUDA の `resource_report_device_tests.rs` の `a_lost_device_refuses_placed_allocations` | device を失った後の置き場つきの確保と `is_write_combined` が `DeviceLost` を返すこと（feature `fault-injection`。device が要るので `#[ignore]`） |
 | `crates/contract/tests/backend_cuda_budget_source.rs` | CUDA の予算の照らしが、回収と下位の確保より前にあること（ソースの字句。device に触らない） |
 | `crates/contract/src/placement_support.rs` の単体試験 | 鍵の値の区別 |
 | 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`） |

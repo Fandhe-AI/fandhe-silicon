@@ -683,6 +683,33 @@ fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
 }
 
 // TASK-1816 のポインタ。
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_lost_device_refuses_placed_allocations() {
+    use fandhe_silicon_core::memory::{AllocationDescriptor, MemoryPlacement};
+    let device = open();
+    let desc = AllocationDescriptor::new(64, BufferUsage::STORAGE, MemoryPlacement::GpuOnly);
+    let buffer = device.allocate_placed(&desc).expect("allocate");
+    assert_eq!(
+        device.simulate_device_lost(DeviceLostReason::Unknown),
+        Ok(())
+    );
+    // 組の誤りよりも先に断る。
+    for desc in [desc, desc.with_write_combined(true)] {
+        assert!(matches!(
+            device.allocate_placed(&desc),
+            Err(ContractError::DeviceLost { .. })
+        ));
+    }
+    assert!(matches!(
+        device.is_write_combined(&buffer),
+        Err(ContractError::DeviceLost { .. })
+    ));
+    device.destroy(buffer);
+}
+
+// TASK-1816 のポインタ。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn a_budgeted_allocation_is_refused_without_changing_anything() {
@@ -704,6 +731,9 @@ fn a_budgeted_allocation_is_refused_without_changing_anything() {
         // `memory_report` も同じ錠を取るので、件数は別の文で読んで錠を放す。
         let entries = device.lock().pool.entries;
         let before = (entries, device.memory_report());
+        // すぐに取り出せる空きが、狙ったとおりに在るか無いか。
+        let ready = if pooled { 64 } else { 0 };
+        assert_eq!(before.1.held().cached_bytes(), ready);
         assert!(matches!(
             device.allocate_placed(&budgeted),
             Err(ContractError::BackendFailure { .. })
