@@ -16,7 +16,8 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_usage_for_role,
+    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps, UsageRole,
+    validate_usage_for_role,
 };
 use fandhe_silicon_core::stub_device::StubDevice;
 use std::cell::{Cell, RefCell};
@@ -121,6 +122,14 @@ impl MemoryProbe {
             Some((at, error)) if *at == k => Err(error.clone()),
             _ => Ok(()),
         }
+    }
+}
+
+/// 対応付けを持たない試験用の型が返す `Unsupported`。
+fn map_unsupported(op: &'static str) -> ContractError {
+    ContractError::Unsupported {
+        op,
+        backend: BackendKind::Metal,
     }
 }
 
@@ -323,6 +332,57 @@ impl MemoryOps for MemoryProbe {
         self.enter(MemCall::Other(op))?;
         self.inner.memory()
     });
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn map_async(
+        &self,
+        _: &BufferHandle,
+        _: MapMode,
+        _: u64,
+        _: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        let entered = self.enter(MemCall::Other("map_async"));
+        callback(entered.and(Err(map_unsupported("map_async"))));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn map_async(
+        &self,
+        _: &BufferHandle,
+        _: MapMode,
+        _: u64,
+        _: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    ) {
+        let entered = self.enter(MemCall::Other("map_async"));
+        callback(entered.and(Err(map_unsupported("map_async"))));
+    }
+
+    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("unmap"))?;
+        Err(map_unsupported("unmap"))
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        _: &'a BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        self.enter(MemCall::Other("mapped_range"))?;
+        Err(map_unsupported("mapped_range"))
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        _: &'a mut BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        self.enter(MemCall::Other("mapped_range_mut"))?;
+        Err(map_unsupported("mapped_range_mut"))
+    }
 }
 
 impl Capabilities for MemoryProbe {

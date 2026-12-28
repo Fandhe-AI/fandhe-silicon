@@ -8,6 +8,10 @@
 #[path = "../../core/tests/common/placement_ops.rs"]
 mod placement_ops;
 
+#[macro_use]
+#[path = "../../core/tests/common/map_ops_stub.rs"]
+mod map_ops_stub;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
@@ -208,6 +212,8 @@ impl MemoryOps for FailingAllocation {
     }
 
     placement_ops_forward!(self, self.target().memory());
+
+    map_ops_stub!();
 }
 
 impl Capabilities for FailingAllocation {

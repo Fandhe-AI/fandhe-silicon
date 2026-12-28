@@ -454,6 +454,8 @@ mod layer_tests {
         }
 
         memory_report_ops_stub!();
+
+        map_ops_stub!();
     }
 
     /// 模擬と、それにつながる device を包んだ検証の層を作る。

@@ -32,8 +32,9 @@ use fandhe_silicon_core::execution::{
     ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryEvents, MemoryLocation,
-    MemoryOps, MemoryReport, ResidencyPriority, ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport, ResidencyPriority,
+    ResidencySetHandle,
 };
 
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
@@ -832,6 +833,39 @@ impl MemoryOps for GlDevice {
     ) -> Result<(), ContractError> {
         Err(self.refuse("discard_and_prefetch_buffer"))
     }
+
+    fn map_async(
+        &self,
+        _: &BufferHandle,
+        _: MapMode,
+        _: u64,
+        _: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        callback(Err(self.refuse("map_async")));
+    }
+
+    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
+        Err(self.refuse("unmap"))
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        _: &'a BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        Err(self.refuse("mapped_range"))
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        _: &'a mut BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        Err(self.refuse("mapped_range_mut"))
+    }
 }
 
 /// 投入できないので、この device の `SubmitToken` は無い。どの印にも `Lost` と答える。
@@ -917,8 +951,8 @@ mod tests {
     use fandhe_silicon_core::allocator_report::{ResourceKind, check_allocator_report};
     use fandhe_silicon_core::device::NativeDeviceHandle;
     use fandhe_silicon_core::instance_flags::InstanceFlags;
-    use fandhe_silicon_core::memory::HeldMemory;
     use fandhe_silicon_core::memory::MemoryPlacement;
+    use fandhe_silicon_core::memory::{HeldMemory, MapMode};
 
     use super::super::checks::{Row, assert_calls};
     use super::super::context::MarkSource;
@@ -1589,6 +1623,22 @@ mod tests {
             assert_eq!(error, Some(unsupported(op)));
         }
 
+        let mapped = Arc::new(Mutex::new(vec![]));
+        let sink = Arc::clone(&mapped);
+        let callback = move |result| sink.lock().unwrap().push(result);
+        memory.map_async(&buffer(), MapMode::Read, 0, 4, Box::new(callback));
+        assert_eq!(*mapped.lock().unwrap(), [Err(unsupported("map_async"))]);
+        let mut held = buffer();
+        assert_eq!(memory.unmap(&mut held), Err(unsupported("unmap")));
+        assert_eq!(
+            memory.mapped_range(&held, 0, 4).err(),
+            Some(unsupported("mapped_range"))
+        );
+        assert_eq!(
+            memory.mapped_range_mut(&mut held, 0, 4).err(),
+            Some(unsupported("mapped_range_mut"))
+        );
+
         let read = Arc::new(Mutex::new(vec![]));
         let sink = Arc::clone(&read);
         let callback = move |result| sink.lock().unwrap().push(result);
@@ -2187,6 +2237,16 @@ mod tests {
                 device.download_async(&second, 0, 4, Box::new(callback));
                 let lost_read = Err(ContractError::DeviceLost { generation: now });
                 assert_eq!(*read.lock().unwrap(), [lost_read]);
+                let mapped = Arc::new(Mutex::new(vec![]));
+                let sink = Arc::clone(&mapped);
+                let callback = move |result| sink.lock().unwrap().push(result);
+                device.map_async(&second, MapMode::Read, 0, 4, Box::new(callback));
+                let lost_map = Err(ContractError::DeviceLost { generation: now });
+                assert_eq!(*mapped.lock().unwrap(), [lost_map]);
+                let mut held = BufferHandle::__backend_new(1, 1, 1, 4, BufferUsage::MAP_READ);
+                assert_eq!(device.unmap(&mut held).err(), expected);
+                assert_eq!(device.mapped_range(&held, 0, 4).err(), expected);
+                assert_eq!(device.mapped_range_mut(&mut held, 0, 4).err(), expected);
                 // 出来事を受けない device なので、ロストの後も `Unsupported`。
                 let events = device.take_memory_events().err();
                 assert_eq!(events, Some(unsupported("take_memory_events")));

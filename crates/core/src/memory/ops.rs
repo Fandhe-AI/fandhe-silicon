@@ -4,8 +4,9 @@
 //! 引数の範囲の検査には `validate_buffer_range`・`validate_allocation_size`（TASK-309）を使える。
 
 use super::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryEvents, MemoryLocation,
-    MemoryReport, ResidencyPriority, ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryReport, ResidencyPriority,
+    ResidencySetHandle,
 };
 use crate::error::ContractError;
 use crate::execution::CommandEncoder;
@@ -105,6 +106,234 @@ pub trait MemoryOps {
         byte_len: u64,
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>)>,
     );
+
+    /// `buffer` の `offset` から `len` バイトを `mode` の向きで CPU に対応付け、済んだら `callback` に 1 回だけ結果を渡す。
+    ///
+    /// 対応付けを持たない実装は、呼び出しの中で `Unsupported`（`op` は `"map_async"`）を渡す。
+    ///
+    /// native では callback が `Send` でなければならない。`Send` でない値を持つ callback は渡せない:
+    ///
+    /// ```compile_fail,E0277
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::memory::{BufferHandle, MapMode, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &BufferHandle) {
+    ///     let not_send = std::rc::Rc::new(0);
+    ///     ops.map_async(
+    ///         buffer,
+    ///         MapMode::Read,
+    ///         0,
+    ///         8,
+    ///         Box::new(move |_: Result<(), ContractError>| drop(not_send)),
+    ///     );
+    /// }
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    );
+
+    /// `map_async` の wasm32 版。単一スレッドなので `Send` を要求しない。
+    #[cfg(target_arch = "wasm32")]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    );
+
+    /// `buffer` の対応付けを解く。対応付けを持たない実装は `Unsupported` を返す。
+    ///
+    /// ハンドルを排他で借りるので、範囲・束縛の値・ビューが生きている間に呼ぶコードはコンパイルが通らない。
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let s = buffer.as_entire_slice();
+    ///     let _ = ops.unmap(buffer);
+    ///     let _ = s.size();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let binding = buffer.as_entire_slice().to_buffer_binding();
+    ///     let _ = ops.unmap(buffer);
+    ///     let _ = binding.is_ok();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let view = ops.mapped_range(buffer, 0, 4);
+    ///     let _ = ops.unmap(buffer);
+    ///     drop(view);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0499
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let view = ops.mapped_range_mut(buffer, 0, 4);
+    ///     let _ = ops.unmap(buffer);
+    ///     drop(view);
+    /// }
+    /// ```
+    ///
+    /// 使い終えた後は呼べる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let size = buffer.as_entire_slice().size();
+    ///     let binding_ok = buffer.as_entire_slice().to_buffer_binding().is_ok();
+    ///     drop(ops.mapped_range(buffer, 0, 4));
+    ///     drop(ops.mapped_range_mut(buffer, 0, 4));
+    ///     let _ = ops.unmap(buffer);
+    ///     let _ = (size, binding_ok);
+    /// }
+    /// ```
+    fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError>;
+
+    /// `buffer` の対応付けた範囲のうち `offset` から `len` バイトの、読み取り用のビューを返す。
+    /// 対応付けを持たない実装は `Unsupported` を返す。
+    ///
+    /// ビューは、この口の持ち主とハンドルの両方を借りる。ビューが生きている間に device を手放すコードと、
+    /// ハンドルを `free` に渡すコードは、コンパイルが通らない。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    ///
+    /// fn f(device: Box<dyn Device>, buffer: &BufferHandle) {
+    ///     let view = device.memory().mapped_range(buffer, 0, 4);
+    ///     device.destroy();
+    ///     drop(view);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: BufferHandle) {
+    ///     let view = ops.mapped_range(&buffer, 0, 4);
+    ///     ops.free(buffer);
+    ///     drop(view);
+    /// }
+    /// ```
+    ///
+    /// 読み取り用のビューは同時に複数持てる。落とした後は手放せる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    ///
+    /// fn f(device: Box<dyn Device>, buffer: BufferHandle) {
+    ///     let a = device.memory().mapped_range(&buffer, 0, 4);
+    ///     let b = device.memory().mapped_range(&buffer, 0, 4);
+    ///     drop((a, b));
+    ///     device.memory().free(buffer);
+    ///     device.destroy();
+    /// }
+    /// ```
+    fn mapped_range<'a>(
+        &'a self,
+        buffer: &'a BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRange<'a>, ContractError>;
+
+    /// `buffer` の対応付けた範囲のうち `offset` から `len` バイトの、書き込み用のビューを返す。
+    /// 対応付けを持たない実装は `Unsupported` を返す。
+    ///
+    /// ハンドルを排他で借りるので、範囲・束縛の値・ほかのビューが生きている間に呼ぶコードはコンパイルが通らない。
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let s = buffer.as_entire_slice();
+    ///     let view = ops.mapped_range_mut(buffer, 0, 4);
+    ///     let _ = (s.size(), view.is_ok());
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let binding = buffer.as_entire_slice().to_buffer_binding();
+    ///     let view = ops.mapped_range_mut(buffer, 0, 4);
+    ///     let _ = (binding.is_ok(), view.is_ok());
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let read = ops.mapped_range(buffer, 0, 4);
+    ///     let write = ops.mapped_range_mut(buffer, 0, 4);
+    ///     drop((read, write));
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0499
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let a = ops.mapped_range_mut(buffer, 0, 4);
+    ///     let b = ops.mapped_range_mut(buffer, 0, 4);
+    ///     drop((a, b));
+    /// }
+    /// ```
+    ///
+    /// この口の持ち主も借りるので、ビューが生きている間に device を手放すコードもコンパイルが通らない。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    ///
+    /// fn f(device: Box<dyn Device>, buffer: &mut BufferHandle) {
+    ///     let view = device.memory().mapped_range_mut(buffer, 0, 4);
+    ///     device.destroy();
+    ///     drop(view);
+    /// }
+    /// ```
+    ///
+    /// 使い終えた後は呼べる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: &mut BufferHandle) {
+    ///     let size = buffer.as_entire_slice().size();
+    ///     drop(ops.mapped_range(buffer, 0, 4));
+    ///     drop(ops.mapped_range_mut(buffer, 0, 4));
+    ///     drop(ops.mapped_range_mut(buffer, 0, 4));
+    ///     let _ = size;
+    /// }
+    /// ```
+    fn mapped_range_mut<'a>(
+        &'a self,
+        buffer: &'a mut BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError>;
 
     /// ハンドルを値で受け取って解放する。呼んだ後に同じハンドルは使えない。
     fn free(&self, buffer: BufferHandle);

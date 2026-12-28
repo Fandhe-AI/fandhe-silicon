@@ -29,9 +29,9 @@ use crate::instance_flags::InstanceFlags;
 use crate::launch_attributes::{LaunchAttributes, launch_attribute_feature};
 use crate::limit_value::LimitValueQuery;
 use crate::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MEMORY_PLACEMENT, MemoryAdvice, MemoryEvents,
-    MemoryLocation, MemoryOps, MemoryReport, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET,
-    ResidencyPriority, ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferUsage, MEMORY_PLACEMENT, MapMode, MappedRange,
+    MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport,
+    RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET, ResidencyPriority, ResidencySetHandle,
 };
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
@@ -59,7 +59,7 @@ pub fn __backend_scoped(inner: Box<dyn Device>) -> Box<dyn Device> {
 ///
 /// 書くのは、`Result` を返す操作と、資源を作る・手放す操作と、device の破棄。
 /// 能力の問合せ・`poll` 系・`on_complete`・`gpu_timing` など、状態を読むだけの操作は書かない。
-/// 行は、中の device が答えた後、範囲への写しの後、報告の配送の前に書く。`download_async` は結果が届いた時点で書く。
+/// 行は、中の device が答えた後、範囲への写しの後、報告の配送の前に書く。`download_async`・`map_async` は結果が届いた時点で書く。
 #[doc(hidden)]
 pub fn __backend_scoped_with_trace(
     inner: Box<dyn Device>,
@@ -132,11 +132,12 @@ impl ScopedDevice {
     /// `Result` を返す操作の共通の道。入口で保留の配送を行い、`Err` は値を変えずに返しつつ複製を範囲へ写す。
     /// 返す前に `ErrorRouter::deliver_reports` で、操作の間に積まれた報告を配る。
     /// 記録があれば、`fields` に、成功したときの値から `output` が作る欄を足して書く。
-    fn run<T>(
-        &self,
+    /// `op` は中の device を包みの借用と同じ寿命で受けるので、device を借りた値も返せる。
+    fn run<'d, T>(
+        &'d self,
         name: &'static str,
         fields: Option<Fields>,
-        op: impl FnOnce(&dyn Device) -> Result<T, ContractError>,
+        op: impl FnOnce(&'d dyn Device) -> Result<T, ContractError>,
         output: impl FnOnce(&T) -> Fields,
     ) -> Result<T, ContractError> {
         let errors = self.inner.errors();
@@ -171,6 +172,25 @@ fn range_fields(buffer: &BufferHandle, offset: u64, size: u64) -> Fields {
         ("buffer", buffer.__backend_id()),
         ("offset", offset),
         ("bytes", size),
+    ]
+}
+
+/// 対応付けの欄。`write` は向きで、書き込みなら 1、読み出しなら 0。
+fn map_fields(buffer: &BufferHandle, mode: MapMode, offset: u64, len: u64) -> Fields {
+    vec![
+        ("buffer", buffer.__backend_id()),
+        ("write", u64::from(mode == MapMode::Write)),
+        ("offset", offset),
+        ("bytes", len),
+    ]
+}
+
+/// 対応付けた範囲のビューの欄。
+fn view_fields(buffer: &BufferHandle, offset: u64, len: u64) -> Fields {
+    vec![
+        ("buffer", buffer.__backend_id()),
+        ("offset", offset),
+        ("bytes", len),
     ]
 }
 
@@ -417,6 +437,98 @@ impl MemoryOps for ScopedDevice {
         self.inner
             .memory()
             .download_async(src, src_offset, byte_len, callback)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        let callback: Box<dyn FnOnce(Result<(), ContractError>) + Send> = match &self.trace {
+            Some(trace) => {
+                let trace = Arc::clone(trace);
+                let fields = map_fields(buffer, mode, offset, len);
+                Box::new(move |result| {
+                    let outcome = result.as_ref().map(|_| ());
+                    trace.__backend_record("memory.map_async", outcome, &fields);
+                    callback(result);
+                })
+            }
+            None => callback,
+        };
+        self.inner
+            .memory()
+            .map_async(buffer, mode, offset, len, callback)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn map_async(
+        &self,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    ) {
+        let callback: Box<dyn FnOnce(Result<(), ContractError>)> = match &self.trace {
+            Some(trace) => {
+                let trace = Arc::clone(trace);
+                let fields = map_fields(buffer, mode, offset, len);
+                Box::new(move |result| {
+                    let outcome = result.as_ref().map(|_| ());
+                    trace.__backend_record("memory.map_async", outcome, &fields);
+                    callback(result);
+                })
+            }
+            None => callback,
+        };
+        self.inner
+            .memory()
+            .map_async(buffer, mode, offset, len, callback)
+    }
+
+    fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        let fields = self.fields(|| vec![("buffer", buffer.__backend_id())]);
+        self.run(
+            "memory.unmap",
+            fields,
+            |d| d.memory().unmap(buffer),
+            |_| Vec::new(),
+        )
+    }
+
+    fn mapped_range<'a>(
+        &'a self,
+        buffer: &'a BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRange<'a>, ContractError> {
+        let fields = self.fields(|| view_fields(buffer, offset, len));
+        self.run(
+            "memory.mapped_range",
+            fields,
+            |d| d.memory().mapped_range(buffer, offset, len),
+            |_| Vec::new(),
+        )
+    }
+
+    fn mapped_range_mut<'a>(
+        &'a self,
+        buffer: &'a mut BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<MappedRangeMut<'a>, ContractError> {
+        let fields = self.fields(|| view_fields(buffer, offset, len));
+        self.run(
+            "memory.mapped_range_mut",
+            fields,
+            |d| d.memory().mapped_range_mut(buffer, offset, len),
+            |_| Vec::new(),
+        )
     }
 
     fn free(&self, buffer: BufferHandle) {

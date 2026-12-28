@@ -19,6 +19,10 @@ mod memory_report_ops_stub;
 #[path = "common/placement_ops.rs"]
 mod placement_ops;
 
+#[macro_use]
+#[path = "common/map_ops_stub.rs"]
+mod map_ops_stub;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -124,6 +128,8 @@ impl MemoryOps for DummyMemory {
     memory_report_ops_stub!();
 
     placement_ops_stub!();
+
+    map_ops_stub!();
 }
 
 /// 何も投入しない最小の投入の窓口。

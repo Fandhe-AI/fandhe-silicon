@@ -17,14 +17,14 @@ use fandhe_silicon_core::error_scope::{
     ErrorFilter, ErrorRouter, ErrorScope, ErrorScopes, UncapturedErrorNotify,
 };
 use fandhe_silicon_core::execution::SubmitToken;
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode};
 use fandhe_silicon_core::scoped_device::__backend_scoped;
 
 use scoped_device::{Counted, Failable, Log, failable, others};
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    60 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    63 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 9 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
@@ -111,7 +111,7 @@ fn every_operation_copies_one_failure_once() {
         feature = "ext-interop",
         feature = "native-blocking-wait"
     ))]
-    assert_eq!(names.len(), 101);
+    assert_eq!(names.len(), 104);
 }
 
 // DEV-174
@@ -243,6 +243,27 @@ fn the_download_callback_error_is_not_copied() {
     let buffer = BufferHandle::__backend_new(1, 11, 1, 8, BufferUsage::STORAGE);
     device.memory().download_async(
         &buffer,
+        0,
+        4,
+        Box::new(move |r| sink.lock().unwrap().push(r)),
+    );
+    assert_eq!(*got.lock().unwrap(), vec![Err(alloc_failed())]);
+    assert_eq!(pop_all(scopes), [None, None, None]);
+    assert_eq!(device.errors().take_uncaptured_errors(), (vec![], 0));
+}
+
+// TASK-2959
+#[test]
+fn the_map_callback_error_is_not_copied() {
+    let (inner, _, _) = Counted::new(Some(alloc_failed()));
+    let device = __backend_scoped(Box::new(inner));
+    let scopes = open_all(device.errors());
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&got);
+    let buffer = BufferHandle::__backend_new(1, 11, 1, 8, BufferUsage::MAP_READ);
+    device.memory().map_async(
+        &buffer,
+        MapMode::Read,
         0,
         4,
         Box::new(move |r| sink.lock().unwrap().push(r)),

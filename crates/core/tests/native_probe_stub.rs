@@ -9,6 +9,10 @@ mod memory_report_ops_stub;
 #[path = "common/placement_ops.rs"]
 mod placement_ops;
 
+#[macro_use]
+#[path = "common/map_ops_stub.rs"]
+mod map_ops_stub;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -172,6 +176,8 @@ impl MemoryOps for CountingMemory {
     memory_report_ops_stub!();
 
     placement_ops_stub!();
+
+    map_ops_stub!();
 }
 
 /// `StubDevice` を包み、`memory()` だけを数える口に差し替える。
