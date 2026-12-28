@@ -1,11 +1,14 @@
-//! GL の device の問合せの組の作成と破棄（TASK-2695 のポインタ）。
+//! GL の device の問合せの組の作成と破棄と、問合せの命令の記録（TASK-2695 のポインタ）。
+//!
+//! 記録は GL を呼ばず、context の順番も取らない。query を初期化する命令は、GL に無いので記録しない。
 
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 
 use fandhe_silicon_core::execution::validate_query_set_count;
-use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle};
+use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QueryType};
 
+use super::super::encoder::{Command, open_query};
 use super::super::gl::Query;
 use super::super::query::{self, Target};
 use super::*;
@@ -31,6 +34,8 @@ struct LiveQuerySet {
     target: Target,
     /// 添字の順。
     names: Vec<Query>,
+    /// 使う命令を送った最後の投入。無ければ 0。
+    last_use: u64,
 }
 
 /// 問合せの組の表。
@@ -39,23 +44,28 @@ pub(super) struct QuerySets {
     /// 発行済みの組。鍵はハンドルの識別子。
     live: BTreeMap<u64, LiveQuerySet>,
     /// 破棄を受け付けて、GL から消していない組。
-    doomed: Vec<Vec<Query>>,
+    doomed: Vec<LiveQuerySet>,
 }
 
 impl QuerySets {
-    /// 破棄を受け付けた組を GL から消す。
-    pub(super) fn delete_doomed(&mut self, gl: &Current<'_>) {
-        for names in self.doomed.drain(..) {
-            delete(gl, names);
+    /// 破棄を受け付けた組のうち、使った投入の完了を確かめた組を GL から消す。`confirmed` は、確かめた最後の投入。
+    pub(super) fn delete_doomed(&mut self, gl: &Current<'_>, confirmed: u64) {
+        let unused = |set: &mut LiveQuerySet| set.last_use <= confirmed;
+        for set in self.doomed.extract_if(.., unused) {
+            delete(gl, set.names);
         }
     }
 
-    /// 持っている組を全部 GL から消す。
-    pub(super) fn delete_all(mut self, gl: &Current<'_>) {
-        self.delete_doomed(gl);
-        for set in self.live.into_values() {
+    /// 持っている組を全部 GL から消す。使っている投入が残っていないときに呼ぶ。
+    pub(super) fn delete_all(self, gl: &Current<'_>) {
+        for set in self.doomed.into_iter().chain(self.live.into_values()) {
             delete(gl, set.names);
         }
+    }
+
+    /// 使う命令を送った最後の投入を書く欄。発行済みでなければ `None`。
+    pub(super) fn last_use(&mut self, id: u64) -> Option<&mut u64> {
+        self.live.get_mut(&id).map(|set| &mut set.last_use)
     }
 }
 
@@ -114,6 +124,7 @@ impl GlDevice {
             generation,
             target,
             names,
+            last_use: 0,
         };
         self.lock_query_sets().live.insert(id, set);
         Ok(QuerySetHandle::__backend_new(
@@ -123,7 +134,7 @@ impl GlDevice {
 
     /// 組を破棄する。この device の表に無いハンドルでは何もしない。
     ///
-    /// 投入も命令の記録も組を使わないので、GPU の完了は待たない。順番が取れないときの扱いは、バッファの解放と同じ。
+    /// 待たない。送った命令が使っているときと、順番が取れないときの扱いは、バッファの解放と同じ。
     pub(super) fn destroy_query_set(&self, handle: &QuerySetHandle) {
         {
             let mut sets = self.lock_query_sets();
@@ -136,10 +147,101 @@ impl GlDevice {
                 return;
             }
             if let Some(set) = sets.live.remove(&id) {
-                sets.doomed.push(set.names);
+                sets.doomed.push(set);
             }
         }
         self.flush_doomed();
+    }
+
+    /// `encoder` の記録に、`set` の `index` 番の query で遮蔽の問合せを始める命令を足す。
+    ///
+    /// - 始めた問合せは、同じ記録の中で `end_query` で終える。終えていない記録の投入は断る。
+    /// - エラーは順に、`encoder` が記録中でない（`InvalidArgument`）、ロスト（`DeviceLost`）、ほかの device の組
+    ///   （`DeviceMismatch`）、表に無い組・遮蔽でない組・個数以上の `index`・この記録の問合せが始まっている
+    ///   （`InvalidArgument`）。失敗すると、何も足さない。
+    pub(super) fn begin_query(
+        &self,
+        encoder: &mut CommandEncoder,
+        set: &QuerySetHandle,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        self.encoders
+            .record_with(encoder.__backend_id(), |recorded| {
+                let set = self.check_query(set, QueryType::Occlusion, index)?;
+                if open_query(recorded).is_some() {
+                    return Err(ContractError::InvalidArgument(
+                        "a query is already open in this recording".to_owned(),
+                    ));
+                }
+                Ok(Command::BeginQuery { set, index })
+            })?;
+        encoder.__backend_record();
+        Ok(())
+    }
+
+    /// `encoder` の記録に、始まっている遮蔽の問合せを終える命令を足す。
+    ///
+    /// 記録中でない・始まっている問合せが無いときは `InvalidArgument`、ロストの後は `DeviceLost`。失敗すると、何も足さない。
+    pub(super) fn end_query(&self, encoder: &mut CommandEncoder) -> Result<(), ContractError> {
+        self.encoders
+            .record_with(encoder.__backend_id(), |recorded| {
+                self.check_not_lost()?;
+                let set = open_query(recorded).ok_or_else(|| {
+                    ContractError::InvalidArgument("no query is open in this recording".to_owned())
+                })?;
+                Ok(Command::EndQuery { set })
+            })?;
+        encoder.__backend_record();
+        Ok(())
+    }
+
+    /// `encoder` の記録に、`set` の `index` 番の query へ時刻を書く命令を足す。
+    ///
+    /// エラーは `begin_query` と同じ順で、種類は時刻でない組を断り、始まっている問合せは照らさない。
+    pub(super) fn write_timestamp(
+        &self,
+        encoder: &mut CommandEncoder,
+        set: &QuerySetHandle,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        self.encoders.record_with(encoder.__backend_id(), |_| {
+            let set = self.check_query(set, QueryType::Timestamp, index)?;
+            Ok(Command::WriteTimestamp { set, index })
+        })?;
+        encoder.__backend_record();
+        Ok(())
+    }
+
+    /// `ty` の組の `index` 番の query が在ることを照らし、組の識別子を返す。種類と個数は、ハンドルでなく表のもの。
+    fn check_query(
+        &self,
+        handle: &QuerySetHandle,
+        ty: QueryType,
+        index: u32,
+    ) -> Result<u64, ContractError> {
+        self.check_not_lost()?;
+        if handle.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let id = handle.__backend_id();
+        let sets = self.lock_query_sets();
+        let set = sets
+            .live
+            .get(&id)
+            .filter(|set| set.generation == handle.__backend_generation())
+            .ok_or_else(|| unknown("query set"))?;
+        if (set.target == Target::Timestamp) != (ty == QueryType::Timestamp) {
+            return Err(ContractError::InvalidArgument(format!(
+                "the query set does not hold {ty:?} queries"
+            )));
+        }
+        if index as usize >= set.names.len() {
+            return Err(ContractError::InvalidArgument(format!(
+                "query index {index} is out of range for a set of {} queries",
+                set.names.len()
+            )));
+        }
+        Ok(id)
     }
 
     /// 問合せの組の数。
@@ -156,12 +258,13 @@ impl GlDevice {
 mod tests {
     use std::time::Duration;
 
+    use fandhe_silicon_core::error::CompletionStateEx;
     use fandhe_silicon_core::instance_flags::InstanceFlags;
-    use fandhe_silicon_core::query_set::QueryType;
 
     use super::super::super::checks::{Row, assert_calls};
     use super::super::super::context::MarkSource;
     use super::super::super::debug::DebugChoice;
+    use super::super::super::encoder::Used;
     use super::super::super::simulation::{
         Call, EglCall, GlCall, Logged, SimulatedMarks, Simulation, When,
     };
@@ -235,6 +338,35 @@ mod tests {
     fn counts(device: &GlDevice) -> [usize; 2] {
         let QuerySetCounts { live, pending } = device.query_set_counts();
         [live, pending]
+    }
+
+    /// 名前 71・72 の遮蔽の組と、名前 73・74 の時刻の組を持つ device。`errors` は、作った後に読む値。
+    fn open_with_both_kinds(
+        simulation: Simulation,
+        errors: &[u64],
+    ) -> (Fixture, GlDevice, [QuerySetHandle; 2]) {
+        let simulation = simulation.answering(GEN_QUERIES, &[71, 72, 73, 74]);
+        let fixture = Fixture::new(1, simulation, &[&[0; 4], errors].concat());
+        let device = fixture.open(ES);
+        let sets = [QueryType::Occlusion, QueryType::Timestamp].map(|ty| {
+            let desc = QuerySetDescriptor::new(ty, 2);
+            device.create_query_set(&desc).unwrap()
+        });
+        (fixture, device, sets)
+    }
+
+    /// `encoder` の記録を取り出す。
+    fn finish(device: &GlDevice, encoder: &CommandEncoder) -> Vec<Command> {
+        let mut recordings = device.encoders.finish(&[encoder.__backend_id()]).unwrap();
+        recordings.remove(0)
+    }
+
+    #[track_caller]
+    fn assert_invalid(result: Result<(), ContractError>, reason: &str) {
+        assert_eq!(
+            result,
+            Err(ContractError::InvalidArgument(reason.to_owned()))
+        );
     }
 
     fn lost(device: &GlDevice) -> ContractError {
@@ -473,7 +605,7 @@ mod tests {
         {
             let mut sets = device.lock_query_sets();
             let (_, set) = sets.live.pop_last().unwrap();
-            sets.doomed.push(set.names);
+            sets.doomed.push(set);
         }
         let ((), calls) = fixture.during(|| drop(device));
         let deleted = [
@@ -503,5 +635,232 @@ mod tests {
         let ((), calls) = fixture.during(|| device.destroy_query_set(&handle));
         assert_calls(&calls, &[MARK, DELETE_71, DELETE_72]);
         fixture.assert_all_used();
+    }
+
+    // GL-313
+    #[test]
+    fn queries_are_recorded_by_their_set_and_index_without_calling_gl() {
+        let (fixture, device, [occlusion, timestamps]) =
+            open_with_both_kinds(Simulation::new(), &[]);
+        let mut encoder = device.create_encoder();
+        let ((), calls) = fixture.during(|| {
+            device
+                .write_timestamp(&mut encoder, &timestamps, 0)
+                .unwrap();
+            device.begin_query(&mut encoder, &occlusion, 1).unwrap();
+            // 時刻は、遮蔽の問合せの途中でも書ける。
+            device
+                .write_timestamp(&mut encoder, &timestamps, 1)
+                .unwrap();
+            device.end_query(&mut encoder).unwrap();
+            // 終えた後は、同じ記録で次を始められる。
+            device.begin_query(&mut encoder, &occlusion, 0).unwrap();
+            device.end_query(&mut encoder).unwrap();
+        });
+        assert_calls(&calls, &[]);
+        assert!(format!("{encoder:?}").contains("recorded: 6"));
+        let [set, times] = [&occlusion, &timestamps].map(QuerySetHandle::__backend_id);
+        // query を初期化する命令は、間に無い。
+        assert_eq!(
+            finish(&device, &encoder),
+            [
+                Command::WriteTimestamp {
+                    set: times,
+                    index: 0
+                },
+                Command::BeginQuery { set, index: 1 },
+                Command::WriteTimestamp {
+                    set: times,
+                    index: 1
+                },
+                Command::EndQuery { set },
+                Command::BeginQuery { set, index: 0 },
+                Command::EndQuery { set },
+            ]
+        );
+    }
+
+    #[test]
+    fn one_occlusion_query_is_open_at_a_time_in_a_recording() {
+        let (_fixture, device, [set, _]) = open_with_both_kinds(Simulation::new(), &[]);
+        let [mut encoder, mut other] = [device.create_encoder(), device.create_encoder()];
+        let not_open = "no query is open in this recording";
+        assert_invalid(device.end_query(&mut encoder), not_open);
+        device.begin_query(&mut encoder, &set, 0).unwrap();
+        let already = "a query is already open in this recording";
+        for index in [0, 1] {
+            assert_invalid(device.begin_query(&mut encoder, &set, index), already);
+        }
+        // 始まっているかは、記録ごとに見る。
+        assert_invalid(device.end_query(&mut other), not_open);
+        device.begin_query(&mut other, &set, 1).unwrap();
+        device.end_query(&mut encoder).unwrap();
+        assert_invalid(device.end_query(&mut encoder), not_open);
+        // 断った操作は、何も残さない。
+        let id = set.__backend_id();
+        assert_eq!(
+            finish(&device, &encoder),
+            [
+                Command::BeginQuery { set: id, index: 0 },
+                Command::EndQuery { set: id }
+            ]
+        );
+        assert_eq!(
+            finish(&device, &other),
+            [Command::BeginQuery { set: id, index: 1 }]
+        );
+    }
+
+    type Record =
+        fn(&GlDevice, &mut CommandEncoder, &QuerySetHandle, u32) -> Result<(), ContractError>;
+    /// 遮蔽を始める操作と、時刻を書く操作。
+    const RECORDS: [Record; 2] = [GlDevice::begin_query, GlDevice::write_timestamp];
+
+    #[test]
+    fn a_query_the_set_does_not_hold_is_not_recorded() {
+        let (fixture, device, sets) = open_with_both_kinds(Simulation::new(), &[]);
+        for (record, [set, other]) in RECORDS.into_iter().zip([[0, 1], [1, 0]]) {
+            let [set, other] = [&sets[set], &sets[other]];
+            let mut encoder = device.create_encoder();
+            let (generation, id) = (set.__backend_generation(), set.__backend_id());
+            let forged = |generation, id, device_id| {
+                QuerySetHandle::__backend_new(generation, id, device_id, set.ty(), 9)
+            };
+            let ((), calls) = fixture.during(|| {
+                let reason = format!("the query set does not hold {:?} queries", set.ty());
+                assert_invalid(record(&device, &mut encoder, other, 0), &reason);
+                let reason = "query index 2 is out of range for a set of 2 queries";
+                assert_invalid(record(&device, &mut encoder, set, 2), reason);
+                // 個数は、ハンドルでなく表のもの。
+                let larger = forged(generation, id, device.id);
+                assert_invalid(record(&device, &mut encoder, &larger, 2), reason);
+                for unknown in [
+                    forged(generation + 9, id, device.id),
+                    forged(generation, u64::MAX, device.id),
+                ] {
+                    let result = record(&device, &mut encoder, &unknown, 0);
+                    assert_invalid(result, "unknown query set handle");
+                }
+                let foreign = forged(generation, id, u64::MAX);
+                assert_eq!(
+                    record(&device, &mut encoder, &foreign, 0),
+                    Err(ContractError::DeviceMismatch)
+                );
+            });
+            assert_calls(&calls, &[]);
+            assert_eq!(finish(&device, &encoder), []);
+
+            // 取り出した記録先には、組より先に、記録中でないと答える。
+            let result = record(&device, &mut encoder, other, 9);
+            assert_invalid(result, "encoder is not open on this device");
+        }
+    }
+
+    #[test]
+    fn a_destroyed_set_or_a_lost_device_records_nothing() {
+        let (_fixture, device, [occlusion, timestamps]) =
+            open_with_both_kinds(Simulation::new(), &[]);
+        let mut encoder = device.create_encoder();
+        device.destroy_query_set(&occlusion);
+        let result = device.begin_query(&mut encoder, &occlusion, 0);
+        assert_invalid(result, "unknown query set handle");
+        device.lose();
+        for record in RECORDS {
+            let result = record(&device, &mut encoder, &timestamps, 9);
+            assert_eq!(result, Err(lost(&device)));
+        }
+        assert_eq!(device.end_query(&mut encoder), Err(lost(&device)));
+        assert_eq!(finish(&device, &encoder), []);
+    }
+
+    #[test]
+    fn a_submission_with_an_open_query_is_refused_before_the_turn() {
+        let (fixture, device, [set, _]) = open_with_both_kinds(Simulation::new(), &[0]);
+        let [mut open, closed] = [device.create_encoder(), device.create_encoder()];
+        device.begin_query(&mut open, &set, 0).unwrap();
+        device.end_query(&mut open).unwrap();
+        device.begin_query(&mut open, &set, 1).unwrap();
+        let (result, calls) =
+            fixture.during(|| device.submit_recorded(vec![closed, open], &[], &[]));
+        let reason = "a recorded query was begun and not ended";
+        assert_invalid(result.map(|_| ()), reason);
+        assert_calls(&calls, &[]);
+        assert_eq!(device.encoders.count(), 0);
+    }
+
+    #[test]
+    fn a_submission_with_a_query_is_refused_without_calling_gl() {
+        for released in [false, true] {
+            for timed in [false, true] {
+                let (fixture, device, sets) = open_with_both_kinds(Simulation::new(), &[]);
+                let set = &sets[usize::from(timed)];
+                let mut encoder = device.create_encoder();
+                if timed {
+                    device.write_timestamp(&mut encoder, set, 0).unwrap();
+                } else {
+                    device.begin_query(&mut encoder, set, 0).unwrap();
+                    device.end_query(&mut encoder).unwrap();
+                }
+                if released {
+                    device.destroy_query_set(set);
+                }
+                let (result, calls) =
+                    fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+                let expected = if released {
+                    let reason = "a recorded query set was released before the submission";
+                    ContractError::InvalidArgument(reason.to_owned())
+                } else {
+                    unsupported("submit")
+                };
+                assert_eq!(result, Err(expected));
+                assert_calls(&calls, &[MARK]);
+                // 断った投入は組を使わないので、すぐに消せる。
+                device.destroy_query_set(set);
+                assert_eq!(counts(&device), [1, 0]);
+            }
+        }
+    }
+
+    // GL-316
+    #[test]
+    fn a_set_in_use_is_deleted_after_its_submission_completes() {
+        const STATUS: Call = Call::Gl(GlCall::GetSynciv);
+        let [pending, done] = [0x9118, 0x9119];
+        for finishes in [true, false] {
+            let answers: &[u64] = if finishes {
+                &[pending, done]
+            } else {
+                &[pending]
+            };
+            let simulation = Simulation::new()
+                .answering(Call::Gl(GlCall::FenceSync), &[81])
+                .answering(STATUS, answers);
+            let (fixture, device, [set, _]) = open_with_both_kinds(simulation, &[0; 2]);
+            let mut encoder = device.create_encoder();
+            let command = Command::Use(Used::QuerySet(set.__backend_id()));
+            let id = encoder.__backend_id();
+            device.encoders.record(id, command).unwrap();
+            let token = device.submit_recorded(vec![encoder], &[], &[]).unwrap();
+            let ((), calls) = fixture.during(|| device.destroy_query_set(&set));
+            assert_calls(&calls, &[MARK, Row::passes(STATUS, "81")]);
+            assert_eq!(counts(&device), [1, 1]);
+            // 破棄した組は、残っていても新しい記録では使えない。
+            encoder = device.create_encoder();
+            let result = device.begin_query(&mut encoder, &set, 0);
+            assert_invalid(result, "unknown query set handle");
+
+            if finishes {
+                let (state, calls) = fixture.during(|| device.submission_state(token));
+                assert_eq!(state, CompletionStateEx::Complete);
+                assert_calls(&calls[4..], &[DELETE_71, DELETE_72]);
+                assert_eq!(counts(&device), [1, 0]);
+                continue;
+            }
+            // 完了を確かめないまま device を落とすと、待ってから消す。
+            let ((), calls) = fixture.during(|| drop(device));
+            let finish = Row::passes(Call::Gl(GlCall::Finish), "");
+            assert_calls(&calls[1..2], &[finish]);
+            assert_calls(&calls[3..5], &[DELETE_71, DELETE_72]);
+        }
     }
 }
