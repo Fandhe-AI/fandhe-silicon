@@ -16547,6 +16547,7 @@ mod create_key_tests {
 // TASK-2051 のポインタ。
 #[cfg(test)]
 mod compute_extension_tests {
+    use super::compute_requirement_tests::FakeCaps;
     use super::vulkan_only_feature_tests::{EXPECTED, captures};
     use super::*;
     use fandhe_silicon_core::compute_extension::{
@@ -16628,6 +16629,59 @@ mod compute_extension_tests {
             .map(|&(key, _)| (key, EXPECTED))
             .chain(NO_ROW_KEYS.map(|key| (key, UNLISTED_FEATURE_QUERY)))
             .collect()
+    }
+
+    /// 上の 21 の鍵。`imp` の device の要る試験も使う。
+    pub(super) fn queried_keys() -> Vec<FeatureId> {
+        expected_rows().into_iter().map(|(key, _)| key).collect()
+    }
+
+    /// `S1` の要求が `Unsupported` に当たったときの値。
+    fn short(feature: FeatureId) -> ContractError {
+        ContractError::CapabilityInsufficient {
+            feature,
+            required: CapabilityLevel::S1,
+            actual: CapabilityLevel::Unsupported,
+        }
+    }
+
+    /// 鍵を要求に挙げた生成の受け付けは、捕捉の失敗でも、その鍵の `CapabilityInsufficient` になる。
+    #[test]
+    fn a_requirement_on_each_key_is_short_for_every_capture() {
+        let input = PipelineInput::Msl {
+            source: "",
+            entry_point: "k",
+        };
+        let layout = BindingLayout::new(vec![0]);
+        for s in captures() {
+            let caps = FakeCaps::new(s);
+            assert!(accept_compute_request(&caps, &input, &layout, &[]).is_ok());
+            for feature in queried_keys() {
+                let requirements = [Requirement {
+                    feature,
+                    required: CapabilityLevel::S1,
+                }];
+                assert_eq!(
+                    accept_compute_request(&caps, &input, &layout, &requirements).err(),
+                    Some(short(feature)),
+                    "{s:?}"
+                );
+            }
+        }
+    }
+
+    /// 共有メモリの上限の宣言の照らしは、捕捉の失敗でも `CapabilityInsufficient` になる。
+    #[test]
+    fn the_group_memory_declaration_is_short_for_every_capture() {
+        for s in captures() {
+            assert_eq!(
+                fandhe_silicon_core::launch_attributes::check_group_memory_opt_in(&FakeCaps::new(
+                    s
+                )),
+                Err(short(DYNAMIC_SHARED_MEMORY_OPT_IN)),
+                "{s:?}"
+            );
+        }
     }
 
     #[test]
@@ -50331,6 +50385,109 @@ mod imp {
             submit_and_wait(&d, e);
             assert_eq!(read_count(&d, &out), 8);
         }
+
+        /// compute の拡張を使う呼び出しの拒否が、記録先とパイプラインの表を変えないことを照らす試験（TASK-2051 のポインタ）。
+        mod compute_extension_refusals {
+            use super::*;
+            use crate::backend_metal::compute_extension_tests::queried_keys;
+            use fandhe_silicon_core::compute_extension::DYNAMIC_SHARED_MEMORY_OPT_IN;
+            use fandhe_silicon_core::launch_attributes::LaunchAttributes;
+
+            /// 通る引数に属性の組を足して記録する。グループは `[4, 1, 1]`、グループの大きさは `[1, 1, 1]`。
+            fn attributed(
+                d: &MetalDevice,
+                e: &mut CommandEncoder,
+                p: &PipelineHandle,
+                out: &BufferHandle,
+                attributes: &LaunchAttributes,
+            ) -> Result<(), ContractError> {
+                d.dispatch_with_attributes(
+                    e,
+                    p,
+                    &[Binding::new(0, out, 0)],
+                    &[],
+                    [4, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                    attributes,
+                )
+            }
+
+            /// 属性を指定した記録は、ほかの引数が通るものでも `Unsupported` で、記録の件数を変えない。
+            /// 投入の後の数え先は、何も指定しない組の 2 件の分だけ増える。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn launch_attributes_add_no_record() {
+                let d = device();
+                let p = count_pipeline(&d);
+                let out = counter(&d);
+                let mut e = d.create_encoder();
+                let none = LaunchAttributes::new();
+                for recorded in 0..2 {
+                    for attributes in [
+                        none.with_cluster_size([2, 1, 1]),
+                        none.with_cooperative(),
+                        none.with_cluster_size([2, 1, 1]).with_cooperative(),
+                    ] {
+                        assert_eq!(
+                            attributed(&d, &mut e, &p, &out, &attributes),
+                            Err(ContractError::Unsupported {
+                                op: "dispatch_with_attributes",
+                                backend: BACKEND,
+                            }),
+                            "{attributes:?}"
+                        );
+                        let records = records_of(&d, &e);
+                        assert_eq!(records, recorded, "{attributes:?}");
+                    }
+                    attributed(&d, &mut e, &p, &out, &none).expect("no attributes");
+                    let records = records_of(&d, &e);
+                    assert_eq!(records, recorded + 1);
+                }
+                submit_and_wait(&d, e);
+                assert_eq!(read_count(&d, &out), 8);
+            }
+
+            /// 21 の鍵の要求と、共有メモリの上限の宣言は、通るソースでも `CapabilityInsufficient` で、
+            /// コンパイルもせず、パイプラインの表も変えない。同じソースは、要求が無ければ通る。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn extension_requirements_compile_nothing() {
+                let d = device();
+                let layout = BindingLayout::new(vec![0]);
+                let input = || PipelineInput::Msl {
+                    source: COUNT,
+                    entry_point: "count",
+                };
+                let state = || {
+                    let calls = d.compile_function_calls.load(Ordering::SeqCst);
+                    let pipelines = d.lock_pipelines().map.len();
+                    (calls, pipelines)
+                };
+                let short = |feature| ContractError::CapabilityInsufficient {
+                    feature,
+                    required: CapabilityLevel::S1,
+                    actual: CapabilityLevel::Unsupported,
+                };
+                assert_eq!(state(), (0, 0));
+                for feature in queried_keys() {
+                    let requirements = [Requirement {
+                        feature,
+                        required: CapabilityLevel::S1,
+                    }];
+                    let made = d.create_pipeline_with_requirements(input(), &layout, &requirements);
+                    assert_eq!(made.err(), Some(short(feature)));
+                    assert_eq!(state(), (0, 0), "{feature:?}");
+                }
+                let declared = d.create_pipeline_with_group_memory(input(), &layout, &[], 16);
+                assert_eq!(declared.err(), Some(short(DYNAMIC_SHARED_MEMORY_OPT_IN)));
+                assert_eq!(state(), (0, 0));
+
+                d.create_pipeline_with_requirements(input(), &layout, &[])
+                    .expect("no requirements");
+                assert_eq!(state(), (1, 1));
+            }
+        }
     }
 
     /// パイプラインの要求の当て直しの dispatch の記録の、Metal の device に触る試験（TASK-176 のポインタ）。
@@ -59297,14 +59454,14 @@ mod compute_requirement_tests {
     };
 
     /// 捕捉した値と、機能ごとの上書きの段階から答え、`query` の回数を数える試験用の能力。
-    struct FakeCaps {
+    pub(super) struct FakeCaps {
         snapshot: Option<MetalCapabilitySnapshot>,
         levels: Vec<(FeatureId, CapabilityLevel)>,
         queries: Cell<usize>,
     }
 
     impl FakeCaps {
-        fn new(snapshot: Option<MetalCapabilitySnapshot>) -> Self {
+        pub(super) fn new(snapshot: Option<MetalCapabilitySnapshot>) -> Self {
             Self {
                 snapshot,
                 levels: Vec::new(),
