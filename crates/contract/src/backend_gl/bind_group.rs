@@ -14,13 +14,15 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::SamplerHandle;
 use fandhe_silicon_core::texture::{
-    ResolvedTextureView, StorageTextureAccess, TextureAspect, TextureHandle, TextureViewDimension,
+    ResolvedTextureView, StorageTextureAccess, TextureAspect, TextureDimension, TextureHandle,
+    TextureViewDimension,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 
 use super::binding::declarations;
 use super::format;
 use super::texture::Target;
+use super::version::ContextVersion;
 
 /// 束縛する資源。共通の `BindingResource` はバッファだけなので、GL の内側で持つ。
 #[derive(Debug, Clone)]
@@ -146,12 +148,21 @@ pub(super) fn pair<'g>(
         .collect()
 }
 
+/// view がテクスチャの全部の層を指すか。
+fn covers_all_layers(texture: &TextureHandle, view: &ResolvedTextureView) -> bool {
+    let layers = match texture.dimension() {
+        TextureDimension::D2 => texture.depth_or_array_layers(),
+        _ => 1,
+    };
+    view.base_array_layer() == 0 && view.array_layer_count() == layers
+}
+
 /// 標本化するテクスチャの値を選ぶ。`target` は、テクスチャを確保したときのもの。
 ///
-/// GL は層の一部だけを見せられず、確保したときの target でしか束縛できない。0 でない層から始まる view と、
-/// 次元が `target` に合わない view は、違う中身を黙って見せずに `Unsupported`。
+/// GL は層の一部だけを見せられず、確保したときの target と形式でしか束縛できない。全部の層を指さない view、
+/// 次元が `target` に合わない view、形式を読み替える view は、違う中身を黙って見せずに `Unsupported`。
 pub(super) fn sampled(
-    id: u64,
+    texture: &TextureHandle,
     target: Target,
     view: &ResolvedTextureView,
 ) -> Result<Bound, ContractError> {
@@ -165,13 +176,15 @@ pub(super) fn sampled(
         TextureViewDimension::D3 => target == Target::D3,
         _ => false,
     };
-    if !matches || view.base_array_layer() != 0 {
+    // 面を選ぶ view の形式は面で決まるので、読み替えに当たらない。
+    let reinterprets = view.aspect() == TextureAspect::All && view.format() != texture.format();
+    if !matches || reinterprets || !covers_all_layers(texture, view) {
         return Err(UNSUPPORTED);
     }
     let first = view.base_mip_level();
     let last = first.saturating_add(view.mip_level_count().saturating_sub(1));
     Ok(Bound::Texture {
-        id,
+        id: texture.__backend_id(),
         target,
         aspect: view.aspect(),
         levels: [gl_index(first)?, gl_index(last)?],
@@ -180,25 +193,33 @@ pub(super) fn sampled(
 
 /// storage texture の値を選ぶ。`format` と `access` は、束縛の宣言のもの。
 ///
-/// 層は、view の次元が配列なら全部、そうでなければ view の最初の 1 つ。GL の画像に無い形式と、0 でない層から始まる配列の view は
-/// `Unsupported`（全部の層を束縛すると、view の外の層を読み書きする）。
+/// 層は、view の次元が配列か 3 次元なら全部、そうでなければ view の最初の 1 つ。次は `Unsupported`。
+///
+/// - `context` で画像に束縛できない形式（テクスチャの形式と宣言の形式の両方を照らす）。
+/// - 全部の層を指さない配列の view（全部の層を束縛すると、view の外の層を読み書きする）。
 pub(super) fn image(
-    id: u64,
+    texture: &TextureHandle,
     view: &ResolvedTextureView,
     format: TextureFormat,
     access: StorageTextureAccess,
+    context: ContextVersion,
 ) -> Result<Bound, ContractError> {
     let layer = match view.dimension() {
         TextureViewDimension::D2Array | TextureViewDimension::CubeArray => {
-            if view.base_array_layer() != 0 {
+            if !covers_all_layers(texture, view) {
                 return Err(UNSUPPORTED);
             }
             None
         }
+        // 層を 1 つに絞ると、最初の断面だけになる。
+        TextureViewDimension::D3 => None,
         _ => Some(gl_index(view.base_array_layer())?),
     };
+    if format::image_format(texture.format(), context).is_none() {
+        return Err(UNSUPPORTED);
+    }
     Ok(Bound::Image {
-        id,
+        id: texture.__backend_id(),
         level: gl_index(view.base_mip_level())?,
         layer,
         access: match access {
@@ -209,7 +230,7 @@ pub(super) fn image(
             }
             _ => return Err(UNSUPPORTED),
         },
-        format: format::describe(format).ok_or(UNSUPPORTED)?.internal,
+        format: format::image_format(format, context).ok_or(UNSUPPORTED)?,
     })
 }
 

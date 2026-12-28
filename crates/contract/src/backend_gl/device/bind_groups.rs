@@ -53,13 +53,15 @@ impl GlDevice {
         }
         let pairs = pair(layout, &group.entries)?;
         let ranges = self.buffer_ranges(&pairs, limits)?;
-        let mut ranges = ranges.iter();
         pairs
             .iter()
             .map(|(declaration, resource)| {
                 let bound = match (&declaration.ty, resource) {
                     (BindingType::Buffer { ty, .. }, Resource::Buffer(buffer)) => {
-                        let range = ranges.next().expect("every buffer pair has its range");
+                        let range = ranges
+                            .iter()
+                            .find(|range| range.binding == declaration.binding)
+                            .ok_or_else(|| refused(declaration.binding, "has no buffer range"))?;
                         bound_buffer(buffer.buffer, ty, range)?
                     }
                     (BindingType::Sampler { ty, .. }, Resource::Sampler(sampler)) => {
@@ -85,7 +87,7 @@ impl GlDevice {
                             texture.sample_count(),
                             &self.texture_format_features(view.format()),
                         )?;
-                        sampled(texture.__backend_id(), target, view)?
+                        sampled(texture, target, view)?
                     }
                     (
                         BindingType::StorageTexture {
@@ -98,7 +100,7 @@ impl GlDevice {
                     ) => {
                         self.bindable_target(declaration.binding, texture)?;
                         check_storage_texture_binding(*format, *view_dimension, view)?;
-                        image(texture.__backend_id(), view, *format, *access)?
+                        image(texture, view, *format, *access, self.context)?
                     }
                     _ => {
                         let reason = "is declared as another kind of resource";
@@ -110,7 +112,7 @@ impl GlDevice {
             .collect()
     }
 
-    /// バッファの宣言とバッファの対だけを照らし、対の順に範囲を返す。長さは、ハンドルでなく表のもの。
+    /// バッファの宣言とバッファの対だけを照らし、束縛の番号を持つ範囲を返す。長さは、ハンドルでなく表のもの。
     fn buffer_ranges(
         &self,
         pairs: &[(&BindingDeclaration, &Resource<'_>)],
@@ -517,7 +519,7 @@ mod tests {
             for (texture, desc, dimension, range, layer) in [
                 (&layers, &desc, D2, [3, 1], Some(3)),
                 (&layers, &desc, D2Array, [0, 4], None),
-                (&volume, &volume_desc, D3, [0, 1], Some(0)),
+                (&volume, &volume_desc, D3, [0, 1], None),
             ] {
                 let view = view(desc, dimension, [2, 1], range);
                 let declared = [(4, BindingType::storage_texture(access, format, dimension))];
@@ -538,11 +540,77 @@ mod tests {
             }
         }
 
-        let view = view(&desc, D2Array, [0, 1], [1, 3]);
+        // 全部の層を指さない配列の view は、始まりの層が 0 でも断る。
         let access = StorageTextureAccess::ReadOnly;
         let declared = [(4, BindingType::storage_texture(access, format, D2Array))];
-        let texture = &layers;
-        let given = [(4, Resource::Texture { texture, view })];
+        for range in [[1, 3], [0, 2]] {
+            let view = view(&desc, D2Array, [0, 1], range);
+            let texture = &layers;
+            let given = [(4, Resource::Texture { texture, view })];
+            let refused = Err(unsupported("create_bind_group"));
+            assert_eq!(bind(&device, &declared, given), refused, "{range:?}");
+        }
+    }
+
+    #[test]
+    fn a_format_gl_cannot_bind_as_an_image_is_refused() {
+        use TextureFormat as F;
+        let device = Fixture::new().open();
+        let dimension = TextureViewDimension::D2;
+        let access = StorageTextureAccess::ReadOnly;
+        // テクスチャの形式と、view と宣言の形式。
+        for (stored, format) in [
+            (F::R8Unorm, F::R8Unorm),
+            (F::Rgba8UnormSrgb, F::Rgba8UnormSrgb),
+            (F::Depth32Float, F::Depth32Float),
+            (F::Bc1RgbaUnorm, F::Bc1RgbaUnorm),
+            (F::Rgba8UnormSrgb, F::Rgba8Unorm),
+        ] {
+            let (texture, mut desc) = texture(&device, TextureDimension::D2, 1, IMAGE, |desc| {
+                desc.format = F::Rgba8Unorm;
+                desc.mip_level_count = 1;
+            });
+            // 確保できない形式も照らすので、記述子を差し替えたハンドルを使う。
+            desc.format = stored;
+            let formats = [format];
+            desc.view_formats = &formats;
+            let texture = TextureHandle::__backend_new(
+                texture.__backend_generation(),
+                texture.__backend_id(),
+                device.id,
+                &desc,
+            );
+            let mut view = TextureViewDescriptor::new();
+            view.format = Some(format);
+            let view = resolve_texture_view(&desc, &view, &Everything).unwrap();
+            let declared = [(4, BindingType::storage_texture(access, format, dimension))];
+            let texture = &texture;
+            let given = [(4, Resource::Texture { texture, view })];
+            let refused = Err(unsupported("create_bind_group"));
+            assert_eq!(
+                bind(&device, &declared, given),
+                refused,
+                "{stored:?} {format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sampled_view_of_another_format_is_refused() {
+        let device = Fixture::new().open();
+        let (texture, mut desc) = texture(&device, TextureDimension::D2, 1, SHADER, |desc| {
+            desc.format = TextureFormat::Rgba8Unorm;
+        });
+        let formats = [TextureFormat::Rgba8UnormSrgb];
+        desc.view_formats = &formats;
+        let mut view = TextureViewDescriptor::new();
+        view.format = Some(TextureFormat::Rgba8UnormSrgb);
+        let view = resolve_texture_view(&desc, &view, &Everything).unwrap();
+        let dimension = TextureViewDimension::D2;
+        let ty = TextureSampleType::Float { filterable: false };
+        let declared = [(0, BindingType::texture(ty, dimension, false))];
+        let texture = &texture;
+        let given = [(0, Resource::Texture { texture, view })];
         let refused = Err(unsupported("create_bind_group"));
         assert_eq!(bind(&device, &declared, given), refused);
     }
@@ -726,7 +794,13 @@ mod tests {
             };
             assert_eq!(chosen, target, "{view:?}");
         }
-        for (layers, view, range) in [(4, D2Array, [1, 3]), (4, D2, [0, 1]), (6, D2Array, [0, 6])] {
+        for (layers, view, range) in [
+            (4, D2Array, [1, 3]),
+            (4, D2Array, [0, 2]),
+            (12, CubeArray, [0, 6]),
+            (4, D2, [0, 1]),
+            (6, D2Array, [0, 6]),
+        ] {
             let result = attempt(two, layers, 1, view, range);
             assert_eq!(result, Err(unsupported("create_bind_group")), "{view:?}");
         }
