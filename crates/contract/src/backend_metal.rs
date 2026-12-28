@@ -22355,7 +22355,8 @@ mod imp {
     use fandhe_silicon_core::execution::{
         __BackendSharedEncoderCloser, __backend_next_encoder_id, BindingLayout, CacheKey,
         CommandEncoder, CommandQueue, ComputeOps, GpuTiming, ImportedSemaphoreHandle,
-        OperandBinding, OperandConstant, OperandSpec, PipelineHandle, PipelineInput, SubmitToken,
+        OperandBinding, OperandConstant, OperandSpec, PipelineHandle, PipelineInput,
+        QueueDescriptor, SubmitToken,
     };
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
@@ -23022,6 +23023,13 @@ mod imp {
 
         fn queue(&self) -> &dyn CommandQueue {
             self.inner.queue()
+        }
+
+        fn create_queue(
+            &self,
+            descriptor: &QueueDescriptor,
+        ) -> Result<Box<dyn CommandQueue + '_>, ContractError> {
+            self.inner.create_queue(descriptor)
         }
 
         fn diagnostics(&self) -> DeviceDiagnostics {
