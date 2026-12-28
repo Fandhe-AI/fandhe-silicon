@@ -1,7 +1,7 @@
 # シェーダーのログの受け取りの指定（TASK-1567）
 
 シェーダー（カーネル）の中から出したログを診断の口で受け取るための、記述子の欄の所在と動きを置く。
-ログを受け取れるかを問う鍵は [shader-log-capability](shader-log-capability.md)、診断の口とメッセージの型は [diagnostic-message](diagnostic-message.md)。
+ログを受け取れるかを問う鍵は [shader-log-capability](shader-log-capability.md)、診断の口とメッセージの型は [diagnostic-message](diagnostic-message.md)、Metal の写しと受け皿の表は [metal-shader-log](metal-shader-log.md)。
 
 ## 記述子の欄
 
