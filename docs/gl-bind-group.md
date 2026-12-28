@@ -23,7 +23,7 @@ GL の背後実装が、束縛の組の項目を照らして GL に渡す値を�
 | バッファ | 識別子、`GL_UNIFORM_BUFFER` か `GL_SHADER_STORAGE_BUFFER`、`i32` の offset と大きさ。大きさの指定が無ければ、offset からバッファの末尾まで | `a_group_maps_each_kind_to_its_object_without_calling_gl` |
 | サンプラー | 識別子 | 同上 |
 | 標本化するテクスチャ | 識別子、確保したときの target、view の aspect、最初と最後の mip の段 | 同上・`a_view_of_one_aspect_names_that_aspect` |
-| storage texture | 識別子、view の最初の mip の段、層、読み書きの別、宣言の形式の GL の番号。層は、view の次元が配列か 3 次元なら全部、そうでなければ view の最初の 1 つ | `a_storage_texture_is_an_image_of_one_level` |
+| storage texture | 識別子、view の最初の mip の段、層、読み書きの別、宣言の形式の GL の番号。層は、view の次元が 1 次元か 2 次元なら view の最初の 1 つ、ほかは全部 | `a_storage_texture_is_an_image_of_one_level` |
 
 - 読み書きの別は、`ReadOnly` が `GL_READ_ONLY`、`WriteOnly` が `GL_WRITE_ONLY`、`ReadWrite` と `Atomic` が `GL_READ_WRITE`
 
@@ -37,8 +37,8 @@ GL の背後実装が、束縛の組の項目を照らして GL に渡す値を�
 | サンプラーか view が宣言に合わない | `InvalidArgument` | `samplers_and_views_must_match_their_declarations` |
 | 標本化するテクスチャの view が、全部の層を指さないか、確保したときの target に合わない次元を持つ | `Unsupported`。GL は、どちらもそのままでは見せられない | `a_view_gl_cannot_show_is_refused` |
 | 標本化するテクスチャの view が、面を選ばずに、テクスチャと違う形式を持つ | `Unsupported` | `a_sampled_view_of_another_format_is_refused` |
-| storage texture の view が、全部の層を指さない配列 | `Unsupported` | `a_storage_texture_is_an_image_of_one_level` |
-| storage texture の配列の view が、確保したときの target に合わない次元を持つ（cube で確保したテクスチャの 2 次元の配列の view を含む） | `Unsupported` | 同上 |
+| storage texture の view が、全部の層を指さない配列か cube | `Unsupported` | `a_storage_texture_is_an_image_of_one_level` |
+| storage texture の配列・cube・3 次元の view が、確保したときの target に合わない次元を持つ（cube で確保したテクスチャの 2 次元の配列の view を含む） | `Unsupported` | 同上 |
 | storage texture のテクスチャか宣言の形式が、context で画像に束縛できない | `Unsupported` | `a_format_gl_cannot_bind_as_an_image_is_refused`・`backend_gl::format::tests::image_formats_depend_on_the_context` |
 | renderbuffer か既定の framebuffer を渡した | `InvalidArgument` | `images_that_are_no_gl_texture_are_refused` |
 | ほかの device の配置か資源 | `DeviceMismatch` | `handles_the_device_does_not_hold_are_refused` |

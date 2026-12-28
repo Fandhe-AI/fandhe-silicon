@@ -193,10 +193,10 @@ pub(super) fn sampled(
 
 /// storage texture の値を選ぶ。`target` は、テクスチャを確保したときのもの。`format` と `access` は、束縛の宣言のもの。
 ///
-/// 層は、view の次元が配列か 3 次元なら全部、そうでなければ view の最初の 1 つ。次は `Unsupported`。
+/// 層は、view の次元が 1 次元か 2 次元なら view の最初の 1 つ、ほかは全部。次は `Unsupported`。
 ///
 /// - `context` で画像に束縛できない形式（テクスチャの形式と宣言の形式の両方を照らす）。
-/// - 全部の層を指さない配列の view（全部の層を束縛すると、view の外の層を読み書きする）。
+/// - 全部の層を指さない配列か cube の view（全部の層を束縛すると、view の外の層を読み書きする）。
 /// - 全部の層を束縛する view のうち、次元が `target` に合わないもの（画像の次元は `target` で決まる）。
 pub(super) fn image(
     texture: &TextureHandle,
@@ -211,11 +211,15 @@ pub(super) fn image(
         shown.then_some(None).ok_or(UNSUPPORTED)
     };
     let layer = match view.dimension() {
+        TextureViewDimension::D1 | TextureViewDimension::D2 => {
+            Some(gl_index(view.base_array_layer())?)
+        }
         TextureViewDimension::D2Array => every_layer(Target::D2Array)?,
+        TextureViewDimension::Cube => every_layer(Target::CubeMap)?,
         TextureViewDimension::CubeArray => every_layer(Target::CubeMapArray)?,
         // 層を 1 つに絞ると、最初の断面だけになる。
         TextureViewDimension::D3 => every_layer(Target::D3)?,
-        _ => Some(gl_index(view.base_array_layer())?),
+        _ => return Err(UNSUPPORTED),
     };
     if format::image_format(texture.format(), context).is_none() {
         return Err(UNSUPPORTED);

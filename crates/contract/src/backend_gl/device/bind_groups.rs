@@ -492,7 +492,7 @@ mod tests {
     // GL-204
     #[test]
     fn a_storage_texture_is_an_image_of_one_level() {
-        use TextureViewDimension::{CubeArray, D2, D2Array, D3};
+        use TextureViewDimension::{Cube, CubeArray, D2, D2Array, D3};
         let device = Fixture::new().open();
         let (layers, desc) = texture(&device, TextureDimension::D2, 4, IMAGE, |_| {});
         let (volume, volume_desc) = texture(&device, TextureDimension::D3, 8, IMAGE, |_| {});
@@ -552,14 +552,17 @@ mod tests {
         }
 
         // 正方形で層数が 6 の倍数のテクスチャは cube で確保するので、2 次元の配列としては束縛しない。
-        for (count, dimension, shown) in [
-            (6, D2Array, false),
-            (12, D2Array, false),
-            (6, CubeArray, false),
-            (12, CubeArray, true),
+        for (count, dimension, range, shown) in [
+            (6, D2Array, [0, 6], false),
+            (12, D2Array, [0, 12], false),
+            (6, Cube, [0, 6], true),
+            (12, Cube, [0, 6], false),
+            (12, Cube, [6, 6], false),
+            (6, CubeArray, [0, 6], false),
+            (12, CubeArray, [0, 12], true),
         ] {
             let (texture, desc) = texture(&device, TextureDimension::D2, count, IMAGE, |_| {});
-            let view = view(&desc, dimension, [0, 1], [0, count]);
+            let view = view(&desc, dimension, [0, 1], range);
             let declared = [(4, BindingType::storage_texture(access, format, dimension))];
             let texture = &texture;
             let given = [(4, Resource::Texture { texture, view })];
@@ -567,12 +570,12 @@ mod tests {
             if shown {
                 let layer = match bound.as_deref() {
                     Ok([(_, Bound::Image { layer, .. })]) => *layer,
-                    _ => panic!("{count} {dimension:?}: {bound:?}"),
+                    _ => panic!("{count} {dimension:?} {range:?}: {bound:?}"),
                 };
                 assert_eq!(layer, None);
             } else {
                 let refused = Err(unsupported("create_bind_group"));
-                assert_eq!(bound, refused, "{count} {dimension:?}");
+                assert_eq!(bound, refused, "{count} {dimension:?} {range:?}");
             }
         }
 
