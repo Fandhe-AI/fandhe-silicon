@@ -83,6 +83,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `new_render_recording` の先頭 | `create_render_encoder`・`create_render_encoder_with_depth`（描画先の照らしを通ったとき） |
 | `release_finished` の先頭 | `allocate`・`submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking` と、単体試験のビルドの `submit_render` |
 | `commit_records` の、錠を取る前 | `submit`・`submit_many` |
+| `fill_zero_on_gpu` の、`commandBuffer()` より前 | `GpuOnly` の `allocate_placed` |
 | 製品のビルドの `submit_render` | 渡された記録先を捨て、控えた分を閉じてから `Unsupported` を返す |
 
 - `submit_render` が表から取り除いた記録先は、もう 1 度閉じない（識別子は表に無く、使い回さない）。
@@ -117,7 +118,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `encoders_taken_by_a_submission_are_not_closed_again` | 表から取り除いた後に捨てた記録先は、もう 1 度閉じない |
 | `an_encoder_discarded_while_closing_waits_for_the_next_call` | 閉じる間に捨てた記録先は、次の呼び出しで閉じる |
 | `an_encoder_can_outlive_the_table` | 表を先に手放しても、記録先を捨てられる |
-| `backend_metal_discarded_recordings_are_closed_before_each_command_buffer` | `commandBuffer()` を呼ぶ 2 か所より前と、`release_finished` の先頭で閉じる（字句の検査） |
+| `backend_metal_discarded_recordings_are_closed_before_each_command_buffer` | `commandBuffer()` を呼ぶ 3 か所より前と、`release_finished` の先頭で閉じる（字句の検査） |
 | `open_encoders_are_limited_to_thirty_two` | 32 個まで入り、33 個目は `CapacityExceeded` で表も次の識別子も変わらない。取り除くか、捨てて閉じると、また入る |
 | `backend_metal_open_recordings_are_counted_before_anything_is_created` | 捨てた記録先を閉じる、数を照らす、Metal の物を作る、の順と、表に入れる所が 1 か所であること（字句の検査） |
 
