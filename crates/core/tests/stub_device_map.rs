@@ -280,6 +280,35 @@ fn unmap_is_accepted_when_nothing_is_mapped_and_rejected_while_a_view_is_alive()
 }
 
 #[test]
+fn a_failed_mapping_leaves_nothing_to_unmap() {
+    let d = dev();
+    let mut buffer = filled(&d, both());
+    assert!(is_invalid(map(&d, &buffer, MapMode::Read, 0, 1 << 20)));
+    assert!(is_invalid(view_of(&d, &buffer, 0, 4)));
+    assert_eq!(d.memory().unmap(&mut buffer), Ok(()));
+    assert_eq!(map(&d, &buffer, MapMode::Read, 0, 8), Ok(()));
+}
+
+#[test]
+fn a_mapped_buffer_without_views_is_released() {
+    for destroy in [false, true] {
+        let d = dev();
+        let memory = d.memory();
+        let buffer = filled(&d, both());
+        let mut stale = dup(&buffer);
+        assert_eq!(map(&d, &buffer, MapMode::Read, 0, 8), Ok(()));
+        if destroy {
+            memory.destroy(buffer);
+        } else {
+            memory.free(buffer);
+        }
+        assert!(is_invalid(view_of(&d, &stale, 0, 4)));
+        assert!(is_invalid(memory.unmap(&mut stale)));
+        assert_eq!(memory.pending_release_count(), None);
+    }
+}
+
+#[test]
 fn only_one_write_view_is_lent_even_through_a_copied_handle() {
     let d = dev();
     let memory = d.memory();
