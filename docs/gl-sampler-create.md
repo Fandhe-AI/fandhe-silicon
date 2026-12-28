@@ -38,7 +38,7 @@ GL の背後実装が、サンプラーの値を GL の番号へ写す関数と�
 | 上の数には、作っている途中の物と、破棄を受け付けて GL から消していない物が入り、作れなかった物は入らない | 同上 |
 | 上限で断るとき、消していない物が無ければ、順番を待たず、GL も context を使えるようにする関数も呼ばない。在れば、先に順番を取って、使い終えた物を消してから照らす | 同上 |
 | 上限で断る前に順番が取れなければ `Timeout`、context を使い続けられなければ `DeviceLost` | `a_full_device_names_the_reason_it_could_not_make_room` |
-| 送った命令が使っているサンプラーは、使った投入の完了を確かめるまで消さない（[gl-submit](gl-submit.md)） | 同上 |
+| 送った命令が使っているサンプラーは、使った投入の完了を確かめるまで消さない（[gl-submit](gl-submit.md)） | `backend_gl::device::submission::tests` の `a_texture_and_a_sampler_in_use_are_deleted_after_their_submission_completes` |
 | 設定の後のエラーは、物を消して、GL の名前を載せた `BackendFailure`。device は使い続けられる | `a_later_error_deletes_the_sampler_and_is_named` |
 | メモリ不足と、名前もエラーも得られないときは `DeviceLost`。同じ context の別の device も、次の作成で `DeviceLost` | `running_out_of_memory_loses_every_device_of_the_context` |
 | 名前を作れず、メモリ不足でないエラーが読めたときは、そのエラーの `BackendFailure` | `a_missing_name_with_another_error_is_that_error` |
