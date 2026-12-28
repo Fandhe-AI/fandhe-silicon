@@ -30,7 +30,8 @@
 //! `allocate_transient` は、16 MiB の領域の中の場所を渡す（`transient_memory`）。手放した場所は、使った投入の完了と 0 で埋める仕事の
 //! 完了を確かめた後にだけ次の一時資源へ渡り、確かめられなければ二度と渡らない（TASK-352）。
 //!
-//! 表と一覧から外したバッファを GPU に返すのは `CudaDevice::release_slice` だけ（device の破棄は別）。memory pool を持つ device では
+//! 表と一覧から外した device のメモリのバッファを GPU に返すのは `CudaDevice::release_slice` だけ（device の破棄は別。managed の確保は、
+//! stream に積んだ印の完了か同期を確かめてから落とす）。memory pool を持つ device では
 //! 同じ stream に解放を積む。持たない device では stream の同期の成功を確かめてから解放し、確かめられなければ解放せずに手放す
 //! （TASK-340・TASK-346）。
 //!
@@ -166,6 +167,7 @@
 
 mod buffer_memory;
 mod compute_extension;
+mod managed_memory;
 mod nvrtc_diagnostics;
 // 共有メモリの上限の宣言を確かめる device の要る試験（TASK-2066 のポインタ）。
 #[cfg(all(test, feature = "native-blocking-wait"))]
@@ -192,6 +194,7 @@ mod transient_memory_device_tests;
 
 use self::buffer_memory::{BufferMemory, Region};
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
+use self::managed_memory::ManagedSlice;
 use self::ptx_entries::{EntryLookup, lookup_entry};
 use self::transient_memory::TransientPlaces;
 use crate::placement_support::{
@@ -1068,6 +1071,8 @@ fn open_device_with(
             ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES)
                 .ok(),
         );
+        // 読めなければ、`Unified` の置き場の確保を `BackendFailure` にする。
+        let managed_memory = flag_of(ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY).ok());
         // 読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
         let shared_memory = compute_extension::shared_memory_limits_of(
             ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
@@ -1107,6 +1112,7 @@ fn open_device_with(
             workgroup_limits,
             unified_memory,
             managed_paradigm,
+            managed_memory,
             #[cfg(feature = "ext-interop")]
             physical_gpu_id,
             compute_capability: attributes.compute_capability,
@@ -1130,6 +1136,7 @@ fn open_device_with(
             delivering: Mutex::new(Vec::new()),
             readback_stream: Mutex::new(None),
             held: std::sync::atomic::AtomicUsize::new(0),
+            retiring: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             native_allocation_calls: AtomicU64::new(0),
             pipelines: Mutex::new(Pipelines::default()),
@@ -5106,6 +5113,33 @@ enum Hold {
     Length(u64),
 }
 
+/// 置き場つきの確保が managed のメモリを使うか。扱わない置き場は `Unsupported`、managed のメモリがあるかを読めていなければ
+/// `BackendFailure`。`managed_memory` は device を作るときに読んだ値。
+fn managed_placement(
+    desc: &AllocationDescriptor,
+    managed_memory: Option<bool>,
+) -> Result<bool, ContractError> {
+    let unsupported = || ContractError::Unsupported {
+        op: "allocate_placed",
+        backend: BACKEND,
+    };
+    match desc.placement() {
+        MemoryPlacement::GpuOnly => Ok(false),
+        // managed の確保には、write-combined に当たる指定が無い。
+        MemoryPlacement::Unified if desc.write_combined() => Err(unsupported()),
+        MemoryPlacement::Unified => match managed_memory {
+            Some(true) => Ok(true),
+            Some(false) => Err(unsupported()),
+            None => Err(ContractError::BackendFailure {
+                op: "allocate_placed",
+                backend: BACKEND,
+                detail: "whether the device has managed memory could not be read".into(),
+            }),
+        },
+        MemoryPlacement::CpuVisible | MemoryPlacement::TileOnly => Err(unsupported()),
+    }
+}
+
 /// `allocate` の入口で、使用量の上限を照らし、使う空きか増える長さを押さえる。断るときは何も変えない。
 ///
 /// 0 で埋め終えたことを確かめていないバッファは、空きに数えない。
@@ -5308,6 +5342,17 @@ struct Buffers {
     unconfirmed_resolve_transfer: bool,
     /// 一時資源の領域と、0 で埋めている場所（TASK-352 のポインタ）。
     transients: TransientPlaces<Region, CudaEvent>,
+    /// 手放した managed の確保のうち、stream の印の完了を待っている物。
+    retiring: Vec<RetiringManaged>,
+}
+
+/// 解放を待つ managed の確保 1 つ。
+struct RetiringManaged {
+    /// `BlockLedger` の鍵。
+    slot: u64,
+    /// 手放した時点の stream の印。完了すれば、先に積んだ命令はこの確保に触らない。
+    done: CudaEvent,
+    memory: ManagedSlice,
 }
 
 /// 手放しの行き先。
@@ -5552,6 +5597,8 @@ struct CudaDevice {
     unified_memory: Option<bool>,
     /// 作るときに読んだ managed のメモリの区分。決められなければ `None`。
     managed_paradigm: Option<ManagedParadigm>,
+    /// 作るときに読んだ「managed のメモリを確保できるか」。読めなければ `None`。
+    managed_memory: Option<bool>,
     /// `open_device_with` で 1 回だけ試した probe の結果。`None` は probe を実施していない。`query`・`query_ex` が読む。
     probe: Option<CudaProbeSnapshot>,
     /// probe が 1 行を試した回数。試験のビルドだけで数える。
@@ -5569,6 +5616,8 @@ struct CudaDevice {
     readback_stream: Mutex<Option<Arc<CudaStream>>>,
     /// 解放を保留しているバッファの数。バッファの表の錠の中で書き、回収の点は錠を取らずに 0 かを読む。
     held: std::sync::atomic::AtomicUsize,
+    /// `Buffers::retiring` の件数。錠を取らずに読む。
+    retiring: std::sync::atomic::AtomicUsize,
     /// バッファの確保と解放の累積。変えるのは、バッファの表の錠を持つ間だけ。
     counts: ResourceCounts,
     /// `allocate` が再利用の一覧から取り出せず、新しいバッファの確保へ進んだ回数。試験のビルドだけで数える。
@@ -7221,7 +7270,11 @@ impl CudaDevice {
         // 使った投入にこの投入を足すので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
         // この投入が番号を持たずに終わるときは保留しないが、`free` の後のゼロ化は同じ stream に積み、表から外したバッファの解放は
         // `release_slice` が、同じ stream に積む（`free_async`）か、stream の同期の成功を確かめてから行い、確かめられなければ
-        // 解放しない。device の `Drop` も同期の成功を確かめたときだけ解放する。だから積んだカーネルが走り終える前に解放は効かない。この device のバッファに触る命令は
+        // 解放しない。device の `Drop` も同期の成功を確かめたときだけ解放する。だから積んだカーネルが走り終える前に解放は効かない。
+        // 束縛のポインタには managed の確保（`Unified` の置き場）の番地も入る。投入の間の保留と device の `Drop` の条件は上と同じ。その解放は stream の順に
+        // 積まれないので、`release_managed_block` が、表から外した後に同じ stream へ印を積み、`settle_retiring` が印の完了を確かめてから落とす。表の錠の中で
+        // 積んだカーネルは、番号を持たずに終わった投入の分も印より前に並ぶ。印を積めないか完了を確かめられないときは、`release_managed_now` が stream の同期の
+        // 成功を確かめてから落とし、確かめられなければ解放しない。この device のバッファに触る命令は
         // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。`offset` は記録の時点に確保の長さ以下と照らした。
         // `Wgsl` から作ったパイプラインでは、`args` はポインタの並びの後に、同じ順・同じ数の束縛の長さが続く。長さは記録の時点に
         // `check_dispatch_record` が表の確保の長さから `offset` を引いた値で、`dispatch_ex` の引数に長さは無い。表の 1 件は確保（一時資源では領域の中の場所）の長さを変えず、識別子は使い回さず、
@@ -7273,7 +7326,7 @@ impl CudaDevice {
         };
         guard_memory_panic(OP, || {
             // SAFETY: 関数・モジュール・context・stream・`params`・束縛のポインタの条件は、`launch_kernel` の `unsafe` のブロックに書いた
-            // ものがそのまま成り立つ。`params` はその `launch_kernel` が同じ `launch` から組み立てた列で、個数と大きさは同じ照らしを通っている。
+            // ものがそのまま成り立つ（束縛のポインタが managed の確保の番地のときも含む）。`params` はその `launch_kernel` が同じ `launch` から組み立てた列で、個数と大きさは同じ照らしを通っている。
             // `config` と `attributes` はこの関数の局所の値で、呼び出しが戻るまで生きて動かない。`attrs` は `attributes` の先頭を、
             // `numAttrs` はその要素の数を指し、`attributes` は `config` を作った後に触らない。各要素の `value` は 64 バイト全部を初期化した値で、
             // `id` が読む欄（cluster の大きさは 3 つの符号なし整数、協調起動は 1 つの整数）は先頭に置いてある（`driver_attributes`）。
@@ -7375,10 +7428,11 @@ impl CudaDevice {
     /// 手放しを遅らせたバッファのうち、手放せるものを手放す。
     ///
     /// 行き先が一覧の項目は、使った投入の完了を全部確かめられたとき一覧へ回す。行き先がネイティブの項目は、
-    /// 解決の転送が残らないときだけ `release_slice` に渡す。
+    /// 解決の転送が残らないときだけ `release_entry` に渡す。
     ///
     /// 保留が無ければ錠を取らずに戻る。錠は「バッファの表 → 投入済みの表」の順に取り、解放と一覧への回しは錠を放してから行う。
     fn release_finished(&self) {
+        self.settle_retiring();
         if self.held.load(Ordering::Acquire) == 0 {
             return;
         }
@@ -7404,7 +7458,7 @@ impl CudaDevice {
     /// 表から外したバッファを、ゼロ化を積んで再利用の一覧へ回す。一覧に入れられなければ解放する。錠を持たずに呼ぶ。
     ///
     /// ゼロ化は stream に積むだけで host は待たない。解放は `release_slice` が行い、panic も外へ出さない。
-    /// 一時資源は一覧に入れず、`retire_transient` が場所を戻す。
+    /// 一時資源は一覧に入れず、`retire_transient` が場所を戻す。managed の確保も一覧に入れず、`release_managed_block` に渡す。
     fn retire_entry(&self, entry: BufferEntry) {
         let Some(entry) = self.hold_for_transfers(entry) else {
             return;
@@ -7416,6 +7470,11 @@ impl CudaDevice {
         let slice = match owned_slice(slice) {
             Some(BufferMemory::Own(slice)) => slice,
             Some(BufferMemory::Placed(place)) => return self.retire_transient(place),
+            // 再利用の一覧には入れない。
+            Some(BufferMemory::Managed(slice)) => {
+                self.release_managed_block(slot, slice);
+                return;
+            }
             None => return,
         };
         let byte_len = slice.len() as u64;
@@ -7523,6 +7582,9 @@ impl CudaDevice {
                 self.release_block(entry.slot, slice);
             }
             Some(BufferMemory::Placed(place)) => self.retire_transient(place),
+            Some(BufferMemory::Managed(slice)) => {
+                self.release_managed_block(entry.slot, slice);
+            }
             None => {}
         }
     }
@@ -7594,6 +7656,170 @@ impl CudaDevice {
         }
         let memory = BufferMemory::Own(slice);
         Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
+    }
+
+    /// managed の確保の本体。`allocate_placed` が呼ぶ。順は `allocate_device_memory` と同じで、再利用の一覧は使わない。
+    fn allocate_managed_memory(
+        &self,
+        byte_len: u64,
+        len: usize,
+        usage: BufferUsage,
+        generation: u64,
+        within_budget: bool,
+    ) -> Result<BufferHandle, ContractError> {
+        self.lock().blocks.reserve(byte_len, byte_len)?;
+        let mut admitted = self.admitted(Hold::Length(byte_len));
+        if within_budget {
+            self.check_allocation_budget(byte_len, byte_len)?;
+        }
+        self.release_finished();
+        self.drive_callbacks();
+        self.settle_pool();
+        self.check_not_lost()?;
+        let id = {
+            let mut buffers = self.lock();
+            buffers.next_id =
+                buffers
+                    .next_id
+                    .checked_add(1)
+                    .ok_or(ContractError::AllocationFailed {
+                        requested_bytes: byte_len,
+                    })?;
+            buffers.next_id
+        };
+        let (mut buffers, slice, slot) = self.new_managed_block(byte_len, len)?;
+        if let Some(hold) = admitted.hold.take() {
+            buffers.give_back(hold);
+        }
+        let memory = BufferMemory::Managed(slice);
+        Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
+    }
+
+    /// 全バイトが 0 の managed の確保を 1 つ作って台帳に載せる。返し方は `new_block` と同じ。
+    fn new_managed_block(
+        &self,
+        byte_len: u64,
+        len: usize,
+    ) -> Result<(MutexGuard<'_, Buffers>, ManagedSlice, u64), ContractError> {
+        #[cfg(test)]
+        self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
+        let mut slice = guard_memory_panic("alloc_unified", || {
+            self.driver_result(
+                "alloc_unified",
+                managed_memory::allocate_uninit(self.stream.context(), len),
+                |e| allocation_failure("alloc_unified", byte_len, e),
+            )
+        })?;
+        // 中身が決まらないまま返さない。0 埋めの失敗と panic では、積んだ命令がまだ触りうるので解放の経路に通す。
+        let zeroed = guard_memory_panic("memset_zeros", || {
+            let mut all = slice.try_slice_mut(0..len).ok_or_else(out_of_buffer)?;
+            self.driver_result("memset_zeros", self.stream.memset_zeros(&mut all), |e| {
+                allocation_failure("memset_zeros", byte_len, e)
+            })
+            .and_then(|()| {
+                self.driver_result("synchronize", self.stream.synchronize(), |e| {
+                    allocation_failure("synchronize", byte_len, e)
+                })
+            })
+        });
+        if let Err(e) = zeroed {
+            self.release_native(slice, false);
+            return Err(e);
+        }
+        let mut table = self.lock();
+        let Some(slot) = table.next_slot.checked_add(1) else {
+            drop(table);
+            self.release_native(slice, false);
+            return Err(ContractError::AllocationFailed {
+                requested_bytes: byte_len,
+            });
+        };
+        table.next_slot = slot;
+        table
+            .blocks
+            .record_new(&self.counts, slot, byte_len, byte_len);
+        Ok((table, slice, slot))
+    }
+
+    /// 台帳にある managed の確保を手放す。ここでは待たない。錠を持たずに呼ぶ。
+    ///
+    /// device の stream に印を積み、完了を確かめてから `settle_retiring` が解放する。印を積めなければ、その場で同期する。
+    fn release_managed_block(&self, slot: u64, memory: ManagedSlice) {
+        let recorded = catch_unwind(AssertUnwindSafe(|| {
+            self.driver_result("record_event", self.stream.record_event(None), |e| {
+                backend_failure("record_event", e)
+            })
+        }));
+        let Ok(Ok(done)) = recorded else {
+            self.release_managed_now(slot, memory);
+            return;
+        };
+        {
+            let mut buffers = self.lock();
+            buffers
+                .retiring
+                .push(RetiringManaged { slot, done, memory });
+            self.retiring
+                .store(buffers.retiring.len(), Ordering::Release);
+        }
+        self.settle_retiring();
+    }
+
+    /// 印が完了した managed の確保を解放する。待たない。錠を持たずに呼ぶ。
+    ///
+    /// ここで手放すと決めた物を全部返せたことを確かめられれば `true`。
+    fn settle_retiring(&self) -> bool {
+        if self.retiring.load(Ordering::Acquire) == 0 {
+            return true;
+        }
+        let (finished, failed) = catch_unwind(AssertUnwindSafe(|| {
+            let mut buffers = self.lock();
+            // 照らしは panic しうるので、全件を終えてから取り出す。取り出した物が巻き戻しで落ちると、同期なしの解放になる。
+            let states: Vec<_> = buffers
+                .retiring
+                .iter()
+                .map(|item| self.zeroing_done(&item.done))
+                .collect();
+            let mut finished = Vec::new();
+            let mut failed = Vec::new();
+            for (item, state) in std::mem::take(&mut buffers.retiring)
+                .into_iter()
+                .zip(states)
+            {
+                match state {
+                    Ok(true) => finished.push(item),
+                    Ok(false) => buffers.retiring.push(item),
+                    Err(()) => failed.push(item),
+                }
+            }
+            self.retiring
+                .store(buffers.retiring.len(), Ordering::Release);
+            (finished, failed)
+        }))
+        .unwrap_or_default();
+        // ドライバへの解放はロックの外で呼ぶ。
+        let mut all = true;
+        for item in finished {
+            // 印の完了を確かめたので、待たずに落とせる。
+            if self.release_native(item.memory, true) {
+                self.lock().blocks.record_returned(&self.counts, item.slot);
+            } else {
+                all = false;
+            }
+        }
+        for item in failed {
+            all &= self.release_managed_now(item.slot, item.memory);
+        }
+        all
+    }
+
+    /// stream の同期を確かめてから managed の確保を解放し、解放したときだけ台帳から外す。返したかを返す。
+    fn release_managed_now(&self, slot: u64, memory: ManagedSlice) -> bool {
+        let released = self.release_native(memory, false);
+        if released {
+            self.lock().blocks.record_returned(&self.counts, slot);
+        }
+        released
     }
 
     /// 予算の指定がある確保を、`memory_report` の予算と使用量に照らす。読めない値では通さない。
@@ -7747,9 +7973,14 @@ impl CudaDevice {
         #[cfg(test)]
         let stream_ordered =
             stream_ordered && !self.release_as_without_pools.load(Ordering::SeqCst);
+        self.release_native(slice, stream_ordered)
+    }
+
+    /// `release_slice` と managed の確保の解放の共通の本体。`stream_ordered` でなければ、stream の同期を確かめてから落とす。
+    fn release_native<B>(&self, buffer: B, stream_ordered: bool) -> bool {
         let released = release_confirmed(
             stream_ordered,
-            slice,
+            buffer,
             || self.take_record("release_synchronize"),
             || self.synchronize_observed("release_synchronize"),
         );
@@ -8115,7 +8346,8 @@ impl CudaDevice {
         // ドライバへの解放はロックの外で呼ぶ。
         let released = release_all(dropped, |(slot, slice)| self.release_block(slot, slice));
         let transients_released = self.settle_transients();
-        released && transients_released
+        let managed_released = self.settle_retiring();
+        released && transients_released && managed_released
     }
 
     /// ハンドルの所属・表に記録した用途・範囲を順に検査して `[start, end)` を返す。`cudarc` の境界の panic に届く前に拒む。
@@ -9268,7 +9500,8 @@ impl MemoryOps for CudaDevice {
     /// コピー・クリア・dispatch の束縛で使った投入の完了を全部は確かめられていなければ、stream に何も積まずに保留して戻る。
     /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`poll_device`・`wait_blocking`・`wait_device`（後ろの 2 つは
     /// feature `native-blocking-wait` の下）の中で、完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
-    /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice` が守る。
+    /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice`
+    /// （managed の確保は `release_managed_block`）が守る。
     ///
     /// そのバッファの `download_async` が配達を待っていれば、取り消して `free` の中で callback を `InvalidArgument` で 1 回呼ぶ
     /// （ロストの後は `DeviceLost`）。別 device・世代違い・表に無いハンドルは何も取り消さない（TASK-344）。
@@ -9370,13 +9603,19 @@ impl MemoryOps for CudaDevice {
 
     /// 解放を保留しているバッファの数を返す。
     ///
-    /// 数えるのは `free` と破棄が手放しを遅らせたバッファの合計で、再利用の一覧で 0 にし終えるのを待つバッファは数えない。
+    /// 数えるのは `free` と破棄が手放しを遅らせたバッファの合計（解放を待つ managed の確保を含む）で、再利用の一覧で
+    /// 0 にし終えるのを待つバッファは数えない。
     /// 読むだけで回収はしない（TASK-345）。
     fn pending_release_count(&self) -> Option<u64> {
-        Some(u64::try_from(self.held.load(Ordering::Acquire)).unwrap_or(u64::MAX))
+        let held = self
+            .held
+            .load(Ordering::Acquire)
+            .saturating_add(self.retiring.load(Ordering::Acquire));
+        Some(u64::try_from(held).unwrap_or(u64::MAX))
     }
 
-    /// `GpuOnly` の置き場だけを扱う。ほかの置き場は `Unsupported` で、別の置き場に替えない。
+    /// `GpuOnly`（device のメモリ）と `Unified`（managed のメモリ）を扱う。ほかの置き場は `Unsupported` で、別の置き場に
+    /// 替えない。managed のメモリが無い device の `Unified` も `Unsupported`、あるかを読めなければ `BackendFailure`。
     ///
     /// 照らす順は、ロスト、大きさ、組の誤り、置き場、使用量の上限、予算。拒否では何も回収も確保もしない。
     /// 予算の指定がある確保は、予算と使用量を読めない間は `BackendFailure` になる。
@@ -9386,29 +9625,25 @@ impl MemoryOps for CudaDevice {
         self.check_not_lost()?;
         let len = self.checked_allocation_len(desc.byte_len())?;
         validate_placement(desc)?;
-        if desc.placement() != MemoryPlacement::GpuOnly {
-            return Err(ContractError::Unsupported {
-                op: "allocate_placed",
-                backend: BACKEND,
-            });
+        let managed = managed_placement(desc, self.managed_memory)?;
+        let (byte_len, usage) = (desc.byte_len(), desc.usage());
+        if managed {
+            self.allocate_managed_memory(byte_len, len, usage, generation, desc.within_budget())
+        } else {
+            self.allocate_device_memory(byte_len, len, usage, generation, desc.within_budget())
         }
-        self.allocate_device_memory(
-            desc.byte_len(),
-            len,
-            desc.usage(),
-            generation,
-            desc.within_budget(),
-        )
     }
 
-    /// CPU から見える置き場のバッファはまだ無いので、生きているハンドルは全部 `InvalidArgument`。
+    /// `Unified` のバッファは `false`（write-combined の指定は受けない）。ほかは `InvalidArgument`。
     fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
-        self.entry_of(&self.lock().map, buffer)?;
-        Err(ContractError::InvalidArgument(
-            "buffer was not allocated with a CPU-visible or unified placement".into(),
-        ))
+        match &*self.entry_of(&self.lock().map, buffer)?.slice {
+            BufferMemory::Managed(_) => Ok(false),
+            _ => Err(ContractError::InvalidArgument(
+                "buffer was not allocated with a CPU-visible or unified placement".into(),
+            )),
+        }
     }
 
     refuse_managed_memory_ops!(BACKEND);
@@ -16442,6 +16677,32 @@ mod teardown_tests {
         assert_eq!((all, passed), (false, vec![1, 2, 3]));
         assert!(release_all([1, 2], |_| true));
         assert!(release_all(std::iter::empty::<u8>(), |_| false));
+    }
+
+    // TASK-1816 のポインタ。
+    #[test]
+    fn a_placement_is_managed_refused_or_unknown() {
+        let of = |placement, write_combined, managed| {
+            let desc = AllocationDescriptor::new(64, BufferUsage::STORAGE, placement)
+                .with_write_combined(write_combined);
+            managed_placement(&desc, managed)
+        };
+        let refused = Err(ContractError::Unsupported {
+            op: "allocate_placed",
+            backend: BACKEND,
+        });
+        for managed in [Some(true), Some(false), None] {
+            assert_eq!(of(MemoryPlacement::GpuOnly, false, managed), Ok(false));
+            assert_eq!(of(MemoryPlacement::CpuVisible, false, managed), refused);
+            assert_eq!(of(MemoryPlacement::TileOnly, false, managed), refused);
+            assert_eq!(of(MemoryPlacement::Unified, true, managed), refused);
+        }
+        assert_eq!(of(MemoryPlacement::Unified, false, Some(true)), Ok(true));
+        assert_eq!(of(MemoryPlacement::Unified, false, Some(false)), refused);
+        assert!(matches!(
+            of(MemoryPlacement::Unified, false, None),
+            Err(ContractError::BackendFailure { .. })
+        ));
     }
 
     /// 解放が stream の順に積まれない device では、同期の成功を確かめたときだけバッファを落とす。
@@ -23587,7 +23848,7 @@ mod dispatch_device_tests {
     const LIMIT: Duration = Duration::from_secs(30);
 
     /// `out[i] = inp[i] * k + bias` を n 要素で書く。引数の順は slot 0〜4。
-    const SCALE: &str = "extern \"C\" __global__ void scale(float* out, const float* inp, float k, float bias, unsigned int n) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { out[i] = inp[i] * k + bias; } }";
+    pub(super) const SCALE: &str = "extern \"C\" __global__ void scale(float* out, const float* inp, float k, float bias, unsigned int n) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { out[i] = inp[i] * k + bias; } }";
 
     /// ブロックごとに動的な共有メモリへ写し、ブロックの中で逆順に書き戻す。
     const REVERSE: &str = "extern \"C\" __global__ void reverse(float* out, const float* inp) { extern __shared__ float tile[]; unsigned int t = threadIdx.x; unsigned int base = blockIdx.x * blockDim.x; tile[t] = inp[base + t]; __syncthreads(); out[base + t] = tile[blockDim.x - 1 - t]; }";
@@ -23599,7 +23860,7 @@ mod dispatch_device_tests {
     const DIFF: &str = "extern \"C\" __global__ void diff(unsigned long long* out, const char* a, const char* b) { out[0] = (unsigned long long)b - (unsigned long long)a; }";
 
     /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
-    fn within(body: impl FnOnce() + Send + 'static) {
+    pub(super) fn within(body: impl FnOnce() + Send + 'static) {
         let (sender, receiver) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             body();
@@ -23634,7 +23895,7 @@ mod dispatch_device_tests {
         BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
     }
 
-    fn pipeline(
+    pub(super) fn pipeline(
         d: &CudaDevice,
         source: &'static str,
         entry: &'static str,
@@ -23657,7 +23918,7 @@ mod dispatch_device_tests {
         h
     }
 
-    fn read_floats(d: &CudaDevice, h: &BufferHandle) -> Vec<f32> {
+    pub(super) fn read_floats(d: &CudaDevice, h: &BufferHandle) -> Vec<f32> {
         let bytes = d.download_blocking(h, 0, h.size()).expect("download");
         let (words, rest) = bytes.as_chunks::<4>();
         assert!(rest.is_empty());

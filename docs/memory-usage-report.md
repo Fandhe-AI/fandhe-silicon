@@ -85,7 +85,7 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと
 | 実装 | 指定がある確保 |
 | ---- | -------------- |
 | Metal | `recommendedMaxWorkingSetSize` と `currentAllocatedSize` のその時点の値で照らす。再利用の一覧に同じ鍵の空きがあれば、増える量は 0。`GpuOnly` は 4 の倍数に切り上げた長さで数える。後からの確保（ほかの device・process を含む）で予算を超えないことは約束しない |
-| CUDA | `GpuOnly` の置き場つきの確保だけを扱う。予算と使用量が「取得の失敗」なので、指定がある確保は `BackendFailure`（失った後は `DeviceLost`） |
+| CUDA | `GpuOnly`・`Unified` の置き場つきの確保を扱う。予算と使用量が「取得の失敗」なので、指定がある確保は `BackendFailure`（失った後は `DeviceLost`） |
 | Vulkan・GL | 置き場つきの確保を扱わないので、指定に依らず `Unsupported`（失った後は `DeviceLost`） |
 | `StubDevice` | heap を持たないので、上限の次に `BackendFailure` |
 

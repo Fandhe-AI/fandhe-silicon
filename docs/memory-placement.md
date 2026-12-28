@@ -77,7 +77,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 背後実装 | `allocate_placed`・`is_write_combined` | ほかの 4 つ |
 | -------- | --------------------------------------- | ----------- |
 | Metal | `CpuVisible`・`GpuOnly` と、統合メモリの device の `Unified`。`TileOnly` は `Unsupported` | `Unsupported` |
-| CUDA | `GpuOnly`。ほかは `Unsupported`。`GpuOnly` のバッファは CPU から見えないので、`is_write_combined` は `InvalidArgument` | `Unsupported` |
+| CUDA | `GpuOnly` と、managed のメモリがある device の `Unified`。ほかは `Unsupported`。`is_write_combined` は `Unified` が `false`、`GpuOnly` が `InvalidArgument` | `Unsupported` |
 | Vulkan・GL | `Unsupported` | `Unsupported` |
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は `CpuVisible` だけを扱う。
@@ -107,6 +107,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 `crates/contract/src/backend_cuda.rs` の `allocate_placed`・`allocate_device_memory`。`GpuOnly` は `allocate` と同じ device のメモリで、再利用の一覧も同じ鍵（長さと用途）で分け合う。予算の指定がある確保は、使用量の上限の後、保留の回収の前に照らす。
 
+`Unified` は managed のメモリ（`allocate_managed_memory`・`backend_cuda/managed_memory.rs`）。
+
+- 全バイトを 0 にして、stream の同期を確かめてから返す
+- CPU から直接は読み書きしない。`upload`・読み戻し・コピー・dispatch は、device のメモリと同じく stream に積む
+- 再利用の一覧に入れない。`free` と破棄は待たない。使った投入の完了の後で stream に印を積み、その完了を後の呼び出し（`poll`・`submit`・`allocate`・`release_cached_memory` ほか）が確かめてから解放する。それまでは `pending_release_count` と使用量の上限に数える。印を確かめられないときは同期を確かめてから解放し、確かめられなければ解放せずに手放す
+- managed のメモリがあるかを読めなかった device では `BackendFailure`。write-combined の指定との組は `Unsupported`
+
 ## 試験
 
 | ファイル | 確かめること |
@@ -119,6 +126,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | Vulkan の `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused`・`a_budgeted_allocation_is_refused_without_changing_anything` | CUDA の置き場の扱いと、中身を移す・助言する・捨てる 4 つの操作の拒否と、予算の指定がある確保の拒否（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_lost_device_refuses_placed_allocations` | device を失った後の置き場つきの確保・`is_write_combined`・上の 4 つの操作が `DeviceLost` を返すこと（feature `fault-injection`。device が要るので `#[ignore]`） |
+| CUDA の `resource_report_device_tests.rs` の `a_unified_allocation_is_zeroed_readable_and_never_pooled` | `Unified` の 0・書いて読み戻す値・再利用の一覧に入らないこと（device が要るので `#[ignore]`） |
+| CUDA の `resource_report_device_tests.rs` の `a_kernel_reads_and_writes_unified_buffers_with_a_free_right_after_the_submit` | カーネルが `Unified` のバッファを読み書きした値と、投入の直後に `free` しても出力の値が変わらないこと。投入がまだ未完了に見えたときは、手放していないことも照らす（未完了の間に `free` できたかは決まらない。device が要るので `#[ignore]`） |
+| `backend_cuda.rs` の `a_placement_is_managed_refused_or_unknown` | 置き場の照らし（device に触らない） |
 | `crates/contract/tests/backend_cuda_budget_source.rs` | CUDA の予算の照らしが、回収と下位の確保より前にあること（ソースの字句。device に触らない） |
 | `crates/contract/src/placement_support.rs` の単体試験 | 鍵の値の区別 |
 | 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`）。CUDA は属性を読み直して照らし、読んだ値を出力する |

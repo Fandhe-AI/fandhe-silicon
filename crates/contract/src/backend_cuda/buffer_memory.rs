@@ -7,9 +7,11 @@ use std::ops::Range;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use cudarc::driver::{
-    CudaSlice, CudaStream, CudaView, CudaViewMut, DevicePtr, DriverError, sys::CUdeviceptr,
+    CudaSlice, CudaStream, CudaView, CudaViewMut, DevicePtr, DevicePtrMut, DeviceSlice,
+    DriverError, SyncOnDrop, UnifiedView, UnifiedViewMut, sys::CUdeviceptr,
 };
 
+use super::managed_memory::ManagedSlice;
 use crate::transient_region::TransientRange;
 
 /// 一時資源の領域 1 つの下位の確保。領域の一覧と、その中に置いた一時資源が持つ。
@@ -18,12 +20,78 @@ use crate::transient_region::TransientRange;
 /// 2 つ取るのは領域をまたぐコピーだけで、呼ぶ側がバッファの表の錠を持つので、逆の順に取る相手はいない。
 pub(super) type Region = Arc<RwLock<CudaSlice<u8>>>;
 
+/// 読む view。下位の確保の種類によらず、同じ命令に渡せる。
+pub(super) enum View<'a> {
+    Device(CudaView<'a, u8>),
+    Managed(UnifiedView<'a, u8>),
+}
+
+/// 書く view。
+pub(super) enum ViewMut<'a> {
+    Device(CudaViewMut<'a, u8>),
+    Managed(UnifiedViewMut<'a, u8>),
+}
+
+impl DeviceSlice<u8> for View<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Device(view) => view.len(),
+            Self::Managed(view) => view.len(),
+        }
+    }
+
+    fn stream(&self) -> &Arc<CudaStream> {
+        match self {
+            Self::Device(view) => view.stream(),
+            Self::Managed(view) => view.stream(),
+        }
+    }
+}
+
+impl DevicePtr<u8> for View<'_> {
+    fn device_ptr<'a>(&'a self, stream: &'a CudaStream) -> (CUdeviceptr, SyncOnDrop<'a>) {
+        match self {
+            Self::Device(view) => view.device_ptr(stream),
+            Self::Managed(view) => view.device_ptr(stream),
+        }
+    }
+}
+
+impl DeviceSlice<u8> for ViewMut<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Device(view) => view.len(),
+            Self::Managed(view) => view.len(),
+        }
+    }
+
+    fn stream(&self) -> &Arc<CudaStream> {
+        match self {
+            Self::Device(view) => view.stream(),
+            Self::Managed(view) => view.stream(),
+        }
+    }
+}
+
+impl DevicePtrMut<u8> for ViewMut<'_> {
+    fn device_ptr_mut<'a>(&'a mut self, stream: &'a CudaStream) -> (CUdeviceptr, SyncOnDrop<'a>) {
+        match self {
+            Self::Device(view) => view.device_ptr_mut(stream),
+            Self::Managed(view) => view.device_ptr_mut(stream),
+        }
+    }
+}
+
 /// バッファ 1 本のメモリ。
 pub(super) enum BufferMemory {
     /// 下位の確保 1 つの全体。落とすと解放する。
     Own(CudaSlice<u8>),
     /// 一時資源。領域の中の場所 1 つ。落としても領域は残り、その場所は二度と渡らない。
     Placed(PlacedMemory),
+    /// managed の確保 1 つの全体（`Unified` の置き場）。落とすと解放する。
+    ///
+    /// 解放は stream の順に積まれないので、落とすのは stream に積んだ印の完了か同期を確かめた後。
+    Managed(ManagedSlice),
 }
 
 /// 領域の中の、一時資源 1 つの場所。
@@ -53,13 +121,12 @@ impl PlacedMemory {
     }
 
     /// 場所の全体に書く view を `f` に渡す。
-    pub(super) fn write_all<R>(
-        &mut self,
-        f: impl FnOnce(&mut CudaViewMut<'_, u8>) -> R,
-    ) -> Option<R> {
+    pub(super) fn write_all<R>(&mut self, f: impl FnOnce(&mut ViewMut<'_>) -> R) -> Option<R> {
         let range = self.within(0..self.len)?;
         let mut region = self.lock_for_write();
-        region.try_slice_mut(range).map(|mut view| f(&mut view))
+        region
+            .try_slice_mut(range)
+            .map(|view| f(&mut ViewMut::Device(view)))
     }
 
     /// 場所の中の範囲を、領域の先頭からの範囲に直す。
@@ -107,6 +174,7 @@ impl BufferMemory {
         match self {
             Self::Own(slice) => slice.len(),
             Self::Placed(place) => place.len,
+            Self::Managed(slice) => slice.len(),
         }
     }
 
@@ -116,18 +184,15 @@ impl BufferMemory {
     }
 
     /// `range` を読む view を `f` に渡す。
-    pub(super) fn read<R>(
-        &self,
-        range: Range<usize>,
-        f: impl FnOnce(&CudaView<'_, u8>) -> R,
-    ) -> Option<R> {
+    pub(super) fn read<R>(&self, range: Range<usize>, f: impl FnOnce(&View<'_>) -> R) -> Option<R> {
         match self {
-            Self::Own(slice) => slice.try_slice(range).map(|view| f(&view)),
+            Self::Own(slice) => slice.try_slice(range).map(|view| f(&View::Device(view))),
             Self::Placed(place) => {
                 let range = place.within(range)?;
                 let region = place.lock_for_read();
-                region.try_slice(range).map(|view| f(&view))
+                region.try_slice(range).map(|view| f(&View::Device(view)))
             }
+            Self::Managed(slice) => slice.try_slice(range).map(|view| f(&View::Managed(view))),
         }
     }
 
@@ -135,15 +200,22 @@ impl BufferMemory {
     pub(super) fn write<R>(
         &mut self,
         range: Range<usize>,
-        f: impl FnOnce(&mut CudaViewMut<'_, u8>) -> R,
+        f: impl FnOnce(&mut ViewMut<'_>) -> R,
     ) -> Option<R> {
         match self {
-            Self::Own(slice) => slice.try_slice_mut(range).map(|mut view| f(&mut view)),
+            Self::Own(slice) => slice
+                .try_slice_mut(range)
+                .map(|view| f(&mut ViewMut::Device(view))),
             Self::Placed(place) => {
                 let range = place.within(range)?;
                 let mut region = place.lock_for_write();
-                region.try_slice_mut(range).map(|mut view| f(&mut view))
+                region
+                    .try_slice_mut(range)
+                    .map(|view| f(&mut ViewMut::Device(view)))
             }
+            Self::Managed(slice) => slice
+                .try_slice_mut(range)
+                .map(|view| f(&mut ViewMut::Managed(view))),
         }
     }
 

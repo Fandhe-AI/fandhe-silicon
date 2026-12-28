@@ -660,11 +660,7 @@ fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
         device.is_write_combined(&buffer),
         Err(ContractError::InvalidArgument(_))
     ));
-    for placement in [
-        MemoryPlacement::CpuVisible,
-        MemoryPlacement::TileOnly,
-        MemoryPlacement::Unified,
-    ] {
+    for placement in [MemoryPlacement::CpuVisible, MemoryPlacement::TileOnly] {
         assert_eq!(
             device.allocate_placed(&of(placement)).map(drop),
             Err(ContractError::Unsupported {
@@ -686,6 +682,108 @@ fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
         }
     });
     device.free(buffer);
+}
+
+// TASK-1816 のポインタ。
+#[cfg(feature = "native-blocking-wait")]
+#[test]
+#[ignore = "requires a CUDA device with managed memory"]
+fn a_unified_allocation_is_zeroed_readable_and_never_pooled() {
+    use fandhe_silicon_core::memory::{AllocationDescriptor, MemoryPlacement};
+    let device = open();
+    let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD | BufferUsage::STORAGE;
+    let desc = AllocationDescriptor::new(4096, usage, MemoryPlacement::Unified);
+    let buffer = device.allocate_placed(&desc).expect("unified");
+    assert_eq!(device.is_write_combined(&buffer), Ok(false));
+    assert_eq!(
+        device.download_blocking(&buffer, 0, 4096),
+        Ok(vec![0; 4096])
+    );
+    device.upload(&buffer, 4, &[7, 8, 9, 10]).expect("upload");
+    assert_eq!(
+        device.download_blocking(&buffer, 0, 12),
+        Ok(vec![0, 0, 0, 0, 7, 8, 9, 10, 0, 0, 0, 0])
+    );
+    let pooled = device.lock().pool.entries;
+    device.free(buffer);
+    assert_eq!(device.lock().pool.entries, pooled);
+    // 解放は印の完了の後。同期してから回収の点を通す。
+    device.stream.synchronize().expect("synchronize");
+    device.release_cached_memory().expect("release");
+    assert_eq!(device.pending_release_count(), Some(0));
+}
+
+// TASK-1816 のポインタ。
+/// カーネルが `Unified` のバッファを読み書きした値を CPU の参照と照らす。2 回目の投入では、完了を待たずに 2 本を `free` し、
+/// その後にも投入が未完了に見えたときだけ、まだ手放していないことを照らす。未完了の間に `free` できたかは決まらないので、
+/// 見えた状態を出力して記録に残す。
+#[cfg(feature = "native-blocking-wait")]
+#[test]
+#[ignore = "requires a CUDA device with managed memory"]
+fn a_kernel_reads_and_writes_unified_buffers_with_a_free_right_after_the_submit() {
+    use super::dispatch_device_tests::{SCALE, pipeline, read_floats, within};
+    use fandhe_silicon_core::memory::{AllocationDescriptor, MemoryPlacement};
+    const LEN: u32 = 1024;
+    within(|| {
+        let d = open();
+        let p = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
+        let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD | BufferUsage::STORAGE;
+        let desc = AllocationDescriptor::new(u64::from(LEN) * 4, usage, MemoryPlacement::Unified);
+        let [inp, mid, out] = [(); 3].map(|()| d.allocate_placed(&desc).expect("unified"));
+        let input: Vec<f32> = (0..LEN).map(|i| i as f32).collect();
+        let bytes: Vec<u8> = input.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        d.upload(&inp, 0, &bytes).expect("upload");
+        // `to[i] = from[i] * 2 + 1` を全部の要素に当てる。
+        let scale = |e: &mut CommandEncoder, from: &BufferHandle, to: &BufferHandle| {
+            d.dispatch_ex(
+                e,
+                &p,
+                &[Binding::new(0, to, 0), Binding::new(1, from, 0)],
+                &[
+                    ConstantBinding::new(2, &2.0_f32.to_ne_bytes()),
+                    ConstantBinding::new(3, &1.0_f32.to_ne_bytes()),
+                    ConstantBinding::new(4, &LEN.to_ne_bytes()),
+                ],
+                [LEN / 32, 1, 1],
+                [32, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+        };
+        let mut e = d.create_encoder();
+        scale(&mut e, &inp, &out);
+        let token = d.submit(e, &[]).expect("submit");
+        d.wait_blocking(token, None).expect("wait");
+        let once: Vec<f32> = input.iter().map(|v| v * 2.0 + 1.0).collect();
+        assert_eq!(read_floats(&d, &out), once);
+
+        let returned = || d.returned_buffers.load(Ordering::SeqCst);
+        let before = returned();
+        let mut e = d.create_encoder();
+        scale(&mut e, &inp, &mid);
+        scale(&mut e, &mid, &out);
+        let token = d.submit(e, &[]).expect("submit");
+        d.free(inp);
+        d.free(mid);
+        // 状態は最後に読む。ここで未完了なら、先に読んだ 2 つの時点でも未完了だった。
+        let (gone, held) = (returned() - before, d.pending_release_count());
+        let state = d.poll(token);
+        println!("submission after free: {state:?}");
+        match state {
+            CompletionState::Pending => assert_eq!((gone, held), (0, Some(2))),
+            other => assert_eq!(other, CompletionState::Complete),
+        }
+        d.wait_blocking(token, None).expect("wait");
+        let twice: Vec<f32> = once.iter().map(|v| v * 2.0 + 1.0).collect();
+        assert_eq!(read_floats(&d, &out), twice);
+        d.free(out);
+        // 解放は印の完了の後。同期してから回収の点を通す。
+        assert_eq!(d.poll(token), CompletionState::Complete);
+        d.stream.synchronize().expect("synchronize");
+        d.release_cached_memory().expect("release");
+        assert_eq!(d.pending_release_count(), Some(0));
+        assert_eq!(returned() - before, 3);
+    });
 }
 
 // TASK-1816 のポインタ。
