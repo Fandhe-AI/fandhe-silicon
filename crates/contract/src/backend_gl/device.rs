@@ -1152,37 +1152,39 @@ impl MemoryOps for GlDevice {
         Err(self.refuse("discard_and_prefetch_buffer"))
     }
 
+    /// 能力の問合せの `FEATURE_MAPPABLE_PRIMARY_BUFFERS` は持たないと答えるが、対応付けと転送の用途だけでできた
+    /// バッファは対応付ける。ほかの用途を含むバッファは、ここで `Unsupported`。
     fn map_async(
         &self,
-        _: &BufferHandle,
-        _: MapMode,
-        _: u64,
-        _: u64,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
         callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
     ) {
-        callback(Err(self.refuse("map_async")));
+        self.map_buffer_async(buffer, mode, offset, len, callback);
     }
 
-    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
-        Err(self.refuse("unmap"))
+    fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        self.unmap_buffer(buffer)
     }
 
     fn mapped_range<'a>(
         &'a self,
-        _: &'a BufferHandle,
-        _: u64,
-        _: u64,
+        buffer: &'a BufferHandle,
+        offset: u64,
+        len: u64,
     ) -> Result<MappedRange<'a>, ContractError> {
-        Err(self.refuse("mapped_range"))
+        self.lend_mapped_range(buffer, offset, len)
     }
 
     fn mapped_range_mut<'a>(
         &'a self,
-        _: &'a mut BufferHandle,
-        _: u64,
-        _: u64,
+        buffer: &'a mut BufferHandle,
+        offset: u64,
+        len: u64,
     ) -> Result<MappedRangeMut<'a>, ContractError> {
-        Err(self.refuse("mapped_range_mut"))
+        self.lend_mapped_range_mut(buffer, offset, len)
     }
 }
 
@@ -1991,22 +1993,6 @@ mod tests {
         for (error, op) in results {
             assert_eq!(error, Some(unsupported(op)));
         }
-
-        let mapped = Arc::new(Mutex::new(vec![]));
-        let sink = Arc::clone(&mapped);
-        let callback = move |result| sink.lock().unwrap().push(result);
-        memory.map_async(&buffer(), MapMode::Read, 0, 4, Box::new(callback));
-        assert_eq!(*mapped.lock().unwrap(), [Err(unsupported("map_async"))]);
-        let mut held = buffer();
-        assert_eq!(memory.unmap(&mut held), Err(unsupported("unmap")));
-        assert_eq!(
-            memory.mapped_range(&held, 0, 4).err(),
-            Some(unsupported("mapped_range"))
-        );
-        assert_eq!(
-            memory.mapped_range_mut(&mut held, 0, 4).err(),
-            Some(unsupported("mapped_range_mut"))
-        );
 
         let read = Arc::new(Mutex::new(vec![]));
         let sink = Arc::clone(&read);

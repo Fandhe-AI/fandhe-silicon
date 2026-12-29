@@ -29,9 +29,10 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 
 | 実装 | 返し |
 | ---- | ---- |
-| Vulkan・GL の背後実装 | ロスト済みなら `DeviceLost`、違えば `Unsupported`（`op` は操作の名前）。引数は照らさない。`map_async` は呼び出しの中でコールバックに渡す |
+| Vulkan の背後実装 | ロスト済みなら `DeviceLost`、違えば `Unsupported`（`op` は操作の名前）。引数は照らさない。`map_async` は呼び出しの中でコールバックに渡す |
 | Metal の背後実装 | 下の「Metal の背後実装の動き」の節のとおり |
 | CUDA の背後実装 | 下の「CUDA の背後実装の動き」の節のとおり |
+| GL の背後実装 | [gl-buffer-map](gl-buffer-map.md) のとおり |
 | 試験用の device（`StubDevice`） | 下の「試験用の device の動き」の節のとおり |
 | `ScopedDevice`（`__backend_scoped` の包み） | 引数を変えずに中の device へ渡す。記録つきなら 1 行を書く。`map_async` の行は結果が届いた時点で書き、`write` は書き込みの向きなら 1 |
 | `ValidationLayer` | 引数を変えずに中の device へ渡す。`map_async` だけ、渡す前に用途を照らす（読み出しは `MAP_READ`、書き込みは `MAP_WRITE`）。食い違えばコールバックに `ValidationFailed` を渡し、中の device を呼ばない |
@@ -112,7 +113,8 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | `crates/contract/src/backend_cuda/buffer_map.rs` の単体試験 | 写しの位置と中身、貸している間に写しが置き換わらず消えないこと、取り消しが 1 回だけであること（device は開かない） |
 | `crates/contract/src/backend_metal/imp/buffer_map_device_tests.rs` | Metal の上の節の動き（Metal の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_cuda/buffer_map_device_tests.rs` | CUDA の上の節の動き（CUDA の device が要る。`#[ignore]`） |
-| `crates/contract/src/backend_gl/device.rs` の単体試験 `every_other_operation_is_unsupported_and_calls_no_gl_function`・`a_missing_mark_loses_the_device_and_a_release_still_deletes_later` | GL の背後実装の返し（ロストの前は `Unsupported`、後は `DeviceLost`）。模擬の GL を使う |
+| `crates/contract/src/backend_gl/device.rs` の単体試験 | GL の背後実装の、ロストの後の返しが `DeviceLost` であること。模擬の GL を使う |
+| `crates/contract/src/backend_gl/device/views.rs` の単体試験 | GL の公開の操作での対応付け・ビュー・解除と、ほかの用途を含むバッファの拒み。模擬の GL を使う |
 
 ## 確かめ方
 

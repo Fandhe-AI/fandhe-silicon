@@ -1,8 +1,9 @@
 //! GL の device の対応付けの待ちと解除、CPU 側のメモリの持ち方（TASK-2648 のポインタ）。
 //!
-//! `map_buffer_async`・`unmap_buffer` は公開の操作からは呼ばない。CPU に貸すのは、CPU 側のメモリか、対応付けた範囲の写し
-//! （子の `map_copy`）だけ。そのメモリは `HostMemory` の口からしか触れず、ビューを貸している間は参照を作れない。
-//! GL の buffer を持つバッファの対応付けは、呼んだ時点の投入が終わった後に全体を読み戻してから成功にする。
+//! `map_buffer_async`・`unmap_buffer` は `MemoryOps` の `map_async`・`unmap` の本体。CPU に貸すのは、CPU 側のメモリか、
+//! 対応付けた範囲の写し（子の `map_copy`）だけ。そのメモリは `HostMemory` の口からしか触れず、ビューを貸している間は参照を作れない。
+//! GL の buffer を持つバッファの対応付けは、呼んだ時点の投入が終わった後に読み戻してから成功にする。読み戻すのは、CPU 側の
+//! メモリも持つバッファでは全体、GL の buffer だけのバッファでは対応付けた範囲。
 //! GL は完了を自分から知らせないので、待ちは `CommandQueue` の操作の中で配る。callback は、錠も順番も持たずに呼ぶ。
 
 #![forbid(unsafe_code)]
