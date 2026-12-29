@@ -776,4 +776,34 @@ mod tests {
         drop(maps.clear());
         dropped(11, "clear");
     }
+
+    /// ビューを値で受けて落とし、同じ関数の中で写しを解放する。ビューの型が参照を欄にそのまま持つと、引数の参照が
+    /// 生きている間の解放になる（Miri が検出する形）。
+    fn drop_then_sweep(maps: &Maps, view: MappedRange<'_>) {
+        drop(view);
+        maps.sweep();
+    }
+
+    /// `drop_then_sweep` の書き込み用。
+    fn drop_then_sweep_mut(maps: &Maps, view: MappedRangeMut<'_>) {
+        drop(view);
+        maps.sweep();
+    }
+
+    #[test]
+    fn a_view_passed_by_value_can_be_dropped_before_its_copy_is_swept() {
+        let maps = Maps::default();
+        let device = Arc::new(());
+        mapped(&maps, 1, MapMode::Read, &device);
+        let view = maps.lend(1, 8, 32).expect("view");
+        assert!(maps.release(1).is_none());
+        drop_then_sweep(&maps, view);
+        assert_eq!(Arc::strong_count(&device), 1);
+
+        mapped(&maps, 2, MapMode::Write, &device);
+        let view = maps.lend_mut(2, 8, 32).expect("view");
+        assert!(maps.release(2).is_none());
+        drop_then_sweep_mut(&maps, view);
+        assert_eq!(Arc::strong_count(&device), 1);
+    }
 }

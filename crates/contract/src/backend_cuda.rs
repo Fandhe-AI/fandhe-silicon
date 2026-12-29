@@ -165,8 +165,11 @@
 //! `write_timestamp` は記録先に積み、投入で時刻つきの event を stream に記録して組の枠へ入れる。
 //! device の作成で時刻の基準の event を 1 つ記録して同期する（TASK-623）。
 
-#[cfg_attr(not(test), allow(dead_code))]
 mod buffer_map;
+// バッファの対応付けを device で照らす試験（TASK-349 のポインタ）。
+#[cfg(test)]
+mod buffer_map_device_tests;
+mod buffer_map_ops;
 mod buffer_memory;
 mod compute_extension;
 mod managed_memory;
@@ -194,6 +197,8 @@ mod transient_memory;
 #[cfg(test)]
 mod transient_memory_device_tests;
 
+use self::buffer_map::{BufferMaps, cancelled_map};
+use self::buffer_map_ops::{MAP_ASYNC, cancelled_callback, is_mapping};
 use self::buffer_memory::{BufferMemory, Region};
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
 use self::managed_memory::ManagedSlice;
@@ -275,8 +280,8 @@ use fandhe_silicon_core::memory::{
     AllocationDescriptor, BufferHandle, BufferUsage, HeapKinds, HeapReport, MapMode, MappedRange,
     MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryPlacement,
     MemoryReport, MemoryValue, ResidencyPriority, ResidencySetHandle, UsageRole,
-    check_memory_budget, validate_allocation_size, validate_buffer_range, validate_placement,
-    validate_usage_for_role,
+    check_memory_budget, validate_allocation_size, validate_buffer_range, validate_map_alignment,
+    validate_placement, validate_usage_for_role,
 };
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
@@ -1141,6 +1146,7 @@ fn open_device_with(
             probe_compile_calls: AtomicU64::new(0),
             stream,
             buffers: Mutex::new(Buffers::default()),
+            maps: Arc::new(BufferMaps::default()),
             readback: Mutex::new(ReadbackMarks::default()),
             in_flight: Mutex::new(Vec::new()),
             delivering: Mutex::new(Vec::new()),
@@ -5654,6 +5660,8 @@ struct CudaDevice {
     probe_compile_calls: AtomicU64,
     stream: Arc<CudaStream>,
     buffers: Mutex<Buffers>,
+    /// バッファの対応付けと、CPU に貸す写し。錠は、バッファの表と投入済みの表の錠の後に取り、持ったまま別の錠を取らない。
+    maps: Arc<BufferMaps<Arc<BufferMemory>>>,
     /// 読み戻しの窓の間の印。表の錠を持つ `read` が足し、錠を取る前の `upload`・`submit`・`submit_many` が読む。
     readback: Mutex<ReadbackMarks>,
     /// 転送を積み終え、完了を待っている配達の読み戻し。錠は葉で、持ったまま別の錠を取らない。
@@ -5824,6 +5832,17 @@ impl Drop for CudaDevice {
         if !synced {
             std::mem::forget(Arc::clone(&self.stream));
             std::mem::forget(Arc::clone(&self.base_event));
+        }
+        // 写しが持つ実体の持ち分を先に手放し、実体の解放を下の判定だけに任せる。待ちの callback は上で配り終えていて、
+        // 残りがあれば同じ取り消しの値で呼ぶ。
+        let left = self
+            .maps
+            .clear()
+            .into_iter()
+            .map(|callback| (cancelled_callback(callback), Err(cancelled_map())))
+            .collect();
+        if let Some(payload) = run_readbacks(left) {
+            discard_panic(payload);
         }
         release_if(synced, (buffers, pipelines, submissions, query_sets));
     }
@@ -7009,6 +7028,7 @@ impl CudaDevice {
                 "submit: buffer is being read back".into(),
             ));
         }
+        self.check_all_unmapped(touched)?;
         let map = &mut buffers.map;
         check_writes_unshared(map, jobs)?;
         let mut launches = self.prepare_launches(map, jobs)?;
@@ -7425,6 +7445,7 @@ impl CudaDevice {
         checked: Result<Option<TransferRecord>, ContractError>,
     ) -> Result<(), ContractError> {
         if let Some(record) = checked? {
+            self.check_all_unmapped(record.buffers().iter().map(|buffer| buffer.buffer_id))?;
             self.open.record(encoder.__backend_id(), record)?;
             encoder.__backend_record();
         }
@@ -7489,6 +7510,8 @@ impl CudaDevice {
         if self.held.load(Ordering::Acquire) == 0 {
             return;
         }
+        // ビューが全部戻った写しを消すと、下の判定でその実体を読む物がいなくなる。
+        self.maps.sweep();
         let finished = catch_unwind(AssertUnwindSafe(|| {
             let (mut buffers, subs) = self.lock_observed();
             let left = transfer_left(&buffers);
@@ -7588,6 +7611,7 @@ impl CudaDevice {
         if buffer.__backend_device_id() != self.id {
             return;
         }
+        let cancelled_map;
         let release = {
             let mut buffers = self.lock();
             let removed = remove_issued(
@@ -7601,6 +7625,7 @@ impl CudaDevice {
             };
             self.counts.record_freed();
             buffers.resolves.release(buffer.__backend_id());
+            cancelled_map = self.maps.release(buffer.__backend_id());
             let mut subs = self.lock_submissions();
             self.observe_completions(&mut buffers, &mut subs);
             let unfinished = entry.uses.in_use(|sequence| subs.is_unfinished(sequence));
@@ -7625,6 +7650,9 @@ impl CudaDevice {
         };
         if let Some(entry) = release {
             self.release_entry(entry);
+        }
+        if let Some(callback) = cancelled_map {
+            self.cancel_map(callback, buffer.__backend_generation());
         }
     }
 
@@ -7994,9 +8022,9 @@ impl CudaDevice {
         }
     }
 
-    /// 手放せる項目を、読み戻しが領域の写しを持っている間だけ保留の列へ回す。手放してよければそのまま返す。
+    /// 手放せる項目を、読み戻しか、ビューを貸している対応付けが領域の持ち分を持っている間だけ保留の列へ回す。手放してよければそのまま返す。
     ///
-    /// 保留の通し番号の組は使った投入（空は完了済みと同じ扱い）。写しが外れた後の回収の点で手放す。
+    /// 保留の通し番号の組は使った投入（空は完了済みと同じ扱い）。持ち分が外れた後の回収の点で手放す。
     /// 呼ぶ側がバッファの表の錠を持つ。
     fn hold_while_read(
         &self,
@@ -8462,7 +8490,7 @@ impl CudaDevice {
 
     /// 読み戻しの検査と結果の領域の確保。呼ぶ側がバッファの表の錠を持つ。
     ///
-    /// 順は、範囲（別 device・世代・表・用途・範囲）、解決の待ち、結果の領域の確保（確保できなければ `AllocationFailed`）。
+    /// 順は、範囲（別 device・世代・表・用途・範囲）、対応付け、解決の待ち、結果の領域の確保（確保できなければ `AllocationFailed`）。
     /// 範囲が空でなければ、転送に使う領域の写しを返す。
     fn begin_read(
         &self,
@@ -8473,7 +8501,19 @@ impl CudaDevice {
         offset: u64,
         len: u64,
     ) -> Result<ReadStart, ContractError> {
+        if is_mapping(role) {
+            self.check_map_handle(buffers, src)?;
+        }
         let (start, end) = self.range(op, role, &buffers.map, src, offset, len)?;
+        if is_mapping(role) {
+            validate_map_alignment(offset, len)?;
+        }
+        self.maps.check_not_mapped(src.__backend_id())?;
+        if is_mapping(role) && self.readback_marked(&[src.__backend_id()]).is_some() {
+            return Err(ContractError::InvalidArgument(format!(
+                "{op}: buffer is being read back"
+            )));
+        }
         buffers.resolves.check_host_access(src.__backend_id())?;
         // 確保できなければ abort せず `AllocationFailed` で返す。
         let mut out: Vec<u8> = Vec::new();
@@ -8945,7 +8985,9 @@ impl CudaDevice {
             .map
             .get(&id)
             .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
-        let target = async_wait_target(len, entry.uses.newest(), |sequence| {
+        // 対応付けは、範囲が空でも、先の投入の完了の後に済ませる。
+        let waited_len = if is_mapping(role) { len.max(1) } else { len };
+        let target = async_wait_target(waited_len, entry.uses.newest(), |sequence| {
             subs.state_of(sequence, |e| self.classify_event(e))
         });
         // 待つ投入の判定の中でロストへ移った場合も、登録せずにロストの値を返す。
@@ -9516,6 +9558,7 @@ impl MemoryOps for CudaDevice {
             dst_offset,
             bytes.len() as u64,
         )?;
+        self.maps.check_not_mapped(dst.__backend_id())?;
         buffers.resolves.check_host_access(dst.__backend_id())?;
         if bytes.is_empty() {
             return Ok(());
@@ -9640,6 +9683,11 @@ impl MemoryOps for CudaDevice {
                     buffer.__backend_generation(),
                 ),
             );
+            // 対応付けの待ちは、読み戻しの callback の側では呼ばずに、ここで取り消す。
+            flight.extend(self.maps.release(buffer.__backend_id()).map(|callback| {
+                let callback = cancelled_callback(callback);
+                (callback, buffer.__backend_generation(), MAP_ASYNC)
+            }));
             cancelled_flight = flight;
             let uses = entry.uses.clone();
             // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。配達待ちの読み戻しも無い。
@@ -9707,7 +9755,7 @@ impl MemoryOps for CudaDevice {
 
     /// 解放を保留しているバッファの数を返す。
     ///
-    /// 数えるのは `free` と破棄が手放しを遅らせたバッファの合計（解放を待つ managed の確保を含む）で、再利用の一覧で
+    /// 数えるのは `free` と破棄が手放しを遅らせたバッファの合計（解放を待つ managed の確保と、ビューが戻るのを待つものを含む）で、再利用の一覧で
     /// 0 にし終えるのを待つバッファは数えない。
     /// 読むだけで回収はしない（TASK-345）。
     fn pending_release_count(&self) -> Option<u64> {
@@ -9928,38 +9976,43 @@ impl MemoryOps for CudaDevice {
         })
     }
 
-    /// 対応付けを持たないので、呼び出しの中で callback を 1 回呼んで拒む。値は `map_unsupported` が決める。
+    /// 範囲を host のメモリへ写し、写しをビューで貸せるようにする。待つ投入が無ければ、写しまで呼び出しの中で終えて
+    /// callback を呼ぶ。あれば、`download_async` と同じ駆動の点で 1 回呼ぶ。
     fn map_async(
         &self,
-        _buffer: &BufferHandle,
-        _mode: MapMode,
-        _offset: u64,
-        _len: u64,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
         callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
     ) {
-        callback(self.map_unsupported("map_async"));
+        self.start_map(buffer, mode, offset, len, callback);
     }
 
-    fn unmap(&self, _buffer: &mut BufferHandle) -> Result<(), ContractError> {
-        self.map_unsupported("unmap")
+    /// 対応付けを解く。待ちの間なら取り消し、その callback に `InvalidArgument` を渡してから戻る。
+    ///
+    /// 書き込みの向きなら、写しを `upload` と同じ流れで device のメモリへ戻し、終わるまで待つ。戻せなければその失敗を返し、
+    /// 対応付けと写しは残る（もう一度呼べる）。そのときの device の側の中身は決まらない。
+    fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        self.end_map(buffer)
     }
 
     fn mapped_range<'a>(
         &'a self,
-        _buffer: &'a BufferHandle,
-        _offset: u64,
-        _len: u64,
+        buffer: &'a BufferHandle,
+        offset: u64,
+        len: u64,
     ) -> Result<MappedRange<'a>, ContractError> {
-        self.map_unsupported("mapped_range")
+        self.lend_map(buffer, offset, len)
     }
 
     fn mapped_range_mut<'a>(
         &'a self,
-        _buffer: &'a mut BufferHandle,
-        _offset: u64,
-        _len: u64,
+        buffer: &'a mut BufferHandle,
+        offset: u64,
+        len: u64,
     ) -> Result<MappedRangeMut<'a>, ContractError> {
-        self.map_unsupported("mapped_range_mut")
+        self.lend_map_mut(buffer, offset, len)
     }
 }
 

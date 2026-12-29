@@ -34,7 +34,7 @@ device を作る時点（`request`）で、compute capability とホストメモ
 | `FEATURE_SHADER_FLOAT32_ATOMIC` | 2.0 以上 | CUDA C++ Programming Guide: atomicAdd() |
 | `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | 属性の値 | CUDA Driver API: CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY |
 
-`FEATURE_MAPPABLE_PRIMARY_BUFFERS` が `S2` の device でも、バッファの対応付けの 4 つの操作は `Unsupported` を返す（[buffer-map-ports](buffer-map-ports.md)）。
+`FEATURE_MAPPABLE_PRIMARY_BUFFERS` が `S2` の device では、バッファの対応付けの 4 つの操作を使える。`S0` と `Unsupported` の device では、4 つとも `Unsupported` を返す（[buffer-map-ports](buffer-map-ports.md)）。
 
 返す値:
 
