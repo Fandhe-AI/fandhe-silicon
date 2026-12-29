@@ -19,6 +19,14 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_cuda/buffer_map.rs",
+        source: include_str!("../src/backend_cuda/buffer_map.rs"),
+        expected: UnsafeCounts {
+            block: 2,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_cuda/buffer_memory.rs",
         source: include_str!("../src/backend_cuda/buffer_memory.rs"),
         expected: UnsafeCounts::ZERO,
