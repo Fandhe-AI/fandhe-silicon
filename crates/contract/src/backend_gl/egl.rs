@@ -1,8 +1,8 @@
 //! GL の背後実装の EGL の側の子モジュール（Windows 以外の target）。
 //!
 //! EGL のライブラリを実行時に開き、関数の表（`Functions`）を持つ。開いたライブラリは、プロセスが終わるまで手放さない。
-//! どの display を得るかは `display` が、得た display の config の選択と使っている数は `setup` が受け持ち、
-//! このモジュールは呼び出しを行う（TASK-2597・TASK-2598 のポインタ）。
+//! どの display を得るかは `display` が、得た display の config の選択と使っている数は `setup` が、context の作り方は
+//! `creation` が受け持ち、このモジュールは呼び出しを行う（TASK-2597・TASK-2598・TASK-2599 のポインタ）。
 
 #![expect(dead_code, reason = "the entry point has no caller")]
 
@@ -16,6 +16,7 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use libloading::Library;
 
+use self::creation::{ClientApi, ContextCalls, Created, DisplayFacts, create_context};
 use self::display::{DisplayCalls, OpenFailure, Route, WindowSystem, open_display, open_library};
 use self::setup::{DisplayUses, Setup, SetupCalls, SetupFailure, TierRules, set_up};
 
@@ -61,7 +62,22 @@ type ChooseConfig = unsafe extern "system" fn(
     count: *mut i32,
 ) -> u32;
 
+/// `eglBindAPI`。
+type BindApi = unsafe extern "system" fn(api: u32) -> u32;
+/// `eglCreateContext`。
+type CreateContext = unsafe extern "system" fn(
+    display: *mut c_void,
+    config: *mut c_void,
+    share: *mut c_void,
+    attributes: *const i32,
+) -> *mut c_void;
+/// `eglDestroyContext`。
+type DestroyContext = unsafe extern "system" fn(display: *mut c_void, context: *mut c_void) -> u32;
+
 const EGL_BAD_PARAMETER: i32 = 0x300C;
+const EGL_CLIENT_APIS: i32 = 0x308D;
+const EGL_OPENGL_ES_API: u32 = 0x30A0;
+const EGL_OPENGL_API: u32 = 0x30A2;
 const EGL_EXTENSIONS: i32 = 0x3055;
 const EGL_NONE: isize = 0x3038;
 /// `eglChooseConfig` の属性の並びの `EGL_NONE`。
@@ -78,6 +94,9 @@ struct FunctionPointers {
     initialize: Initialize,
     terminate: Terminate,
     choose_config: ChooseConfig,
+    bind_api: BindApi,
+    create_context: CreateContext,
+    destroy_context: DestroyContext,
 }
 
 /// 呼べることが保証された EGL の関数の表。
@@ -150,6 +169,15 @@ impl Functions {
         // `EGLBoolean eglChooseConfig(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *)` と同じ署名。
         let choose_config =
             unsafe { function::<Option<ChooseConfig>>(&library, c"eglChooseConfig") }?;
+        // SAFETY: `BindApi` は、EGL の宣言 `EGLBoolean eglBindAPI(EGLenum)` と同じ署名。
+        let bind_api = unsafe { function::<Option<BindApi>>(&library, c"eglBindAPI") }?;
+        // SAFETY: `CreateContext` は、EGL の宣言
+        // `EGLContext eglCreateContext(EGLDisplay, EGLConfig, EGLContext, const EGLint *)` と同じ署名。
+        let create_context =
+            unsafe { function::<Option<CreateContext>>(&library, c"eglCreateContext") }?;
+        // SAFETY: `DestroyContext` は、EGL の宣言 `EGLBoolean eglDestroyContext(EGLDisplay, EGLContext)` と同じ署名。
+        let destroy_context =
+            unsafe { function::<Option<DestroyContext>>(&library, c"eglDestroyContext") }?;
         let pointers = FunctionPointers {
             get_error: get_error.ok_or(LoadError::NullFunction)?,
             query_string: query_string.ok_or(LoadError::NullFunction)?,
@@ -158,8 +186,11 @@ impl Functions {
             initialize: initialize.ok_or(LoadError::NullFunction)?,
             terminate: terminate.ok_or(LoadError::NullFunction)?,
             choose_config: choose_config.ok_or(LoadError::NullFunction)?,
+            bind_api: bind_api.ok_or(LoadError::NullFunction)?,
+            create_context: create_context.ok_or(LoadError::NullFunction)?,
+            destroy_context: destroy_context.ok_or(LoadError::NullFunction)?,
         };
-        // SAFETY: 7 つとも、欄の名前で引いた番地で、ライブラリを閉じない。
+        // SAFETY: 10 個とも、欄の名前で引いた番地で、ライブラリを閉じない。
         Ok(unsafe { Self::new(pointers) })
     }
 
@@ -411,6 +442,108 @@ pub(super) struct EglDisplay<'f, 'w> {
     pub(super) setup: Setup<Config>,
 }
 
+/// 作った context と、もとの display。drop で context を破棄し、その後に display を手放す。
+///
+/// どのスレッドでも current にしていない。
+#[derive(Debug)]
+pub(super) struct EglContext<'f, 'w> {
+    /// context と、その作り方。
+    created: Created<NonNull<c_void>>,
+    display: EglDisplay<'f, 'w>,
+}
+
+impl Drop for EglContext<'_, '_> {
+    fn drop(&mut self) {
+        let initialized = &self.display.initialized;
+        let functions = initialized.functions;
+        // SAFETY: context はこの display で作り、破棄はここだけ。`display` の欄はこの後に落ちるので、まだ初期化されている。
+        let done = unsafe {
+            (functions.0.destroy_context)(
+                initialized.display.raw.as_ptr(),
+                self.created.context.as_ptr(),
+            )
+        };
+        if done == 0 {
+            // 破棄は失敗を返さない。番号を読み捨て、次の呼び出しの失敗の番号に混ぜない。
+            functions.error();
+        }
+    }
+}
+
+/// 初期化した display の config の上で context を作る呼び出し。
+struct ContextDriver<'a, 'f, 'w> {
+    initialized: &'a Initialized<'f, 'w>,
+    config: Config,
+}
+
+impl ContextCalls for ContextDriver<'_, '_, '_> {
+    type Context = NonNull<c_void>;
+
+    fn bind_api(&self, api: ClientApi) -> Result<(), i32> {
+        let api = match api {
+            ClientApi::Desktop => EGL_OPENGL_API,
+            ClientApi::Es => EGL_OPENGL_ES_API,
+        };
+        let functions = self.initialized.functions;
+        // SAFETY: 引数は列挙の値だけで、呼んだスレッドの状態を変える。受けない値には失敗が返る。
+        if unsafe { (functions.0.bind_api)(api) } == 0 {
+            return Err(functions.error());
+        }
+        Ok(())
+    }
+
+    fn create_context(&self, attributes: &[i32]) -> Result<NonNull<c_void>, i32> {
+        // EGL は名前と値の組で読む。終わりの `EGL_NONE` が値の位置にあると、並びの先を読む。
+        assert!(attributes.len() % 2 == 1 && attributes.last() == Some(&EGL_CONFIG_NONE));
+        let functions = self.initialized.functions;
+        // SAFETY: `display` は初期化した display で、`config` はその display で選んだ config。共有する context は
+        // 渡さない（`EGL_NO_CONTEXT`）。`attributes` は名前と値の組の後に、名前の位置の `EGL_NONE` で終わり、
+        // 呼び出しの間は生きている。
+        let context = unsafe {
+            (functions.0.create_context)(
+                self.initialized.display.raw.as_ptr(),
+                self.config.0.as_ptr(),
+                ptr::null_mut(),
+                attributes.as_ptr(),
+            )
+        };
+        NonNull::new(context).ok_or_else(|| functions.error())
+    }
+}
+
+impl<'f, 'w> EglDisplay<'f, 'w> {
+    /// この display の上に context を作る。失敗したら display を手放す。
+    pub(super) fn into_context(
+        self,
+        flags: InstanceFlags,
+    ) -> Result<EglContext<'f, 'w>, ContractError> {
+        let functions = self.initialized.functions;
+        // 読めない文字列は空とする。番号は `string` が読み切る。
+        let client_extensions = functions.string(None, EGL_EXTENSIONS).unwrap_or_default();
+        // `EGL_CLIENT_APIS` は EGL 1.2 からの値で、デスクトップの GL を選べるのは 1.4 から。
+        let client_apis = if self.setup.version >= (1, 4) {
+            SetupCalls::string(&self.initialized, EGL_CLIENT_APIS).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let facts = DisplayFacts {
+            version: self.setup.version,
+            display_extensions: &self.setup.extensions,
+            client_extensions: &client_extensions,
+            client_apis: &client_apis,
+        };
+        let calls = ContextDriver {
+            initialized: &self.initialized,
+            config: self.setup.config,
+        };
+        let created = create_context(&calls, facts, flags)?;
+        Ok(EglContext {
+            created,
+            display: self,
+        })
+    }
+}
+
 /// EGL のライブラリを開き、display を得て、config を選ぶ。
 pub(super) fn open(
     native: Option<NativeDisplay<'_>>,
@@ -484,6 +617,14 @@ mod tests {
         /// 初期化と終了の呼び出しと、受けた属性の並び。
         static LIFE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
         static ATTRIBUTES: RefCell<Vec<Vec<i32>>> = const { RefCell::new(Vec::new()) };
+        /// `eglBindAPI` が受けた値と、`eglCreateContext` が受けた config の番地・共有の番地・属性の並び。
+        static BOUND: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        static CREATED: RefCell<Vec<(usize, usize, Vec<i32>)>> = const { RefCell::new(Vec::new()) };
+        /// `create_of` が返す context。
+        static CONTEXT: Cell<*mut c_void> = const { Cell::new(ptr::null_mut()) };
+        static CLIENT_APIS: Cell<&'static CStr> = const { Cell::new(c"OpenGL OpenGL_ES") };
+        /// `destroy_of` を失敗させるか。ほかの呼び出しの成否は `DONE` が決める。
+        static DESTROY_FAILS: Cell<bool> = const { Cell::new(false) };
     }
 
     /// `DONE` を返す。失敗なら `EGL_BAD_ALLOC` を立てる。
@@ -571,6 +712,7 @@ mod tests {
             assert_eq!(display, DISPLAY.as_ptr());
             return match name {
                 0x3053 => c"vendor".as_ptr(),
+                EGL_CLIENT_APIS => CLIENT_APIS.get().as_ptr(),
                 EGL_EXTENSIONS => DISPLAY_EXTENSIONS.get().map_or(ptr::null(), CStr::as_ptr),
                 other => panic!("{other:#X}"),
             };
@@ -614,6 +756,46 @@ mod tests {
         returned()
     }
 
+    extern "system" fn bind_of(api: u32) -> u32 {
+        BOUND.with_borrow_mut(|bound| bound.push(api));
+        done()
+    }
+
+    /// `eglCreateContext` の模擬。受けた値を控え、`CONTEXT` を返す。
+    ///
+    /// # Safety
+    ///
+    /// `attributes` は `EGL_NONE` で終わる並びを指すこと。
+    unsafe extern "system" fn create_of(
+        display: *mut c_void,
+        config: *mut c_void,
+        share: *mut c_void,
+        attributes: *const i32,
+    ) -> *mut c_void {
+        assert_eq!(display, DISPLAY.as_ptr());
+        let mut values = vec![];
+        while values.last() != Some(&EGL_CONFIG_NONE) {
+            // SAFETY: `EGL_NONE` を読んだら止まるので、並びの中だけを読む。
+            values.push(unsafe { attributes.add(values.len()).read() });
+        }
+        CREATED.with_borrow_mut(|created| created.push((config.addr(), share.addr(), values)));
+        LIFE.with_borrow_mut(|life| life.push("create"));
+        if CONTEXT.get().is_null() {
+            ERROR.set(EGL_BAD_ALLOC);
+        }
+        CONTEXT.get()
+    }
+
+    extern "system" fn destroy_of(display: *mut c_void, context: *mut c_void) -> u32 {
+        assert_eq!((display, context), (DISPLAY.as_ptr(), CONTEXT.get()));
+        LIFE.with_borrow_mut(|life| life.push("destroy"));
+        if DESTROY_FAILS.get() {
+            ERROR.set(EGL_BAD_ALLOC);
+            return 0;
+        }
+        done()
+    }
+
     fn functions(get_platform_display: Option<GetPlatformDisplay>) -> Functions {
         // SAFETY: どれも同じ署名の、プロセスが終わるまで在る関数。
         unsafe {
@@ -625,6 +807,9 @@ mod tests {
                 initialize: initialize_of,
                 terminate: terminate_of,
                 choose_config: choose_of,
+                bind_api: bind_of,
+                create_context: create_of,
+                destroy_context: destroy_of,
             })
         }
     }
@@ -855,6 +1040,114 @@ mod tests {
         let (egl, _) = Initialized::new(&functions, &uses, display).unwrap();
         // 長さは奇数で、末尾だけが違う。渡す範囲の後の `EGL_NONE` は、検査が抜けても模擬の読み取りが止まる位置。
         let _ = egl.choose_config(&[0x3033, 0x1, 0x3033, EGL_CONFIG_NONE][..3]);
+    }
+
+    const CONTEXT_AT: NonNull<c_void> = NonNull::<u16>::dangling().cast();
+
+    /// 既定の経路の display を用意する。版は 1.4 なので、関数の番地を引ける拡張を display に持たせる。
+    fn ready<'f>(
+        functions: &'f Functions,
+        uses: &'f DisplayUses,
+        extensions: &'static CStr,
+    ) -> EglDisplay<'f, 'static> {
+        CHOSEN.set((CONFIG.as_ptr(), 1));
+        DISPLAY_EXTENSIONS.set(Some(extensions));
+        CONTEXT.set(CONTEXT_AT.as_ptr());
+        let display = prepared(functions, uses).unwrap();
+        LIFE.take();
+        display
+    }
+
+    const LOOKUP: &CStr = c"EGL_KHR_get_all_proc_addresses";
+
+    // GL-21
+    #[test]
+    fn a_context_is_created_on_the_chosen_config_and_destroyed_before_the_display() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        let display = ready(&functions, &uses, LOOKUP);
+        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        assert_eq!(context.created.context, CONTEXT_AT);
+        assert_eq!(context.created.api, ClientApi::Desktop);
+        assert_eq!(BOUND.take(), [EGL_OPENGL_API]);
+        assert_eq!(
+            CREATED.take(),
+            [(
+                CONFIG.addr().get(),
+                0,
+                vec![0x3098, 3, 0x30FB, 3, EGL_CONFIG_NONE]
+            )]
+        );
+        assert_eq!(LIFE.take(), ["create"]);
+        drop(context);
+        assert_eq!(LIFE.take(), ["destroy", "terminate"]);
+    }
+
+    // GL-22
+    #[test]
+    fn gles_is_bound_when_the_display_has_no_desktop_gl() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        CLIENT_APIS.set(c"OpenGL_ES");
+        let display = ready(&functions, &uses, LOOKUP);
+        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        assert_eq!(context.created.api, ClientApi::Es);
+        assert_eq!(BOUND.take(), [EGL_OPENGL_ES_API]);
+    }
+
+    // GL-25
+    #[test]
+    fn a_display_without_a_context_is_terminated_and_nothing_is_destroyed() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        let display = ready(&functions, &uses, LOOKUP);
+        CONTEXT.set(ptr::null_mut());
+        let failure = display.into_context(InstanceFlags::empty()).unwrap_err();
+        assert!(failure.to_string().contains("0x3003"), "{failure}");
+        assert_eq!(LIFE.take(), ["create", "create", "terminate"]);
+        assert_eq!(ERROR.get(), EGL_SUCCESS);
+    }
+
+    // GL-25
+    #[test]
+    fn the_client_extensions_decide_whether_a_context_is_asked_for() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        for (client, lives) in [
+            (c"", &["terminate"][..]),
+            (
+                c"EGL_KHR_client_get_all_proc_addresses",
+                &["create", "destroy", "terminate"][..],
+            ),
+        ] {
+            EXTENSIONS.set(Some(client));
+            let display = ready(&functions, &uses, c"");
+            let made = display.into_context(InstanceFlags::empty());
+            assert_eq!(made.is_ok(), lives.len() > 1);
+            drop(made);
+            assert_eq!(LIFE.take(), lives);
+        }
+        assert_eq!(CREATED.take().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_destruction_leaves_no_error_behind() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        let display = ready(&functions, &uses, LOOKUP);
+        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        // 後の終了は成功するので、番号を読むのは context の破棄だけ。
+        DESTROY_FAILS.set(true);
+        drop(context);
+        assert_eq!(ERROR.get(), EGL_SUCCESS);
+    }
+
+    #[test]
+    #[should_panic(expected = "attributes.len() % 2 == 1")]
+    fn context_attributes_that_end_in_the_place_of_a_value_are_not_passed() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        let display = ready(&functions, &uses, LOOKUP);
+        let driver = ContextDriver {
+            initialized: &display.initialized,
+            config: display.setup.config,
+        };
+        // 長さは偶数で、末尾は `EGL_NONE`。
+        let _ = driver.create_context(&[0x3098, EGL_CONFIG_NONE]);
     }
 
     #[test]
