@@ -34347,6 +34347,10 @@ mod imp {
     mod shader_log;
     use self::shader_log::{ShaderLog, new_queue};
 
+    // シェーダーのログの、device の要る試験（TASK-1567 のポインタ）。
+    #[cfg(test)]
+    mod shader_log_device_tests;
+
     mod transient_heap;
 
     #[cfg(test)]

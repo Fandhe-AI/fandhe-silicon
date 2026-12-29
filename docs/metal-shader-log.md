@@ -59,9 +59,26 @@ Metal の背後実装がシェーダーのログ（MSL の `os_log`）を受け�
 
 つなぎの字句は、`crates/contract/tests/backend_metal_shader_log_source.rs` の 5 本がどの OS でも照らす（キューの前の断りとキューの作り方・2 つのコンパイルとキャッシュキー・配達の順・device の欄が落ちる順・受ける関数が持つ物）。
 
+device の要る試験は `crates/contract/src/backend_metal/imp/shader_log_device_tests.rs` の 6 本（`#[ignore]` 付き）。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `every_level_reaches_the_diagnostic_port` | 5 つのレベルで出した本文が、重大度・種類・出どころとともに診断の口へ 1 件ずつ届く。2 回目の投入も同じ |
+| `two_devices_receive_only_their_own_logs` | 2 つの device が、自分の投入のログだけを受ける |
+| `logs_of_an_added_queue_reach_the_port_of_its_device` | 追加の queue の投入のログが、同じ device の診断の口へ届く。続く既定の queue の投入の分も届く |
+| `a_full_buffer_loses_messages_and_later_logs_arrive` | 1024 バイトのバッファへ 65,536 件を出すと、届く件数は 1 件以上で出した件数より少なく、件数の口は `Unavailable`。続く投入の 5 件は届く。件数は `shader-log-full: sent=65536 received=<件数>` の 1 行に出す |
+| `a_device_without_logging_has_no_ports_and_runs_the_same_shader` | 立てない device は 2 つの口が `None` で、`os_log` を含む同じシェーダーが終わる |
+| `requests_that_cannot_receive_logs_are_refused` | 共有の指定・小さすぎる大きさ・能力の捕捉の失敗を断る |
+
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::shader_log
 cargo test -p fandhe-silicon-contract --test backend_metal_shader_log_source
+```
+
+Metal の device のある macOS では、次を足す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal --lib imp::shader_log_device_tests -- --ignored --nocapture --test-threads=1
 ```
