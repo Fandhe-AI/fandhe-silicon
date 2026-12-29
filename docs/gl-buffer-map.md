@@ -13,9 +13,10 @@
 | `crates/contract/src/backend_gl/device/map_copy.rs` | GL の buffer だけを持つバッファの、範囲の写しの読みと書き戻し |
 | `crates/contract/src/backend_gl/device/views.rs` | バッファの表から CPU 側のメモリを引いて貸す |
 
-内側の関数は `map_buffer_async`・`unmap_buffer`・`lend_mapped_range`・`lend_mapped_range_mut`。公開の操作の
-`map_async`・`unmap`・`mapped_range`・`mapped_range_mut` は `Unsupported` を返し、内側の関数を呼ばない。この device は利用者のビルドでは作られない
-（[gl-device](gl-device.md)）。
+`MemoryOps` の `map_async`・`unmap`・`mapped_range`・`mapped_range_mut` は、順に `map_buffer_async`・`unmap_buffer`・
+`lend_mapped_range`・`lend_mapped_range_mut` を呼ぶ。`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の問合せは `Unsupported` のままで、
+下の節のバッファはそれでも対応付ける（`backend_gl::device::views::tests` の `the_public_operations_map_lend_and_unmap`・
+`a_buffer_with_another_usage_is_refused_when_mapped`）。この device は利用者のビルドでは作られない（[gl-device](gl-device.md)）。
 
 ## 対応付けられるバッファ
 
