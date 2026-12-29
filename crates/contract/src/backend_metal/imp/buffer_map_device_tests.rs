@@ -6,9 +6,9 @@ use fandhe_silicon_core::execution::Binding;
 use fandhe_silicon_core::memory::MemoryPlacement;
 use std::sync::mpsc::{Receiver, channel};
 
-const LEN: u64 = 64;
+pub(super) const LEN: u64 = 64;
 
-fn new_device() -> MetalDevice {
+pub(super) fn new_device() -> MetalDevice {
     let device = MTLCreateSystemDefaultDevice().expect("default device");
     let queue = device.newCommandQueue().expect("queue");
     MetalDevice::new(
@@ -52,7 +52,7 @@ fn buffer(device: &MetalDevice, usage: BufferUsage) -> BufferHandle {
     device.allocate(LEN, usage).expect("allocate")
 }
 
-fn map(
+pub(super) fn map(
     device: &MetalDevice,
     buffer: &BufferHandle,
     mode: MapMode,
@@ -71,12 +71,12 @@ fn map(
 }
 
 /// その場で成功する対応付け。
-fn map_now(device: &MetalDevice, buffer: &BufferHandle, mode: MapMode) {
+pub(super) fn map_now(device: &MetalDevice, buffer: &BufferHandle, mode: MapMode) {
     let got = map(device, buffer, mode, 0, LEN).try_recv();
     assert_eq!(got, Ok(Ok(())));
 }
 
-fn invalid<T>(result: &Result<T, ContractError>) -> bool {
+pub(super) fn invalid<T>(result: &Result<T, ContractError>) -> bool {
     matches!(result, Err(ContractError::InvalidArgument(_)))
 }
 
@@ -85,7 +85,7 @@ fn read(device: &MetalDevice, buffer: &BufferHandle) -> Result<Vec<u8>, Contract
 }
 
 /// 投入の完了まで `poll` する。
-fn complete(device: &MetalDevice, token: SubmitToken) {
+pub(super) fn complete(device: &MetalDevice, token: SubmitToken) {
     while device.poll(token) == CompletionState::Pending {
         std::thread::yield_now();
     }
@@ -106,7 +106,7 @@ fn copy(
 }
 
 /// 試験専用。落とすと溜めた command buffer を必ず確定する。
-struct Held<'a>(&'a MetalDevice);
+pub(super) struct Held<'a>(&'a MetalDevice);
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
@@ -114,12 +114,12 @@ impl Drop for Held<'_> {
     }
 }
 
-fn hold(device: &MetalDevice) -> Held<'_> {
+pub(super) fn hold(device: &MetalDevice) -> Held<'_> {
     device.hold_commits();
     Held(device)
 }
 
-fn finish(device: &MetalDevice, token: SubmitToken) {
+pub(super) fn finish(device: &MetalDevice, token: SubmitToken) {
     for buffer in device.release_held_commits() {
         buffer.waitUntilCompleted();
     }
