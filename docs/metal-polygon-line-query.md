@@ -163,3 +163,12 @@ device の要る 1 本は流していない（`--ignored` を付けない）。(
 | 1/3 | 規則と行 | #6463 |
 | 2/3 | device の要る試験 | #6464 |
 | 3/3 | 完了の条件の確かめ | #6469 |
+
+## 今の値の補い（TASK-1166）
+
+記録時点の表と既存の節は書き換えない。`FEATURE_POLYGON_MODE_LINE` の値は変わらない。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「device に触らない試験」の表と「完了の条件の確かめ（3/3）」の表の、`MetalRule::VendorTable` の行と、`S1`・`StaticVendorTable` を返す鍵 | この鍵の 1 つ → `FEATURE_SHADER_EARLY_DEPTH_TEST` を足した 2 つ | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::polygon_line_feature_tests` |
+| 試験の名前 `only_polygon_mode_line_returns_s1_or_vendor_table` | → `only_the_vendor_table_keys_return_s1_or_vendor_table` | 同上 |

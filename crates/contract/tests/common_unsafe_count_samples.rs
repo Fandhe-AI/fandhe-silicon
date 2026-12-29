@@ -581,7 +581,7 @@ const METAL_EXTRA: [ExpectedFile; 14] = [
 ];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 40] = [
+const GL_EXTRA: [ExpectedFile; 43] = [
     ExpectedFile {
         path: "src/backend_gl/egl/creation.rs",
         source: include_str!("../src/backend_gl/egl/creation.rs"),
@@ -648,6 +648,11 @@ const GL_EXTRA: [ExpectedFile; 40] = [
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/device/map_ops.rs",
+        source: include_str!("../src/backend_gl/device/map_ops.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_gl/device/query_sets.rs",
         source: include_str!("../src/backend_gl/device/query_sets.rs"),
         expected: UnsafeCounts::ZERO,
@@ -671,6 +676,19 @@ const GL_EXTRA: [ExpectedFile; 40] = [
         path: "src/backend_gl/device/textures.rs",
         source: include_str!("../src/backend_gl/device/textures.rs"),
         expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/device/views.rs",
+        source: include_str!("../src/backend_gl/device/views.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/map_views.rs",
+        source: include_str!("../src/backend_gl/map_views.rs"),
+        expected: UnsafeCounts {
+            block: 2,
+            ..UnsafeCounts::ZERO
+        },
     },
     ExpectedFile {
         path: "src/backend_gl/egl.rs",
@@ -711,8 +729,8 @@ const GL_EXTRA: [ExpectedFile; 40] = [
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 65,
-            func: 59,
+            block: 69,
+            func: 63,
             ..UnsafeCounts::ZERO
         },
     },

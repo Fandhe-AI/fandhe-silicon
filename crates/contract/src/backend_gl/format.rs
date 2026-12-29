@@ -58,6 +58,33 @@ pub(super) struct GlFormat {
     pub(super) pixels: Option<Pixels>,
 }
 
+impl Pixels {
+    /// 画素 1 つのバイト数。並びと成分の型が下の表の組でなければ `None`。
+    pub(super) fn texel_bytes(self) -> Option<u32> {
+        // 成分の数。`GL_DEPTH_STENCIL` は、詰めた型でしか渡せないので、数を持たない。
+        let components = match self.external {
+            GL_RED | GL_RED_INTEGER | GL_DEPTH_COMPONENT | GL_STENCIL_INDEX => Some(1),
+            GL_RG | GL_RG_INTEGER => Some(2),
+            GL_RGB => Some(3),
+            GL_RGBA | GL_BGRA | GL_RGBA_INTEGER => Some(4),
+            GL_DEPTH_STENCIL => None,
+            _ => return None,
+        };
+        match self.data_type {
+            GL_BYTE | GL_UNSIGNED_BYTE => components,
+            GL_SHORT | GL_UNSIGNED_SHORT | GL_HALF_FLOAT => components.map(|count| count * 2),
+            GL_INT | GL_UNSIGNED_INT | GL_FLOAT => components.map(|count| count * 4),
+            // 1 つの 32 ビットに全部の成分が入る。
+            GL_UNSIGNED_INT_2_10_10_10_REV
+            | GL_UNSIGNED_INT_10F_11F_11F_REV
+            | GL_UNSIGNED_INT_5_9_9_9_REV
+            | GL_UNSIGNED_INT_24_8 => Some(4),
+            GL_FLOAT_32_UNSIGNED_INT_24_8_REV => Some(8),
+            _ => None,
+        }
+    }
+}
+
 const fn plain(internal: u32, external: u32, data_type: u32) -> GlFormat {
     GlFormat {
         internal,
@@ -261,27 +288,6 @@ mod tests {
         format!("{format:?}")
     }
 
-    /// 画素 1 つのバイト数。
-    fn pixel_bytes(pixels: Pixels) -> u32 {
-        let components = match pixels.external {
-            GL_RG | GL_RG_INTEGER => 2,
-            GL_RGBA | GL_BGRA | GL_RGBA_INTEGER => 4,
-            _ => 1,
-        };
-        match pixels.data_type {
-            GL_BYTE | GL_UNSIGNED_BYTE => components,
-            GL_SHORT | GL_UNSIGNED_SHORT | GL_HALF_FLOAT => components * 2,
-            GL_INT | GL_UNSIGNED_INT | GL_FLOAT => components * 4,
-            // 1 つの 32 ビットに全部の成分が入る。
-            GL_UNSIGNED_INT_2_10_10_10_REV
-            | GL_UNSIGNED_INT_10F_11F_11F_REV
-            | GL_UNSIGNED_INT_5_9_9_9_REV
-            | GL_UNSIGNED_INT_24_8 => 4,
-            GL_FLOAT_32_UNSIGNED_INT_24_8_REV => 8,
-            other => panic!("unknown data type {other:#06X}"),
-        }
-    }
-
     #[test]
     fn image_formats_depend_on_the_context() {
         use super::super::version::ContextProfile;
@@ -343,7 +349,11 @@ mod tests {
             };
             // 決まった大きさを持たない形式（深度 24 ビット・深度とステンシル）は比べられない。
             if let Some(bytes) = format.block_copy_size(TextureAspect::All) {
-                assert_eq!(pixel_bytes(pixels), bytes, "{format:?}");
+                assert_eq!(
+                    pixels.texel_bytes().expect("a listed data type"),
+                    bytes,
+                    "{format:?}"
+                );
             }
         }
     }
@@ -444,6 +454,33 @@ mod tests {
                 || name == "Stencil8"
                 || ["R32Float", "Rg32Float", "Rgba32Float"].contains(&&*name);
             assert_eq!(needs_nearest(*format), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_pair_outside_the_table_has_no_pixel_size() {
+        let size = |external, data_type| {
+            let pixels = Pixels {
+                external,
+                data_type,
+            };
+            pixels.texel_bytes()
+        };
+        assert_eq!(size(GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT), Some(2));
+        assert_eq!(size(GL_STENCIL_INDEX, GL_UNSIGNED_BYTE), Some(1));
+        assert_eq!(size(GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8), Some(4));
+        // `GL_DEPTH_STENCIL` と詰めない型、表に無い並び（`GL_ALPHA`・0）、表に無い型。
+        for (external, data_type) in [
+            (GL_DEPTH_STENCIL, GL_UNSIGNED_BYTE),
+            (0x1906, GL_UNSIGNED_BYTE),
+            (0, GL_FLOAT),
+            (GL_RED, 0),
+        ] {
+            assert_eq!(
+                size(external, data_type),
+                None,
+                "{external:#06X} {data_type:#06X}"
+            );
         }
     }
 }

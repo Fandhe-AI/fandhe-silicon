@@ -83,6 +83,23 @@ impl<'a> MappedRange<'a> {
     }
 
     /// 背後実装が戻し先つきでビューを作る。落とすと `lender.release(loan)` が 1 回呼ばれる。
+    ///
+    /// このビューは、自分の借用（`&self`）より長く生きる参照を外へ渡さない。背後実装の `unsafe` は、`release` が
+    /// 呼ばれた後に中身への参照が残らないことをここに拠るので、`'a` を返す口をこの型に足さないこと。
+    ///
+    /// ```compile_fail,E0505
+    /// use std::sync::Arc;
+    /// use fandhe_silicon_core::memory::{__BackendMapLender, MappedRange};
+    /// struct Lender;
+    /// impl __BackendMapLender for Lender {
+    ///     fn release(&self, _loan: u64) {}
+    /// }
+    /// let bytes = [1u8; 4];
+    /// let view = MappedRange::__backend_new_lent(&bytes, Arc::new(Lender), 1);
+    /// let first = &view[0];
+    /// drop(view);
+    /// assert_eq!(*first, 1);
+    /// ```
     #[doc(hidden)]
     pub fn __backend_new_lent(
         bytes: &'a [u8],
@@ -205,6 +222,24 @@ impl<'a> MappedRangeMut<'a> {
     }
 
     /// 背後実装が戻し先つきでビューを作る。落とすと `lender.release(loan)` が 1 回呼ばれる。
+    ///
+    /// このビューは、自分の借用（`&self`・`&mut self`）より長く生きる参照を外へ渡さない。背後実装の `unsafe` は、
+    /// `release` が呼ばれた後に中身への参照が残らないことをここに拠るので、`'a` を返す口をこの型に足さないこと。
+    ///
+    /// ```compile_fail,E0505
+    /// use core::mem::MaybeUninit;
+    /// use std::sync::Arc;
+    /// use fandhe_silicon_core::memory::{__BackendMapLender, MappedRangeMut};
+    /// struct Lender;
+    /// impl __BackendMapLender for Lender {
+    ///     fn release(&self, _loan: u64) {}
+    /// }
+    /// let mut bytes = [MaybeUninit::<u8>::uninit(); 4];
+    /// let mut view = MappedRangeMut::__backend_new_lent(&mut bytes, Arc::new(Lender), 1);
+    /// let part = view.slice(0, 4).unwrap();
+    /// drop(view);
+    /// assert_eq!(part.len(), 4);
+    /// ```
     #[doc(hidden)]
     pub fn __backend_new_lent(
         bytes: &'a mut [MaybeUninit<u8>],

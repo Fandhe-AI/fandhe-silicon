@@ -8,12 +8,14 @@
 //!
 //! 錠の順は「context の順番 → 表」。表の錠を持ったまま、順番もほかの表の錠も待たない。例外は、投入が使う物を照らす所
 //! （バッファ → テクスチャ → サンプラー → 問合せの組）、問合せの命令を記録する所（記録中の表 → 問合せの組）、通知先を選ぶ所（通知先 → 投入）で、
-//! この順に重ねて取る。
+//! この順に重ねて取る。対応付けでは、（バッファ → 対応付けの通知待ちの一覧）と、一覧を持ったまま投入の表を読む所がある。
+//! 対応付けの台帳の錠は葉で、表や一覧を持ったまま取り、取っている間にほかの錠は取らない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 mod bind_groups;
+mod map_ops;
 mod query_sets;
 mod readback;
 mod samplers;
@@ -21,6 +23,7 @@ mod submission;
 mod textures;
 mod transfers;
 mod transitions;
+mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
@@ -60,9 +63,12 @@ use super::gl::{
     Buffer, Current, Framebuffer, IntegerName, MissingFunction, Named, PixelAlignment, Program,
     VertexArray,
 };
+use super::map_views::HostMemory;
 use super::texture::Support;
 use super::version::ContextVersion;
+use crate::map_ledger::MapLedger;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
+use map_ops::MapWait;
 use query_sets::QuerySets;
 use samplers::Samplers;
 use submission::{Callbacks, Submissions};
@@ -278,20 +284,33 @@ struct LiveBuffer {
     /// ハンドルに載せた世代。ロストで device の世代が変わっても、解放できるように控える。
     generation: u64,
     byte_len: u64,
-    /// 確保のときの用途。記録の時点の照らしと、束縛する target を決める。
+    /// 確保のときに申告された用途。記録の時点と対応付けの時の照らしと、束縛する target を決める。
     usage: BufferUsage,
     /// GL の buffer の名前。CPU 側のメモリだけのバッファには無い。
     name: Option<Buffer>,
     /// CPU 側のメモリ。`glBufferStorage` を使えない context の、map の read か write を含むバッファだけが持つ。
-    memory: Option<Vec<u8>>,
+    memory: Option<HostMemory>,
     /// 使う命令を送った最後の投入。無ければ 0。
     last_use: u64,
+    /// 使う命令を送った投入のうち、次に使う投入を送った時点で完了を確かめていなかったもの。古い順で、末尾は `last_use`。
+    uses: Vec<u64>,
+}
+
+impl LiveBuffer {
+    /// 投入 `number` が使ったことを控える。`confirmed` までの番号は捨てる。
+    fn note_use(&mut self, number: u64, confirmed: u64) {
+        self.uses.retain(|&used| used > confirmed);
+        if self.last_use != number {
+            self.uses.push(number);
+            self.last_use = number;
+        }
+    }
 }
 
 /// 解放を受け付けて、`glDeleteBuffers` を呼べていないバッファ 1 つ。
 struct DoomedBuffer {
     id: u64,
-    /// 解放の前の中身。`last_use` の投入の完了を確かめるまで、GL の名前も CPU 側のメモリも残す。
+    /// 解放の前の中身。`last_use` の投入の完了を確かめ、ビューが全部戻るまで、GL の名前も CPU 側のメモリも残す。
     buffer: LiveBuffer,
 }
 
@@ -351,6 +370,10 @@ pub(super) struct GlDevice {
     buffers: Mutex<Buffers>,
     /// `Buffers` の `resolving` が空でないか。偽の間、状態の問合せはバッファの表の錠を取らない。
     unconfirmed_resolves: AtomicBool,
+    /// 対応付けの状態。ビューは、この値だけを持って戻る。
+    maps: Arc<MapLedger>,
+    /// 通知していない対応付け。
+    map_waits: Mutex<Vec<MapWait>>,
     /// `part` の context の版。
     context: ContextVersion,
     /// テクスチャの確保のために context が持つもの。
@@ -425,6 +448,8 @@ impl GlDevice {
             query_result_buffer: OnceLock::new(),
             buffers: Mutex::default(),
             unconfirmed_resolves: AtomicBool::new(false),
+            maps: Arc::default(),
+            map_waits: Mutex::default(),
             context,
             texture_support,
             textures: Mutex::default(),
@@ -664,7 +689,11 @@ impl GlDevice {
         let confirmed = self.confirmed_submission();
         let mut buffers = self.lock_buffers();
         let Buffers { doomed, blocks, .. } = &mut *buffers;
-        for buffer in doomed.extract_if(.., |doomed| doomed.buffer.last_use <= confirmed) {
+        // ビューを貸しているバッファは、GL の物も CPU 側のメモリも、戻るまで残す。
+        let unused = |doomed: &mut DoomedBuffer| {
+            doomed.buffer.last_use <= confirmed && !self.maps.is_lent(doomed.id)
+        };
+        for buffer in doomed.extract_if(.., unused) {
             if let Some(name) = buffer.buffer.name {
                 gl.delete_buffer(name);
             }
@@ -716,8 +745,10 @@ impl GlDevice {
     ///
     /// GPU の完了は待たない。送った命令が使っているバッファは、その投入の完了を確かめてから消す。順番が取れないときも残し、
     /// 次に順番を取った操作か device の片付けで消す。
+    ///
+    /// 待っている対応付けは取り消し、対応付け中のバッファは解除を兼ねる。
     fn release(&self, handle: &BufferHandle) {
-        {
+        let cancelled = {
             let mut buffers = self.lock_buffers();
             let id = handle.__backend_id();
             let known = buffers.live.get(&id).is_some_and(|buffer| {
@@ -736,8 +767,11 @@ impl GlDevice {
                 buffers.doomed.push(DoomedBuffer { id, buffer });
                 self.counts.record_freed();
             }
-        }
+            self.maps.discard(id);
+            self.cancel_maps(id)
+        };
         self.flush_doomed();
+        map_ops::rethrow(map_ops::run_maps(cancelled));
     }
 }
 
@@ -754,6 +788,7 @@ fn check_errors(gl: &Current<'_>) -> Result<(), Vec<u32>> {
 impl Drop for GlDevice {
     fn drop(&mut self) {
         // 終わりを確かめられる通知は確かめた値で、残りは `Lost` で呼ぶ。呼ぶのは、GL の後始末の後。
+        let maps = self.take_all_maps();
         let callbacks = self.take_all_callbacks();
         let objects = mem::take(&mut self.objects);
         let buffers = mem::take(&mut *self.lock_buffers());
@@ -774,7 +809,7 @@ impl Drop for GlDevice {
             }
             objects.delete(&gl);
         }
-        submission::run_callbacks(callbacks);
+        submission::run_callbacks(map_ops::run_maps(maps), callbacks);
     }
 }
 
@@ -897,7 +932,10 @@ impl MemoryOps for GlDevice {
         let mapped =
             usage.contains(BufferUsage::MAP_READ) || usage.contains(BufferUsage::MAP_WRITE);
         let memory = (!storage && mapped)
-            .then(|| readback::zeroed(byte_len))
+            .then(|| {
+                let bytes = readback::zeroed(byte_len)?;
+                Ok::<_, ContractError>(HostMemory::new(bytes, Arc::clone(&self.maps), id))
+            })
             .transpose()?;
         // map の write を含むバッファは、中身を CPU 側だけに持つ。
         let name = if memory.is_some() && usage.contains(BufferUsage::MAP_WRITE) {
@@ -926,6 +964,7 @@ impl MemoryOps for GlDevice {
             name,
             memory,
             last_use: 0,
+            uses: Vec::new(),
         };
         buffers.live.insert(id, live);
         self.counts.record_allocated();
