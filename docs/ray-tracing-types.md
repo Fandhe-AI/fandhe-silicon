@@ -89,7 +89,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
 | (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
-| (2) | 試験 | 出力 (2) | 結合試験 23 本（3・11・9）、単体試験 1 本、`ray_tracing` で絞った doctest 17 本（実行 8・`compile_fail` 9）。どれも 0 failed |
+| (2) | 試験 | 出力 (2) | 結合試験 23 本（`ray_tracing_handle_types` 3・`ray_tracing_tlas_instances` 11・`ray_tracing_compaction` 9）、単体試験 1 本、`ray_tracing` で絞った doctest 17 本（実行 8・`compile_fail` 9）。どれも 0 failed |
 | (3) | 下の操作と試験の対応の表の試験 | 表の試験の名前を、出力 (2) を流した際の試験ごとの行と照らす | 名前を書いた試験はすべて ok |
 | (4) | 公開面 | 出力 (3) | `wgpu_type_refs_total=0`・`wgpu_other_refs_total=0`・`webgpu_names_total=0` |
 | (5) | 依存と CI の設定 | 3 つの squash の親との差と、`make deps-check`（出力 (4)） | 差は無く、終了コード 0 |
@@ -103,7 +103,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `BlasHandle` | `the_blas_handle_returns_what_the_backend_gave`、doctest（構造体式・`clone`・渡した後の使用の拒否） |
 | 頂点の形式 | `vertex_format_sizes_match_the_table`・`only_float32x3_needs_no_extra_capability` |
 | `Tlas`・`TlasInstance` の識別 | `the_tlas_returns_what_the_backend_gave`・`an_instance_copies_the_identity_of_its_blas` |
-| `get` | `a_new_tlas_has_only_empty_slots`（槽の数 0・1・3。`get` は引数を取らないので、返った並びの位置で見る）・`slots_keep_what_was_written` |
+| `get` | `a_new_tlas_has_only_empty_slots`（槽の数 0・1・3 で、返る並びの長さが同じで全部 `None`、並びの槽の数の位置は `None`）・`slots_keep_what_was_written` |
 | `get_mut_slice` | `a_range_is_taken_up_to_the_end_and_not_past_it`・`an_empty_range_raises_the_mark_to_its_end`・`a_reversed_range_is_refused_without_a_panic`・`an_empty_tlas_takes_only_the_empty_range`・`every_small_range_matches_the_plain_rule` |
 | `get_mut_single` | `one_slot_is_taken_up_to_the_last_and_not_past_it`・`an_empty_tlas_takes_only_the_empty_range` |
 | `lowest_unmodified` | `the_mark_never_goes_down` と、上の `get_mut_slice`・`get_mut_single` の試験 |
