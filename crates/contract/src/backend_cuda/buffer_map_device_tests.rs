@@ -545,6 +545,37 @@ fn releasing_a_lent_buffer_keeps_its_memory_until_the_view_returns() {
     }
 }
 
+/// 対応付け中でもビューが無ければ、手放しを遅らせない。対応付けも写しも残らず、device はその後も使える。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn releasing_a_mapped_buffer_without_views_ends_its_mapping_at_once() {
+    let device = new_device();
+    for destroy in [false, true] {
+        for (usage, mode) in [(readable(), MapMode::Read), (writable(), MapMode::Write)] {
+            let src = buffer(&device, usage);
+            device.upload(&src, 0, &ramp()).expect("upload");
+            map_now(&device, &src, mode);
+            drop(device.mapped_range(&src, 0, LEN));
+            let maps = Arc::strong_count(&device.maps);
+            let mut old = copy_of(&src);
+            if destroy {
+                MemoryOps::destroy(&device, src);
+            } else {
+                device.free(src);
+            }
+            assert_eq!(device.pending_release_count(), Some(0));
+            assert_eq!(Arc::strong_count(&device.maps), maps);
+            assert!(invalid(&device.mapped_range(&old, 0, LEN)));
+            assert!(invalid(&device.unmap(&mut old)));
+            // 同じ大きさの確保は、前の対応付けを引き継がない。
+            let next = buffer(&device, usage);
+            device.upload(&next, 0, &ramp()).expect("upload");
+            assert_eq!(read(&device, &next), Ok(ramp()));
+            device.free(next);
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a CUDA device"]
 fn a_second_write_view_is_refused_through_a_copied_handle() {
