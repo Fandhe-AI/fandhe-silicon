@@ -1075,8 +1075,12 @@ mod tests {
     use std::ffi::CString;
     use std::thread::{self, ThreadId};
 
+    use fandhe_silicon_core::adapter::{AdapterInfo, DeviceType, PowerPreference};
     use fandhe_silicon_core::backend_set::BackendSet;
-    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::capability::{
+        BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
+    };
+    use fandhe_silicon_core::device::{Device, DeviceRequest};
     use fandhe_silicon_core::diagnostic_message::LogKind;
     use fandhe_silicon_core::instance::Instance;
     #[cfg(feature = "sync-request")]
@@ -1087,7 +1091,7 @@ mod tests {
     use super::super::context::EnterError;
     use super::*;
     use crate::instance::BundledInstance;
-    use crate::instance::part::{PartCtor, PartList};
+    use crate::instance::part::{AdapterPart, PartContext, PartCtor, PartList};
 
     const EGL_SUCCESS: i32 = 0x3000;
     const EGL_BAD_DISPLAY: i32 = 0x3008;
@@ -2116,13 +2120,66 @@ mod tests {
         }
     }
 
+    /// Apple の target で、EGL のライブラリを開かないときの部品の口。
+    fn on_an_apple_target(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
+        let failure = open_library(true, |name| -> Result<(), ()> {
+            panic!("{name} is opened")
+        })
+        .unwrap_err();
+        part_from(Err(failure.into()), descriptor.flags)
+    }
+
+    /// GL でない側の部品。自分と同じ中身の adapter を 1 つ返す。
+    struct Other(AdapterInfo);
+
+    impl BackendPart for Other {
+        fn adapters(self: Arc<Self>) -> Result<PartList, String> {
+            Ok(PartList {
+                adapters: vec![Arc::new(Other(self.0.clone()))],
+                ..PartList::default()
+            })
+        }
+    }
+
+    impl Capabilities for Other {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            unreachable!()
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            unreachable!()
+        }
+    }
+
+    impl AdapterPart for Other {
+        fn info(&self) -> &AdapterInfo {
+            &self.0
+        }
+
+        fn fits(&self, _: PowerPreference) -> bool {
+            unreachable!()
+        }
+
+        fn create_device(
+            &self,
+            _: DeviceRequest,
+            _: PartContext,
+        ) -> Result<Box<dyn Device>, ContractError> {
+            unreachable!()
+        }
+    }
+
     // GL-8
     #[test]
     fn a_failure_before_the_display_drops_gl_from_the_bundled_set() {
-        let other = |_: &InstanceDescriptor| Ok(Arc::new(Empty) as Arc<dyn BackendPart>);
+        let other = |_: &InstanceDescriptor| {
+            let info = AdapterInfo::new(BackendKind::Vulkan, DeviceType::DiscreteGpu);
+            Ok(Arc::new(Other(info)) as Arc<dyn BackendPart>)
+        };
         for (ctor, reason) in [
             (&without_library as &PartCtor, "unable to open libEGL"),
             (&without_display, "failed to get default display"),
+            (&on_an_apple_target, "not opened on Apple targets"),
         ] {
             let mut descriptor = InstanceDescriptor::default();
             descriptor.backends = BackendSet::GL.union(BackendSet::VULKAN);
@@ -2139,6 +2196,12 @@ mod tests {
             assert_eq!(error.backend, BackendKind::Gl);
             let text = error.error.to_string();
             assert!(text.contains(reason), "{text}");
+
+            // 列挙に出るのは、GL でない側の 1 つだけ。
+            let list = instance.enumerate_adapters().unwrap();
+            let backends: Vec<_> = list.adapters.iter().map(|a| a.info().backend).collect();
+            assert_eq!(backends, [BackendKind::Vulkan]);
+            assert!(list.errors.is_empty(), "{:?}", list.errors);
         }
     }
 

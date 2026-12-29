@@ -175,7 +175,7 @@ mod tests {
 
     use super::super::super::checks::{Row, assert_calls};
     use super::super::super::encoder::Command;
-    use super::super::super::simulation::{Call, GlCall, Simulation};
+    use super::super::super::simulation::{Call, GlCall, Logged, Simulation};
     use super::super::super::values::{GlValues, SAMPLE};
     use super::super::map_ops::MapCallback;
     use super::super::readback::tests::{
@@ -365,17 +365,28 @@ mod tests {
         // 確保と読みで 5 回、書き戻しの前に 1 回読む。書いた後の読みにエラーを 1 つ返す。
         let errors = [0, 0, 0, 0, 0, 0, 0x0502, 0, 0, 0, 0, 0];
         let (fixture, device, mut handle) = written(simulation, &errors);
+        let mut view = device.lend_mapped_range_mut(&mut handle, 0, 8).unwrap();
+        view.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        drop(view);
         let expected = ContractError::BackendFailure {
             op: "unmap",
             backend: BACKEND,
             detail: "GL_INVALID_OPERATION".to_owned(),
         };
-        assert_eq!(device.unmap_buffer(&mut handle), Err(expected));
+        // 模擬の書き込みは、渡されたバイトを flush の記録の引数に残す。
+        let flush = Call::Gl(GlCall::FlushMappedBufferRange);
+        let flushed = |calls: &[Logged]| -> Vec<String> {
+            let flushes = calls.iter().filter(|logged| logged.call == flush);
+            flushes.map(|logged| logged.args.clone()).collect()
+        };
+        let bytes = ["0 8 [1, 2, 3, 4, 5, 6, 7, 8]"];
+        let (result, calls) = fixture.during(|| device.unmap_buffer(&mut handle));
+        assert_eq!(result, Err(expected));
+        assert_eq!(flushed(&calls), bytes);
         assert!(is_mapped(&device, &handle));
         let (result, calls) = fixture.during(|| device.unmap_buffer(&mut handle));
         assert_eq!(result, Ok(()));
-        let flush = Call::Gl(GlCall::FlushMappedBufferRange);
-        assert!(calls.iter().any(|logged| logged.call == flush));
+        assert_eq!(flushed(&calls), bytes);
         assert!(!is_mapped(&device, &handle));
     }
 

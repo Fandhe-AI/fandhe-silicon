@@ -493,6 +493,33 @@ mod tests {
         );
     }
 
+    // GL-331
+    #[test]
+    fn a_mapping_range_beyond_the_gl_size_type_calls_no_gl_function() {
+        const BEYOND: u64 = 1 << 31;
+        let (fixture, device) = Fixture::open(ES30, no_buffer(), &[]);
+        let handle = device.allocate(4, WRITE).unwrap();
+        // 確保は GL の大きさの型に収まる長さだけを受けるので、超える範囲はバッファの外でもある。
+        let (result, calls) = fixture.during(|| device.allocate(BEYOND, WRITE));
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_calls(&calls, &[]);
+        for (offset, len) in [(BEYOND, 4), (0, BEYOND)] {
+            let seen = Seen::default();
+            let held = Arc::clone(&seen);
+            let callback = Box::new(move |result| held.lock().unwrap().push(result));
+            let ((), calls) = fixture.during(|| {
+                device.map_buffer_async(&handle, MapMode::Write, offset, len, callback);
+            });
+            assert_calls(&calls, &[]);
+            let end = offset + len;
+            let expected = ContractError::InvalidArgument(format!(
+                "buffer range end ({end}) exceeds allocation length (4)"
+            ));
+            assert_eq!(results(&seen), [Err(expected)]);
+            assert!(device.maps.check_not_mapped(handle.__backend_id()).is_ok());
+        }
+    }
+
     #[test]
     fn a_handle_of_another_device_is_a_mismatch() {
         let (_fixture, device) = Fixture::open(ES30, no_buffer(), &[]);
