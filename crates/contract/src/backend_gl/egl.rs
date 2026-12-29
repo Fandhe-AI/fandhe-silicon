@@ -1398,7 +1398,7 @@ mod tests {
         unsafe { data.write(0) };
     }
 
-    /// `eglGetProcAddress` の模擬。版と拡張を読む 3 つ以外の番地は、呼ばれない目印。
+    /// `eglGetProcAddress` の模擬。版と拡張を読む 3 つと、メッセージの登録以外の番地は、呼ばれない目印。
     ///
     /// # Safety
     ///
@@ -1410,6 +1410,7 @@ mod tests {
             b"glGetString" => gl_string_of as *const c_void,
             b"glGetStringi" => gl_stringi_of as *const c_void,
             b"glGetIntegerv" => gl_integer_of as *const c_void,
+            b"eglDebugMessageControlKHR" => control_of as *const c_void,
             _ => ptr::without_provenance(0x1000),
         }
     }
@@ -2166,13 +2167,6 @@ mod tests {
         CONTROL_CODE.get()
     }
 
-    extern "system" fn lookup_control(name: *const c_char) -> *const c_void {
-        // SAFETY: 呼び手は NUL 終端の名前を渡す。
-        let name = unsafe { CStr::from_ptr(name) };
-        assert_eq!(name, c"eglDebugMessageControlKHR");
-        control_of as *const c_void
-    }
-
     extern "system" fn lookup_nothing(_: *const c_char) -> *const c_void {
         ptr::null()
     }
@@ -2190,7 +2184,7 @@ mod tests {
     // GL-27
     #[test]
     fn debug_output_is_registered_once_with_all_four_types_enabled() {
-        let (functions, registered) = (debugging(lookup_control), Mutex::new(false));
+        let (functions, registered) = (debugging(proc_of), Mutex::new(false));
         EXTENSIONS.set(Some(c"EGL_EXT_client_extensions EGL_KHR_debug"));
         CONTROL_CODE.set(EGL_SUCCESS);
         let store = leaked_store();
@@ -2247,7 +2241,7 @@ mod tests {
 
     #[test]
     fn a_refused_registration_is_tried_again_and_leaves_no_error_behind() {
-        let (functions, registered) = (debugging(lookup_control), Mutex::new(false));
+        let (functions, registered) = (debugging(proc_of), Mutex::new(false));
         EXTENSIONS.set(Some(c"EGL_KHR_debug"));
         CONTROL_CODE.set(EGL_BAD_ALLOC);
         ERROR.set(EGL_BAD_ALLOC);
