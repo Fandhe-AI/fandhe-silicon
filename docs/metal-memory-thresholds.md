@@ -84,3 +84,20 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test b
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib memory_threshold_device_tests -- --ignored --test-threads=1
 ```
+
+## device の要る試験: 喪失の閾値（5/6）
+
+同じファイルの `loss` module（feature `fault-injection` の下）。どれも `#[ignore]` で、流していない。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `crossing_the_loss_threshold_loses_the_device_once` | 確保で閾値を越えると、次の操作が `DeviceLost`。通知先は理由 `Unknown` で 1 回、世代は 1 回だけ進む |
+| `no_loss_without_a_threshold_or_below_it` | 閾値が無いときと届かないときは失わない |
+| `a_requested_loss_threshold_reaches_the_device` | 要求した閾値が device に届く |
+| `a_buffer_in_flight_stays_held_after_the_threshold_loss` | 閾値で失った後に `free` したコピー元は、コピーが終わるまで `pending_release_count` が 1 のまま |
+
+作成が閾値を越えさせた場合、その作成は成功し、次の操作が `DeviceLost` を返す。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --lib memory_threshold_device_tests::loss -- --ignored --test-threads=1
+```
