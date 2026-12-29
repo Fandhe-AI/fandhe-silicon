@@ -6,8 +6,19 @@
 use super::buffer_map::{MapCallback, Unmapping, cancelled_map};
 use super::*;
 
-/// 失敗の値に載せる `map_async` の名前。取り消した待ちの転送を見分けるのにも使う。
+/// 失敗の値に載せる `map_async` の名前。
 pub(super) const MAP_ASYNC: &str = "map_async";
+
+/// 取り消した対応付けの callback に `value` を渡す。panic は、巻き戻している最中なら捨て、そうでなければ再送出する。
+fn call_cancelled(callback: MapCallback, value: ContractError) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback(Err(value)))) {
+        if std::thread::panicking() {
+            discard_panic(payload);
+        } else {
+            std::panic::resume_unwind(payload);
+        }
+    }
+}
 
 /// 対応付けのための読み出しか。
 pub(super) fn is_mapping(role: UsageRole) -> bool {
@@ -69,6 +80,8 @@ impl CudaDevice {
             MapMode::Write => UsageRole::MapWrite,
         };
         let mut slot = Some(callback);
+        // その場で読む道は、番号を表の錠の中（`admit`）で持ち、領域の写しを落とすまで持つ。callback はその後に呼ぶ。
+        let mut held = None;
         let started = self.check_mappable(MAP_ASYNC).and_then(|()| {
             self.begin_async_read(MAP_ASYNC, role, buffer, offset, len, |memory| {
                 let id = buffer.__backend_id();
@@ -82,7 +95,8 @@ impl CudaDevice {
                         callback(value);
                     }
                 });
-                Ok(settle)
+                held = self.map_reads.hold(Some(ticket));
+                Ok((settle, Some(ticket)))
             })
         });
         let settled = match started {
@@ -98,6 +112,7 @@ impl CudaDevice {
                 (refused, Err(e))
             }),
         };
+        drop(held);
         self.deliver_settled(settled);
     }
 
@@ -107,7 +122,7 @@ impl CudaDevice {
         self.check_mappable("unmap")?;
         let id = buffer.__backend_id();
         let generation = buffer.__backend_generation();
-        let (callback, waits) = {
+        let (callback, ticket, waits) = {
             let mut buffers = self.lock();
             self.check_map_handle(&buffers, buffer)?;
             match self.maps.begin_unmap(id)? {
@@ -115,15 +130,20 @@ impl CudaDevice {
                 Unmapping::WriteBack { bytes, offset } => {
                     return self.write_back(&mut buffers, id, bytes, offset);
                 }
-                Unmapping::Cancelled(callback) => {
+                Unmapping::Cancelled { callback, ticket } => {
                     let mut subs = self.lock_submissions();
-                    (callback, subs.take_readbacks_of(id, generation))
+                    (callback, ticket, subs.take_mapping_readbacks(ticket))
                 }
             }
         };
-        // 取り消した読み出しの印を外してから戻る。戻った後の `upload` と投入を、残った印で断らない。
+        // 戻った後の `upload` と投入を、残った印と領域の写しで断らない。
         drop(self.detach_waits(waits));
-        self.finish_map_transfers(id);
+        self.finish_map_transfers(ticket);
+        // 配達のために取り出された読み戻しの印は、持つ側を待たずに番号で外す（完了の callback の中から呼べる）。
+        self.readback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .leave_for(id, Some(ticket));
         self.cancel_map(callback, generation);
         Ok(())
     }
@@ -169,34 +189,33 @@ impl CudaDevice {
         )
     }
 
-    /// 取り消した対応付けのために積んだ転送の終わりを待ち、印を外す。結果は読まない。錠を持たずに呼ぶ。
-    fn finish_map_transfers(&self, id: u64) {
-        let cancelled: Vec<InFlightRead> = {
-            let mut guard = self
-                .in_flight
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (cancelled, kept) = std::mem::take(&mut *guard)
-                .into_iter()
-                .partition(|item| item.buffer_id == id && item.op == MAP_ASYNC);
-            *guard = kept;
-            cancelled
-        };
+    /// 番号 `ticket` の対応付けのために積んだ転送の終わりを待ち、印と領域の写しを落とす。結果は読まない。錠を持たずに呼ぶ。
+    ///
+    /// ほかのスレッドが番号 `ticket` の項目や領域の写しを手に持っていれば、落とすのを先に待つ。ほかの番号は待たない。
+    /// 取り消しは台帳に済んでいるので、この後に番号 `ticket` の転送が積まれることはない。
+    fn finish_map_transfers(&self, ticket: u64) {
+        let cancelled = self
+            .map_reads
+            .take_cancelled(&self.in_flight, ticket, |item| item.mapping);
         for item in cancelled {
-            drop(self.finish_in_flight(item));
+            // callback は台帳の番号が合わないので、利用者の callback を呼ばない。呼ぶのは、配達の置き場を空にするため。
+            self.finish_in_flight(item)(Err(cancelled_map()));
         }
     }
 
     /// 取り消した対応付けの callback を 1 回呼ぶ。`generation` より後にロストしていれば `DeviceLost`。錠を持たずに呼ぶ。
+    ///
+    /// callback の panic は、ほかの panic で巻き戻している最中なら捨て、そうでなければ再送出する（`free` と同じ）。
     pub(super) fn cancel_map(&self, callback: MapCallback, generation: u64) {
         let current = self.current_generation();
-        callback(Err(if current > generation {
+        let value = if current > generation {
             ContractError::DeviceLost {
                 generation: current,
             }
         } else {
             cancelled_map()
-        }));
+        };
+        call_cancelled(callback, value);
     }
 
     /// `mapped_range` の本体。
@@ -229,6 +248,30 @@ impl CudaDevice {
 mod tests {
     use super::*;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn a_panicking_cancel_callback_does_not_abort_during_unwinding() {
+        struct CancelOnDrop;
+        impl Drop for CancelOnDrop {
+            fn drop(&mut self) {
+                call_cancelled(Box::new(|_| panic!("cancel callback")), cancelled_map());
+            }
+        }
+        // 巻き戻し中でなければ、呼び手に届く。
+        let alone = catch_unwind(|| {
+            call_cancelled(Box::new(|_| panic!("cancel callback")), cancelled_map());
+        });
+        assert!(alone.is_err());
+        // 巻き戻し中なら、先の panic だけが届く。
+        let during = catch_unwind(|| {
+            let _cancel = CancelOnDrop;
+            panic!("first");
+        });
+        assert_eq!(
+            during.err().and_then(|p| p.downcast_ref::<&str>().copied()),
+            Some("first")
+        );
+    }
 
     /// 待ちの間の `free` は、取り消した読み戻しの列から値を受ける。届くのは `map_async` の名前の取り消しで、ロストはそのまま。
     #[test]

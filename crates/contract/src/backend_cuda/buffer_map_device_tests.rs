@@ -1,6 +1,8 @@
 //! バッファの対応付けを CUDA の device で照らす試験（TASK-349 のポインタ）。どの試験も ignore 属性付き。
 
 use super::*;
+#[cfg(feature = "fault-injection")]
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -334,9 +336,20 @@ fn map_async_waits_for_the_submissions_that_use_the_buffer() {
     let result = map(&device, &dst, MapMode::Read, 0, LEN);
     assert_eq!(device.poll(token), CompletionState::Pending);
     assert!(result.try_recv().is_err());
-    assert!(invalid(&device.mapped_range(&dst, 0, LEN)));
-    assert!(invalid(&read(&device, &dst)));
-    assert!(invalid(&device.upload(&dst, 0, &[1; 4])));
+    // 拒みが壊れていると、下の呼び出しは閉じた門を上限なしで待つ。期限が来たら門を開けて、試験を落とす。
+    std::thread::scope(|scope| {
+        let (done, watched) = channel::<()>();
+        let device = &device;
+        scope.spawn(move || {
+            if watched.recv_timeout(LIMIT) == Err(RecvTimeoutError::Timeout) {
+                let _ = device.open_gate();
+            }
+        });
+        let _done = done;
+        assert!(invalid(&device.mapped_range(&dst, 0, LEN)));
+        assert!(invalid(&read(device, &dst)));
+        assert!(invalid(&device.upload(&dst, 0, &[1; 4])));
+    });
     device.open_gate().expect("open");
     let mut got = None;
     poll_until(&device, token, || {
@@ -408,6 +421,66 @@ fn ending_or_releasing_a_waiting_mapping_cancels_it_once() {
     }
     assert!(invalid(&device.mapped_range(&unmapped, 0, LEN)));
     device.upload(&unmapped, 0, &ramp()).expect("upload");
+}
+
+/// 同じ投入の完了の callback の中から待ちを `unmap` すると、戻った時点でそのバッファへ書ける。`remap` なら対応付け直す。
+#[cfg(feature = "fault-injection")]
+fn unmap_from_the_completion_callback(remap: bool) {
+    let device = Arc::new(new_device());
+    let src = buffer(&device, readable());
+    let dst = buffer(&device, readable());
+    let token = held_copy(&device, &src, &dst);
+    let first = map(&device, &dst, MapMode::Read, 0, LEN);
+    let (sender, inside) = channel();
+    let mut handle = copy_of(&dst);
+    let held = Arc::clone(&device);
+    device.on_complete(
+        token,
+        Box::new(move |_| {
+            let unmapped = held.unmap(&mut handle);
+            let after = if remap {
+                Err(map(&held, &handle, MapMode::Read, 0, LEN))
+            } else {
+                Ok(held.upload(&handle, 0, &ramp()))
+            };
+            sender.send((unmapped, after)).expect("send");
+        }),
+    );
+    device.open_gate().expect("open");
+    let mut got = None;
+    poll_until(&device, token, || {
+        got = got.take().or_else(|| inside.try_recv().ok());
+        got.is_some()
+    });
+    let (unmapped, after) = got.expect("called");
+    assert_eq!(unmapped, Ok(()));
+    assert_eq!(
+        first.try_recv(),
+        Ok(Err(super::buffer_map::cancelled_map()))
+    );
+    assert!(first.try_recv().is_err());
+    match after {
+        Ok(uploaded) => assert_eq!(uploaded, Ok(())),
+        Err(second) => {
+            assert_eq!(second.recv_timeout(LIMIT), Ok(Ok(())));
+            assert!(second.try_recv().is_err());
+        }
+    }
+    assert_eq!(device.test_readback_marks(&dst), 0);
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn unmapping_from_the_completion_callback_leaves_the_buffer_usable() {
+    unmap_from_the_completion_callback(false);
+}
+
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn remapping_from_the_completion_callback_calls_each_callback_once() {
+    unmap_from_the_completion_callback(true);
 }
 
 /// 読み戻しが待っているバッファは対応付けられない。

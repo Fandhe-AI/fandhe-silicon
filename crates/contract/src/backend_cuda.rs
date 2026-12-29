@@ -197,7 +197,7 @@ mod transient_memory;
 #[cfg(test)]
 mod transient_memory_device_tests;
 
-use self::buffer_map::{BufferMaps, cancelled_map};
+use self::buffer_map::{BufferMaps, MapReads, cancelled_map};
 use self::buffer_map_ops::{MAP_ASYNC, cancelled_callback, is_mapping};
 use self::buffer_memory::{BufferMemory, Region};
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
@@ -1148,6 +1148,7 @@ fn open_device_with(
             buffers: Mutex::new(Buffers::default()),
             maps: Arc::new(BufferMaps::default()),
             readback: Mutex::new(ReadbackMarks::default()),
+            map_reads: MapReads::default(),
             in_flight: Mutex::new(Vec::new()),
             delivering: Mutex::new(Vec::new()),
             readback_stream: Mutex::new(None),
@@ -2922,6 +2923,8 @@ struct ReadbackWait {
     out: Vec<u8>,
     /// 配達の値を受け取る callback。
     callback: ReadbackCallback,
+    /// 対応付けのための読み戻しなら、その対応付けの番号（`BufferMaps::begin` が返した値）。
+    mapping: Option<u64>,
 }
 
 /// 転送の終わりを確かめられたときだけ中身を落とす入れ物。
@@ -3148,6 +3151,8 @@ struct InFlightRead {
     out: Vec<u8>,
     /// 配達の値を受け取る callback。
     callback: ReadbackCallback,
+    /// 対応付けのための読み戻しなら、その対応付けの番号。
+    mapping: Option<u64>,
     /// 読む元の領域の写し。転送の間は生かす。
     _slice: Arc<BufferMemory>,
 }
@@ -3164,6 +3169,7 @@ impl InFlightRead {
             judged: _,
             out,
             callback,
+            mapping: _,
             _slice,
         } = self;
         drop(out);
@@ -3172,6 +3178,21 @@ impl InFlightRead {
         });
         callback
     }
+}
+
+/// `items` から、番号 `ticket` の対応付けの読み出しだけを外して返す。残りは順を保つ。
+///
+/// 番号は対応付けごとに違うので、同じバッファを対応付け直した後の読み出しは外さない。
+fn take_of_mapping<T>(
+    items: &mut Vec<T>,
+    ticket: u64,
+    mapping_of: impl Fn(&T) -> Option<u64>,
+) -> Vec<T> {
+    let (taken, kept) = std::mem::take(items)
+        .into_iter()
+        .partition(|item| mapping_of(item) == Some(ticket));
+    *items = kept;
+    taken
 }
 
 /// 配達待ちの読み戻しの判定。
@@ -3378,6 +3399,11 @@ impl<G> Submissions<G> {
             }
         }
         taken
+    }
+
+    /// 番号 `ticket` の対応付けの読み戻しだけを外して返す。残りは順を保つ。
+    fn take_mapping_readbacks(&mut self, ticket: u64) -> Vec<ReadbackWait> {
+        take_of_mapping(&mut self.readbacks, ticket, |wait| wait.mapping)
     }
 
     /// 配達待ちの読み戻しを全て外して返す。
@@ -4825,6 +4851,10 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
 #[derive(Default)]
 struct ReadbackMarks {
     counts: BTreeMap<u64, usize>,
+    /// 対応付けのための読み出しの印。（バッファの識別子, 対応付けの番号）の組で、数えない。
+    ///
+    /// 解除は、読み出しを持つ側が別の所にいても、番号で印を外せる。後から持つ側が外す操作は何もしない。
+    mappings: BTreeSet<(u64, u64)>,
 }
 
 impl ReadbackMarks {
@@ -4846,7 +4876,34 @@ impl ReadbackMarks {
 
     /// 渡された識別子のうち、印のある最初のもの。無ければ `None`。
     fn first_marked(&self, ids: &[u64]) -> Option<u64> {
-        ids.iter().copied().find(|id| self.counts.contains_key(id))
+        ids.iter().copied().find(|id| {
+            self.counts.contains_key(id)
+                || self
+                    .mappings
+                    .range((*id, 0)..=(*id, u64::MAX))
+                    .next()
+                    .is_some()
+        })
+    }
+
+    /// 読み出し 1 件の印を足す。`mapping` は対応付けのための読み出しの番号。
+    fn enter_for(&mut self, id: u64, mapping: Option<u64>) {
+        match mapping {
+            Some(ticket) => {
+                self.mappings.insert((id, ticket));
+            }
+            None => self.enter(id),
+        }
+    }
+
+    /// 読み出し 1 件の印を外す。対応付けの印は、もう外してあれば何もしない（ほかの番号の印は残る）。
+    fn leave_for(&mut self, id: u64, mapping: Option<u64>) {
+        match mapping {
+            Some(ticket) => {
+                self.mappings.remove(&(id, ticket));
+            }
+            None => self.leave(id),
+        }
     }
 }
 
@@ -4857,23 +4914,29 @@ impl ReadbackMarks {
 struct ReadbackMark<'a> {
     marks: &'a Mutex<ReadbackMarks>,
     id: u64,
+    /// 対応付けのための読み出しなら、その番号。
+    mapping: Option<u64>,
 }
 
 impl<'a> ReadbackMark<'a> {
     /// 印の錠を短く取って `id` に印を足す。poison されていても中身を使う。
+    #[cfg(any(test, feature = "native-blocking-wait"))]
     fn new(marks: &'a Mutex<ReadbackMarks>, id: u64) -> Self {
+        Self::for_read(marks, id, None)
+    }
+
+    /// `new` と同じ。`mapping` は対応付けのための読み出しの番号。
+    fn for_read(marks: &'a Mutex<ReadbackMarks>, id: u64, mapping: Option<u64>) -> Self {
         marks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .enter(id);
-        Self { marks, id }
+            .enter_for(id, mapping);
+        Self { marks, id, mapping }
     }
-}
 
-impl<'a> ReadbackMark<'a> {
     /// 足し済みの印を 1 つ引き取る。印は足さず、`Drop` で外す。
-    fn adopt(marks: &'a Mutex<ReadbackMarks>, id: u64) -> Self {
-        Self { marks, id }
+    fn adopt(marks: &'a Mutex<ReadbackMarks>, id: u64, mapping: Option<u64>) -> Self {
+        Self { marks, id, mapping }
     }
 }
 
@@ -4883,7 +4946,7 @@ impl Drop for ReadbackMark<'_> {
         self.marks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .leave(self.id);
+            .leave_for(self.id, self.mapping);
     }
 }
 
@@ -5664,6 +5727,8 @@ struct CudaDevice {
     maps: Arc<BufferMaps<Arc<BufferMemory>>>,
     /// 読み戻しの窓の間の印。表の錠を持つ `read` が足し、錠を取る前の `upload`・`submit`・`submit_many` が読む。
     readback: Mutex<ReadbackMarks>,
+    /// 対応付けの読み出しを手に持っている数。対応付けの取り消しは、自分の番号の数が 0 になるのを待つ。
+    map_reads: MapReads,
     /// 転送を積み終え、完了を待っている配達の読み戻し。錠は葉で、持ったまま別の錠を取らない。
     in_flight: Mutex<Vec<InFlightRead>>,
     /// 駆動の点が配達へ取り出した読み戻しの callback の共有の置き場。`free` が取り消せるように残す。錠は葉で、持ったまま別の錠を取らない。
@@ -6462,20 +6527,14 @@ impl CudaDevice {
     ///
     /// ロストの後は駆動の点が転送の問合せまで進まないので、ロストの通知の経路で回収する。
     fn fail_stale_in_flight(&self, generation: u64) -> Option<Box<dyn std::any::Any + Send>> {
-        let stale = {
-            let mut guard = self
-                .in_flight
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (stale, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *guard)
-                .into_iter()
-                .partition(|item| item.judged < generation);
-            *guard = kept;
-            stale
-        };
+        let stale = self.map_reads.take_held(
+            &self.in_flight,
+            |item| item.mapping,
+            |item| item.judged < generation,
+        );
         let ready = stale
             .into_iter()
-            .map(|item| {
+            .map(|(item, _held)| {
                 let callback = self.finish_in_flight(item);
                 (callback, Err(ContractError::DeviceLost { generation }))
             })
@@ -6511,9 +6570,10 @@ impl CudaDevice {
                 buffer_id,
                 out,
                 callback,
+                mapping,
                 ..
             } = wait;
-            let mark = ReadbackMark::adopt(&self.readback, buffer_id);
+            let mark = ReadbackMark::adopt(&self.readback, buffer_id, mapping);
             let value = match (judgement, source) {
                 (ReadbackJudgement::Ready, Some(Ok(Some((slice, start, end))))) => {
                     let decided = catch_unwind(AssertUnwindSafe(|| {
@@ -6539,11 +6599,7 @@ impl CudaDevice {
                 }
                 (ReadbackJudgement::Ready, Some(Ok(None))) => Ok(out),
                 (ReadbackJudgement::Ready, Some(Err(e))) => Err(e),
-                (ReadbackJudgement::Failed, _) => Err(ContractError::BackendFailure {
-                    op,
-                    backend: BACKEND,
-                    detail: "the submission the read-back waited for failed".into(),
-                }),
+                (ReadbackJudgement::Failed, _) => Err(failed_wait(op)),
                 _ => Err(lost()),
             };
             ready.push((callback, value));
@@ -6578,10 +6634,11 @@ impl CudaDevice {
                     device_generation,
                     out,
                     callback,
+                    mapping,
                     ..
                 } = wait;
                 drop(out);
-                drop(ReadbackMark::adopt(&self.readback, buffer_id));
+                drop(ReadbackMark::adopt(&self.readback, buffer_id, mapping));
                 (callback, device_generation, op)
             })
             .collect()
@@ -6939,13 +6996,19 @@ impl CudaDevice {
     )]
     #[cfg(test)]
     fn test_readback_marks(&self, handle: &BufferHandle) -> usize {
-        self.readback
+        let marks = self
+            .readback
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        marks
             .counts
             .get(&handle.__backend_id())
             .copied()
             .unwrap_or(0)
+            + marks
+                .mappings
+                .range((handle.__backend_id(), 0)..=(handle.__backend_id(), u64::MAX))
+                .count()
     }
 
     /// 試験専用。投入に成功した回数の通算。
@@ -8245,9 +8308,13 @@ impl CudaDevice {
                 .into_iter()
                 .map(|(mut wait, judgement)| {
                     self.share_callback(&mut wait);
-                    let mark = ReadbackMark::adopt(&self.readback, wait.buffer_id);
+                    let mark = ReadbackMark::adopt(&self.readback, wait.buffer_id, wait.mapping);
                     let source = match judgement {
-                        ReadbackJudgement::Ready => readback_source(&buffers, &wait),
+                        // 対応付けの読み戻しは、ここで領域の写しを取らない。完了の callback の中の `unmap` が戻った後は、
+                        // そのバッファへ書けるようにする。
+                        ReadbackJudgement::Ready if wait.mapping.is_none() => {
+                            readback_source(&buffers, &wait)
+                        }
                         _ => Ok(None),
                     };
                     DueReadback {
@@ -8359,6 +8426,17 @@ impl CudaDevice {
                 source,
                 mark,
             } = item;
+            // 対応付けの読み戻しは、番号を持ってから台帳を照らし、転送を積み終えるまで持つ。`unmap` は同じ番号を
+            // 持つ側が落とすのを待つ。持つ間は利用者の callback を呼ばない。
+            let held = self.map_reads.hold(wait.mapping);
+            // 投入完了の callback が先に `unmap` した対応付けは、始めない（callback は `unmap` が呼んでいる）。
+            if held.is_none() || !self.maps.wants_read(wait.buffer_id, wait.mapping) {
+                let ReadbackWait { out, callback, .. } = wait;
+                drop(out);
+                drop(mark);
+                ready.push((callback, Err(cancelled_map())));
+                continue;
+            }
             // 投入完了の callback が先に `free` したバッファを読まないよう、転送を積む直前に引き直す。
             let source = if judgement == ReadbackJudgement::Ready {
                 readback_source(&self.lock(), &wait)
@@ -8391,11 +8469,7 @@ impl CudaDevice {
                         Ok(None) => Ok(out),
                         Err(e) => Err(e),
                     },
-                    ReadbackJudgement::Failed => Err(ContractError::BackendFailure {
-                        op,
-                        backend: BACKEND,
-                        detail: "the submission the read-back waited for failed".into(),
-                    }),
+                    ReadbackJudgement::Failed => Err(failed_wait(op)),
                     ReadbackJudgement::Lost => Err(ContractError::DeviceLost {
                         generation: current,
                     }),
@@ -8515,13 +8589,7 @@ impl CudaDevice {
             )));
         }
         buffers.resolves.check_host_access(src.__backend_id())?;
-        // 確保できなければ abort せず `AllocationFailed` で返す。
-        let mut out: Vec<u8> = Vec::new();
-        out.try_reserve_exact(end - start)
-            .map_err(|_| ContractError::AllocationFailed {
-                requested_bytes: len,
-            })?;
-        out.resize(end - start, 0);
+        let out = read_back_area(end - start, len)?;
         let slice = if out.is_empty() {
             None
         } else {
@@ -8594,6 +8662,18 @@ impl CudaDevice {
         finish_transfer(copied, out)
     }
 
+    /// 転送の終わりを確かめられなかった対応付けの読み出しには、番号で外れない数える印を 1 つ残す。
+    ///
+    /// 対応付けの印は `unmap` が番号で外すので、ほかの読み出しと同じに、そのバッファを読み戻し中のままにする。
+    fn keep_unconfirmed_mark(&self, id: u64, mapping: Option<u64>, settled: bool) {
+        if !settled && mapping.is_some() {
+            self.readback
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .enter(id);
+        }
+    }
+
     /// 転送中の読み戻し 1 件の転送の終わりを完了の印で確かめ、残りの欄を落とすか手放して callback を返す。
     fn finish_in_flight(&self, item: InFlightRead) -> ReadbackCallback {
         let settled = transfer_ended(&DeviceTransferEnd {
@@ -8601,7 +8681,11 @@ impl CudaDevice {
             event: Some(&item.event),
             stream: &item.pinned.get().stream,
         });
-        item.deliver_parts(settled, |id| drop(ReadbackMark::adopt(&self.readback, id)))
+        let mapping = item.mapping;
+        self.keep_unconfirmed_mark(item.buffer_id, mapping, settled);
+        item.deliver_parts(settled, |id| {
+            drop(ReadbackMark::adopt(&self.readback, id, mapping));
+        })
     }
 
     /// 配達の読み戻しの転送に使う stream。device ごとに 1 本を最初に要るときに作って使い回す。作れなければ失敗を返し、次の呼び出しで作り直す。
@@ -8710,6 +8794,7 @@ impl CudaDevice {
         judged: u64,
     ) -> Result<(), (ContractError, ReadbackCallback)> {
         let buffer_id = mark.id;
+        let mapping = mark.mapping;
         match self.enqueue_transfer(&slice, start, end) {
             Ok((pinned, event)) => {
                 std::mem::forget(mark);
@@ -8724,12 +8809,14 @@ impl CudaDevice {
                         judged,
                         out,
                         callback,
+                        mapping,
                         _slice: slice,
                     });
                 Ok(())
             }
             Err((e, settled)) => {
                 drop(out);
+                self.keep_unconfirmed_mark(buffer_id, mapping, settled);
                 release_if(settled, (slice, mark));
                 Err((e, callback))
             }
@@ -8743,15 +8830,13 @@ impl CudaDevice {
         &self,
         block: bool,
     ) -> Vec<(ReadbackCallback, Result<Vec<u8>, ContractError>)> {
-        let items = std::mem::take(
-            &mut *self
-                .in_flight
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        // 項目は、戻すか終えるまで番号を持つ。`unmap` は自分の番号が落ちるのだけを待ち、ここは何も待たない。
+        let items = self
+            .map_reads
+            .take_held(&self.in_flight, |item| item.mapping, |_| true);
         let mut ready = Vec::new();
         let mut kept = Vec::new();
-        for mut item in items {
+        for (mut item, held) in items {
             let current = self.current_generation();
             // 値を決める途中の panic は、この読み戻しの失敗として配達する（残りの読み戻しと印を落とさない）。
             let decide = |item: &mut InFlightRead| {
@@ -8818,7 +8903,7 @@ impl CudaDevice {
                 }
             };
             match decided {
-                None => kept.push(item),
+                None => kept.push((item, held)),
                 Some(value) => {
                     let callback = self.finish_in_flight(item);
                     ready.push((callback, value));
@@ -8830,7 +8915,7 @@ impl CudaDevice {
         if !kept.is_empty() {
             let guard = self.lock();
             let current = self.current_generation();
-            for item in &mut kept {
+            for (item, _) in &mut kept {
                 if !guard.map.contains_key(&item.buffer_id) {
                     let callback = std::mem::replace(&mut item.callback, Box::new(|_| {}));
                     let value = if current > item.judged {
@@ -8843,27 +8928,26 @@ impl CudaDevice {
                     ready.push((callback, Err(value)));
                 }
             }
+            let (kept, held): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
             self.in_flight
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .extend(kept);
             drop(guard);
+            drop(held);
         }
         ready
     }
 
     /// 積んだ転送を全部外し、印を外して `DeviceLost`（今の世代）で配達する。破棄・`Drop` の終了で使う。
     fn fail_in_flight(&self) -> Option<Box<dyn std::any::Any + Send>> {
-        let items = std::mem::take(
-            &mut *self
-                .in_flight
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let items = self
+            .map_reads
+            .take_held(&self.in_flight, |item| item.mapping, |_| true);
         let generation = self.current_generation();
         let ready = items
             .into_iter()
-            .map(|item| {
+            .map(|(item, _held)| {
                 let callback = self.finish_in_flight(item);
                 (callback, Err(ContractError::DeviceLost { generation }))
             })
@@ -8962,7 +9046,8 @@ impl CudaDevice {
     /// 検査・待つ投入の判定・登録は、バッファの表 → 投入済みの表の錠の中で 1 回に行う。登録するときは印を 1 つ足す。
     /// 待つ投入が無い・完了・失敗で終端のとき、または範囲が空のときは、登録せずにその場で読む（TASK-344）。
     ///
-    /// `admit` は、全部の検査を通った後に錠の中で 1 回だけ呼び、読み出しの callback を受け取る。失敗なら登録しない。
+    /// `admit` は、全部の検査を通った後に錠の中で 1 回だけ呼び、読み出しの callback と、対応付けのためならその番号を受け取る。
+    /// 失敗なら登録しない。
     fn begin_async_read(
         &self,
         op: &'static str,
@@ -8970,7 +9055,7 @@ impl CudaDevice {
         src: &BufferHandle,
         offset: u64,
         len: u64,
-        admit: impl FnOnce(&Arc<BufferMemory>) -> Result<ReadbackCallback, ContractError>,
+        admit: impl FnOnce(&Arc<BufferMemory>) -> Result<(ReadbackCallback, Option<u64>), ContractError>,
     ) -> Result<AsyncStart<'_>, ContractError> {
         // 世代はロストの照らしの前に読み、照らしが通れば登録にその値を使う。
         let generation = self.current_generation();
@@ -8992,9 +9077,9 @@ impl CudaDevice {
         });
         // 待つ投入の判定の中でロストへ移った場合も、登録せずにロストの値を返す。
         self.check_not_lost()?;
-        let callback = admit(&entry.slice)?;
+        let (callback, mapping) = admit(&entry.slice)?;
         let Some(wait_sequence) = target else {
-            let mark = ReadbackMark::new(&self.readback, id);
+            let mark = ReadbackMark::for_read(&self.readback, id, mapping);
             return Ok(AsyncStart::Now {
                 started,
                 mark,
@@ -9006,7 +9091,7 @@ impl CudaDevice {
         self.readback
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .enter(id);
+            .enter_for(id, mapping);
         subs.register_readback(ReadbackWait {
             op,
             role,
@@ -9018,6 +9103,7 @@ impl CudaDevice {
             wait_sequence,
             out,
             callback,
+            mapping,
         });
         Ok(AsyncStart::Registered)
     }
@@ -9045,6 +9131,26 @@ struct DueReadback<'a> {
     /// `Ready` のときの読む元（領域の写しと範囲）。範囲が空なら `None`。照らしに外れたら拒否の値。
     source: Result<Option<ReadSource>, ContractError>,
     mark: ReadbackMark<'a>,
+}
+
+/// 0 で埋めた長さ `count` の結果の領域。確保できなければ abort せず、`len` を載せた `AllocationFailed` を返す。
+fn read_back_area(count: usize, len: u64) -> Result<Vec<u8>, ContractError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| ContractError::AllocationFailed {
+            requested_bytes: len,
+        })?;
+    out.resize(count, 0);
+    Ok(out)
+}
+
+/// 待った投入が失敗した読み戻しに渡す値。
+fn failed_wait(op: &'static str) -> ContractError {
+    ContractError::BackendFailure {
+        op,
+        backend: BACKEND,
+        detail: "the submission the read-back waited for failed".into(),
+    }
 }
 
 /// 登録した読み出しを待つ間に、バッファが `free` されたときの拒否の値。
@@ -9626,9 +9732,10 @@ impl MemoryOps for CudaDevice {
             src_offset,
             byte_len,
             |_| {
-                slot.take().ok_or_else(|| {
+                let callback = slot.take().ok_or_else(|| {
                     ContractError::InvalidArgument("the callback was already taken".into())
-                })
+                })?;
+                Ok((callback, None))
             },
         );
         let settled = match started {
@@ -34738,6 +34845,7 @@ mod readback_wait_tests {
     ) -> ReadbackWait {
         let calls = Arc::clone(calls);
         ReadbackWait {
+            mapping: None,
             op: "download_async",
             role: UsageRole::ReadbackSource,
             buffer_id,
@@ -34893,6 +35001,118 @@ mod readback_wait_tests {
             check_and_call(wait, (8, 1, 3, 2));
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// 番号 `ticket` の対応付けの読み戻し。
+    fn mapping_wait(ticket: u64, calls: &Arc<AtomicUsize>) -> ReadbackWait {
+        let mut wait = wait_of(1, 1, 1, ticket, calls);
+        wait.mapping = Some(ticket);
+        wait
+    }
+
+    /// 同じバッファを対応付け直した後で、前の対応付けを取り消しても、後の番号の読み出しは残る。
+    #[test]
+    fn cancelling_a_mapping_takes_only_the_reads_of_its_ticket() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        t.register_readback(mapping_wait(1, &calls));
+        t.register_readback(mapping_wait(2, &calls));
+        t.register_readback(wait_of(1, 1, 1, 3, &calls));
+        let taken = t.take_mapping_readbacks(1);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].mapping, Some(1));
+        let kept: Vec<_> = t.readbacks.iter().map(|wait| wait.mapping).collect();
+        assert_eq!(kept, [Some(2), None]);
+        // 転送中の一覧も同じ関数で分ける。
+        let mut in_flight = vec![(1, Some(2)), (1, Some(1)), (2, None)];
+        assert_eq!(
+            take_of_mapping(&mut in_flight, 1, |item| item.1),
+            [(1, Some(1))]
+        );
+        assert_eq!(in_flight, [(1, Some(2)), (2, None)]);
+    }
+
+    /// 取り消しは、印を持つ側がまだ持っていても印を外す。後から持つ側が落としても、次の対応付けの印は残る。
+    #[test]
+    fn revoking_a_mapping_mark_leaves_nothing_for_the_late_holder() {
+        let marks = Mutex::new(ReadbackMarks::default());
+        let marked = || marks.lock().expect("marks").first_marked(&[1]);
+        let held = ReadbackMark::for_read(&marks, 1, Some(1));
+        assert_eq!(marked(), Some(1));
+        marks.lock().expect("marks").leave_for(1, Some(1));
+        assert_eq!(marked(), None);
+        let next = ReadbackMark::for_read(&marks, 1, Some(2));
+        drop(held);
+        assert_eq!(marked(), Some(1));
+        drop(next);
+        assert_eq!(marked(), None);
+    }
+
+    /// 配達のために取り出した読み戻しは、取り消した番号なら始めない。対応付け直した番号は始め、callback は 1 回ずつ。
+    #[test]
+    fn a_due_read_of_a_cancelled_mapping_is_not_started() {
+        let maps = Arc::new(BufferMaps::<()>::default());
+        let (sender, received) = std::sync::mpsc::channel();
+        let begin = |name: u32| {
+            let sender = sender.clone();
+            let mut slot: Option<buffer_map::MapCallback> = Some(Box::new(move |result| {
+                sender.send((name, result)).expect("send");
+            }));
+            maps.begin(1, MapMode::Read, (0, 4), (), &mut slot)
+                .expect("begin")
+        };
+        let first = begin(1);
+        assert!(maps.wants_read(1, Some(first)));
+        let Ok(buffer_map::Unmapping::Cancelled { callback, ticket }) = maps.begin_unmap(1) else {
+            panic!("a waiting mapping must be cancelled");
+        };
+        assert_eq!(ticket, first);
+        assert!(!maps.wants_read(1, Some(first)));
+        let second = begin(2);
+        assert!(!maps.wants_read(1, Some(first)));
+        assert!(maps.wants_read(1, Some(second)));
+        // 対応付けでない読み出しは、台帳に依らない。
+        assert!(maps.wants_read(1, None));
+        callback(Err(cancelled_map()));
+        assert!(maps.settle(1, first, Ok(vec![0; 4])).is_none());
+        let (callback, value) = maps.settle(1, second, Ok(vec![0; 4])).expect("second");
+        callback(value);
+        let got: Vec<_> = received.try_iter().collect();
+        assert_eq!(got, [(1, Err(cancelled_map())), (2, Ok(()))]);
+    }
+
+    /// 待った投入が失敗した対応付けは `BackendFailure` を受け、対応付けは残らない。
+    #[test]
+    fn a_mapping_whose_waited_submission_failed_is_not_left_mapped() {
+        let maps = Arc::new(BufferMaps::<()>::default());
+        let (sender, received) = std::sync::mpsc::channel();
+        let mut slot: Option<buffer_map::MapCallback> =
+            Some(Box::new(move |result| sender.send(result).expect("send")));
+        let ticket = maps
+            .begin(1, MapMode::Read, (0, 4), (), &mut slot)
+            .expect("begin");
+        let (callback, value) = maps
+            .settle(1, ticket, Err(failed_wait(MAP_ASYNC)))
+            .expect("settle");
+        callback(value);
+        assert_eq!(received.try_recv(), Ok(Err(failed_wait(MAP_ASYNC))));
+        assert!(matches!(
+            failed_wait(MAP_ASYNC),
+            ContractError::BackendFailure { op: MAP_ASYNC, .. }
+        ));
+        assert_eq!(maps.check_not_mapped(1), Ok(()));
+    }
+
+    /// 取れない長さの結果の領域は、要求の長さを載せた `AllocationFailed`。
+    #[test]
+    fn a_read_back_area_that_cannot_be_reserved_is_an_allocation_failure() {
+        assert_eq!(read_back_area(3, 3), Ok(vec![0; 3]));
+        assert_eq!(
+            read_back_area(usize::MAX, 99),
+            Err(ContractError::AllocationFailed {
+                requested_bytes: 99
+            })
+        );
     }
 
     // MEM-6
