@@ -83,7 +83,10 @@
 //! 解放しない（TASK-342）。
 //!
 //! `download_blocking`・`download_async`・対応付けは、呼んだ時点で終わっていなかった、読むバッファを使う投入の全部の成否を
-//! 見る。1 つでも失敗していれば内容を渡さず `BackendFailure`。呼ぶ前に終わって失敗した投入は見ない。
+//! 見る。加えて、そのバッファを最後に使った投入は、呼ぶ前に終わっていても成否を見る。1 つでも失敗していれば内容を渡さず
+//! `BackendFailure`。呼ぶ前に終わって失敗した投入でも、後の投入がそのバッファを使っていれば見ない。使いは読むだけのものを
+//! 含む。確保の全体を 1 回で書いて成功した `upload` は、書く前に分かっていた失敗を打ち消す。一部だけの `upload` と
+//! `unmap` の書き戻しは打ち消さない。長さ 0 の読み出しは見ない。
 //! `download_async` は、読むバッファを使う投入に未完了のものがあれば、登録して待たずに戻る。登録した読み戻しは `submit`・
 //! `submit_many`・`poll`・`on_complete`・`allocate`・`wait_blocking`・`poll_device`・`wait_device` の中で投入の終端が分かった時に、呼んだスレッドが配達する（TASK-344）。
 //! 待つ投入が無ければ、登録せずに `download_blocking` と同じ流れで device の stream の転送と同期まで呼び出しの中で終え、callback を
@@ -3387,13 +3390,16 @@ impl<G> Submissions<G> {
     ///
     /// `uses` のうち表に残るもの・`wait_blocking` の待ちが失敗したもの・解決の書き込みが残るものを返す。driver へ
     /// 問い合わせ直さずに表の所属で選ぶので、回収が先頭で止まった後ろの番号は、終わっていても含む。回収で表から
-    /// 外れた番号（呼ぶ前に終わって失敗したものを含む）は含めない。
+    /// 外れた番号は含めないが、`uses` の最も新しい番号（バッファを最後に使った投入）が失敗していれば、呼ぶ前に回収して
+    /// いても含める。全体を書いた `upload` が打ち消した番号は含めない。失敗の記録は `failed` で、この関数は新しい記録を
+    /// 足さない。
     ///
     /// stream は 1 本で投入は積んだ順に終わるが、後の番号の成功は先の番号の成功を意味しないので、1 件ずつ持つ。
     fn read_waits(&self, uses: &InFlightUses, mapping: bool, len: u64) -> Vec<u64> {
         if !mapping && len == 0 {
             return Vec::new();
         }
+        let last = uses.last_unhidden();
         uses.sequences
             .iter()
             .copied()
@@ -3401,6 +3407,7 @@ impl<G> Submissions<G> {
                 self.pending.contains_key(sequence)
                     || self.wait_failures.contains_key(sequence)
                     || self.host_writes_due.contains(sequence)
+                    || (last == Some(*sequence) && self.failed.contains(sequence))
             })
             .collect()
     }
@@ -5586,20 +5593,50 @@ struct ResolveInflight {
 /// 番号を 1 つだけ覚えると、前の番号の終わりを後の番号の終わりで代えることになる。完了を確かめられていない番号を
 /// 全部覚え、どれか 1 つでも残る間は使用中とする。確かめられた番号は次に使う投入を足すときに外すので、足した後に持つ数は、
 /// `Submissions::is_unfinished` が真の番号の数を超えない。
+///
+/// `overwritten` は、全体を書いた `upload` が失敗の印を打ち消した通し番号（無ければ 0）。読み出しの成否の見方だけに
+/// 使い、使用中と解放の判定には使わない。番号はバッファごとに 1 つで、項目が表から外れるときに捨てる。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct InFlightUses {
     sequences: Vec<u64>,
+    overwritten: u64,
 }
 
 impl From<u64> for InFlightUses {
     fn from(sequence: u64) -> Self {
         Self {
             sequences: vec![sequence],
+            overwritten: 0,
         }
     }
 }
 
 impl InFlightUses {
+    /// 読み出しが成否を見る、最後に使った投入の通し番号。使っていないか、全体を書いた `upload` が打ち消していれば `None`。
+    fn last_unhidden(&self) -> Option<u64> {
+        self.sequences
+            .iter()
+            .copied()
+            .max()
+            .filter(|&sequence| sequence > self.overwritten)
+    }
+
+    /// `upload` が確保の全体（`offset` が 0 で `len` が `byte_len`、長さ 0 は除く）を書くとき、打ち消す失敗の番号。
+    ///
+    /// 最後に使った投入が、書く前に `failed` と分かっているときだけ返す。呼ぶ側は、転送が成功した後に `overwritten` へ入れる。
+    fn overwrite_mark(
+        &self,
+        offset: u64,
+        len: u64,
+        byte_len: u64,
+        failed: impl Fn(u64) -> bool,
+    ) -> Option<u64> {
+        if offset != 0 || len == 0 || len != byte_len {
+            return None;
+        }
+        self.last_unhidden().filter(|&sequence| failed(sequence))
+    }
+
     /// 使う投入の番号を足す。先に、完了を確かめられた番号を外す。同じ番号は 1 つだけ持つ。
     fn add(&mut self, sequence: u64, unfinished: impl Fn(u64) -> bool) {
         self.sequences.retain(|&used| unfinished(used));
@@ -9160,8 +9197,9 @@ impl CudaDevice {
         // 待つ投入の判定の中でロストへ移った場合も、登録せずにロストの値を返す。
         self.check_not_lost()?;
         let (callback, mapping) = admit(&entry.slice)?;
-        // 待つ投入が全部終わっていて失敗があるのは、`wait_blocking` の待ちが失敗した番号を含むときと、回収がほかの
-        // 未完了の投入で止まって表に残ったこのバッファの投入が、全部終わっていて失敗を含むとき。内容は読まない。
+        // 待つ投入が全部終わっていて失敗があるのは、`wait_blocking` の待ちが失敗した番号を含むとき、回収がほかの未完了の
+        // 投入で止まって表に残ったこのバッファの投入が全部終わっていて失敗を含むとき、最後に使った投入が失敗して回収
+        // されているとき。内容は読まない。
         if decided == Some(ReadbackJudgement::Failed) {
             return Ok(AsyncStart::Failed {
                 callback,
@@ -9209,8 +9247,8 @@ enum AsyncStart<'a> {
         mark: ReadbackMark<'a>,
         callback: ReadbackCallback,
     },
-    /// 待つ先が残っておらず、失敗を含む。`wait_blocking` の待ちが失敗した投入か、回収がほかの未完了の投入で止まって
-    /// 表に残った、失敗で終わった投入。読まずに `error` を callback に渡す。
+    /// 待つ先が残っておらず、失敗を含む。`wait_blocking` の待ちが失敗した投入、回収がほかの未完了の投入で止まって
+    /// 表に残った失敗の投入、回収済みの、最後に使った失敗の投入のいずれか。読まずに `error` を callback に渡す。
     Failed {
         callback: ReadbackCallback,
         error: ContractError,
@@ -9747,6 +9785,10 @@ impl MemoryOps for CudaDevice {
     ///
     /// 写しを確保できなければ、何も送らずに `AllocationFailed`。転送が失敗したときの宛先の範囲の中身は決まらない
     /// （前の分だけ書けていることがある）。バッファの表の錠は、全部を送り終えるまで持つ。
+    ///
+    /// 確保の全体を 1 回で書いて成功し、書く前に最後に使った投入の失敗が分かっていれば、読み出しはその失敗を見なくなる
+    /// （中身が全部決まるため）。一部だけ・長さ 0・失敗した `upload` は打ち消さず、分けて書いた分も足し合わせない。
+    /// 確保の全体を書くときだけ、書く前に完了を観測する。その観測で device の喪失が分かれば、書かずに `DeviceLost` を返す。
     fn upload(
         &self,
         dst: &BufferHandle,
@@ -9786,21 +9828,40 @@ impl MemoryOps for CudaDevice {
         if bytes.is_empty() {
             return Ok(());
         }
-        let slice = unshared_slice(
-            &mut buffers
-                .map
-                .get_mut(&dst.__backend_id())
-                .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?
-                .slice,
-            "upload",
-        )?;
+        let id = dst.__backend_id();
+        // 全体を書くときだけ、書く前に完了を観測して、打ち消す失敗の番号を決める。表の錠を持つ間は使う投入が増えない。
+        let written = bytes.len() as u64;
+        let overwritten = match buffers.map.get(&id) {
+            Some(entry) if dst_offset == 0 && written == entry.slice.len() as u64 => {
+                let (uses, byte_len) = (entry.uses.clone(), entry.slice.len() as u64);
+                let mut subs = self.lock_submissions();
+                self.observe_completions(&mut buffers, &mut subs);
+                let mark = uses.overwrite_mark(dst_offset, written, byte_len, |sequence| {
+                    subs.failed.contains(&sequence)
+                });
+                drop(subs);
+                // 観測の中で sticky error を受けてロストへ移った場合は、書かずにロストの値を返す。
+                self.check_not_lost()?;
+                mark
+            }
+            _ => None,
+        };
+        let entry = buffers
+            .map
+            .get_mut(&id)
+            .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
+        let slice = unshared_slice(&mut entry.slice, "upload")?;
         upload_in_chunks(
             bytes,
             UploadStaging::with_capacity,
             UploadStaging::fill,
             // 範囲は上で照らしたので、和はあふれず、確保の長さを超えない。
             |sent, staging| self.send_upload_chunk(slice, start + sent, staging),
-        )
+        )?;
+        if let Some(sequence) = overwritten {
+            entry.uses.overwritten = sequence;
+        }
+        Ok(())
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -9822,7 +9883,11 @@ impl MemoryOps for CudaDevice {
     /// `wait_blocking`・`wait_device` だけは積んだ転送の完了を待ち、期限つきは完了したものだけを配る。配達までの間、そのバッファを使う
     /// `upload`・`submit`・`submit_many` は `InvalidArgument` で拒まれ、ほかの読み戻しは拒まれない。
     ///
-    /// 待つ投入が無い（このバッファを使う投入が全部、呼んだ時点で終わっている）場合は、登録せずに `download_blocking` と同じ流れで device の
+    /// このバッファを最後に使った投入が失敗して終わっていれば、呼ぶ前に終わっていても、内容を渡さず `BackendFailure` を
+    /// callback に渡す。後の投入がそのバッファを使っていれば、前の失敗は見ない。確保の全体を書いて成功した `upload` の後も
+    /// 見ない（`upload`）。長さ 0 は見ずに空を渡す。
+    ///
+    /// 待つ投入が無い（このバッファを使う投入が全部、呼んだ時点で終わっていて、最後に使った投入の失敗も残っていない）場合は、登録せずに `download_blocking` と同じ流れで device の
     /// stream の転送と同期まで呼び出しの中で終え、戻る前に callback を 1 回呼ぶ。この同期は、先に device の stream に積まれた
     /// 別のバッファの投入の完了も待つ。完了を進める `poll` などは `SubmitToken` を
     /// 受けるので、投入を持たない呼び出しには完了を進める手段が無く、一部を積んだ後に失敗した投入は番号を持たず待つ投入の
@@ -16298,6 +16363,103 @@ mod readback_wait_device_tests {
             assert!(!d.is_lost());
             d.free(x);
             d.free(z);
+        });
+    }
+
+    // MEM-6
+    /// 最後に使った投入が呼ぶ前に失敗して終わっていれば、一部だけの `upload` の後でも、`download_blocking`・
+    /// `download_async`・`map_async` は `BackendFailure` になる。全体の `upload` の後は 3 つとも読める。失敗の後に
+    /// もう一度投入が成功しても読める。device はロストへ移らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn reads_after_a_failed_last_use_fail_until_a_later_use_succeeds() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let readable = usage() | BufferUsage::MAP_READ;
+            let x = d.allocate(16, readable).expect("allocate");
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            // `y` は `upload` せず、後の投入の成功だけで読めることを見る。書き込みの向きの対応付けにも使う。
+            let y = d
+                .allocate(16, usage() | BufferUsage::MAP_WRITE)
+                .expect("allocate");
+            record_copy(&d, &mut fill, &p, &y, &z);
+            // 門で投入を止め、次の問合せ（回収のもの）に差し替えを当てる。
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(fill, &[]).expect("submit");
+            d.injection.arm("cuEventQuery", R::CUDA_ERROR_INVALID_VALUE);
+            assert_eq!(d.poll(copy_of(&token)), CompletionState::Lost);
+            assert_eq!(d.open_gate(), Ok(()));
+            d.upload(&x, 0, &bytes_of(&[1; 2])).expect("partial upload");
+            let failed = |result: Result<Vec<u8>, ContractError>, name: &str| {
+                assert!(
+                    matches!(
+                        result,
+                        Err(ContractError::BackendFailure { op, .. }) if op == name
+                    ),
+                    "{name}: {result:?}"
+                );
+            };
+            failed(d.download_blocking(&x, 0, 16), "download_blocking");
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            d.download_async(&x, 0, 16, Box::new(move |r| sink.lock().unwrap().push(r)));
+            failed(
+                got.lock().unwrap().pop().expect("callback"),
+                "download_async",
+            );
+            let mapped = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&mapped);
+            d.map_async(
+                &x,
+                MapMode::Read,
+                0,
+                16,
+                Box::new(move |r| sink.lock().unwrap().push(r)),
+            );
+            assert!(matches!(
+                mapped.lock().unwrap().pop(),
+                Some(Err(ContractError::BackendFailure { .. }))
+            ));
+            let sink = Arc::clone(&mapped);
+            d.map_async(
+                &y,
+                MapMode::Write,
+                0,
+                16,
+                Box::new(move |r| sink.lock().unwrap().push(r)),
+            );
+            assert!(matches!(
+                mapped.lock().unwrap().pop(),
+                Some(Err(ContractError::BackendFailure { .. }))
+            ));
+            failed(d.download_blocking(&y, 0, 16), "download_blocking");
+            d.upload(&x, 0, &bytes_of(&[1; 4])).expect("whole upload");
+            assert_eq!(d.download_blocking(&x, 0, 16), Ok(bytes_of(&[1; 4])));
+            let sink = Arc::clone(&got);
+            d.download_async(&x, 0, 16, Box::new(move |r| sink.lock().unwrap().push(r)));
+            assert_eq!(got.lock().unwrap().pop(), Some(Ok(bytes_of(&[1; 4]))));
+            let sink = Arc::clone(&mapped);
+            d.map_async(
+                &x,
+                MapMode::Read,
+                0,
+                16,
+                Box::new(move |r| sink.lock().unwrap().push(r)),
+            );
+            assert_eq!(mapped.lock().unwrap().pop(), Some(Ok(())));
+            let mut x = x;
+            d.unmap(&mut x).expect("unmap");
+            let mut again = d.create_encoder();
+            record_copy(&d, &mut again, &p, &x, &z);
+            record_copy(&d, &mut again, &p, &y, &z);
+            let token = d.submit(again, &[]).expect("submit");
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            assert_eq!(d.download_blocking(&x, 0, 16), Ok(bytes_of(&[5, 6, 7, 8])));
+            assert_eq!(d.download_blocking(&y, 0, 16), Ok(bytes_of(&[5, 6, 7, 8])));
+            assert!(!d.is_lost());
         });
     }
 
@@ -35107,6 +35269,7 @@ mod readback_wait_tests {
                 .iter()
                 .map(|&state| t.issue(|| Ok(state)).expect("issue"))
                 .collect(),
+            overwritten: 0,
         };
         (t, uses)
     }
@@ -35156,7 +35319,7 @@ mod readback_wait_tests {
     }
 
     // MEM-6
-    /// 呼ぶ前に終わって失敗した投入は見ない。待ちが失敗した番号は見て、`Failed` にする。
+    /// 呼ぶ前に終わって失敗した投入は、後の投入が使っていれば見ない。待ちが失敗した番号は見て、`Failed` にする。
     #[test]
     fn read_waits_skips_finished_uses_and_keeps_wait_failures() {
         let (mut t, uses) = used_by(&[GroupState::Failed, GroupState::Completed]);
@@ -35173,6 +35336,69 @@ mod readback_wait_tests {
             judge_waits(&waits, |sequence| t.state_of(sequence, |g| *g)),
             Some(ReadbackJudgement::Failed)
         );
+    }
+
+    // MEM-6
+    /// 最後に使った投入が失敗して回収済みでも、読み出しは `Failed` になる。長さ 0 の読み出しは見ず、対応付けは見る。
+    #[test]
+    fn a_failed_last_use_fails_a_read_started_after_it_finished() {
+        let (mut t, uses) = used_by(&[GroupState::Completed, GroupState::Failed]);
+        t.reclaim(|g| *g);
+        assert!(t.pending.is_empty());
+        let waits = t.read_waits(&uses, false, 4);
+        assert_eq!(waits, [2]);
+        assert_eq!(
+            judge_waits(&waits, |sequence| t.state_of(sequence, |g| *g)),
+            Some(ReadbackJudgement::Failed)
+        );
+        assert!(t.read_waits(&uses, false, 0).is_empty());
+        assert_eq!(t.read_waits(&uses, true, 0), [2]);
+    }
+
+    /// 打ち消す番号は、確保の全体を書き、最後の使いの失敗が分かっているときだけ返る。一部だけ・長さ 0・失敗していない
+    /// 最後の使いには返らない。
+    #[test]
+    fn only_a_whole_upload_over_a_known_failed_last_use_marks_it() {
+        let uses = InFlightUses {
+            sequences: vec![1, 2],
+            overwritten: 0,
+        };
+        let mark = |offset, len, failed: u64| uses.overwrite_mark(offset, len, 16, |s| s == failed);
+        assert_eq!(mark(0, 16, 2), Some(2));
+        assert_eq!(mark(0, 15, 2), None, "partial");
+        assert_eq!(mark(1, 15, 2), None, "partial");
+        assert_eq!(mark(1, 16, 2), None, "not from the start");
+        assert_eq!(mark(0, 0, 2), None, "empty");
+        assert_eq!(mark(0, 16, 1), None, "the last use has not failed");
+        assert_eq!(uses.overwrite_mark(0, 0, 0, |_| true), None);
+    }
+
+    /// 打ち消した失敗は読み出しも対応付けも見ず、使用中の判定は変わらない。後の投入が使えば、その失敗は見る。
+    #[test]
+    fn a_marked_failure_is_not_seen_until_a_later_use_fails() {
+        let mut t = Submissions::<()>::new();
+        t.failed.extend([2, 3]);
+        let mut uses = InFlightUses::from(2);
+        assert_eq!(t.read_waits(&uses, false, 4), [2]);
+        uses.overwritten = 2;
+        assert!(t.read_waits(&uses, false, 4).is_empty());
+        assert!(t.read_waits(&uses, true, 0).is_empty());
+        // 打ち消しは読み出しの見方だけで、使用中の判定は変えない。
+        assert!(uses.in_use(|sequence| t.is_unfinished(sequence)));
+        uses.add(3, |sequence| t.is_unfinished(sequence));
+        assert_eq!(t.read_waits(&uses, false, 4), [3]);
+    }
+
+    // MEM-6
+    /// 失敗の後に別の投入がバッファを使うと、前の失敗は見ない。未完了の間はその投入だけを待ち、終われば待つものが無い。
+    #[test]
+    fn a_later_use_hides_an_earlier_finished_failure() {
+        let (mut t, uses) = used_by(&[GroupState::Failed, GroupState::Pending]);
+        t.reclaim(|g| *g);
+        assert_eq!(t.read_waits(&uses, false, 4), [2]);
+        t.pending.insert(2, GroupState::Completed);
+        t.reclaim(|g| *g);
+        assert!(t.read_waits(&uses, false, 4).is_empty());
     }
 
     // MEM-6

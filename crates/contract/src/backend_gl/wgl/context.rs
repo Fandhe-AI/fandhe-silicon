@@ -18,7 +18,7 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 use super::super::gl::HoldsCurrent;
 
 thread_local! {
-    /// このスレッドで、このモジュールが context を current にしたままか。
+    /// このスレッドに `make_current` の値（`Binding`）が在るか。最初の context が current なことは数えない。
     static BOUND_HERE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -143,7 +143,7 @@ fn unavailable(step: &str, cause: String) -> ContractError {
     ContractError::DeviceUnavailable(format!("{step}: {cause}"))
 }
 
-/// このスレッドで context を current にしたままなら、`step` の失敗を返す。
+/// このスレッドに `Binding` が在れば、`step` の失敗を返す。
 ///
 /// 作成は current の context を置き換えて外すので、`Binding` が在る間に
 /// 進むと、その印を通す GL の呼び出しが、表を読み込んだ context の無い状態で行われる。
