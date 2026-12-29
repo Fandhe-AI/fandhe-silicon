@@ -184,3 +184,8 @@ $ gh run view 45012167343 --job 137176645060 --log | grep -oE 'test backend_meta
 ## 今の値の補い（base ec8c26b2）
 
 `FEATURE_SUBGROUP_BARRIER` の行の下限は 7（前は 4）。「問いの答えと能力の表の値（1/3）」の表のこの行は、`c` = 4〜5 と 6 が `S2` → `Unlisted`（`c` = 0・1〜3・7〜9 は変わらない）。`a_no_above_the_ceiling_gives_the_table_value_and_not_s0` と `a_no_above_the_ceiling_gives_the_table_values_over_the_device` の期待も同じ値に直した（TASK-185）。
+
+## 今の値の補い（TASK-1166）
+
+`highest_apple_family` は、世代 10 から 1 へ順に問う（前は 9 から）。`c` = 10 の family の 7 行の値は、`c` = 7〜9 と同じ。上限なしでどの問いにも真なら 10 で止まる。6 以下に真なら 6 で `[10, 9, 8, 7, 6]`。
+`the_first_yes_is_captured_and_no_call_is_made_above_the_ceiling` の組は 9 個になった。`a_no_above_the_ceiling_gives_the_table_value_and_not_s0` の上限 `c` は 0〜10（確かめ方は `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::family_answer_tests`）。

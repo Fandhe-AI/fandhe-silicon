@@ -97,6 +97,7 @@
 //! 能力の表の `FEATURE_POLYGON_MODE_LINE` の行は、捕捉した値を読まずに `S1`・理由なし・`StaticVendorTable` を返す（TASK-1189 のポインタ）。
 //! `FEATURE_SHADER_EARLY_DEPTH_TEST` の行も、捕捉した値を読まずに同じ値を返す（TASK-1166 のポインタ）。
 //! `FEATURE_SHADER_BARYCENTRICS` の行は、捕捉した Apple の GPU family の世代と MSL の版で答える（TASK-1166 のポインタ）。
+//! `FEATURE_SHADER_PER_VERTEX` の行も、捕捉した Apple の GPU family の世代と MSL の版で答える（TASK-1166 のポインタ）。
 //! compute の拡張の 16 の鍵の行は `METAL_COMPUTE_EXTENSION_TABLE` にあり、規則はどれも `MetalRule::NoApi`（TASK-2051 のポインタ）。
 //! 能力の表の `FEATURE_TEXTURE_ATOMIC` の行は、捕捉した Apple の GPU family の世代と MSL の版で答える（TASK-1951 のポインタ）。
 //! feature `artifact-inspection` のビルドでは `Device::artifact_hooks()` が `ArtifactHooks` の実装（binary archive の書き出しと読み込み、metallib からのパイプラインの生成）を返す（TASK-492 のポインタ）。
@@ -154,10 +155,11 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
     FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT,
     FEATURE_SHADER_BARYCENTRICS, FEATURE_SHADER_EARLY_DEPTH_TEST, FEATURE_SHADER_F16,
-    FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
-    FEATURE_TEXTURE_ATOMIC, FEATURE_TEXTURE_COMPRESSION_ASTC_HDR,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+    FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SHADER_PER_VERTEX, FEATURE_SUBGROUP,
+    FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE, FEATURE_TEXTURE_ATOMIC,
+    FEATURE_TEXTURE_COMPRESSION_ASTC_HDR, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+    FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::{
@@ -9302,7 +9304,7 @@ fn pipeline_cache_supported(apple_family: Option<u8>, macos: (isize, isize)) -> 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MetalCapabilitySnapshot {
-    /// device が満たす Apple の GPU family の最も高い世代（1〜9）。1 つも満たさないときは `None`。
+    /// device が満たす Apple の GPU family の最も高い世代（1〜10）。1 つも満たさないときは `None`。
     apple_family: Option<u8>,
     /// device を作るときに 1 回だけ捕捉する、BC の圧縮形式を受けるかの性質。
     bc_texture_compression: bool,
@@ -9322,6 +9324,10 @@ const SHADER_LOG_MIN_MSL: (u8, u8) = (3, 2);
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const BARYCENTRICS_MIN_MSL: (u8, u8) = (2, 3);
 
+/// 頂点ごとの値に要る MSL の版（主、副）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const PER_VERTEX_MIN_MSL: (u8, u8) = (4, 0);
+
 /// macOS の版から、使える MSL の最も新しい版（主、副）を引く。表の下限に届かない版は `None`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn msl_version_for_macos(major: isize, minor: isize) -> Option<(u8, u8)> {
@@ -9340,13 +9346,13 @@ fn msl_version_for_macos(major: isize, minor: isize) -> Option<(u8, u8)> {
         .map(|&(_, msl)| msl)
 }
 
-/// Apple の GPU family の世代を 9 から 1 へ順に `supports` で問い、最初に真を返した世代を返す。
+/// Apple の GPU family の世代を 10 から 1 へ順に `supports` で問い、最初に真を返した世代を返す。
 /// どの世代でも偽なら `None`（Apple の family なし）。真を返した後の世代は問わない。
 /// `no_above` が `Some(c)` なら、世代が `c` より高い問いは `supports` を呼ばずに偽と答える。
 /// `imp` の `capture_with_no_above` が `supportsFamily` の答えを渡して呼ぶ。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn highest_apple_family(no_above: Option<u8>, mut supports: impl FnMut(u8) -> bool) -> Option<u8> {
-    (1..=9).rev().find(|&generation| {
+    (1..=10).rev().find(|&generation| {
         no_above.is_none_or(|ceiling| generation <= ceiling) && supports(generation)
     })
 }
@@ -9467,7 +9473,7 @@ enum MetalRule {
 
 /// Metal の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 18] = [
+static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 19] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: MetalRule::AppleFamily {
@@ -9592,6 +9598,14 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 18] = [
         rule: MetalRule::AppleFamilyAndMsl {
             min: 7,
             min_msl: BARYCENTRICS_MIN_MSL,
+        },
+        source: "Metal Feature Set Tables; Metal Shading Language Specification",
+    },
+    FeatureRow {
+        feature: FEATURE_SHADER_PER_VERTEX,
+        rule: MetalRule::AppleFamilyAndMsl {
+            min: 10,
+            min_msl: PER_VERTEX_MIN_MSL,
         },
         source: "Metal Feature Set Tables; Metal Shading Language Specification",
     },
@@ -12782,49 +12796,51 @@ mod family_answer_tests {
     /// 表に行の無い鍵と同じ値。
     const UNL: CapabilityQuery = UNLISTED_FEATURE_QUERY;
 
-    /// family の 7 行の値。添字は `NO` と答えない世代の上限 `c`（0〜9。0 はどの世代も `NO`）。
-    pub(super) const EXPECTED: [(FeatureId, [CapabilityQuery; 10]); 7] = [
+    /// family の 7 行の値。添字は `NO` と答えない世代の上限 `c`（0〜10。0 はどの世代も `NO`）。
+    pub(super) const EXPECTED: [(FeatureId, [CapabilityQuery; 11]); 7] = [
         (
             FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
-            [UNL, NO, NO, NO, NO, NO, NO, YES, YES, YES],
+            [UNL, NO, NO, NO, NO, NO, NO, YES, YES, YES, YES],
         ),
         (
             FEATURE_SHADER_F16,
-            [UNL, YES, YES, YES, YES, YES, YES, YES, YES, YES],
+            [UNL, YES, YES, YES, YES, YES, YES, YES, YES, YES, YES],
         ),
         (
             FEATURE_SUBGROUP,
-            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES],
+            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES, YES],
         ),
         (
             FEATURE_SUBGROUP_BARRIER,
-            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES],
+            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES, YES],
         ),
         (
             FEATURE_SHADER_FLOAT32_ATOMIC,
-            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES],
+            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES, YES],
         ),
         (
             FEATURE_MAPPABLE_PRIMARY_BUFFERS,
-            [NO, YES, YES, YES, YES, YES, YES, YES, YES, YES],
+            [NO, YES, YES, YES, YES, YES, YES, YES, YES, YES, YES],
         ),
         (
             FEATURE_TEXTURE_COMPRESSION_ASTC_HDR,
-            [UNL, NO, NO, NO, NO, NO, YES, YES, YES, YES],
+            [UNL, NO, NO, NO, NO, NO, YES, YES, YES, YES, YES],
         ),
     ];
 
-    /// 9 から 1 へ順に問い、最初に真を返した世代で止まる。どれも偽なら `None`。
+    /// 10 から 1 へ順に問い、最初に真を返した世代で止まる。どれも偽なら `None`。
     /// 上限より高い世代では `supports` を呼ばない。
     #[test]
     fn the_first_yes_is_captured_and_no_call_is_made_above_the_ceiling() {
         /// (上限, 真を返す世代の上限, 捕捉する世代, `supports` を呼んだ世代の並び)
         type Case = (Option<u8>, u8, Option<u8>, &'static [u8]);
-        let cases: [Case; 7] = [
-            (None, 9, Some(9), &[9]),
-            (None, 6, Some(6), &[9, 8, 7, 6]),
-            (None, 0, None, &[9, 8, 7, 6, 5, 4, 3, 2, 1]),
-            (Some(9), 9, Some(9), &[9]),
+        let cases: [Case; 9] = [
+            (None, 10, Some(10), &[10]),
+            (None, 9, Some(9), &[10, 9]),
+            (None, 6, Some(6), &[10, 9, 8, 7, 6]),
+            (None, 0, None, &[10, 9, 8, 7, 6, 5, 4, 3, 2, 1]),
+            (Some(10), 10, Some(10), &[10]),
+            (Some(9), 10, Some(9), &[9]),
             (Some(6), 9, Some(6), &[6]),
             (Some(6), 4, Some(4), &[6, 5, 4]),
             (Some(0), 9, None, &[]),
@@ -12845,7 +12861,7 @@ mod family_answer_tests {
     /// どれも `S0` でない（捕捉の失敗の `S0` とは別）。`NoApi` の行は変わらない。
     #[test]
     fn a_no_above_the_ceiling_gives_the_table_value_and_not_s0() {
-        for ceiling in 0..=9u8 {
+        for ceiling in 0..=10u8 {
             let snapshot = MetalCapabilitySnapshot {
                 apple_family: highest_apple_family(Some(ceiling), |_| true),
                 bc_texture_compression: false,
@@ -14492,6 +14508,7 @@ mod shader_misc_feature_tests {
     use super::polygon_line_feature_tests::EXPECTED;
     use super::vulkan_only_feature_tests::captures;
     use super::*;
+    use fandhe_silicon_core::capability::KeyList;
 
     // TASK-1166 のポインタ。
     #[test]
@@ -14614,6 +14631,211 @@ mod shader_misc_feature_tests {
             assert_eq!(metal_capability_with_probe(None, probe, key), uncaptured);
             assert_eq!(metal_capability_with_ledger(None, probe, key), uncaptured);
         }
+    }
+
+    // TASK-1166 のポインタ。
+    #[test]
+    fn per_vertex_has_one_family_and_msl_row() {
+        let rows: Vec<&FeatureRow<MetalRule>> = METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.feature == FEATURE_SHADER_PER_VERTEX)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].rule,
+            MetalRule::AppleFamilyAndMsl {
+                min: 10,
+                min_msl: (4, 0),
+            }
+        );
+        assert_eq!(
+            rows[0].source,
+            "Metal Feature Set Tables; Metal Shading Language Specification"
+        );
+    }
+
+    // TASK-1166 のポインタ。
+    #[test]
+    fn per_vertex_needs_apple10_and_msl_4() {
+        let key = FEATURE_SHADER_PER_VERTEX;
+        let none_passed = MetalProbeSnapshot {
+            passed: [false; METAL_PROBE_COUNT],
+        };
+        let all_passed = MetalProbeSnapshot {
+            passed: [true; METAL_PROBE_COUNT],
+        };
+        for family in [None, Some(6), Some(9), Some(10)] {
+            for version in [None, Some((3, 2)), Some((4, 0)), Some((4, 1))] {
+                let snapshot = MetalCapabilitySnapshot {
+                    apple_family: family,
+                    bc_texture_compression: false,
+                    msl_version: version,
+                };
+                let supported = family == Some(10) && matches!(version, Some((4, 0 | 1)));
+                let (level, reason) = if supported {
+                    (CapabilityLevel::S2, None)
+                } else {
+                    (
+                        CapabilityLevel::Unsupported,
+                        Some(UnsupportedReason::NotSupported),
+                    )
+                };
+                let expected = CapabilityQuery {
+                    level,
+                    unsupported_reason: reason,
+                    evidence: Some(CapabilityEvidence::RuntimeApi),
+                };
+                assert_eq!(
+                    metal_capability_of(Some(&snapshot), key),
+                    expected,
+                    "{family:?} {version:?}"
+                );
+                for probe in [None, Some(&none_passed), Some(&all_passed)] {
+                    assert_eq!(
+                        metal_capability_with_probe(Some(&snapshot), probe, key),
+                        expected,
+                        "{family:?} {version:?}"
+                    );
+                    assert_eq!(
+                        metal_capability_with_ledger(Some(&snapshot), probe, key),
+                        expected,
+                        "{family:?} {version:?}"
+                    );
+                }
+            }
+        }
+        let uncaptured = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        };
+        assert_eq!(metal_capability_of(None, key), uncaptured);
+        for probe in [None, Some(&none_passed), Some(&all_passed)] {
+            assert_eq!(metal_capability_with_probe(None, probe, key), uncaptured);
+            assert_eq!(metal_capability_with_ledger(None, probe, key), uncaptured);
+        }
+    }
+
+    // TASK-1166 のポインタ。
+    #[test]
+    fn a_captured_apple10_reaches_the_per_vertex_row() {
+        for (no_above, level, reason) in [
+            (None, CapabilityLevel::S2, None),
+            (
+                Some(9),
+                CapabilityLevel::Unsupported,
+                Some(UnsupportedReason::NotSupported),
+            ),
+        ] {
+            let snapshot = MetalCapabilitySnapshot {
+                apple_family: highest_apple_family(no_above, |_| true),
+                bc_texture_compression: false,
+                msl_version: Some((4, 0)),
+            };
+            assert_eq!(
+                metal_capability_of(Some(&snapshot), FEATURE_SHADER_PER_VERTEX),
+                CapabilityQuery {
+                    level,
+                    unsupported_reason: reason,
+                    evidence: Some(CapabilityEvidence::RuntimeApi),
+                },
+                "{no_above:?}"
+            );
+        }
+    }
+
+    // TASK-1166 のポインタ。
+    #[test]
+    fn apple10_changes_only_the_per_vertex_key() {
+        for version in [None, Some((3, 2)), Some((4, 0))] {
+            let [nine, ten] = [9, 10].map(|generation| MetalCapabilitySnapshot {
+                apple_family: Some(generation),
+                bc_texture_compression: false,
+                msl_version: version,
+            });
+            let mut changed = Vec::new();
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                for &key in list.keys() {
+                    if metal_capability_of(Some(&nine), key) != metal_capability_of(Some(&ten), key)
+                    {
+                        changed.push(key);
+                    }
+                }
+            }
+            let expected: &[FeatureId] = if version == Some((4, 0)) {
+                &[FEATURE_SHADER_PER_VERTEX]
+            } else {
+                &[]
+            };
+            assert_eq!(changed, expected, "{version:?}");
+            assert_eq!(
+                workgroup_invocations_of(nine.apple_family),
+                workgroup_invocations_of(ten.apple_family)
+            );
+            for order in [MemoryOrder::Acquire, MemoryOrder::Release] {
+                let of = |s: &MetalCapabilitySnapshot| {
+                    metal_sync_combination_of(
+                        Some(s),
+                        SyncCombination {
+                            operation: SyncOperation::AtomicAccess,
+                            scope: MemoryScope::Device,
+                            order,
+                        },
+                    )
+                };
+                assert_eq!(of(&nine), of(&ten), "{version:?} {order:?}");
+            }
+        }
+    }
+
+    // TASK-1166 のポインタ。比較基準（wgpu 30.0.1）と、機能を使える device の条件が同じかを置く。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_three_features_have_baseline_diff_entries() {
+        use fandhe_silicon_core::capability::BackendKind;
+        use fandhe_silicon_core::capability_table_check::{
+            BaselineDiff, BaselineDiffEntry, check_ledger_keys,
+        };
+        use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+
+        let entry = |feature, result, test| BaselineDiffEntry {
+            feature,
+            backend: BackendKind::Metal,
+            result,
+            test,
+        };
+        let ledger = [
+            entry(
+                FEATURE_SHADER_EARLY_DEPTH_TEST,
+                BaselineDiff::Differs,
+                "early_depth_test_is_s1_for_every_capture",
+            ),
+            entry(
+                FEATURE_SHADER_BARYCENTRICS,
+                BaselineDiff::Differs,
+                "barycentrics_need_apple7_and_the_msl_floor",
+            ),
+            entry(
+                FEATURE_SHADER_PER_VERTEX,
+                BaselineDiff::Same,
+                "per_vertex_needs_apple10_and_msl_4",
+            ),
+        ];
+        assert_eq!(check_ledger_keys(&ledger, FEATURE_QUERY_KEYS), Ok(()));
+        let keys: Vec<FeatureId> = ledger.iter().map(|e| e.feature).collect();
+        assert_eq!(
+            keys,
+            [
+                FEATURE_SHADER_EARLY_DEPTH_TEST,
+                FEATURE_SHADER_BARYCENTRICS,
+                FEATURE_SHADER_PER_VERTEX,
+            ]
+        );
     }
 }
 
@@ -28657,8 +28879,8 @@ mod imp {
         device: &ProtocolObject<dyn MTLDevice>,
         no_above: Option<u8>,
     ) -> MetalCapabilitySnapshot {
-        /// 世代 1〜9 の Apple の GPU family（添字は世代から 1 を引いた値）。
-        const APPLE_FAMILIES: [MTLGPUFamily; 9] = [
+        /// 世代 1〜10 の Apple の GPU family（添字は世代から 1 を引いた値）。
+        const APPLE_FAMILIES: [MTLGPUFamily; 10] = [
             MTLGPUFamily::Apple1,
             MTLGPUFamily::Apple2,
             MTLGPUFamily::Apple3,
@@ -28668,6 +28890,7 @@ mod imp {
             MTLGPUFamily::Apple7,
             MTLGPUFamily::Apple8,
             MTLGPUFamily::Apple9,
+            MTLGPUFamily::Apple10,
         ];
         let apple_family = highest_apple_family(no_above, |generation| {
             APPLE_FAMILIES
