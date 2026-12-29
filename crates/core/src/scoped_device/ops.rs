@@ -27,10 +27,10 @@ use crate::feature_key::{FEATURE_PIPELINE_CACHE, FEATURE_TIMESTAMP_QUERY_INSIDE_
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
     DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageHandle, ExternalInterop,
-    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle, IpcEventHandle,
 };
 #[cfg(all(feature = "ext-interop", unix))]
-use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle};
+use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle, ShareableMemoryHandle};
 use crate::memory::BufferHandle;
 #[cfg(feature = "ext-interop")]
 use crate::memory::BufferUsage;
@@ -872,6 +872,20 @@ impl ExternalInterop for ScopedDevice {
         )
     }
 
+    // ハンドルの 64 バイトは記録に書かない。
+    fn export_ipc_event(&self, token: &SubmitToken) -> Result<IpcEventHandle, ContractError> {
+        let fields = self.fields(|| vec![("sequence", token.sequence)]);
+        self.run(
+            "external_interop.export_ipc_event",
+            fields,
+            |d| match d.external_interop() {
+                Some(ops) => ops.export_ipc_event(token),
+                None => Err(self.unsupported("export_ipc_event")),
+            },
+            |_| Vec::new(),
+        )
+    }
+
     #[cfg(unix)]
     fn export_image_drm(
         &self,
@@ -907,6 +921,24 @@ impl ExternalInterop for ScopedDevice {
             |d| match d.external_interop() {
                 Some(ops) => ops.export_memory_dma_buf(buffer),
                 None => Err(self.unsupported("export_memory_dma_buf")),
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    // fd の番号と識別子の UUID は記録に書かない。
+    #[cfg(unix)]
+    fn export_memory_shareable(
+        &self,
+        buffer: &BufferHandle,
+    ) -> Result<ShareableMemoryHandle, ContractError> {
+        let fields = self.fields(|| vec![("buffer", buffer.__backend_id())]);
+        self.run(
+            "external_interop.export_memory_shareable",
+            fields,
+            |d| match d.external_interop() {
+                Some(ops) => ops.export_memory_shareable(buffer),
+                None => Err(self.unsupported("export_memory_shareable")),
             },
             |_| Vec::new(),
         )

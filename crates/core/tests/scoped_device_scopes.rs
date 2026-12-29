@@ -26,8 +26,8 @@ use scoped_device::{Counted, Failable, Log, failable, others};
 fn failable_ops() -> usize {
     70 + 2 * usize::from(cfg!(feature = "shader-validation"))
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
-        + 11 * usize::from(cfg!(feature = "ext-interop"))
-        + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
+        + 12 * usize::from(cfg!(feature = "ext-interop"))
+        + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
 
@@ -115,7 +115,7 @@ fn every_operation_copies_one_failure_once() {
     ))]
     assert_eq!(
         names.len(),
-        113 + 2 * usize::from(cfg!(unix)) + 2 * usize::from(cfg!(feature = "shader-validation"))
+        114 + 3 * usize::from(cfg!(unix)) + 2 * usize::from(cfg!(feature = "shader-validation"))
     );
 }
 

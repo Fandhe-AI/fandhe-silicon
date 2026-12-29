@@ -257,6 +257,27 @@ put("core_fn_self_only", core_base({"5": sfn(5, "new_pipeline", [SELF])}))
 d_broken = core_base({"5": sfn(5, "new_pipeline", [])})
 d_broken["index"]["5"]["inner"]["function"]["sig"]["inputs"] = [["self"]]
 put("core_fn_handle_malformed", d_broken)
+PLD = "PipelineLayoutDescriptor"
+
+
+def layout_doc(name, inputs, path=("fandhe_silicon_core", "binding", PLD), crate_id=0):
+    d = core_base({"5": sfn(5, name, inputs)})
+    d["paths"]["70"] = {"crate_id": crate_id, "path": list(path), "kind": "struct"}
+    return d
+
+
+LAYOUT = rph(PLD, 70)
+CPL = "create_pipeline_layout"
+put("core_fn_layout_only", layout_doc(CPL, [SELF, ["desc", ref(LAYOUT)]]))
+put("core_fn_layout_value", layout_doc(CPL, [SELF, ["desc", LAYOUT]]))
+put("core_fn_layout_and_bytes", layout_doc(CPL, [SELF, ["desc", ref(LAYOUT)], ["bytes", ref({"slice": {"primitive": "u8"}})]]))
+put("core_fn_layout_option", layout_doc(CPL, [SELF, ["desc", {"resolved_path": {"path": "Option", "id": 2, "args": {"angle_bracketed": {"args": [{"type": ref(LAYOUT)}]}}}}]]))
+put("core_fn_layout_slice", layout_doc(CPL, [SELF, ["desc", ref({"slice": LAYOUT})]]))
+put("core_fn_layout_other_crate", layout_doc(CPL, [SELF, ["desc", ref(LAYOUT)]], path=("other_crate", "binding", PLD), crate_id=1))
+put("core_fn_layout_other_module", layout_doc(CPL, [SELF, ["desc", ref(LAYOUT)]], path=("fandhe_silicon_core", "other", PLD)))
+put("core_fn_layout_x", layout_doc(CPL, [SELF, ["desc", ref(rph(PLD + "X", 70))]], path=("fandhe_silicon_core", "binding", PLD + "X")))
+BGLD = "BindGroupLayoutDescriptor"
+put("core_fn_bind_group_layout", layout_doc("create_pipeline", [SELF, ["desc", ref(rph(BGLD, 70))]], path=("fandhe_silicon_core", "binding", BGLD)))
 
 
 def into_bound():
@@ -820,12 +841,21 @@ check "handle を値で受ける操作は数えない" 0 "pipeline_create_functi
 check "完全なパスの handle は数えない" 0 "pipeline_create_functions_total=0" - --config "${C}" --json "$(J core_fn_handle_path)"
 check "&mut の handle は数えない" 0 "pipeline_create_functions_total=0" - --config "${C}" --json "$(J core_fn_handle_mut)"
 check "self の無い関数で handle 1 つは数えない" 0 "pipeline_create_functions_total=0" - --config "${C}" --json "$(J core_fn_handle_free)"
+check "パイプラインの配置の記述子だけを受ける操作は数えない" 0 "pipeline_create_functions_total=0 pipeline_input_checked=1 pipeline_input_violations_total=0" - --config "${C}" --json "$(J core_fn_layout_only)"
+check "配置の記述子を値で受ける操作は数えない" 0 "pipeline_create_functions_total=0" - --config "${C}" --json "$(J core_fn_layout_value)"
 check "旧表記の non_exhaustive の印" 0 "pipeline_input_violations_total=0" - --config "${C}" --json "$(J core_old_attr)"
 check "再公開は定義に数えない" 0 "pipeline_input_violations_total=0" - --config "${C}" --json "$(J core_reexport)"
 
 check "handle と bytes を取る関数は外さない" 1 "pipeline_create_functions_total=1" "violation: crate=fandhe_silicon_core features=- item=compile_pipeline kind=function check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_and_bytes)"
 check "handle の slice は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_slice)"
 check "Option<handle> は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_option)"
+check "配置の記述子と bytes を取る関数は外さない" 1 "pipeline_create_functions_total=1" "item=create_pipeline_layout kind=function check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_layout_and_bytes)"
+check "Option<配置の記述子> は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_layout_option)"
+check "配置の記述子の slice は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_layout_slice)"
+check "core 以外の同名の配置の記述子は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_layout_other_crate)"
+check "core 内の別モジュールの同名の配置の記述子は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_layout_other_module)"
+check "名前の末尾が違う配置の記述子は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_layout_x)"
+check "束縛の組の配置の記述子だけを受ける生成は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_bind_group_layout)"
 check "core 以外の同名 PipelineHandle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_crate)"
 check "paths が core の別名の型は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_name)"
 check "core 内の別モジュールの同名 PipelineHandle は外さない" 1 - "check=pipeline-create reason=no-pipeline-input" --config "${C}" --json "$(J core_fn_handle_other_module)"
@@ -1313,6 +1343,24 @@ impl Own {
     pub fn pipeline_compile_info(&self, p: &fandhe_silicon_core::execution::PipelineHandle) { let _ = p; }
 }"
     real real_pipeline_handle_only 0 "pipeline_create_functions_total=0" -
+    # (i) core の binding の PipelineLayoutDescriptor だけを受ける操作は、trait の宣言と crate をまたぐ impl の両方で数えない。
+    CORE_LAYOUT="${CORE_OK}
+pub mod binding {
+    pub struct PipelineLayoutDescriptor<'a> { pub p: &'a u32 }
+    pub trait Ops {
+        fn create_pipeline_layout(&self, d: &PipelineLayoutDescriptor<'_>);
+    }
+}"
+    libs "${CORE_LAYOUT}" "pub struct Own;
+impl fandhe_silicon_core::binding::Ops for Own {
+    fn create_pipeline_layout(&self, d: &fandhe_silicon_core::binding::PipelineLayoutDescriptor<'_>) { let _ = d; }
+}"
+    real real_pipeline_layout_only 0 "pipeline_create_functions_total=0" -
+    libs "${CORE_LAYOUT}" "pub struct Own;
+impl Own {
+    pub fn create_pipeline_layout(&self, d: &fandhe_silicon_core::binding::PipelineLayoutDescriptor<'_>, bytes: &[u8]) { let _ = (d, bytes); }
+}"
+    real real_pipeline_layout_bytes 1 - "item=create_pipeline_layout kind=function check=pipeline-create reason=no-pipeline-input"
 
     # ---- (3) の陽性対照（実物の rustdoc の JSON。外す feature ごとに 2 回 JSON を作る）----
     EXEC_MOD='pub mod execution {
