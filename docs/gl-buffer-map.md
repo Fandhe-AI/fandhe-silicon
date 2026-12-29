@@ -116,7 +116,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 確かめる動き | 試験 | 結果 |
 | ------ | -- | -- |
 | 長さ 0 の対応付けは GL を呼ばず、空のビューを貸す | `an_empty_range_is_mapped_and_unmapped_without_calling_gl` | ok |
-| `glBufferStorage` がある context では、範囲を対応付けて写しを作り、写しを貸す | `a_write_mapping_reads_the_range_and_writes_it_back_on_unmap`・`a_read_mapping_lends_a_copy_of_the_range_and_unmaps_without_gl` | ok |
+| `glBufferStorage` がある context では、対応付ける範囲を読んで写しを作り、写しを貸す（読みは、デスクトップの GL が `glGetBufferSubData`、GLES が読みの対応付け） | `a_write_mapping_reads_the_range_and_writes_it_back_on_unmap`・`a_read_mapping_lends_a_copy_of_the_range_and_unmaps_without_gl` | ok |
 | 対応付けが null のときは `DeviceLost` | `a_null_map_in_the_write_back_loses_the_device_and_keeps_the_mapping`・`a_null_map_or_a_corrupted_unmap_loses_the_device` | ok |
 | CPU 側のメモリだけを持つバッファは、範囲の中身を貸し、GL を呼ばない | `a_buffer_without_a_gl_name_is_mapped_and_unmapped_without_calling_gl`・`what_is_written_through_a_view_is_read_through_the_next_mapping` | ok |
 | 拡張が無い context の読みの向きは、GL の buffer の全体を読み戻して返す | `a_read_mapping_of_a_gl_buffer_reads_the_whole_buffer_back`・`a_view_of_a_read_back_buffer_holds_the_gl_contents` | ok |

@@ -33,7 +33,7 @@ GL の背後実装の context の順番と、device を開く処理・落とす�
 ## device を開く処理と片付け
 
 `crates/contract/src/backend_gl/device.rs` にある（TASK-2607 のポインタ）。`#![forbid(unsafe_code)]` で、公開の項目を持たない。
-context を current にする口（`MarkSource`）を実装する型は試験のビルドにだけ在り、`BundledInstance::new` は GL の部品を渡さないので、この device は利用者のビルドでは作られない。
+context を current にする口（`MarkSource`）を製品の側で実装する型は `EglSource`（`egl.rs`）と `WglSource`（`wgl/system.rs`。Windows だけ）。`BundledInstance::new` は GL の部品を渡さないので、この device は利用者のビルドでは作られない。
 
 | 項目 | 事実 | 試験（`backend_gl::device::tests`） |
 | ---- | ---- | ---- |

@@ -88,7 +88,7 @@ pub fn check_language_extensions<C: Capabilities + ?Sized>(
 - 機能が複数ある名前（`wgpu_binding_array`）は、満たす機能が見つかった時点で受理し、残りは引かない
 - 拒否は `ContractError::ArtifactRejected`（`kind` は `"wgsl"`）。`reason` は `<行>:<列>: <文言>`
 - 名前を載せるのは ASCII の英数字と `_` だけの 64 バイト以下のとき。それ以外はソースの範囲のバイト数だけを載せる
-- 段階の文字列は `S0`〜`S6`・`Unsupported`。理由のある `Unsupported` は `Unsupported(NoApi)` などの形で、`ProvidedBySameGpu` の `backend` の値は載せない
+- 段階の文字列は `S0`〜`S6`・`Unsupported`。理由のある `Unsupported` は `Unsupported(NoApi)` などの形で、`ProvidedBySameGpu` の `backend` の値は載せない。`ProvidedByAlternative` の `feature` の値も載せない
 
 | 照らすもの | 受理 | 文言 | 位置 |
 | ---------- | ---- | ---- | ---- |
