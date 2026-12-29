@@ -3109,6 +3109,8 @@ type EnqueuedTransfer = (SettledOnDrop<PinnedRead>, CudaEvent);
 
 /// 配達へ取り出した読み戻しの callback の共有の置き場。配達する側と `free` のどちらか早い方が取り出し、1 回だけ呼ぶ。
 struct DeliveringRead {
+    /// 失敗の値に載せる、登録した操作の名前。
+    op: &'static str,
     /// 読み戻すバッファの識別子。
     buffer_id: u64,
     /// 登録の時点のバッファの世代。
@@ -6539,17 +6541,18 @@ impl CudaDevice {
         let ready = self
             .detach_waits(waits)
             .into_iter()
-            .map(|(callback, _)| (callback, Err(ContractError::DeviceLost { generation })))
+            .map(|(callback, _, _)| (callback, Err(ContractError::DeviceLost { generation })))
             .collect();
         run_readbacks(ready)
     }
 
-    /// 取り出した読み戻しの結果の領域を落とし、印を外して、callback と登録の時点の device の世代を返す。錠を持たずに呼ぶ。
-    fn detach_waits(&self, waits: Vec<ReadbackWait>) -> Vec<(ReadbackCallback, u64)> {
+    /// 取り出した読み戻しの結果の領域を落とし、印を外して、callback・登録の時点の device の世代・操作の名前を返す。錠を持たずに呼ぶ。
+    fn detach_waits(&self, waits: Vec<ReadbackWait>) -> Vec<(ReadbackCallback, u64, &'static str)> {
         waits
             .into_iter()
             .map(|wait| {
                 let ReadbackWait {
+                    op,
                     buffer_id,
                     device_generation,
                     out,
@@ -6558,16 +6561,19 @@ impl CudaDevice {
                 } = wait;
                 drop(out);
                 drop(ReadbackMark::adopt(&self.readback, buffer_id));
-                (callback, device_generation)
+                (callback, device_generation, op)
             })
             .collect()
     }
 
-    /// 転送中の読み戻しのうち `buffer_id` のものの callback だけを取り出し、転送を積んだ時点の世代と組にして返す。
+    /// 転送中の読み戻しのうち `buffer_id` のものの callback だけを取り出し、転送を積んだ時点の世代・操作の名前と組にして返す。
     ///
     /// 取り出した後の項目は callback が空の関数に替わり、転送の終わりの確認・領域と印の片付けは今までの経路が行う。
     /// 入れ物の錠だけを短く取る。
-    fn take_in_flight_callbacks(&self, buffer_id: u64) -> Vec<(ReadbackCallback, u64)> {
+    fn take_in_flight_callbacks(
+        &self,
+        buffer_id: u64,
+    ) -> Vec<(ReadbackCallback, u64, &'static str)> {
         let mut guard = self
             .in_flight
             .lock()
@@ -6577,7 +6583,7 @@ impl CudaDevice {
             .filter(|item| item.buffer_id == buffer_id)
             .map(|item| {
                 let callback = std::mem::replace(&mut item.callback, Box::new(|_| {}));
-                (callback, item.judged)
+                (callback, item.judged, item.op)
             })
             .collect()
     }
@@ -8271,6 +8277,7 @@ impl CudaDevice {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(DeliveringRead {
+                op: wait.op,
                 buffer_id: wait.buffer_id,
                 buffer_generation: wait.buffer_generation,
                 device_generation: wait.device_generation,
@@ -8278,12 +8285,12 @@ impl CudaDevice {
             });
     }
 
-    /// 配達へ取り出した読み戻しのうち、識別子と世代が一致するものの callback を取り出し、登録の時点の世代と組にして返す。
+    /// 配達へ取り出した読み戻しのうち、識別子と世代が一致するものの callback を取り出し、登録の時点の世代・操作の名前と組にして返す。
     fn take_delivering_callbacks(
         &self,
         buffer_id: u64,
         buffer_generation: u64,
-    ) -> Vec<(ReadbackCallback, u64)> {
+    ) -> Vec<(ReadbackCallback, u64, &'static str)> {
         let guard = self
             .delivering
             .lock()
@@ -8299,7 +8306,7 @@ impl CudaDevice {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take()?;
-                Some((callback, item.device_generation))
+                Some((callback, item.device_generation, item.op))
             })
             .collect()
     }
@@ -9670,13 +9677,13 @@ impl MemoryOps for CudaDevice {
         cancelled.extend(cancelled_flight);
         let ready = cancelled
             .into_iter()
-            .map(|(callback, judged)| {
+            .map(|(callback, judged, op)| {
                 let value = if current > judged {
                     ContractError::DeviceLost {
                         generation: current,
                     }
                 } else {
-                    freed_while_waiting("download_async")
+                    freed_while_waiting(op)
                 };
                 (callback, Err(value))
             })
