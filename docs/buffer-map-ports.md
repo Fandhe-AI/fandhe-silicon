@@ -8,6 +8,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | -- | ---- |
 | 4 つの操作 | `crates/core/src/memory/ops.rs` の `MemoryOps` の `map_async`・`unmap`・`mapped_range`・`mapped_range_mut` |
 | 向きと整列の検査 | `crates/core/src/memory/alignment.rs` の `MapMode`・`validate_map_alignment` |
+| 対応付けの状態と貸し出しの数え | `crates/contract/src/map_ledger.rs`（crate の中だけ。`unsafe` なし） |
 | ビューの型 | `crates/core/src/memory/mapped_range.rs`（[mapped-range](mapped-range.md)） |
 | device を包む型の転送 | `crates/core/src/scoped_device.rs`・`crates/core/src/validation_layer/ops.rs` |
 
@@ -89,7 +90,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | `crates/core/tests/device_trace_ops.rs` の `a_mapping_line_carries_the_direction_and_the_range` | 記録の行の字句 |
 | `crates/core/tests/validation_layer_checks.rs` の `map_async_checks_the_usage_of_its_direction`・`a_loss_reported_by_unmap_or_a_view_stops_the_checks` | 用途の照らしと、`DeviceLost` を受けた後に照らしが止まること |
 | `crates/contract/tests/memory_map_ports_source.rs` | Vulkan・CUDA の背後実装の本体が上の表の形であることと、Metal がメモリを貸す前と、バッファに触れる所で照らすこと（ソースを読む。device は開かない） |
-| `crates/contract/src/backend_metal.rs` の `map_ledger_tests` | Metal の対応付けの状態と貸し出しの数え（device は開かない） |
+| `crates/contract/src/map_ledger.rs` の単体試験 | 対応付けの状態と貸し出しの数え（device は開かない） |
 | `crates/contract/src/backend_metal/imp/buffer_map_device_tests.rs` | Metal の上の節の動き（Metal の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_gl/device.rs` の単体試験 `every_other_operation_is_unsupported_and_calls_no_gl_function`・`a_missing_mark_loses_the_device_and_a_release_still_deletes_later` | GL の背後実装の返し（ロストの前は `Unsupported`、後は `DeviceLost`）。模擬の GL を使う |
 
