@@ -31,11 +31,17 @@ pub(super) enum Dialect {
 }
 
 impl Dialect {
-    /// ソースの先頭の行。
-    pub(super) fn header(self) -> Option<&'static str> {
+    /// 32 ビットの符号なし整数の型。
+    pub(super) fn unsigned(self) -> &'static str {
         match self {
-            Self::CudaC => None,
-            Self::Msl => Some("#include <metal_stdlib>"),
+            Self::CudaC | Self::Msl => "unsigned int",
+        }
+    }
+
+    /// 後で書き換えない値の宣言の接頭辞。
+    pub(super) fn constant(self) -> &'static str {
+        match self {
+            Self::CudaC | Self::Msl => "const ",
         }
     }
 
@@ -65,7 +71,7 @@ impl Dialect {
 
     /// 字句 `x` を型 `to` の値に変換する字句。
     pub(super) fn cast(self, to: Kind, x: &str) -> String {
-        format!("({}){x}", to.spelled())
+        format!("({}){x}", to.spelled(self))
     }
 
     /// `i32` の値の字句。ビットの並びを `unsigned int` のリテラルで書いて変換する。
@@ -88,9 +94,11 @@ impl Dialect {
         format!("{open}{list}{close}")
     }
 
-    /// 型の名前を書かずに置く、まとまりの 0 の字句。
-    pub(super) fn empty(self) -> &'static str {
-        "{}"
+    /// 型 `ty` の宣言の初期値に置く、まとまりの 0 の字句。
+    pub(super) fn empty(self, _ty: &str) -> String {
+        match self {
+            Self::CudaC | Self::Msl => "{}".to_string(),
+        }
     }
 
     /// 型 `ty` の、まとまりの 0 の値の字句。代入の右辺に置ける。
@@ -108,9 +116,10 @@ impl Dialect {
         }
     }
 
-    /// 繰り返しの残りの回数 `name` を、上限の値で宣言する文。
-    pub(super) fn counter_start(self, name: &str) -> String {
-        format!("{} {name} = {}{};", self.wide(), u64::MAX, self.suffix())
+    /// 繰り返しの残りの回数 `name` を、上限の値で宣言する文の並び。
+    pub(super) fn counter_start(self, name: &str) -> Vec<String> {
+        let (wide, suffix) = (self.wide(), self.suffix());
+        vec![format!("{wide} {name} = {}{suffix};", u64::MAX)]
     }
 
     /// 残りの回数 `name` が尽きた条件。
@@ -118,9 +127,9 @@ impl Dialect {
         format!("{name} == 0{}", self.suffix())
     }
 
-    /// 残りの回数 `name` を 1 減らす文。
-    pub(super) fn counter_step(self, name: &str) -> String {
-        format!("{name} = {name} - 1{};", self.suffix())
+    /// 残りの回数 `name` を 1 減らす文の並び。
+    pub(super) fn counter_step(self, name: &str) -> Vec<String> {
+        vec![format!("{name} = {name} - 1{};", self.suffix())]
     }
 
     /// 道 `path` を読む式。メンバーの選択は、左辺にも置ける 3 項の鎖にする。
@@ -142,9 +151,25 @@ impl Dialect {
         text
     }
 
-    /// 道 `path` へ `value` を書く文。
-    pub(super) fn named_write(self, path: &[Segment], value: &str) -> String {
-        format!("{} = {value};", self.named_read(path))
+    /// 道 `path` へ `value` を書く文の並び。
+    pub(super) fn named_write(self, path: &[Segment], value: &str) -> Vec<String> {
+        match self {
+            Self::CudaC | Self::Msl => vec![format!("{} = {value};", self.named_read(path))],
+        }
+    }
+
+    /// `float` の字句 `x` が NaN でない条件。
+    pub(super) fn not_nan(self, x: &str) -> String {
+        match self {
+            Self::CudaC | Self::Msl => format!("{x} == {x}"),
+        }
+    }
+
+    /// 実行時の添字 `index` が足すバッファの中の位置の項。`stride` はバイトの間隔。
+    pub(super) fn index_term(self, index: &str, stride: u32) -> Result<String, &'static str> {
+        match self {
+            Self::CudaC | Self::Msl => Ok(format!(" + {index} * {stride}{}", self.suffix())),
+        }
     }
 
     /// 3 項の鎖の開き。
@@ -205,11 +230,11 @@ impl Dialect {
         }
     }
 
-    /// バッファの先頭を指すバイトのポインタの型。
-    pub(super) fn bytes(self) -> &'static str {
+    /// バッファの先頭を指すバイトのポインタの型。ポインタの無い言語は `None`。
+    pub(super) fn bytes(self) -> Option<&'static str> {
         match self {
-            Self::CudaC => "unsigned char*",
-            Self::Msl => "device unsigned char*",
+            Self::CudaC => Some("unsigned char*"),
+            Self::Msl => Some("device unsigned char*"),
         }
     }
 
@@ -263,7 +288,7 @@ impl Dialect {
         }
         Ok(format!(
             "*({})(b{binding} + {offset}{}{dynamic})",
-            self.pointer(kind.spelled(), read_only),
+            self.pointer(kind.spelled(self), read_only),
             self.suffix()
         ))
     }
@@ -276,11 +301,11 @@ impl Dialect {
         }
     }
 
-    /// 利用者の関数の宣言の頭。
+    /// 利用者の関数の宣言の接頭辞。
     pub(super) fn function(self) -> &'static str {
         match self {
-            Self::CudaC => "static __device__",
-            Self::Msl => "static",
+            Self::CudaC => "static __device__ ",
+            Self::Msl => "static ",
         }
     }
 
