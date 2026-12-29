@@ -190,9 +190,9 @@ mod tests {
         calls
             .iter()
             .filter_map(|logged| match logged.call {
-                Call::Gl(call @ (GlCall::BindBuffer | GlCall::MemoryBarrier)) => {
-                    Some(format!("{}({})", call.function(), logged.args))
-                }
+                Call::Gl(
+                    call @ (GlCall::BindBuffer | GlCall::BindTexture | GlCall::MemoryBarrier),
+                ) => Some(format!("{}({})", call.function(), logged.args)),
                 _ => None,
             })
             .collect()
@@ -499,6 +499,159 @@ mod tests {
             // ロストは、記録先より先に照らす。
             for encoder in [&mut closed, &mut open] {
                 let result = device.record_buffer_transitions(encoder, &transitions);
+                assert!(matches!(result, Err(ContractError::DeviceLost { .. })));
+            }
+        });
+        assert_eq!(barriers(&calls), [""; 0]);
+        assert_eq!(device.encoders.finish(&[id]), Ok(vec![vec![]]));
+    }
+
+    const WRITTEN: TextureUses = TextureUses::STORAGE_READ_WRITE;
+
+    fn texture_calls(
+        fixture: &Fixture,
+        device: &GlDevice,
+        transitions: &[(&TextureHandle, TextureUses, TextureUses)],
+    ) -> Vec<String> {
+        fixture.barrier_calls(device, |encoder| {
+            device
+                .record_texture_transitions(encoder, transitions)
+                .unwrap();
+        })
+    }
+
+    // GL-279
+    #[test]
+    fn each_texture_destination_sends_its_bit_without_a_binding() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[]);
+        let texture = texture(&fixture, &device);
+        for (to, bits) in [
+            (TextureUses::RESOURCE, "0x0008"),
+            (TextureUses::STORAGE_READ_ONLY, "0x0020"),
+            (TextureUses::STORAGE_WRITE_ONLY, "0x0020"),
+            (TextureUses::STORAGE_READ_WRITE, "0x0020"),
+            (TextureUses::COPY_SRC, "0x0580"),
+            (TextureUses::COPY_DST, "0x0100"),
+            (TextureUses::COLOR_TARGET, "0x0400"),
+            (TextureUses::DEPTH_STENCIL_READ, "0x0400"),
+            (TextureUses::DEPTH_STENCIL_WRITE, "0x0400"),
+        ] {
+            let calls = texture_calls(&fixture, &device, &[(&texture, WRITTEN, to)]);
+            assert_eq!(calls, [format!("glMemoryBarrier({bits})")], "{to:?}");
+        }
+    }
+
+    // GL-277
+    #[test]
+    fn the_texture_transitions_of_one_record_are_one_barrier() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[]);
+        let first = texture(&fixture, &device);
+        let second = texture(&fixture, &device);
+        let third = texture(&fixture, &device);
+        let transitions = [
+            (&first, WRITTEN, TextureUses::RESOURCE),
+            (
+                &second,
+                TextureUses::STORAGE_WRITE_ONLY,
+                TextureUses::COPY_DST,
+            ),
+            // 元が storage への書き込みでない遷移の旗は、まとめに入れない。
+            (&third, TextureUses::COPY_DST, TextureUses::COLOR_TARGET),
+        ];
+        let calls = texture_calls(&fixture, &device, &transitions);
+        assert_eq!(calls, ["glMemoryBarrier(0x0108)"]);
+    }
+
+    // GL-211・GL-277
+    #[test]
+    fn a_texture_transition_from_anything_but_a_storage_write_sends_nothing() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[]);
+        let texture = texture(&fixture, &device);
+        for from in [
+            TextureUses::INCLUSIVE,
+            TextureUses::COPY_DST,
+            TextureUses::COLOR_TARGET,
+            TextureUses::DEPTH_STENCIL_WRITE,
+        ] {
+            let transitions = [(&texture, from, TextureUses::RESOURCE)];
+            let calls = texture_calls(&fixture, &device, &transitions);
+            assert_eq!(calls, [""; 0], "{from:?}");
+        }
+    }
+
+    // GL-277
+    #[test]
+    fn a_texture_barrier_follows_the_version_of_the_context() {
+        let core = ContextProfile::Core;
+        for (context, sent) in [
+            (ContextVersion::Es((3, 0)), false),
+            (ContextVersion::Desktop((4, 1), core), false),
+            (ContextVersion::Es((3, 1)), true),
+            (ContextVersion::Desktop((4, 2), core), true),
+        ] {
+            let (fixture, device) = Fixture::open(context, &[]);
+            let texture = texture(&fixture, &device);
+            let transitions = [(&texture, WRITTEN, TextureUses::RESOURCE)];
+            let calls = texture_calls(&fixture, &device, &transitions);
+            assert_eq!(calls.len(), usize::from(sent), "{context:?}");
+        }
+    }
+
+    // GL-277
+    #[test]
+    fn a_refused_texture_records_nothing_and_a_destroyed_one_stays_recorded() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[]);
+        let (second, other) = Fixture::open(DESKTOP, &[]);
+        let own = texture(&fixture, &device);
+        let destroyed = texture(&fixture, &device);
+        let foreign = texture(&second, &other);
+        let calls = fixture.barrier_calls(&device, |encoder| {
+            let result = device.record_texture_transitions(
+                encoder,
+                &[
+                    (&own, WRITTEN, TextureUses::RESOURCE),
+                    (&foreign, WRITTEN, TextureUses::RESOURCE),
+                ],
+            );
+            assert_eq!(result, Err(ContractError::DeviceMismatch));
+        });
+        assert_eq!(calls, [""; 0]);
+        // barrier はテクスチャを指さないので、記録の後に破棄しても投入は通る。
+        let calls = fixture.barrier_calls(&device, |encoder| {
+            device
+                .record_texture_transitions(
+                    encoder,
+                    &[(&destroyed, WRITTEN, TextureUses::RESOURCE)],
+                )
+                .unwrap();
+            device.destroy_texture(&destroyed);
+        });
+        assert_eq!(calls, ["glMemoryBarrier(0x0008)"]);
+        let mut encoder = device.create_encoder();
+        let result = device.record_texture_transitions(
+            &mut encoder,
+            &[(&destroyed, WRITTEN, TextureUses::RESOURCE)],
+        );
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+    }
+
+    // GL-277
+    #[test]
+    fn a_closed_record_or_a_lost_device_refuses_a_texture_transition() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[]);
+        let texture = texture(&fixture, &device);
+        let mut closed = device.create_encoder();
+        device.encoders.close(closed.__backend_id());
+        let mut open = device.create_encoder();
+        let id = open.__backend_id();
+        let transitions = [(&texture, WRITTEN, TextureUses::RESOURCE)];
+        let ((), calls) = fixture.source.simulation.during(|| {
+            let result = device.record_texture_transitions(&mut closed, &transitions);
+            assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+            device.lose();
+            // ロストは、記録先より先に照らす。
+            for encoder in [&mut closed, &mut open] {
+                let result = device.record_texture_transitions(encoder, &transitions);
                 assert!(matches!(result, Err(ContractError::DeviceLost { .. })));
             }
         });

@@ -28,6 +28,9 @@ GL の背後実装が、バッファとテクスチャの用途の遷移を `glM
 | `glMemoryBarrier` を持たない版（GL 4.2 未満、GLES 3.1 未満）の context では何も記録しない | `a_context_without_memory_barriers_records_nothing` |
 | 1 つでもバッファを断れば何も記録しない。記録の後に解放したバッファを含む投入は `InvalidArgument` | `a_refused_buffer_records_nothing`・`a_buffer_freed_after_the_record_fails_the_submission` |
 | 記録中でない記録先は `InvalidArgument`、ロストした device は `DeviceLost`。どちらもバッファの遷移を何も記録しない | `a_closed_record_or_a_lost_device_refuses_a_buffer_transition` |
+| テクスチャの barrier はテクスチャを束縛しない。storage への書き込みの遷移の旗だけを 1 回にまとめる | `each_texture_destination_sends_its_bit_without_a_binding`・`the_texture_transitions_of_one_record_are_one_barrier`・`a_texture_transition_from_anything_but_a_storage_write_sends_nothing` |
+| テクスチャでも版の扱いは同じ。1 つでも断れば何も記録しない。記録の後に破棄したテクスチャは投入を失敗させない | `a_texture_barrier_follows_the_version_of_the_context`・`a_refused_texture_records_nothing_and_a_destroyed_one_stays_recorded` |
+| 記録中でない記録先と、ロストした device の扱いは、テクスチャの遷移でも同じ | `a_closed_record_or_a_lost_device_refuses_a_texture_transition` |
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
 本物の GL の context での結果は、この頁に無い。
