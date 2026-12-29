@@ -231,12 +231,33 @@ struct State {
 #[derive(Debug, Default)]
 pub(super) struct Simulation {
     state: Mutex<State>,
+    hook: Mutex<Option<Hook>>,
+}
+
+/// 次の `call` の呼び出しの前に 1 回だけ走らせる処理。
+struct Hook {
+    call: Call,
+    run: Box<dyn FnOnce() + Send>,
+}
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hook")
+            .field("call", &self.call)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Simulation {
     /// 失敗を差し込まない模擬。
     pub(super) fn new() -> Self {
         Self::default()
+    }
+
+    /// 次の `call` の呼び出しの直前に `run` を 1 回走らせる。呼び出しの途中の別のスレッドの操作を試す。
+    pub(super) fn before_next(&self, call: Call, run: impl FnOnce() + Send + 'static) {
+        let run = Box::new(run);
+        *self.hook.lock().unwrap_or_else(PoisonError::into_inner) = Some(Hook { call, run });
     }
 
     /// `call` の `when` の回を `code` で失敗させる。同じ回に 2 つ当たるときは、先に差し込んだものが効く。
@@ -294,6 +315,15 @@ impl Simulation {
         args: impl Into<String>,
         value: impl FnOnce() -> T,
     ) -> Result<T, Failure> {
+        // 錠を放してから走らせる。`run` の中の呼び出しが模擬に届いてもよい。
+        let hook = self
+            .hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|hook| hook.call == call);
+        if let Some(hook) = hook {
+            (hook.run)();
+        }
         let failure = self.with_state(|state| {
             let nth = 1 + state
                 .log
