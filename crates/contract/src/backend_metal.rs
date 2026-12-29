@@ -100,7 +100,7 @@
 mod residency;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -2554,10 +2554,11 @@ impl<T: Clone, C> Submissions<Vec<T>, C> {
                 continue;
             };
             let armed = self.armed.get(&sequence);
-            let state = classify(group);
+            // 先の答えは、そのまた先まで合わせた物で判定する。
+            let (state, upstream_detail) = self.answer(sequence, group, &classify);
             if armed.is_some() || state == GroupState::Failed {
-                failure = failure
-                    .or_else(|| Some(armed.map_or(DEPENDENCY_FAILED, String::as_str).into()));
+                let detail = armed.map(String::as_str).or(upstream_detail);
+                failure = failure.or_else(|| Some(detail.unwrap_or(DEPENDENCY_FAILED).into()));
             }
             if state == GroupState::Pending {
                 for item in group {
@@ -2670,6 +2671,11 @@ struct Submissions<G, C = Callback> {
     armed: HashMap<u64, String>,
     /// 追加の queue の投入の、未回収の通し番号から queue の番号。無い番号は `Device::queue()` の queue か回収済み。
     added_queues: BTreeMap<u64, multi_queue::QueueId>,
+    /// 未回収の投入のうち、CPU の解決を持つ物と、そうした投入に連なる物の表。値は直接の先の番号（どれも鍵より小さい）。
+    ///
+    /// CPU の解決の失敗は command buffer の状態に出ないので、番号で引き継ぐ。解決に連ならない投入は載らない。
+    /// 行は回収で消す。
+    linked: HashMap<u64, Vec<u64>>,
 }
 
 /// 失敗として回収した通し番号の集合。説明を持つ失敗は説明も持ち、回収の後も読める。
@@ -2729,7 +2735,97 @@ impl<G, C> Submissions<G, C> {
             armed_failure: None,
             armed: HashMap::new(),
             added_queues: BTreeMap::new(),
+            linked: HashMap::new(),
         }
+    }
+
+    /// 確定する投入を連なりの表に載せる。`dependencies` は答えを引き継ぐ先の番号、`resolves` はこの投入が CPU の解決を持つか。
+    ///
+    /// 先のうち表にある物（未回収で、CPU の解決に連なる物）だけを持つ。それ以外の先は、登録の時点の `inherited` が
+    /// command buffer と説明で引き継ぐ。持つ先も自分の解決も無ければ載せない。
+    fn link<'a>(
+        &mut self,
+        sequence: u64,
+        dependencies: impl IntoIterator<Item = &'a u64>,
+        resolves: bool,
+    ) {
+        let mut earlier: Vec<u64> = dependencies
+            .into_iter()
+            .copied()
+            .filter(|used| *used < sequence && self.linked.contains_key(used))
+            .collect();
+        earlier.sort_unstable();
+        earlier.dedup();
+        if resolves || !earlier.is_empty() {
+            self.linked.insert(sequence, earlier);
+        }
+    }
+
+    /// `from` と、そこから連なりの表でたどれる先の番号。再帰せず、同じ番号は 1 回だけ見る。
+    fn reachable(&self, from: impl IntoIterator<Item = u64>) -> BTreeSet<u64> {
+        let mut stack: Vec<u64> = from.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(sequence) = stack.pop() {
+            if seen.insert(sequence)
+                && let Some(earlier) = self.linked.get(&sequence)
+            {
+                stack.extend_from_slice(earlier);
+            }
+        }
+        seen
+    }
+
+    /// `sequences` の答えを決めるのに要る、未回収の列（自分の列と、連なる先の列）。番号の小さい順。
+    ///
+    /// 待つ側はこれを全部待つ。列の先頭はその投入の command buffer なので、解決の依存も列ごとに待てる。
+    fn groups_to_wait(&self, sequences: impl IntoIterator<Item = u64>) -> Vec<&G> {
+        self.reachable(sequences)
+            .iter()
+            .filter_map(|sequence| self.pending.get(sequence))
+            .collect()
+    }
+
+    /// 未回収の投入の答え。自分の列の分類と、連なる先の答えを `multi_queue::state_with_dependencies` の規則で合わせる。
+    ///
+    /// 2 つ目は、先の失敗で決まるときの説明（番号の最も小さい失敗の物）。自分が未完了なら先は見ない。
+    /// 回収済みの先は失敗の記録と watermark から決め、どちらでも分からない番号は未完了にする。
+    fn answer(
+        &self,
+        sequence: u64,
+        group: &G,
+        classify: impl Fn(&G) -> GroupState,
+    ) -> (GroupState, Option<&str>) {
+        let own = forced(classify(group), self.armed.contains_key(&sequence));
+        let Some(direct) = self.linked.get(&sequence) else {
+            return (own, None);
+        };
+        if own == GroupState::Pending {
+            return (own, None);
+        }
+        let mut detail: Option<&str> = None;
+        for earlier in self.reachable(direct.iter().copied()) {
+            let (state, why) = match self.pending.get(&earlier) {
+                Some(group) => {
+                    let armed = self.armed.get(&earlier);
+                    let state = forced(classify(group), armed.is_some());
+                    (state, armed.map(String::as_str))
+                }
+                None => match self.failed.entries.get(&earlier) {
+                    Some(why) => (GroupState::Failed, why.as_deref()),
+                    None if earlier <= self.watermark => (GroupState::Completed, None),
+                    None => (GroupState::Pending, None),
+                },
+            };
+            match state {
+                GroupState::Pending => return (GroupState::Pending, None),
+                GroupState::Failed => {
+                    detail = detail.or(Some(why.unwrap_or(DEPENDENCY_FAILED)));
+                }
+                GroupState::Completed => {}
+            }
+        }
+        let inherited = detail.map(|_| GroupState::Failed);
+        (multi_queue::state_with_dependencies(own, inherited), detail)
     }
 
     /// 投入した queue の番号。回収済みの番号は 0 を返すが、終わっていない使用を覆わない（それより大きい番号しか残らない）。
@@ -2801,7 +2897,7 @@ impl<G, C> Submissions<G, C> {
 
     /// 通し番号の GPU 側の時刻の問合せ。表と投入済みの表を見るだけで、回収も状態の変更もしない。
     ///
-    /// 時刻の表にあれば `Available`。無ければ、投入済みの表にあるものは未完了が `Pending`、
+    /// 時刻の表にあれば `Available`。無ければ、投入済みの表にあるものは（連なる先の答えも合わせて）未完了が `Pending`、
     /// 時刻を残さずに完了したものが `Reclaimed`、失敗が `Unavailable`。表から外れた番号は、失敗の集合にあれば
     /// `Unavailable`、watermark 以下の他は（時刻を残さずに完了した・表から捨てられたものとして）`Reclaimed`。
     /// 0 と払い出していない番号は `Unavailable`。
@@ -2813,8 +2909,7 @@ impl<G, C> Submissions<G, C> {
             };
         }
         if let Some(group) = self.pending.get(&sequence) {
-            let armed = self.armed.contains_key(&sequence);
-            return match forced(classify(group), armed) {
+            return match self.answer(sequence, group, classify).0 {
                 GroupState::Pending => GpuTiming::Pending,
                 GroupState::Completed => GpuTiming::Reclaimed,
                 GroupState::Failed => GpuTiming::Unavailable,
@@ -2999,20 +3094,19 @@ impl<G, C> Submissions<G, C> {
     /// 返した番号の列は `Pending` として答えれば、非 `Pending` を返した番号（先頭まで決着済み）は必ず表から外れている。
     /// 先頭より後ろの列は回収しない設計のままで、後ろの列の状態は答える側で分類する。
     fn reclaim_observing(&mut self, classify: impl Fn(&G) -> GroupState) -> Option<u64> {
-        while let Some(entry) = self.pending.first_entry() {
-            let sequence = *entry.key();
-            let armed = self.armed.contains_key(&sequence);
-            match forced(classify(entry.get()), armed) {
+        while let Some((&sequence, group)) = self.pending.first_key_value() {
+            let (state, detail) = self.answer(sequence, group, &classify);
+            let detail = detail.map(String::from);
+            match state {
                 GroupState::Pending => return Some(sequence),
-                GroupState::Completed => {
-                    entry.remove();
-                }
+                GroupState::Completed => {}
                 GroupState::Failed => {
-                    entry.remove();
-                    let detail = self.armed.remove(&sequence);
+                    let detail = self.armed.remove(&sequence).or(detail);
                     self.failed.insert_with_detail(sequence, detail);
                 }
             }
+            self.pending.pop_first();
+            self.linked.remove(&sequence);
             self.added_queues.remove(&sequence);
             self.watermark = sequence;
         }
@@ -3045,27 +3139,26 @@ impl<G, C> Submissions<G, C> {
         self.state_ex_of(sequence, classify)
     }
 
-    /// 通し番号 1 つの投入が終わっているか（完了か失敗。走っているあいだは偽）。前後の番号の状態は見ない。
+    /// 通し番号 1 つの投入が終わっているか（完了か失敗。走っているあいだは偽）。後の番号の状態は見ない。
     ///
-    /// 読み取りだけで、回収も世代の照合もしない。表にあれば列の状態、無ければ watermark 以下（回収済みの完了と失敗）が真。
+    /// 読み取りだけで、回収も世代の照合もしない。表にあれば列の状態（連なる先があれば、それも合わせた答え）、無ければ watermark 以下（回収済みの完了と失敗）が真。
     /// 表に無く watermark を超える番号と 0 は、状態が分からないので偽（終わっていないとして扱う）。
     /// バッファの使用中の判定は、この関数を `InFlightUses::in_use` に渡して行う。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn is_finished(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> bool {
         match self.pending.get(&sequence) {
-            Some(group) => classify(group) != GroupState::Pending,
+            Some(group) => self.answer(sequence, group, classify).0 != GroupState::Pending,
             None => (1..=self.watermark).contains(&sequence),
         }
     }
 
     /// 通し番号の完了状態。呼ぶ前に `reclaim` しておく。
     ///
-    /// 表にあれば列の状態、無ければ失敗の集合にあるものと未払い出しの番号（0 を含む）は `Lost`、
+    /// 表にあれば列の状態（連なる先の答えも合わせる。`answer`）、無ければ失敗の集合にあるものと未払い出しの番号（0 を含む）は `Lost`、
     /// watermark 以下の他は `Complete`。
     fn state_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionState {
         if let Some(group) = self.pending.get(&sequence) {
-            let armed = self.armed.contains_key(&sequence);
-            return match forced(classify(group), armed) {
+            return match self.answer(sequence, group, classify).0 {
                 GroupState::Pending => CompletionState::Pending,
                 GroupState::Completed => CompletionState::Complete,
                 GroupState::Failed => CompletionState::Lost,
@@ -3083,13 +3176,12 @@ impl<G, C> Submissions<G, C> {
 
     /// 通し番号の拡張した完了状態。呼ぶ前に `reclaim` しておく。
     ///
-    /// 表にあれば列の状態（失敗は `RuntimeError`）、失敗の集合にあるものは `RuntimeError`、
+    /// 表にあれば列の状態（連なる先の答えも合わせる。失敗は `RuntimeError`）、失敗の集合にあるものは `RuntimeError`、
     /// watermark 以下の他は `Complete`。表にも集合にも無く watermark を超える番号（0 と未払い出しを含む）は
     /// `Unknown` で、`Complete` とは返さない。
     fn state_ex_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionStateEx {
         if let Some(group) = self.pending.get(&sequence) {
-            let armed = self.armed.contains_key(&sequence);
-            return match forced(classify(group), armed) {
+            return match self.answer(sequence, group, classify).0 {
                 GroupState::Pending => CompletionStateEx::Pending,
                 GroupState::Completed => CompletionStateEx::Complete,
                 GroupState::Failed => CompletionStateEx::RuntimeError,
@@ -3108,19 +3200,23 @@ impl<G, C> Submissions<G, C> {
     /// 読み戻しが待つ投入 1 つの状態。呼ぶ前に `reclaim` しなくてよい（読み取りだけ）。
     ///
     /// 走っている列と状態の分からない番号（0・未払い出しを含む）は `Running`、完了は `Done`、失敗は説明つきの `Failed`。
-    /// 説明は差し込みで失敗にした投入のもの、無ければ回収済みの失敗のもの。
+    /// 説明は差し込みで失敗にした投入のもの、無ければ回収済みの失敗のものか、連なる先の失敗のもの。
     fn waited_state(
         &self,
         sequence: u64,
         classify: impl Fn(&G) -> GroupState,
     ) -> WaitedState<Option<String>> {
-        match self.state_ex_of(sequence, classify) {
+        match self.state_ex_of(sequence, &classify) {
             CompletionStateEx::Complete => WaitedState::Done,
             CompletionStateEx::RuntimeError => WaitedState::Failed(
                 self.armed
                     .get(&sequence)
                     .cloned()
-                    .or_else(|| self.failed.entries.get(&sequence).cloned().flatten()),
+                    .or_else(|| self.failed.entries.get(&sequence).cloned().flatten())
+                    .or_else(|| {
+                        let group = self.pending.get(&sequence)?;
+                        self.answer(sequence, group, &classify).1.map(String::from)
+                    }),
             ),
             // 読めると分かっていない状態（未完了・不明・将来の値）は読まない側に倒す。
             _ => WaitedState::Running,
@@ -22914,9 +23010,9 @@ mod imp {
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
-    use super::{WgslDispatch, check_wgsl_dispatch};
     #[cfg(feature = "native-blocking-wait")]
-    use super::{blocking_read_result, judge_read, wait_result};
+    use super::{WaitedState, blocking_read_result, judge_read, wait_result};
+    use super::{WgslDispatch, check_wgsl_dispatch};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::object_label::label_for_native;
@@ -27113,12 +27209,14 @@ mod imp {
             }
         }
 
-        /// 差し込みで失敗にした投入の説明。錠は読んですぐ放す。
+        /// 失敗した投入の説明（差し込みの失敗の物か、引き継いだ物）。錠は読む間だけ持つ。
         #[cfg(feature = "native-blocking-wait")]
         fn failure_detail_of(&self, sequence: u64) -> Option<String> {
-            self.lock_submissions()
-                .failure_detail(sequence)
-                .map(str::to_owned)
+            let subs = self.lock_submissions();
+            match subs.waited_state(sequence, |group| self.group_state_settled(group)) {
+                WaitedState::Failed(detail) => detail,
+                _ => None,
+            }
         }
 
         /// 試験用の門の錠を取る。汚れていても中身を使う。錠の順は投入済みの表の錠の後、`commit_hold` の前。
@@ -27372,11 +27470,15 @@ mod imp {
                         detail: detail.into(),
                     };
                     // 表に無いのに終わったと分からない番号は、待てないので拒む。
-                    earlier.groups = waits
-                        .iter()
-                        .map(|sequence| subs.pending.get(sequence).cloned())
-                        .collect::<Option<_>>()
-                        .ok_or_else(|| failure("an earlier submission is unknown"))?;
+                    if !waits.iter().all(|used| subs.pending.contains_key(used)) {
+                        return Err(failure("an earlier submission is unknown"));
+                    }
+                    // 連なる先の列も待つ。待たないと、その解決が残って未完了のままになる。
+                    earlier.groups = subs
+                        .groups_to_wait(waits.iter().copied())
+                        .into_iter()
+                        .cloned()
+                        .collect();
                     earlier.sequences.extend(waits);
                     retry.set(true);
                     return Err(failure("an earlier submission is not finished yet"));
@@ -27639,7 +27741,10 @@ mod imp {
                 subs.added_queues.insert(sequence, target_queue.id);
             }
             // 失敗にする仕込みを取った投入は、完了と見えても失敗として扱うので、解決は書かない。
-            if !cpu_resolves.is_empty() && !subs.armed.contains_key(&sequence) {
+            let resolves = !cpu_resolves.is_empty() && !subs.armed.contains_key(&sequence);
+            // 先の投入の解決の失敗を番号で引き継ぐ。
+            subs.link(sequence, after.iter().chain(&earlier.sequences), resolves);
+            if resolves {
                 // 確定の前に登録する。完了と見える列は、この項目を済ませてからでないと利用者に返らない。
                 self.register_cpu_resolves(&buffer, sequence, subs.watermark, cpu_resolves, deps);
             }
@@ -28038,9 +28143,10 @@ mod imp {
                         requested_bytes: byte_len,
                     });
                 }
-                let groups = waits
-                    .iter()
-                    .filter_map(|sequence| subs.pending.get(sequence).cloned())
+                let groups = subs
+                    .groups_to_wait(waits.iter().copied())
+                    .into_iter()
+                    .cloned()
                     .collect();
                 reads.hold_delivering([src.__backend_id()]);
                 Ok(Some(BlockingRead::Wait {
@@ -28088,25 +28194,37 @@ mod imp {
             }
         }
 
-        /// 対象の列の完了を呼び出し元のスレッドで待ち、その後の `poll` の値を返す。`wait_blocking(None)` が使う。
+        /// 対象の列と、連なる先の列の完了を呼び出し元のスレッドで待ち、その後の `poll` の値を返す。`wait_blocking(None)` が使う。
         ///
         /// 列を clone して表の錠を放してから待つ。待つ間も同じ錠を取る `poll`・`submit` を妨げない（錠を握ったまま待たない）。
         #[cfg(feature = "native-blocking-wait")]
         fn wait_for_completion(&self, token: SubmitToken, record_timing: bool) -> CompletionState {
             // 列は回収の前に取る（完了済みで先頭の列は回収で表から外れ、時刻を読めなくなる）。
-            let group = {
+            // 連なる先の列も一緒に取る。
+            let (group, waits) = {
                 let mut subs = self.lock_submissions();
                 let group = subs.pending.get(&token.sequence).cloned();
+                let waits: Vec<Vec<CommandBuffer>> = subs
+                    .groups_to_wait([token.sequence])
+                    .into_iter()
+                    .cloned()
+                    .collect();
                 subs.reclaim(|group| self.observe_group(group));
-                group
+                (group, waits)
             };
-            if let Some(group) = &group {
+            for group in &waits {
                 self.wait_group(group);
             }
             // 時刻を書くのは `wait_blocking(None)` だけ（書くかどうかは `complete_wait` が決める）。
             let span = group
                 .as_ref()
-                .filter(|group| self.group_state_settled(group) == GroupState::Completed)
+                .filter(|_| {
+                    // 先の失敗で失敗になる投入も、時刻を残さない。
+                    let subs = self.lock_submissions();
+                    let state =
+                        subs.state_of(token.sequence, |group| self.group_state_settled(group));
+                    state == CompletionState::Complete
+                })
                 .and_then(|group| {
                     // 時刻はこの投入の command buffer だけから取る（残りは先の投入の物）。
                     span_of(
@@ -63960,9 +64078,13 @@ mod wgsl_input_tests {
 #[cfg(test)]
 mod added_queue_order_tests {
     use super::{
-        BufState, ContractError, GroupState, OpenEncoders, Submissions, group_state_of,
-        submission_state_of,
+        BufState, CompletionState, CompletionStateEx, ContractError, DEPENDENCY_FAILED, GpuTiming,
+        GroupState, OpenEncoders, ResolveSlot, ResolveState, Submissions, WaitedState,
+        fail_if_listed, failed_slot_keys, group_state_of, pending_deps_to_wait, prune_slots,
+        settle_slot, submission_state_of,
     };
+    use std::cell::RefCell;
+    use std::collections::{HashMap, HashSet};
 
     /// 列の各項目は (識別子, 状態)。先頭がその投入の物。
     type Group = Vec<(u64, BufState)>;
@@ -64064,6 +64186,281 @@ mod added_queue_order_tests {
             table.pending.insert(sequence, group);
             table.reclaim(classify);
         }
+    }
+
+    /// 投入と CPU の解決の偽物。列は command buffer の識別子（投入の番号と同じ）の並びで、先頭が自分の物。
+    /// 解決は本物の `settle_slot` で行い、予定の `bool` は書けるかどうか。
+    struct Chain {
+        table: Submissions<Vec<u64>>,
+        finished: RefCell<HashSet<u64>>,
+        slots: RefCell<HashMap<u64, ResolveSlot<u64, bool>>>,
+    }
+
+    impl Chain {
+        fn new() -> Self {
+            Self {
+                table: Submissions::new(),
+                finished: RefCell::default(),
+                slots: RefCell::default(),
+            }
+        }
+
+        fn classify(&self) -> impl Fn(&Vec<u64>) -> GroupState + Copy + '_ {
+            move |group| {
+                let finished = self.finished.borrow();
+                let observed = submission_state_of(group.iter().map(|id| {
+                    if finished.contains(id) {
+                        BufState::Done
+                    } else {
+                        BufState::Running
+                    }
+                }));
+                settle_slot(
+                    &mut self.slots.borrow_mut(),
+                    &group[0],
+                    observed,
+                    |deps| deps.iter().all(|dep| finished.contains(dep)),
+                    |writes| writes.iter().all(|ok| *ok),
+                )
+            }
+        }
+
+        /// `after` を渡した投入を、本体と同じ順（引き継ぎ、登録、連なりの表、解決の予定）で確定する。
+        /// `resolve` は自分の解決（書けるか、依存の command buffer）。
+        fn submit(&mut self, after: &[u64], resolve: Option<(bool, &[u64])>) -> u64 {
+            let sequence = self.table.next_sequence;
+            let (upstream, failure) = self.table.inherited(
+                after.iter().copied(),
+                self.classify(),
+                |id| {
+                    if self.finished.borrow().contains(id) {
+                        BufState::Done
+                    } else {
+                        BufState::Running
+                    }
+                },
+                |a, b| a == b,
+            );
+            self.table.next_sequence = sequence + 1;
+            let mut group = vec![sequence];
+            group.extend(upstream);
+            self.table.pending.insert(sequence, group);
+            if let Some(detail) = failure {
+                self.table.armed.insert(sequence, detail);
+            }
+            self.table.link(sequence, after, resolve.is_some());
+            if let Some((ok, deps)) = resolve {
+                self.slots.borrow_mut().insert(
+                    sequence,
+                    ResolveSlot {
+                        sequence,
+                        buffer: sequence,
+                        state: ResolveState::Pending(vec![ok]),
+                        deps: deps.to_vec(),
+                    },
+                );
+            }
+            sequence
+        }
+
+        fn finish(&self, ids: &[u64]) {
+            self.finished.borrow_mut().extend(ids);
+        }
+
+        fn state(&self, sequence: u64) -> CompletionState {
+            self.table.state_of(sequence, self.classify())
+        }
+
+        fn reclaim_and_prune(&mut self) {
+            let mut table = std::mem::replace(&mut self.table, Submissions::new());
+            table.reclaim(self.classify());
+            prune_slots(&mut self.slots.borrow_mut(), table.watermark);
+            self.table = table;
+        }
+    }
+
+    #[test]
+    fn a_failed_cpu_resolve_fails_the_submission_behind_it_on_every_path() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], Some((false, &[])));
+        let b = chain.submit(&[a], None);
+        assert_eq!(chain.state(b), CompletionState::Pending);
+        chain.finish(&[a, b]);
+        // `b` だけを先に問い合わせても、`a` の解決を済ませて失敗と答える。
+        assert_eq!(chain.state(b), CompletionState::Lost);
+        let classify = chain.classify();
+        let table = &chain.table;
+        assert_eq!(
+            table.state_ex_of(b, classify),
+            CompletionStateEx::RuntimeError
+        );
+        assert_eq!(table.timing_of(b, classify), GpuTiming::Unavailable);
+        assert!(table.is_finished(b, classify));
+        assert!(matches!(
+            table.waited_state(b, classify),
+            WaitedState::Failed(Some(detail)) if detail == DEPENDENCY_FAILED
+        ));
+        // `Drop` の分類（書けなかった項目の一覧で先頭を照らす）でも、後の投入は失敗になる。
+        let failed = failed_slot_keys(&chain.slots.borrow());
+        let at_drop = |group: &Vec<u64>| {
+            fail_if_listed(&failed, group.first().copied(), GroupState::Completed)
+        };
+        assert_eq!(table.state_of(b, at_drop), CompletionState::Lost);
+        // 次に登録する投入は、登録の時点で説明を引き継ぐ。
+        let c = chain.submit(&[b], None);
+        assert_eq!(
+            chain.table.armed.get(&c).map(String::as_str),
+            Some(DEPENDENCY_FAILED)
+        );
+    }
+
+    #[test]
+    fn a_failed_cpu_resolve_is_inherited_after_it_is_reclaimed_and_pruned() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], Some((false, &[])));
+        let b = chain.submit(&[a], None);
+        chain.finish(&[a]);
+        chain.reclaim_and_prune();
+        assert!(!chain.table.pending.contains_key(&a));
+        assert!(chain.slots.borrow().is_empty());
+        let late = chain.submit(&[a], None);
+        assert_eq!(chain.state(b), CompletionState::Pending);
+        chain.finish(&[b, late]);
+        for sequence in [b, late] {
+            assert_eq!(chain.state(sequence), CompletionState::Lost);
+        }
+        chain.reclaim_and_prune();
+        assert!(matches!(
+            chain.table.waited_state(b, chain.classify()),
+            WaitedState::Failed(Some(detail)) if detail == DEPENDENCY_FAILED
+        ));
+        assert!(chain.table.linked.is_empty());
+    }
+
+    #[test]
+    fn a_failed_cpu_resolve_passes_through_two_links() {
+        // `u` が GPU で走っている間に連ねる場合と、GPU は終わって解決だけが残る間に連ねる場合。
+        for u_ran_before_b in [false, true] {
+            let mut chain = Chain::new();
+            let other = chain.submit(&[], None);
+            let u = chain.submit(&[], Some((false, &[other])));
+            let a = chain.submit(&[u], None);
+            if u_ran_before_b {
+                chain.finish(&[u]);
+            }
+            let b = chain.submit(&[a], None);
+            chain.finish(&[u, a, b]);
+            // `u` の解決は依存を待つので、まだ誰も失敗と答えない。
+            assert_eq!(chain.state(b), CompletionState::Pending);
+            assert!(!chain.table.is_finished(b, chain.classify()));
+            chain.finish(&[other]);
+            for sequence in [b, a, u] {
+                assert_eq!(chain.state(sequence), CompletionState::Lost);
+            }
+            assert_eq!(chain.state(other), CompletionState::Complete);
+        }
+    }
+
+    #[test]
+    fn a_successful_cpu_resolve_completes_the_chain_and_reclaiming_drops_the_rows() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], Some((true, &[])));
+        let b = chain.submit(&[a], None);
+        assert_eq!(chain.table.linked.len(), 2);
+        chain.finish(&[a, b]);
+        assert_eq!(chain.state(b), CompletionState::Complete);
+        chain.reclaim_and_prune();
+        assert!(chain.table.linked.is_empty());
+        assert_eq!(chain.state(b), CompletionState::Complete);
+    }
+
+    #[test]
+    fn submissions_without_a_cpu_resolve_are_not_linked() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], None);
+        chain.submit(&[a], None);
+        assert!(chain.table.linked.is_empty());
+    }
+
+    /// 待つ側が受け取る列と、その解決の依存を全部終わらせれば、答えは未完了でなくなる。
+    #[test]
+    fn waiting_for_the_listed_groups_and_their_dependencies_settles_the_answer() {
+        let mut chain = Chain::new();
+        let other = chain.submit(&[], None);
+        let u = chain.submit(&[], Some((true, &[other])));
+        chain.finish(&[u]);
+        let a = chain.submit(&[u], None);
+        chain.finish(&[a]);
+        let b = chain.submit(&[a], None);
+        let groups: Vec<Vec<u64>> = chain
+            .table
+            .groups_to_wait([b])
+            .into_iter()
+            .cloned()
+            .collect();
+        assert_eq!(groups.iter().map(|g| g[0]).collect::<Vec<_>>(), [u, a, b]);
+        for group in &groups {
+            chain.finish(group);
+            let deps = pending_deps_to_wait(
+                &chain.slots.borrow(),
+                &group[0],
+                |dep| chain.finished.borrow().contains(dep),
+                |_| true,
+            );
+            chain.finish(&deps);
+        }
+        assert_eq!(chain.state(b), CompletionState::Complete);
+    }
+
+    #[test]
+    fn a_callback_behind_a_failed_cpu_resolve_receives_lost() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], Some((false, &[])));
+        let b = chain.submit(&[a], None);
+        let mut table = std::mem::replace(&mut chain.table, Submissions::new());
+        assert!(
+            table
+                .register(b, 1, 1, Box::new(|_| {}), chain.classify())
+                .is_none()
+        );
+        chain.finish(&[a, b]);
+        let ready = table.take_terminal(1, chain.classify());
+        let states: Vec<CompletionState> = ready.iter().map(|(_, _, state)| *state).collect();
+        assert_eq!(states, [CompletionState::Lost]);
+    }
+
+    #[test]
+    fn a_very_long_chain_is_answered_without_recursion() {
+        const LINKS: u64 = 50_000;
+        let mut chain = Chain::new();
+        chain.submit(&[], Some((false, &[])));
+        // 列の引き継ぎを通すと長さの二乗に膨らむので、表を直接組む。
+        for sequence in 2..=LINKS {
+            chain.table.pending.insert(sequence, vec![sequence]);
+            chain.table.link(sequence, &[sequence - 1], false);
+        }
+        chain.table.next_sequence = LINKS + 1;
+        chain.finish(&(1..=LINKS).collect::<Vec<_>>());
+        assert_eq!(chain.state(LINKS), CompletionState::Lost);
+        chain.reclaim_and_prune();
+        assert!(chain.table.pending.is_empty());
+        assert!(chain.table.linked.is_empty());
+        assert_eq!(chain.table.failed.entries.len(), LINKS as usize);
+    }
+
+    /// 本体（macOS だけで組む）の待つ 3 か所は、連なる先の列も集め、連なりの表にも載せる。
+    #[test]
+    fn every_waiter_collects_the_groups_of_the_chain() {
+        let inner = body("fn commit_records_inner(");
+        at(&inner, "earlier.groups=subs.groups_to_wait(");
+        let pushed = at(&inner, "subs.pending.insert(sequence,group);");
+        let linked = at(
+            &inner,
+            "subs.link(sequence,after.iter().chain(&earlier.sequences),resolves);",
+        );
+        assert!(pushed < linked);
+        at(&body("fn read_after_wait("), "subs.groups_to_wait(");
+        at(&body("fn wait_for_completion("), ".groups_to_wait(");
     }
 
     #[test]
