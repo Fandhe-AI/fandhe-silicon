@@ -26,7 +26,7 @@
 | EGL が 1.5 未満で `EGL_KHR_surfaceless_context` が無ければ、1×1 の pbuffer の surface を作って current にする。作れなければ context を破棄して `DeviceUnavailable` | `a_pbuffer_is_needed_only_without_a_way_to_go_surfaceless`・`a_display_without_surfaceless_contexts_gets_a_pbuffer`・`a_pbuffer_that_is_not_created_destroys_the_context` |
 | 順番を取った側だけが context を current にし、落とすと外す。current にできなければ印を渡さない | `a_mark_makes_the_context_current_and_releases_it_when_dropped`・`a_context_that_cannot_be_made_current_gives_no_mark`・`threads_take_turns_making_the_context_current` |
 | このスレッドで context を current にしている間は、別の context を current にしない | `a_second_context_is_not_made_current_over_the_first` |
-| 操作の後は基盤の context を外すだけで、そのスレッドで前に current だった context へは戻さない | `a_mark_makes_the_context_current_and_releases_it_when_dropped` |
+| 操作の後は基盤の context を外すだけで、そのスレッドで前に current だった context へは戻さない。`eglBindAPI` で選んだ client API も、前の値へは戻さない | `a_mark_makes_the_context_current_and_releases_it_when_dropped` |
 | 外せなかった context は、以後 current にしない。client API を選べないときは、外す呼び出しをしない | `a_failed_release_retires_the_context`・`the_release_is_not_called_when_the_api_cannot_be_bound`・`a_context_that_is_not_released_after_loading_is_not_shared` |
 | GL の関数の表を作れなければ、context を外して破棄し、`DeviceUnavailable` | `a_context_whose_functions_are_not_loaded_is_released_and_destroyed` |
 
