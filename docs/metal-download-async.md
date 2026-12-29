@@ -30,7 +30,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 1 | ロストしている（`check_not_lost`） | `Err(DeviceLost { generation })` | その場で 1 回 |
 | 2 | 別の device のハンドル・表に無いハンドル（`with_host_buffer`）、用途・範囲の照らし（`usage_access_range`）に当たる | その照らしの `Err` | その場で 1 回 |
 | 3 | 長さ 0 で範囲内 | `Ok` で空の列 | その場で 1 回 |
-| 4 | そのバッファを使う投入が無い、または全部終わっている | `read_range` の結果 | その場で 1 回 |
+| 4 | そのバッファを使う投入が無い、または全部終わっていて、最後に使った投入の失敗が残っていない | `read_range` の結果 | その場で 1 回 |
 | 5 | 結果の領域を確保できない | `Err(AllocationFailed { requested_bytes })`（値は `byte_len`） | その場で 1 回 |
 | 6 | 終わっていない投入がある | 登録して戻る | 登録の時点で判定が付けば `deliver_read`、付かなければ後の駆動の点 |
 
@@ -53,6 +53,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `Read` | `read_range` の結果。用途・範囲・使用中の照らしも通る |
 
 内容は配達の時点にホストの `Vec<u8>` へ写して渡し、callback はメモリへの参照を受けない。
+
+バッファを最後に使った投入が失敗して終わっていれば、呼ぶ前に終わっていても内容を渡さず、待った投入の失敗と同じ `Failed` の値になる（`download_blocking`・対応付けも同じ。待つ番号は `Submissions::read_waits` が決める）。後の投入がそのバッファを使っていれば前の失敗は見ない。確保の全体を 1 回で書いて成功した `upload` の後も見ない。一部だけの `upload` と `unmap` の書き戻しは打ち消さない。長さ 0 の読み出しは見ない。試験は `precheck_tests::read_waits_include_a_failed_last_use_until_a_later_use`・`only_a_whole_upload_forgets_the_uses` と、device の要る `buffer_map_device_tests::reads_after_a_failed_last_use_fail_until_the_bytes_are_replaced`。
 
 ## 配達の点
 
