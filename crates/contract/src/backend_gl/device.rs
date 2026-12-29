@@ -10,11 +10,14 @@
 //! （バッファ → テクスチャ → サンプラー → 問合せの組）、問合せの命令を記録する所（記録中の表 → 問合せの組）、通知先を選ぶ所（通知先 → 投入）で、
 //! この順に重ねて取る。対応付けでは、（バッファ → 対応付けの通知待ちの一覧）と、一覧を持ったまま投入の表を読む所がある。
 //! 対応付けの台帳の錠は葉で、表や一覧を持ったまま取り、取っている間にほかの錠は取らない。
+//! 対応付けの写しの読みと書き戻し（子の `map_copy`）は、順番を取ったままバッファの表の錠を持ち、その中で GL を呼ぶ。
+//! そこでロストへ移すことがある。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 mod bind_groups;
+mod map_copy;
 mod map_ops;
 mod query_sets;
 mod readback;
@@ -71,6 +74,7 @@ use super::texture::Support;
 use super::version::ContextVersion;
 use crate::map_ledger::MapLedger;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
+use map_copy::HostCopy;
 use map_ops::MapWait;
 use query_sets::QuerySets;
 use samplers::Samplers;
@@ -293,6 +297,8 @@ struct LiveBuffer {
     name: Option<Buffer>,
     /// CPU 側のメモリ。`glBufferStorage` を使えない context の、map の read か write を含むバッファだけが持つ。
     memory: Option<HostMemory>,
+    /// 対応付けの間だけ持つ、対応付けた範囲の写し。CPU 側のメモリを持たないバッファだけが使う。
+    copy: Option<HostCopy>,
     /// 使う命令を送った最後の投入。無ければ 0。
     last_use: u64,
     /// 使う命令を送った投入のうち、次に使う投入を送った時点で完了を確かめていなかったもの。古い順で、末尾は `last_use`。
@@ -672,7 +678,7 @@ impl GlDevice {
         let mut done = 0;
         while done < size {
             let len = chunk.min(size - done);
-            gl.copy_to_buffer(target, offset + done, len);
+            gl.copy_to_buffer(target, 0, offset + done, len);
             done += len;
         }
         gl.bind_buffer(target, None);
@@ -966,6 +972,7 @@ impl MemoryOps for GlDevice {
             usage,
             name,
             memory,
+            copy: None,
             last_use: 0,
             uses: Vec::new(),
         };
