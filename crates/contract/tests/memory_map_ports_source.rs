@@ -1,6 +1,7 @@
-//! 3 つの背後実装の、バッファの対応付けの 4 つの操作の返しをソースで確かめる試験（TASK-2959 のポインタのみ）。
+//! 3 つの背後実装の、バッファの対応付けの 4 つの操作の形をソースで確かめる試験（TASK-2959・TASK-323 のポインタのみ）。
 //!
-//! どの操作も `map_unsupported` に自分の名前を渡すだけで、`map_unsupported` はロストの照らしの後に `Unsupported` を返す。
+//! CUDA と Vulkan は、どの操作も `map_unsupported` に自分の名前を渡すだけ。Metal は対応付けを持ち、
+//! 能力が無い device でだけ `map_unsupported` を通る。`map_unsupported` はロストの照らしの後に `Unsupported` を返す。
 //! device を開かないので、GPU の無い端末でも流れる。
 
 /// 背後実装の型の名前・ソース・`BackendKind` の値の名前。
@@ -43,7 +44,10 @@ fn body<'a>(src: &'a str, head: &str) -> &'a str {
 
 #[test]
 fn every_backend_rejects_the_mapping_operations_by_name() {
-    for (ty, src, _) in BACKENDS {
+    for (ty, src, _) in BACKENDS
+        .into_iter()
+        .filter(|(ty, _, _)| *ty != "MetalDevice")
+    {
         let ops = body(src, &format!("impl MemoryOps for {ty} "));
         let call = |op: &str| format!("self.map_unsupported(\"{op}\")");
         assert_eq!(
@@ -134,4 +138,55 @@ fn metal_checks_the_mapping_on_every_path_that_touches_a_buffer() {
     assert!(at(&checked) < at("PENDING_READ"));
     assert!(at("PENDING_READ") < at("unmapped?;"));
     assert!(at("unmapped?;") < at("self.open.record("));
+}
+
+/// Metal の 4 つの操作は、能力とロストの照らしを先に通り、`contents()` を読む前に storage を照らす。
+#[test]
+fn metal_checks_before_it_lends_memory() {
+    let src = BACKENDS[1].1;
+    let ops = body(src, "impl MemoryOps for MetalDevice ");
+    for (head, part) in [
+        ("fn map_async(", "self.begin_map("),
+        ("fn unmap(", "self.check_mappable(\"unmap\")?;"),
+        ("fn mapped_range<", "self.lend_view(\"mapped_range\","),
+        (
+            "fn mapped_range_mut<",
+            "self.lend_view(\"mapped_range_mut\",",
+        ),
+    ] {
+        assert!(
+            squeeze(body(ops, head)).contains(&squeeze(part)),
+            "{head} {part}"
+        );
+    }
+    for head in ["fn begin_map(", "fn lend_view("] {
+        assert!(
+            squeeze(body(src, head)).contains("self.check_mappable("),
+            "{head}"
+        );
+    }
+    // 対応付けを始める前の拒否。取り込んだバッファ・対応付け中・確かめていない解決先・読み戻しの待ち・storage。
+    let begin = squeeze(body(src, "fn begin_map("));
+    for part in [
+        "matches!(entry.origin, BufferOrigin::Imported) {\n return Err(ContractError::Unsupported {",
+        "self.maps.check_not_mapped(entry.slot)?;",
+        "buffers.resolves.check_host_access(id)?;",
+        "self.lock_reads().is_waiting(id) {\n return Err(",
+        "check_cpu_access(&entry.buffer)?;",
+    ] {
+        assert!(begin.contains(&squeeze(part)), "begin_map {part}");
+    }
+    // ロストの確かめ直しは利用者の関数を呼びうるので、表の錠を取った後では行わない。
+    for head in ["fn begin_map(", "fn lend_view("] {
+        let whole = squeeze(body(src, head));
+        let (_, locked) = whole.split_once("self.lock_buffers();").expect("lock");
+        for part in ["map_unsupported(", "check_not_lost(", "check_mappable("] {
+            assert!(!locked.contains(part), "{head} {part}");
+        }
+    }
+    let lend = squeeze(body(src, "fn lend_view("));
+    let storage = lend.find("check_cpu_access(buffer)?;").expect("check");
+    let count = lend.find("self.maps.lend(").expect("lend");
+    let contents = lend.find(".contents()").expect("contents");
+    assert!(storage < contents && contents < count);
 }

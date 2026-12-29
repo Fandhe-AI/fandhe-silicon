@@ -779,6 +779,44 @@ const TARGET_DESCRIPTOR_SAFETY: &[(&str, &[&str])] = &[
     ),
 ];
 
+// TASK-323 のポインタ。
+/// 対応付けたビューを作る 2 つの `// SAFETY:` の印と、それぞれが含んでいなければならない語句。
+const MAPPED_VIEW_SAFETY_MARKER: &str = "`lend_view`";
+const MAPPED_VIEW_SAFETY: &[&[&str]] = &[
+    &[
+        "shared の storage と照らした",
+        "確保の大きさを超えない",
+        "初期化済み",
+        "書き込み用のビューは貸さず",
+        "投入は拒み",
+        "投入が全部終わった後に完了",
+        "回収の点へ遅らせる",
+        "`keep_lent_memory`",
+        "device の借用に結ぶ",
+    ],
+    &[
+        "同じバッファのほかのビューは",
+        "貸さない",
+        "GPU も読み書きしない",
+        "`MaybeUninit<u8>`",
+    ],
+];
+
+#[test]
+fn backend_metal_mapped_view_safety_comments_state_who_else_may_touch_the_memory() {
+    let found: Vec<String> = safety_comments()
+        .iter()
+        .map(|(_, text)| flatten(text))
+        .filter(|flat| flat.contains(MAPPED_VIEW_SAFETY_MARKER))
+        .collect();
+    assert_eq!(found.len(), MAPPED_VIEW_SAFETY.len(), "{FIX_HINT}");
+    for (flat, phrases) in found.iter().zip(MAPPED_VIEW_SAFETY) {
+        for phrase in *phrases {
+            assert!(flat.contains(phrase), "missing `{phrase}`\n{FIX_HINT}");
+        }
+    }
+}
+
 /// コメントの記号と改行を除いてつなぐ（行末の折り返しをまたぐ語句を拾えるようにする）。
 fn flatten(text: &str) -> String {
     text.lines()
@@ -793,7 +831,8 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
         .iter()
         .filter(|(_, text)| {
             let flat = flatten(text);
-            !flat.contains(CONSTANT_SAFETY_MARKER)
+            !flat.contains(MAPPED_VIEW_SAFETY_MARKER)
+                && !flat.contains(CONSTANT_SAFETY_MARKER)
                 && !flat.contains(DESCRIPTOR_SAFETY_MARKER)
                 && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
                 && !flat.contains(NATIVE_TEXTURE_SAFETY_MARKER)
@@ -1717,7 +1756,7 @@ fn draw_and_draw_ex_both_delegate_to_record_draw() {
 }
 
 // TASK-1814 のポインタ。
-/// CPU がバッファの中身に触れる `contents()` は 2 つの関数だけにあり、どちらも直前の行で shared の storage と確かめる。
+/// CPU がバッファの中身に触れる `contents()` は 3 つの関数だけにあり、どれも直前の行で shared の storage と確かめる。
 #[test]
 fn backend_metal_checks_the_storage_right_before_every_contents_call() {
     let code: Vec<(usize, &str)> = code_lines().collect();
@@ -1730,6 +1769,7 @@ fn backend_metal_checks_the_storage_right_before_every_contents_call() {
         owners,
         [
             "fn native_bytes(",
+            "fn lend_view(",
             "fn read_range(",
             "fn write_buffer_bytes("
         ],

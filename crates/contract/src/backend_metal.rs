@@ -4075,7 +4075,7 @@ impl<T> PendingReads<T> {
 }
 
 /// 対応付け 1 件の状態。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct Mapping {
     /// `begin` が払い出す番号。解除の後に同じバッファを対応付け直したものと区別する。
     ticket: u64,
@@ -4092,14 +4092,14 @@ struct Mapping {
     released: bool,
 }
 
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl Mapping {
     fn is_lent(&self) -> bool {
         self.writer || self.readers > 0
     }
 }
 
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Default)]
 struct MapState {
     /// バッファの slot から対応付けへの表。
@@ -4110,7 +4110,7 @@ struct MapState {
     last: u64,
 }
 
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl MapState {
     fn issue(&mut self) -> Result<u64, ContractError> {
         self.last = self.last.checked_add(1).ok_or_else(|| {
@@ -4125,13 +4125,13 @@ impl MapState {
 /// ビューの戻し先は `Arc` でこの値だけを持ち、Metal の物を持たない（別のスレッドで落としてもよい）。
 /// 戻しは数えを減らすだけで、バッファの手放しは device の回収の点が行う。
 /// 中の錠は葉で、持ったままほかの錠を取らない。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Default)]
 struct MapLedger {
     state: Mutex<MapState>,
 }
 
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl MapLedger {
     fn lock(&self) -> MutexGuard<'_, MapState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -22856,6 +22856,7 @@ mod imp {
     use super::artifact_path_str;
     use super::{ARTIFACT_READ_LIMIT, read_written_artifact};
     use crate::metal_cache_scratch::CacheScratch;
+    use core::mem::MaybeUninit;
     #[cfg(feature = "artifact-inspection")]
     use fandhe_silicon_core::artifact::ArtifactHooks;
     use fandhe_silicon_core::capability::{
@@ -22880,10 +22881,12 @@ mod imp {
     };
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
+    use fandhe_silicon_core::feature_key::FEATURE_MAPPABLE_PRIMARY_BUFFERS;
     use fandhe_silicon_core::memory::{
         AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
         MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority, ResidencySetHandle, UsageRole,
-        check_memory_budget, validate_allocation_size,
+        check_memory_budget, validate_allocation_size, validate_buffer_range,
+        validate_map_alignment, validate_usage_for_role,
     };
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
@@ -24971,8 +24974,6 @@ mod imp {
     const CANCELLED_MAP: &str = "map_async was cancelled before it completed";
 
     /// `map_async` の待ちの 1 件（識別子は一覧側が持つ）。
-    // 作る所（`map_async`）は次の段で足す。
-    #[allow(dead_code)]
     struct MapRequest {
         buffer_generation: u64,
         /// バッファの slot と、`MapLedger::begin` が返した番号。
@@ -26665,6 +26666,89 @@ mod imp {
             first_panic
         }
 
+        /// 対応付けの操作の先頭の照らし。ロスト、対応付けの機能があると分からない device の順に断る。
+        fn check_mappable(&self, op: &'static str) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            if matches!(
+                self.query(FEATURE_MAPPABLE_PRIMARY_BUFFERS),
+                CapabilityLevel::Unsupported | CapabilityLevel::S0
+            ) {
+                return self.map_unsupported(op);
+            }
+            Ok(())
+        }
+
+        /// 引数と状態を照らして対応付けの待ちを始める。待つ投入が無ければ、その場で決まった結果を返す。
+        ///
+        /// 受け付けなかったときは `callback` を残して `Err` を返し、状態を変えない。
+        fn begin_map(
+            &self,
+            handle: &BufferHandle,
+            mode: MapMode,
+            offset: u64,
+            len: u64,
+            callback: &mut Option<MapCallback>,
+        ) -> Result<Option<SettledMap>, ContractError> {
+            self.check_mappable("map_async")?;
+            let id = handle.__backend_id();
+            // 照らしから登録まで表の錠を放さない（間に投入・`upload`・`free` を入れない）。
+            let buffers = self.lock_buffers();
+            let (slot, waits) = self.with_buffer(&buffers, handle, |entry| {
+                check_handle_record(
+                    handle.__backend_generation(),
+                    handle.size(),
+                    entry.generation,
+                    entry.allocation_len,
+                )?;
+                // 取り込んだバッファは、呼び出し元も同じ物を持つので、CPU へ貸さない。
+                // 表の錠を持っているので、ロストを確かめ直す `map_unsupported` は呼ばない。
+                if matches!(entry.origin, BufferOrigin::Imported) {
+                    return Err(ContractError::Unsupported {
+                        op: "map_async",
+                        backend: BACKEND,
+                    });
+                }
+                let role = match mode {
+                    MapMode::Read => UsageRole::MapRead,
+                    MapMode::Write => UsageRole::MapWrite,
+                };
+                validate_usage_for_role(entry.usage, role)?;
+                validate_buffer_range(offset, len, entry.allocation_len)?;
+                validate_map_alignment(offset, len)?;
+                self.maps.check_not_mapped(entry.slot)?;
+                buffers.resolves.check_host_access(id)?;
+                if self.lock_reads().is_waiting(id) {
+                    return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+                }
+                check_cpu_access(&entry.buffer)?;
+                let subs = self.lock_submissions();
+                let waits = entry.in_flight.unfinished(|used| {
+                    subs.is_finished(used, |group| self.group_state_settled(group))
+                });
+                Ok((entry.slot, waits))
+            })?;
+            let ticket = self.maps.begin(slot, mode, offset, len)?;
+            let Some(callback) = callback.take() else {
+                self.maps.abort(slot, ticket);
+                return Ok(None);
+            };
+            let generation = handle.__backend_generation();
+            let request = MapRequest {
+                buffer_generation: generation,
+                slot,
+                ticket,
+                callback,
+            };
+            let mut list = self.lock_map_waits();
+            let subs = self.lock_submissions();
+            let current = self.current_generation();
+            Ok(list
+                .register(id, generation, current, waits, request, |sequence| {
+                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                })
+                .map(|(request, outcome)| (id, request, outcome)))
+        }
+
         /// 対応付けの待ちの間と対応付け中のバッファを使う記録を `InvalidArgument` で拒む。
         ///
         /// 記録の操作が、引数を照らした後、表の錠を持たない所で呼ぶ。投入の時点でも同じく照らす。
@@ -26687,6 +26771,41 @@ mod imp {
                 }
             }
             Ok(())
+        }
+
+        /// ビューを 1 つ貸し、置き場の先頭・バイト数・貸し出しの番号を返す。
+        ///
+        /// 返すポインタは、バッファの中の `offset` から `len` バイトを指し、番号が戻るまで解放されない。
+        fn lend_view(
+            &self,
+            op: &'static str,
+            handle: &BufferHandle,
+            mode: MapMode,
+            offset: u64,
+            len: u64,
+        ) -> Result<(*mut u8, usize, u64), ContractError> {
+            self.check_mappable(op)?;
+            let too_large =
+                |_| ContractError::InvalidArgument("mapped range does not fit in usize".into());
+            let buffers = self.lock_buffers();
+            self.with_buffer(&buffers, handle, |entry| {
+                check_handle_record(
+                    handle.__backend_generation(),
+                    handle.size(),
+                    entry.generation,
+                    entry.allocation_len,
+                )?;
+                let start = usize::try_from(offset).map_err(too_large)?;
+                let count = usize::try_from(len).map_err(too_large)?;
+                let buffer = &entry.buffer;
+                // 置き場の先頭を読む前に照らす（private の storage は CPU の領域を持たない）。
+                check_cpu_access(buffer)?;
+                let base = buffer.contents().as_ptr().cast::<u8>();
+                // 貸し出しは最後に数える（ここより後で失敗すると、番号が戻らないまま残る）。
+                let loan = self.maps.lend(entry.slot, mode, offset, len)?;
+                // `lend` が `offset + len` を対応付けた範囲（確保の大きさの中）に照らしている。
+                Ok((base.wrapping_add(start), count, loan))
+            })
         }
 
         /// 決まった読み戻しを順に配達する。callback が panic しても残りを配達し切り、最初の panic の中身を返す
@@ -33233,38 +33352,98 @@ mod imp {
             })
         }
 
-        /// 対応付けを持たないので、呼び出しの中で callback を 1 回呼んで拒む。値は `map_unsupported` が決める。
+        /// shared の storage のバッファを対応付ける。呼ぶ前の投入がそのバッファを使っていなければ、呼び出しの中で
+        /// callback を呼ぶ。使っていれば、`download_async` と同じ駆動の点で 1 回呼ぶ。
         fn map_async(
             &self,
-            _buffer: &BufferHandle,
-            _mode: MapMode,
-            _offset: u64,
-            _len: u64,
+            buffer: &BufferHandle,
+            mode: MapMode,
+            offset: u64,
+            len: u64,
             callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
         ) {
-            callback(self.map_unsupported("map_async"));
+            let mut slot = Some(callback);
+            match self.begin_map(buffer, mode, offset, len, &mut slot) {
+                Err(error) => {
+                    if let Some(callback) = slot.take() {
+                        callback(Err(error));
+                    }
+                }
+                Ok(Some(settled)) => {
+                    if let Some(payload) = self.deliver_maps(vec![settled]) {
+                        std::panic::resume_unwind(payload);
+                    }
+                }
+                Ok(None) => {}
+            }
         }
 
-        fn unmap(&self, _buffer: &mut BufferHandle) -> Result<(), ContractError> {
-            self.map_unsupported("unmap")
+        /// 対応付けを解く。待ちの間なら取り消し、その callback に `InvalidArgument` を渡してから戻る。
+        fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+            self.check_mappable("unmap")?;
+            let cancelled = {
+                let buffers = self.lock_buffers();
+                self.with_buffer(&buffers, buffer, |entry| {
+                    check_handle_record(
+                        buffer.__backend_generation(),
+                        buffer.size(),
+                        entry.generation,
+                        entry.allocation_len,
+                    )?;
+                    self.maps.unmap(entry.slot)
+                })?;
+                self.lock_map_waits().cancel_buffer(buffer.__backend_id())
+            };
+            if let Some(payload) = self.cancel_maps(cancelled) {
+                std::panic::resume_unwind(payload);
+            }
+            Ok(())
         }
 
         fn mapped_range<'a>(
             &'a self,
-            _buffer: &'a BufferHandle,
-            _offset: u64,
-            _len: u64,
+            buffer: &'a BufferHandle,
+            offset: u64,
+            len: u64,
         ) -> Result<MappedRange<'a>, ContractError> {
-            self.map_unsupported("mapped_range")
+            let (pointer, count, loan) =
+                self.lend_view("mapped_range", buffer, MapMode::Read, offset, len)?;
+            // SAFETY: `lend_view` は shared の storage と照らした後で、`contents()` の中の `offset + len` が確保の
+            // 大きさを超えない位置を返すので、`pointer` は null でなく、`count` バイトが 1 つの Metal のバッファの中にある。
+            // バイトは初期化済み（新しいバッファは Metal が 0 にし、再利用と一時資源の場所は 0 で埋めてから渡す）。
+            // 貸し出しの番号が戻るまで、(1) 書き込み用のビューは貸さず、(2) `upload`・`download_*`・投入は拒み、
+            // (3) 対応付けは待つ投入が全部終わった後に完了するので GPU も書かず、(4) `free`・`destroy` は実体の
+            // 手放し（0 埋めを含む）を回収の点へ遅らせる。番号はビューの `Drop` でしか戻らず、落とさないビューの
+            // バッファは device の `Drop` でも解放しない（`keep_lent_memory`）。
+            // 返す参照の寿命は device の借用に結ぶので、device より長く残らない。
+            let bytes: &'a [u8] = unsafe { core::slice::from_raw_parts(pointer, count) };
+            Ok(MappedRange::__backend_new_lent(
+                bytes,
+                self.maps.clone(),
+                loan,
+            ))
         }
 
         fn mapped_range_mut<'a>(
             &'a self,
-            _buffer: &'a mut BufferHandle,
-            _offset: u64,
-            _len: u64,
+            buffer: &'a mut BufferHandle,
+            offset: u64,
+            len: u64,
         ) -> Result<MappedRangeMut<'a>, ContractError> {
-            self.map_unsupported("mapped_range_mut")
+            let (pointer, count, loan) =
+                self.lend_view("mapped_range_mut", buffer, MapMode::Write, offset, len)?;
+            // SAFETY: `lend_view` が返す `pointer` と `count` の根拠は `mapped_range` と同じ。排他は貸し出しの数えに置く。書き込み用の
+            // ビューの番号が戻るまで、同じバッファのほかのビューは（写したハンドルからでも）貸さないので、この範囲を
+            // 指す Rust の参照は、この 1 つだけである。`upload`・`download_*`・投入・手放しの扱いは `mapped_range` と
+            // 同じで、CPU の別の道も GPU も読み書きしない。要素は `MaybeUninit<u8>` で、初期化の状態に前提を置かない。
+            let bytes: &'a mut [MaybeUninit<u8>] = unsafe {
+                core::slice::from_raw_parts_mut(pointer.cast::<MaybeUninit<u8>>(), count)
+            };
+            Ok(MappedRangeMut::__backend_new_lent(
+                bytes,
+                self.maps.clone(),
+                loan,
+            ))
         }
     }
 
@@ -33542,6 +33721,9 @@ mod imp {
         }
     }
 
+    // バッファの対応付けの、device の要る試験（TASK-323 のポインタ）。
+    #[cfg(test)]
+    mod buffer_map_device_tests;
     // グループの数をバッファから読む dispatch の、device の要る試験（TASK-777 のポインタ）。
     #[cfg(test)]
     mod indirect_dispatch_device_tests;
@@ -36417,7 +36599,7 @@ mod imp {
         /// dispatch の記録・投入の時の積み・完了を、小さなカーネルで確かめる（TASK-775 のポインタ）。
         ///
         /// 結果は CPU で計算した参照とバイトで比べる。待ちは `poll` の繰り返しで、feature に依らない。
-        mod dispatch {
+        pub(super) mod dispatch {
             use super::*;
             use fandhe_silicon_core::execution::{
                 Binding, CheckedBindings, ConstantBinding, ThreadgroupMemory,
@@ -36471,7 +36653,11 @@ mod imp {
                             dst[gid] = gid + 7;\n\
                         }\n";
 
-            fn pipeline(device: &MetalDevice, entry: &str, slots: Vec<u32>) -> PipelineHandle {
+            pub(in crate::backend_metal::imp) fn pipeline(
+                device: &MetalDevice,
+                entry: &str,
+                slots: Vec<u32>,
+            ) -> PipelineHandle {
                 device
                     .create_pipeline(
                         PipelineInput::Msl {

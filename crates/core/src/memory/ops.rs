@@ -120,6 +120,11 @@ pub trait MemoryOps {
     ///
     /// 対応付け中のバッファへの `upload`・`download_*` は、対応付けた範囲の外でも `InvalidArgument`。
     ///
+    /// 投入の完了を待つ実装では、待ちの間も対応付け中と同じに扱う。そのバッファを使う記録と投入は
+    /// `InvalidArgument`。待ちの間の `unmap`・`free`・`destroy` は待ちを取り消し、`callback` に
+    /// `InvalidArgument` を渡す。対応付け中の `free`・`destroy` は解除を兼ねる。ビューを貸している間の
+    /// `free`・`destroy` は受けるが、貸しているメモリは、ビューが戻るまで解放せず、ほかの確保にも渡さない。
+    ///
     /// native では callback が `Send` でなければならない。`Send` でない値を持つ callback は渡せない:
     ///
     /// ```compile_fail,E0277
