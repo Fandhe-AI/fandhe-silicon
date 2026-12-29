@@ -47,6 +47,9 @@ type BindBuffer = unsafe extern "system" fn(target: u32, name: u32);
 /// `glBufferData`。
 type BufferData =
     unsafe extern "system" fn(target: u32, size: isize, data: *const c_void, usage: u32);
+/// `glBufferSubData`。
+type BufferSubData =
+    unsafe extern "system" fn(target: u32, offset: isize, size: isize, data: *const c_void);
 /// `glBufferStorage`・`glBufferStorageEXT`。
 type BufferStorage =
     unsafe extern "system" fn(target: u32, size: isize, data: *const c_void, flags: u32);
@@ -61,6 +64,8 @@ type CopyBufferSubData = unsafe extern "system" fn(
 /// `glGetBufferSubData`。デスクトップの GL だけにある。
 type GetBufferSubData =
     unsafe extern "system" fn(target: u32, offset: isize, size: isize, data: *mut c_void);
+/// `glGetQueryObjectui64v`。デスクトップの GL だけにある。
+type GetQueryObjectui64v = unsafe extern "system" fn(name: u32, parameter: u32, values: *mut u64);
 /// `glMapBufferRange`。
 type MapBufferRange = unsafe extern "system" fn(
     target: u32,
@@ -204,6 +209,8 @@ impl IntegerName {
     pub(super) const MAX_DEBUG_GROUP_STACK_DEPTH: Self = Self(0x826C);
     /// `GL_DEBUG_GROUP_STACK_DEPTH`。最初からある組を含むいまの深さ。同上。
     pub(super) const DEBUG_GROUP_STACK_DEPTH: Self = Self(0x826D);
+    /// `GL_QUERY_BUFFER_BINDING`。`GL_QUERY_BUFFER` を持たない context は値を書かない。
+    const QUERY_BUFFER_BINDING: Self = Self(0x9193);
 }
 
 /// 画素の行をそろえるバイト数の名前。
@@ -281,6 +288,10 @@ impl Named<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MissingFunction;
 
+/// query の結果を書かせる先が無い。query の結果の読み出しは呼んでいない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NoResultBuffer;
+
 /// `glBufferData` で入れる中身。
 enum Contents<'a> {
     /// この写し。
@@ -329,6 +340,7 @@ pub(super) struct Query(NonZeroU32);
 
 const GL_RENDERBUFFER: u32 = 0x8D41;
 const GL_MAP_READ_BIT: u32 = 0x0001;
+const GL_QUERY_RESULT: u32 = 0x8866;
 const GL_TEXTURE: u32 = 0x1702;
 const GL_SAMPLER: u32 = 0x82E6;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -457,6 +469,8 @@ pub(super) struct FunctionPointers {
     pub(super) bind_buffer: BindBuffer,
     /// `glBufferData`。
     pub(super) buffer_data: BufferData,
+    /// `glBufferSubData`。
+    pub(super) buffer_sub_data: BufferSubData,
     /// `glBufferStorage` か `glBufferStorageEXT`。拡張が無い context では `None`。
     pub(super) buffer_storage: Option<BufferStorage>,
     /// `glCopyBufferSubData`。
@@ -559,6 +573,8 @@ pub(super) struct FunctionPointers {
     pub(super) end_query: EndQuery,
     /// `glQueryCounter`。GL 3.3 以上に在る。無い context（GLES）では `None`。
     pub(super) query_counter: Option<QueryCounter>,
+    /// `glGetQueryObjectui64v`。GLES の context では `None`。
+    pub(super) get_query_object_ui64v: Option<GetQueryObjectui64v>,
 }
 
 impl FunctionPointers {
@@ -755,7 +771,11 @@ impl<'c> Current<'c> {
             #[cfg(test)]
             Calls::Simulated { simulation, values } => simulation
                 .call_with(Call::Gl(GlCall::GetIntegerv), name.to_string(), || {
-                    values.integer(name)
+                    if name == IntegerName::QUERY_BUFFER_BINDING {
+                        simulated_result_buffer(simulation, values)
+                    } else {
+                        values.integer(name)
+                    }
                 })
                 .unwrap_or(0),
         }
@@ -923,6 +943,25 @@ impl<'c> Current<'c> {
                 };
                 let args = format!("{:#06X} {contents} usage={usage:#06X}", target as u32);
                 simulated_call(simulation, GlCall::BufferData, args);
+            }
+        }
+    }
+
+    /// `target` に束縛したバッファの `offset` へ、`data` の写しを書く。範囲の外なら、何も書かず `error` にだけ出る。
+    pub(super) fn write_buffer(&self, target: Target, offset: i32, data: &[u8]) {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let offset = isize::try_from(offset).expect("a GL size fits in isize");
+                let size = isize::try_from(data.len()).expect("a slice length fits in isize");
+                let pointer = data.as_ptr().cast();
+                // SAFETY: context は current（`Current::new` の条件）。`data` は `size` バイトを読めるスライスで、GL は
+                // 呼び出しの中で写し終え、ポインタを残さない。範囲がバッファの外なら、エラーになるだけで書かない。
+                unsafe { (functions.0.buffer_sub_data)(target as u32, offset, size, pointer) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{:#06X} offset={offset} {data:?}", target as u32);
+                simulated_call(simulation, GlCall::BufferSubData, args);
             }
         }
     }
@@ -1307,6 +1346,65 @@ impl<'c> Current<'c> {
             }
         }
         Ok(())
+    }
+
+    /// `results` の組ごとに、query の結果を `buffer` の `offset` バイト目から 8 バイトで書かせる。
+    ///
+    /// - `buffer` を `GL_QUERY_BUFFER` に束縛し、束縛できたと GL が答えたときだけ読み出しを呼ぶ。終わりに束縛を解く。
+    /// - 関数が無い context と、束縛できない context では、読み出しを 1 回も呼ばずに `Err` を返す。
+    /// - 大きさの外、始めたままの query、一度も使っていない名前には何も書かず、`error` にだけ出る。
+    /// - 結果がまだ出ていなければ、書くのは後になる。呼び出しは待たない。
+    pub(super) fn write_results_to_buffer(
+        &self,
+        buffer: &Buffer,
+        results: &[(&Query, u32)],
+    ) -> Result<(), NoResultBuffer> {
+        if results.is_empty() {
+            return Ok(());
+        }
+        let read = match &self.calls {
+            Calls::Driver(functions) => functions.0.get_query_object_ui64v.is_some(),
+            #[cfg(test)]
+            Calls::Simulated { values, .. } => !values
+                .version
+                .is_some_and(|version| version.starts_with("OpenGL ES")),
+        };
+        if !read {
+            return Err(NoResultBuffer);
+        }
+        self.bind_buffer(Target::Query, Some(buffer));
+        // 束縛が無いまま読むと、GL は offset をホストの番地として書く。束縛は GL の答えで確かめる。
+        let bound = self
+            .integer(IntegerName::QUERY_BUFFER_BINDING)
+            .cast_unsigned()
+            == buffer.0.get();
+        if bound {
+            for &(query, offset) in results {
+                let name = query.0.get();
+                match &self.calls {
+                    Calls::Driver(functions) => {
+                        let read = functions
+                            .0
+                            .get_query_object_ui64v
+                            .expect("the function was checked above");
+                        let offset = std::ptr::without_provenance_mut(offset as usize);
+                        // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                        // この呼び出しの前に `GL_QUERY_BUFFER` へ `buffer` が束縛できたことを確かめ、間に束縛を変える
+                        // 呼び出しは無い（順番はこのスレッドが持つ）。束縛がある間、GL は最後の引数をバッファの中の
+                        // offset として扱い、ホストのメモリには書かない。大きさの外はエラーになるだけ。
+                        unsafe { read(name, GL_QUERY_RESULT, offset) };
+                    }
+                    #[cfg(test)]
+                    Calls::Simulated { simulation, .. } => simulated_call(
+                        simulation,
+                        GlCall::GetQueryObjectui64v,
+                        format!("{name} offset={offset}"),
+                    ),
+                }
+            }
+        }
+        self.bind_buffer(Target::Query, None);
+        if bound { Ok(()) } else { Err(NoResultBuffer) }
     }
 
     /// 束縛した renderbuffer を確保する。`samples` が在れば、その標本数にする。
@@ -1882,6 +1980,25 @@ fn simulated_call(simulation: &Simulation, call: GlCall, args: String) {
     let _ = simulation.call_with(Call::Gl(call), args, || ());
 }
 
+/// 模擬の `GL_QUERY_BUFFER_BINDING`。拡張を持つ context で、最後に束縛した名前。持たなければ 0。
+#[cfg(test)]
+fn simulated_result_buffer(simulation: &Simulation, values: &GlValues) -> i32 {
+    let offered = query::RESULT_BUFFER_EXTENSIONS
+        .iter()
+        .any(|name| values.extensions.contains(name));
+    if !offered {
+        return 0;
+    }
+    let target = format!("{:#06X} ", Target::Query as u32);
+    simulation
+        .log()
+        .iter()
+        .rev()
+        .filter(|logged| logged.call == Call::Gl(GlCall::BindBuffer) && !logged.failed)
+        .find_map(|logged| logged.args.strip_prefix(&target)?.parse().ok())
+        .unwrap_or(0)
+}
+
 /// 模擬が返した値を GL の番号にする。
 #[cfg(test)]
 fn simulated_u32(value: u64) -> u32 {
@@ -2028,6 +2145,23 @@ mod tests {
         // SAFETY: `Current::buffer_data` だけが呼び、null でなければ、生きているスライスとその長さを渡す。
         let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
         receive(format!("data {target:#06X} {bytes:?} {usage:#06X}"));
+    }
+
+    /// `glBufferSubData` の模擬。受けた中身を控える。
+    ///
+    /// # Safety
+    ///
+    /// `data` は、読める `size` バイトを指すこと。
+    unsafe extern "system" fn buffer_sub_data_of(
+        target: u32,
+        offset: isize,
+        size: isize,
+        data: *const c_void,
+    ) {
+        let size = usize::try_from(size).expect("a size is not negative");
+        // SAFETY: `Current::write_buffer` だけが呼び、生きているスライスとその長さを渡す。
+        let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
+        receive(format!("sub data {target:#06X} {offset} {bytes:?}"));
     }
 
     extern "system" fn buffer_storage_of(
@@ -2202,6 +2336,14 @@ mod tests {
         receive(format!("query counter {name} {target:#06X}"));
     }
 
+    extern "system" fn query_result_of(name: u32, parameter: u32, values: *mut u64) {
+        // 束縛がある間、`values` は番地でなくバッファの中の offset。
+        receive(format!(
+            "query result {name} {parameter:#06X} {}",
+            values.addr()
+        ));
+    }
+
     extern "system" fn bind_texture_of(target: u32, name: u32) {
         receive(format!("bind texture {target:#06X} {name}"));
     }
@@ -2358,6 +2500,7 @@ mod tests {
                 gen_buffers: generate_of::<2>,
                 bind_buffer: bind_buffer_of,
                 buffer_data: buffer_data_of,
+                buffer_sub_data: buffer_sub_data_of,
                 buffer_storage: storage,
                 copy_buffer_sub_data: copy_buffer_of,
                 delete_buffers: delete_of::<2>,
@@ -2409,6 +2552,7 @@ mod tests {
                 begin_query: begin_query_of,
                 end_query: end_query_of,
                 query_counter: Some(query_counter_of),
+                get_query_object_ui64v: Some(query_result_of),
             })
         }
     }
@@ -2550,6 +2694,7 @@ mod tests {
         assert_eq!(gl.allocate_buffer(Target::ElementArray, 7, data), Ok(()));
         gl.copy_to_buffer(Target::ElementArray, 4, 3);
         gl.copy_buffer(Target::CopyRead, Target::CopyWrite, 8, 4, 12);
+        gl.write_buffer(Target::CopyWrite, 4, &[5, 6]);
         gl.bind_buffer(Target::Array, None);
         assert_eq!(
             RECEIVED.take(),
@@ -2559,6 +2704,7 @@ mod tests {
                 "data 0x8893 null 7 0x88E1",
                 "copy 0x8F36 0x8893 0 4 3",
                 "copy 0x8F36 0x8F37 8 4 12",
+                "sub data 0x8F37 4 [5, 6]",
                 "bind buffer 0x8892 0",
             ]
         );
@@ -2948,6 +3094,109 @@ mod tests {
         assert!(!gl.has_query_counter());
         assert_eq!(gl.write_timestamp(&query), Err(MissingFunction));
         assert_eq!(RECEIVED.take(), [""; 0]);
+    }
+
+    // GL-314
+    #[test]
+    fn driver_query_results_are_written_only_while_the_buffer_is_bound() {
+        let mut functions = functions();
+        NAME.set(10);
+        let gl = driver(&functions);
+        let buffer = gl.create_buffer().unwrap();
+        let query = gl.create_query().unwrap();
+        RECEIVED.take();
+
+        INTEGER.set(Some(12));
+        let results = [(&query, 0), (&query, 8)];
+        assert_eq!(gl.write_results_to_buffer(&buffer, &results), Ok(()));
+        let expected = [
+            "bind buffer 0x9192 12",
+            "query result 17 0x8866 0",
+            "query result 17 0x8866 8",
+            "bind buffer 0x9192 0",
+        ];
+        assert_eq!(RECEIVED.take(), expected);
+        assert_eq!(gl.write_results_to_buffer(&buffer, &[]), Ok(()));
+        assert_eq!(RECEIVED.take(), [""; 0]);
+
+        // GL が束縛できたと答えないときは、読み出しを呼ばない。
+        for answer in [None, Some(0), Some(13)] {
+            INTEGER.set(answer);
+            let result = gl.write_results_to_buffer(&buffer, &results);
+            assert_eq!(result, Err(NoResultBuffer), "{answer:?}");
+            assert_eq!(
+                RECEIVED.take(),
+                ["bind buffer 0x9192 12", "bind buffer 0x9192 0"],
+                "{answer:?}"
+            );
+        }
+
+        drop(gl);
+        functions.0.get_query_object_ui64v = None;
+        INTEGER.set(Some(12));
+        let gl = driver(&functions);
+        let result = gl.write_results_to_buffer(&buffer, &results);
+        assert_eq!(result, Err(NoResultBuffer));
+        assert_eq!(RECEIVED.take(), [""; 0]);
+    }
+
+    // GL-98・GL-314
+    #[test]
+    fn simulated_query_results_need_one_of_the_extensions() {
+        let cases: [(&[&'static str], bool); 4] = [
+            (&["GL_ARB_query_buffer_object"], true),
+            (&["GL_AMD_query_buffer_object"], true),
+            (&["GL_ARB_timer_query"], false),
+            (&[], false),
+        ];
+        for (extensions, offered) in cases {
+            let simulation = Simulation::new()
+                .answering(Call::Gl(GlCall::GenBuffers), &[5])
+                .answering(Call::Gl(GlCall::GenQueries), &[7]);
+            let values = GlValues {
+                extensions,
+                ..SAMPLE.gl
+            };
+            let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+            let buffer = gl.create_buffer().unwrap();
+            let query = gl.create_query().unwrap();
+            let (result, calls) =
+                simulation.during(|| gl.write_results_to_buffer(&buffer, &[(&query, 8)]));
+            assert_eq!(result.is_ok(), offered, "{extensions:?}");
+            let calls: Vec<String> = calls
+                .iter()
+                .map(|logged| format!("{}({})", logged.call.function(), logged.args))
+                .collect();
+            let mut expected = vec![
+                "glBindBuffer(0x9192 5)".to_owned(),
+                "glGetIntegerv(0x9193)".to_owned(),
+            ];
+            if offered {
+                expected.push("glGetQueryObjectui64v(7 offset=8)".to_owned());
+            }
+            expected.push("glBindBuffer(0x9192 0)".to_owned());
+            assert_eq!(calls, expected, "{extensions:?}");
+        }
+    }
+
+    // GL-314
+    #[test]
+    fn simulated_query_results_are_refused_on_es_without_any_call() {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::GenBuffers), &[5])
+            .answering(Call::Gl(GlCall::GenQueries), &[7]);
+        let values = GlValues {
+            version: Some("OpenGL ES 3.2 Simulated"),
+            extensions: &["GL_ARB_query_buffer_object"],
+            ..SAMPLE.gl
+        };
+        let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+        let buffer = gl.create_buffer().unwrap();
+        let query = gl.create_query().unwrap();
+        let (result, calls) =
+            simulation.during(|| gl.write_results_to_buffer(&buffer, &[(&query, 0)]));
+        assert_eq!(result, Err(NoResultBuffer));
+        assert_eq!(calls.len(), 0);
     }
 
     #[test]

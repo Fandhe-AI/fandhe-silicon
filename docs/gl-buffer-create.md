@@ -90,7 +90,7 @@
 
 - `require_gl_buffer` を呼ぶのは、束縛の組の作成と設定（[gl-bind-group](gl-bind-group.md)）だけ。index・vertex・間接引数を記録する操作は無い
 - 長さ 0 では GL を呼ばない（`gl::tests::driver_reads_of_nothing_or_without_the_function_call_no_gl`）
-- CPU 側のメモリの内容を GL へ書く操作と、map の操作は無い
+- CPU 側のメモリの内容を GL へ書く操作は、GL の buffer を持たないバッファを元にした `copy_buffer_to_buffer` だけ（[gl-submit](gl-submit.md)）。map の操作は無い
 - `require_gl_buffer` と `read_back` は公開の操作から呼ばない。この device は利用者のビルドでは作られない。試験は模擬の口だけを使う
 
 ## 完了の条件の確かめ（TASK-2646 の 5/5）

@@ -822,7 +822,7 @@ mod tests {
         }
     }
 
-    // GL-307・GL-308
+    // GL-307・GL-308・GL-309
     #[test]
     fn recordings_run_in_order_and_are_followed_by_the_signal_and_a_flush() {
         let (fixture, device, [first, second]) = Fixture::open(Simulation::new(), &[0]);
@@ -832,7 +832,7 @@ mod tests {
             recorded(&device, &[]),
         ];
         let (token, calls) = fixture.during(|| device.submit_recorded(encoders, &[], &[]).unwrap());
-        // 記録先ごとに、状態を戻してから命令を流す。
+        // 記録先ごとに、状態を戻してから命令を流す。呼び出しの全部を照らすので、表示の呼び出しが混ざれば落ちる。
         assert_calls(
             &calls,
             &[

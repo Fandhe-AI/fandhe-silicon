@@ -16,11 +16,10 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use libloading::Library;
 
-use self::display::{
-    DisplayCalls, OpenFailure, Route, WindowSystem, library_names, open_display, open_first,
-};
+use self::display::{DisplayCalls, OpenFailure, Route, WindowSystem, open_display, open_library};
 use self::setup::{DisplayUses, Setup, SetupCalls, SetupFailure, TierRules, set_up};
 
+mod creation;
 mod display;
 mod setup;
 
@@ -116,9 +115,8 @@ impl Functions {
         if let Some(functions) = LOADED.get() {
             return Ok(functions);
         }
-        let names = library_names(cfg!(target_vendor = "apple"));
-        let functions = open_first(names, |name| {
-            // SAFETY: `library_names` は EGL のライブラリの名前だけを返す。
+        let functions = open_library(cfg!(target_vendor = "apple"), |name| {
+            // SAFETY: `open_library` が渡すのは、EGL のライブラリの名前だけ。
             unsafe { Self::open(name) }
         })?;
         // 同時に開いた 2 つ目の表は捨てる。表の破棄はライブラリを閉じない。

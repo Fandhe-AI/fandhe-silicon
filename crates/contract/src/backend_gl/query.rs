@@ -11,6 +11,10 @@ use fandhe_silicon_core::query_set::QueryType;
 
 use super::version::ContextVersion;
 
+/// query の結果を buffer へ書かせる拡張の名前。どちらかがあれば、`GL_QUERY_BUFFER` を束縛できる。
+pub(super) const RESULT_BUFFER_EXTENSIONS: [&str; 2] =
+    ["GL_ARB_query_buffer_object", "GL_AMD_query_buffer_object"];
+
 /// query の target。値は GL の番号。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
