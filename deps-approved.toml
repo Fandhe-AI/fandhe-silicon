@@ -84,4 +84,4 @@ version = "=0.9.0"
 used_by = ["fandhe-silicon-contract"]
 approved_on = "2026-12-22"
 approval_ref = "#1903"
-purpose = "GL の背後実装で EGL のライブラリを実行時に開き、関数の番地を引く（wasm32 以外だけ）"
+purpose = "GL の背後実装で、EGL のライブラリ（Windows 以外）と、`opengl32.dll` などの OS のライブラリ（Windows）を実行時に開き、関数の番地を引く（wasm32 以外だけ）"
