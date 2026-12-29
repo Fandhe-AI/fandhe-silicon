@@ -12,12 +12,25 @@ GL の背後実装が、バッファの中身をテクスチャへ写す命令�
 | 読み込む関数 | `glTexSubImage2D`・`glTexSubImage3D`・`glCompressedTexSubImage2D`・`glCompressedTexSubImage3D`。必ず要る関数として読む | `crates/contract/src/backend_gl/gl/load.rs` |
 | 命令 | `crates/contract/src/backend_gl/encoder.rs` の `Command::CopyBufferToTexture` | 同ファイル |
 
+## 記録の動き
+
+| 操作 | 動き | 試験（`device::texture_copies`） |
+| ---- | ---- | ---- |
+| 照らす順 | ロスト、記録先、ほかの device、表に在るか、共通の検査（`validate_buffer_to_texture_copy`）、この context で書けるか | `a_rejected_copy_leaves_the_record_as_it_was`・`a_texture_that_cannot_take_the_copy_is_rejected_at_the_record`・`a_lost_device_refuses_the_record` |
+| 拒む記録 | 記録を変えない。大きさが 0 のコピーは、全部の照らしを通した後に何も足さない | `a_rejected_copy_leaves_the_record_as_it_was` |
+| 書けない指定（`Unsupported`） | 深度とステンシルを持つ形式のステンシル、GL 4.4 より前と GLES の context の `Stencil8`、GLES の context の `Bgra8*` | `a_context_that_cannot_write_a_format_refuses_the_record` |
+| 記録の後の破棄 | 投入の前に破棄した物を使う投入は `InvalidArgument`。投入の後の破棄は、完了を確かめるまで GL の物を残す | `an_object_destroyed_before_the_submission_rejects_it`・`a_buffer_freed_before_the_submission_rejects_it`・`a_destroyed_texture_in_use_is_still_found_at_the_execution`・`a_buffer_freed_after_the_submission_is_kept_until_the_completion` |
+
 ## 実行の動き
 
 | 操作 | 動き | 試験（`device::texture_copies`） |
 | ---- | ---- | ---- |
-| 元が CPU 側のメモリ | 投入の時点の中身を、記録の順に読む。`GL_PIXEL_UNPACK_BUFFER` の束縛は 0 | `a_copy_from_a_cpu_buffer_writes_its_bytes_at_the_submission` |
+| 元が CPU 側のメモリ | 投入の時点の中身を、記録の順に読む。`GL_PIXEL_UNPACK_BUFFER` の束縛は 0 | `a_copy_from_a_cpu_buffer_writes_its_bytes_at_the_submission`・`a_copy_sees_the_memory_in_the_order_of_the_records` |
 | 元が GL のバッファ | `GL_PIXEL_UNPACK_BUFFER` に束縛し、位置を渡して、解く | `a_copy_from_a_gl_buffer_binds_it_for_unpacking_and_passes_the_offset` |
+| 非圧縮の配列・cube の配列・3 次元 | 1 回の `glTexSubImage3D`。行と枚の間は `UNPACK_ROW_LENGTH`・`UNPACK_IMAGE_HEIGHT` で飛ばす | `layered_targets_are_written_in_one_call_without_the_padding`・`a_cube_array_is_written_at_its_layer_in_one_call`・`a_three_dimensional_texture_is_written_at_a_smaller_mip_level` |
+| 深度・ステンシルだけの形式 | それぞれの並びと型で書く | `depth_and_stencil_pixels_are_written_with_their_own_order` |
+| 1 次元のテクスチャ | 高さ 1 の 2 次元の target へ書く | `a_one_dimensional_texture_is_written_as_a_row` |
+| cube（配列でない） | 面ごとに、元の位置を枚の間隔ずつ進める | `a_cube_is_written_face_by_face_with_an_advancing_offset` |
 
 ## GL へ渡す口の守り
 

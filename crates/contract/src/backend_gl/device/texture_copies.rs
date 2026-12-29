@@ -393,6 +393,7 @@ mod tests {
     use super::super::super::debug::DebugChoice;
     use super::super::super::simulation::{Call, GlCall, Logged, SimulatedMarks, Simulation};
     use super::super::super::values::{GlValues, SAMPLE};
+    use super::super::super::version::ContextProfile::Core;
     use super::*;
 
     const ES30: ContextVersion = ContextVersion::Es((3, 0));
@@ -410,17 +411,22 @@ mod tests {
             Self::open_as(ES30)
         }
 
-        /// バッファの名前は 61 から、テクスチャの名前は 71 から。
         fn open_as(context: ContextVersion) -> (Self, GlDevice) {
+            // 投入の fence は `GL_SIGNALED`。
+            Self::open_with(context, 0x9119)
+        }
+
+        /// バッファの名前は 61 から、テクスチャの名前は 71 から。`status` は fence の状態の答え。
+        fn open_with(context: ContextVersion, status: u64) -> (Self, GlDevice) {
             let simulation = Simulation::new()
                 .answering(Call::Gl(GlCall::GenVertexArrays), &[11])
-                .answering(Call::Gl(GlCall::GenBuffers), &[22, 61, 62, 63])
+                .answering(Call::Gl(GlCall::GenBuffers), &[22, 61, 62, 63, 64, 65])
                 .answering(Call::Gl(GlCall::GenFramebuffers), &[33, 44])
-                .answering(Call::Gl(GlCall::GenTextures), &[71, 72, 73])
+                .answering(Call::Gl(GlCall::GenTextures), &[71, 72, 73, 74, 75])
                 .answering(Call::Gl(GlCall::FenceSync), &[81, 82, 83, 84])
                 .answering(Call::Gl(GlCall::GetError), &[0; 64])
                 .answering(Call::Gl(GlCall::ClientWaitSync), &[0x911C; 8])
-                .answering(Call::Gl(GlCall::GetSynciv), &[0x9119; 16]);
+                .answering(Call::Gl(GlCall::GetSynciv), &[status; 16]);
             let values: GlValues = SAMPLE.gl;
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
@@ -513,6 +519,22 @@ mod tests {
         device.submit_recorded(vec![encoder], &[], &[])
     }
 
+    /// テクスチャへ書いた呼び出しの引数。
+    fn writes(calls: &[Logged]) -> Vec<&str> {
+        let is_write = |call: Call| {
+            [
+                GlCall::TexSubImage2D,
+                GlCall::TexSubImage3D,
+                GlCall::CompressedTexSubImage2D,
+                GlCall::CompressedTexSubImage3D,
+            ]
+            .map(Call::Gl)
+            .contains(&call)
+        };
+        let written = calls.iter().filter(|logged| is_write(logged.call));
+        written.map(|logged| logged.args.as_str()).collect()
+    }
+
     /// 束縛と `glPixelStorei` と書き込みの呼び出し。
     fn uploads(calls: &[Logged]) -> Vec<String> {
         let kept = |logged: &&Logged| {
@@ -602,5 +624,445 @@ mod tests {
                 "glBindTexture 0x0DE1 0",
             ]
         );
+    }
+
+    /// 9 の詰め物の中の、`start` から `stride` おきに、2 バイトずつの中身を置いたバイト。
+    fn rows_of(len: usize, starts: &[usize]) -> Vec<u8> {
+        let mut bytes = vec![9; len];
+        for (row, &start) in starts.iter().enumerate() {
+            let first = u8::try_from(row * 2 + 1).unwrap();
+            bytes[start..start + 2].copy_from_slice(&[first, first + 1]);
+        }
+        bytes
+    }
+
+    // GL-270
+    #[test]
+    fn layered_targets_are_written_in_one_call_without_the_padding() {
+        let (fixture, device) = Fixture::open();
+        let format = TextureFormat::R8Unorm;
+        // 行の間は 256、層の間は 3 行。
+        let bytes = rows_of(1028, &[0, 256, 768, 1024]);
+        let source = memory_buffer(&device, &bytes, UPLOAD);
+        for (dimension, name) in [(TextureDimension::D2, 71), (TextureDimension::D3, 72)] {
+            let texture = texture(&device, dimension, format, [2, 2, 4]);
+            let (result, calls) = fixture.during(|| {
+                submit(&device, |encoder| {
+                    let layout = layout(0, Some(256), Some(3));
+                    let size = extent([2, 2, 2]);
+                    let target = at(&texture, [0, 0, 1]);
+                    device
+                        .record_buffer_to_texture(encoder, &source, layout, target, size)
+                        .unwrap();
+                })
+            });
+            result.unwrap();
+            let target = if name == 71 { "0x8C1A" } else { "0x806F" };
+            let uploads = uploads(&calls);
+            assert!(uploads.contains(&format!("glBindTexture {target} {name}")));
+            assert!(uploads.contains(&"glPixelStorei RowLength=256".to_owned()));
+            assert!(uploads.contains(&"glPixelStorei ImageHeight=3".to_owned()));
+            let write = format!(
+                "glTexSubImage3D {target} 0 0,0,1 2x2x2 0x1903 0x1401 [1, 2, 3, 4, 5, 6, 7, 8]"
+            );
+            assert!(uploads.contains(&write), "{uploads:?}");
+        }
+    }
+
+    // GL-270
+    #[test]
+    fn a_cube_is_written_face_by_face_with_an_advancing_offset() {
+        let (fixture, device) = Fixture::open();
+        let format = TextureFormat::Rgba8Unorm;
+        // 6 層の正方形のテクスチャは、cube になる。
+        let texture = texture(&device, TextureDimension::D2, format, [4, 4, 6]);
+        let source = device.allocate(8192, DOWNLOAD).unwrap();
+        let (result, calls) = fixture.during(|| {
+            submit(&device, |encoder| {
+                let layout = layout(16, Some(256), Some(5));
+                let size = extent([4, 4, 3]);
+                let target = at(&texture, [0, 0, 2]);
+                device
+                    .record_buffer_to_texture(encoder, &source, layout, target, size)
+                    .unwrap();
+            })
+        });
+        result.unwrap();
+        let expected = [(0x8517, 16), (0x8518, 1296), (0x8519, 2576)]
+            .map(|(face, offset)| format!("{face:#06X} 0 0,0 4x4 0x1908 0x1401 offset={offset}"));
+        assert_eq!(writes(&calls), expected);
+    }
+
+    // GL-270
+    #[test]
+    fn a_copy_sees_the_memory_in_the_order_of_the_records() {
+        let (fixture, device) = Fixture::open();
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = memory_buffer(&device, &[1; 8], UPLOAD);
+        let other = memory_buffer(&device, &[2; 8], UPLOAD);
+        let copy = |encoder: &mut CommandEncoder| {
+            let layout = layout(0, None, None);
+            let size = extent([2, 1, 1]);
+            let target = at(&texture, [0, 0, 0]);
+            device
+                .record_buffer_to_texture(encoder, &source, layout, target, size)
+                .unwrap();
+        };
+        let (result, calls) = fixture.during(|| {
+            submit(&device, |encoder| {
+                copy(encoder);
+                device
+                    .record_copy(encoder, (&other, 0), (&source, 0), 8)
+                    .unwrap();
+                copy(encoder);
+                // 記録の後に書いた中身も、投入の時点の中身として読む。
+                put(&device, &other, &[3; 8]);
+            })?;
+            // 前の投入の完了を待たずに、次を投入する。
+            submit(&device, |encoder| {
+                device.clear_buffer(encoder, &source, 4, 4).unwrap();
+                copy(encoder);
+            })
+        });
+        result.unwrap();
+        let expected = ["[1, 1, 1, 1, 1, 1, 1, 1]", "[3, 3, 3, 3, 3, 3, 3, 3]"]
+            .into_iter()
+            .chain(["[3, 3, 3, 3, 0, 0, 0, 0]"]);
+        let written = writes(&calls);
+        assert_eq!(written.len(), 3);
+        for (args, bytes) in written.into_iter().zip(expected) {
+            assert!(args.ends_with(bytes), "{args} {bytes}");
+        }
+    }
+
+    // GL-270
+    #[test]
+    fn a_rejected_copy_leaves_the_record_as_it_was() {
+        let (fixture, device) = Fixture::open();
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = device.allocate(1024, DOWNLOAD).unwrap();
+        let plain = device.allocate(1024, UPLOAD).unwrap();
+        let generation = source.__backend_generation();
+        let id = source.__backend_id();
+        let foreign = BufferHandle::__backend_new(generation, id, device.id + 1, 1024, DOWNLOAD);
+        let mut encoder = device.create_encoder();
+        let mut record = |source: &BufferHandle, offset, row, origin, size| {
+            let layout = layout(offset, row, None);
+            let target = at(&texture, origin);
+            device.record_buffer_to_texture(&mut encoder, source, layout, target, extent(size))
+        };
+        let ((), calls) = fixture.during(|| {
+            assert_eq!(
+                record(&foreign, 0, None, [0, 0, 0], [2, 1, 1]),
+                Err(ContractError::DeviceMismatch)
+            );
+            type Case<'a> = (&'a BufferHandle, u64, Option<u32>, [u32; 3], [u32; 3]);
+            let cases: [Case<'_>; 7] = [
+                (&plain, 0, None, [0, 0, 0], [2, 1, 1]),
+                (&source, 1020, None, [0, 0, 0], [2, 1, 1]),
+                (&source, u64::MAX - 3, None, [0, 0, 0], [2, 1, 1]),
+                (&source, 2, None, [0, 0, 0], [2, 1, 1]),
+                (&source, 0, Some(8), [0, 0, 0], [2, 2, 1]),
+                (&source, 0, None, [7, 0, 0], [2, 1, 1]),
+                // 大きさが 0 でも、前の検査は通らなければならない。
+                (&plain, 0, None, [0, 0, 0], [0, 1, 1]),
+            ];
+            for (buffer, offset, row, origin, size) in cases {
+                let result = record(buffer, offset, row, origin, size);
+                assert!(
+                    matches!(result, Err(ContractError::InvalidArgument(_))),
+                    "{offset} {row:?} {origin:?} {size:?} {result:?}"
+                );
+            }
+            assert_eq!(record(&source, 0, None, [0, 0, 0], [0, 1, 1]), Ok(()));
+        });
+        assert_eq!(uploads(&calls), [""; 0]);
+        let (result, calls) = fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+        result.unwrap();
+        assert_eq!(uploads(&calls), [""; 0]);
+    }
+
+    // GL-270
+    #[test]
+    fn a_context_that_cannot_write_a_format_refuses_the_record() {
+        let refused = Err(unsupported(OP));
+        let copy = |device: &GlDevice, format, aspect| {
+            let texture = texture(device, TextureDimension::D2, format, [4, 4, 1]);
+            let source = device.allocate(1024, DOWNLOAD).unwrap();
+            let mut encoder = device.create_encoder();
+            let layout = layout(0, Some(256), None);
+            let mut target = at(&texture, [0, 0, 0]);
+            target.aspect = aspect;
+            // 深度とステンシルの形式は、mip の段の全体しか写せない。
+            let size = extent([4, 4, 1]);
+            device.record_buffer_to_texture(&mut encoder, &source, layout, target, size)
+        };
+        let desktop = |version| ContextVersion::Desktop(version, Core);
+        let bgra = TextureFormat::Bgra8Unorm;
+        let (_fixture, device) = Fixture::open();
+        assert_eq!(copy(&device, bgra, TextureAspect::All), refused);
+        let (_fixture, device) = Fixture::open_as(desktop((4, 3)));
+        assert_eq!(copy(&device, bgra, TextureAspect::All), Ok(()));
+        for format in [
+            TextureFormat::Depth24PlusStencil8,
+            TextureFormat::Depth32FloatStencil8,
+        ] {
+            let stencil = copy(&device, format, TextureAspect::StencilOnly);
+            assert_eq!(stencil, refused, "{format:?}");
+        }
+        let stencil = TextureFormat::Stencil8;
+        assert_eq!(copy(&device, stencil, TextureAspect::All), refused);
+        let (_fixture, device) = Fixture::open_as(desktop((4, 4)));
+        assert_eq!(copy(&device, stencil, TextureAspect::All), Ok(()));
+    }
+
+    // GL-270
+    #[test]
+    fn an_object_destroyed_before_the_submission_rejects_it() {
+        let (fixture, device) = Fixture::open();
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = device.allocate(64, DOWNLOAD).unwrap();
+        let mut encoder = device.create_encoder();
+        let size = extent([2, 1, 1]);
+        let layout = layout(0, None, None);
+        let target = at(&texture, [0, 0, 0]);
+        device
+            .record_buffer_to_texture(&mut encoder, &source, layout, target, size)
+            .unwrap();
+        device.destroy_texture(&texture);
+        let (result, calls) = fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(uploads(&calls), [""; 0]);
+    }
+
+    // GL-270
+    #[test]
+    fn a_destroyed_texture_in_use_is_still_found_at_the_execution() {
+        // 投入の完了を確かめられないので、破棄しても GL のテクスチャを残す。
+        let (_fixture, device) = Fixture::open_with(ES30, 0x9118);
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = device.allocate(64, DOWNLOAD).unwrap();
+        submit(&device, |encoder| {
+            let layout = layout(0, None, None);
+            let target = at(&texture, [0, 0, 0]);
+            let size = extent([2, 1, 1]);
+            device
+                .record_buffer_to_texture(encoder, &source, layout, target, size)
+                .unwrap();
+        })
+        .unwrap();
+        device.destroy_texture(&texture);
+        let textures = device.lock_textures();
+        assert!(textures.held(texture.__backend_id()).is_some());
+    }
+
+    // GL-270
+    #[test]
+    fn a_lost_device_refuses_the_record() {
+        let (_fixture, device) = Fixture::open();
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = device.allocate(64, DOWNLOAD).unwrap();
+        let mut encoder = device.create_encoder();
+        device.lose();
+        let layout = layout(0, None, None);
+        let target = at(&texture, [0, 0, 0]);
+        let size = extent([2, 1, 1]);
+        let result = device.record_buffer_to_texture(&mut encoder, &source, layout, target, size);
+        assert!(
+            matches!(result, Err(ContractError::DeviceLost { .. })),
+            "{result:?}"
+        );
+    }
+
+    // GL-270
+    #[test]
+    fn a_texture_that_cannot_take_the_copy_is_rejected_at_the_record() {
+        let (_fixture, device) = Fixture::open();
+        let (_other_fixture, other) = Fixture::open();
+        let size = extent([8, 4, 1]);
+        let format = TextureFormat::Rgba8Unorm;
+        let usage = TextureUsage::TEXTURE_BINDING;
+        let desc = TextureDescriptor::new(TextureDimension::D2, size, format, usage);
+        let unwritable = device.create_texture(&desc).unwrap();
+        let foreign = rgba(&other, [8, 4, 1]);
+        let destroyed = rgba(&device, [8, 4, 1]);
+        device.destroy_texture(&destroyed);
+        let source = device.allocate(64, DOWNLOAD).unwrap();
+        let mut encoder = device.create_encoder();
+        let mut record = |texture| {
+            let layout = layout(0, None, None);
+            let target = at(texture, [0, 0, 0]);
+            let size = extent([2, 1, 1]);
+            device.record_buffer_to_texture(&mut encoder, &source, layout, target, size)
+        };
+        assert_eq!(record(&foreign), Err(ContractError::DeviceMismatch));
+        for texture in [&unwritable, &destroyed] {
+            let result = record(texture);
+            assert!(
+                matches!(result, Err(ContractError::InvalidArgument(_))),
+                "{result:?}"
+            );
+        }
+    }
+
+    // GL-270
+    #[test]
+    fn a_buffer_freed_before_the_submission_rejects_it() {
+        let (fixture, device) = Fixture::open();
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = device.allocate(64, DOWNLOAD).unwrap();
+        let mut encoder = device.create_encoder();
+        let layout = layout(0, None, None);
+        let target = at(&texture, [0, 0, 0]);
+        let size = extent([2, 1, 1]);
+        device
+            .record_buffer_to_texture(&mut encoder, &source, layout, target, size)
+            .unwrap();
+        device.free(source);
+        let (result, calls) = fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(writes(&calls), [""; 0]);
+    }
+
+    /// 255 の詰め物の中の `starts` の順の位置に、順の番号（1 から）の行（`len` バイト）を置いたバイトと、
+    /// 中身だけを順に並べたバイトの表示。
+    fn numbered_rows(total: usize, len: usize, starts: &[usize]) -> (Vec<u8>, String) {
+        let mut bytes = vec![255; total];
+        let mut content = Vec::new();
+        for (index, &start) in starts.iter().enumerate() {
+            let row = vec![u8::try_from(index + 1).unwrap(); len];
+            bytes[start..start + len].copy_from_slice(&row);
+            content.extend(row);
+        }
+        (bytes, format!("{content:?}"))
+    }
+
+    /// CPU 側のメモリの `bytes` を `target` へ写して投入し、書いた呼び出しの引数を返す。
+    fn uploaded(
+        (fixture, device): (&Fixture, &GlDevice),
+        bytes: &[u8],
+        layout: TextureDataLayout,
+        target: TextureCopySpec<&TextureHandle>,
+        size: [u32; 3],
+    ) -> Vec<String> {
+        let source = memory_buffer(device, bytes, UPLOAD);
+        let (result, calls) = fixture.during(|| {
+            submit(device, |encoder| {
+                device
+                    .record_buffer_to_texture(encoder, &source, layout, target, extent(size))
+                    .unwrap();
+            })
+        });
+        result.unwrap();
+        writes(&calls).into_iter().map(str::to_owned).collect()
+    }
+
+    // GL-270
+    #[test]
+    fn a_cube_array_is_written_at_its_layer_in_one_call() {
+        let (fixture, device) = Fixture::open_as(ContextVersion::Desktop((4, 4), Core));
+        let format = TextureFormat::Rgba8Unorm;
+        let texture = texture(&device, TextureDimension::D2, format, [4, 4, 12]);
+        let starts = [0, 256, 512, 768, 1024, 1280, 1536, 1792];
+        let (bytes, content) = numbered_rows(1808, 16, &starts);
+        let written = uploaded(
+            (&fixture, &device),
+            &bytes,
+            layout(0, Some(256), Some(4)),
+            at(&texture, [0, 0, 7]),
+            [4, 4, 2],
+        );
+        let expected = format!("0x9009 0 0,0,7 4x4x2 0x1908 0x1401 {content}");
+        assert_eq!(written, [expected]);
+    }
+
+    // GL-270
+    #[test]
+    fn depth_and_stencil_pixels_are_written_with_their_own_order() {
+        let (fixture, device) = Fixture::open_as(ContextVersion::Desktop((4, 4), Core));
+        let cases = [
+            (TextureFormat::Depth16Unorm, 8, "0x1902 0x1403"),
+            (TextureFormat::Stencil8, 4, "0x1901 0x1401"),
+        ];
+        for (format, row, order) in cases {
+            let texture = texture(&device, TextureDimension::D2, format, [4, 4, 1]);
+            let (bytes, content) = numbered_rows(1024, row, &[0, 256, 512, 768]);
+            let written = uploaded(
+                (&fixture, &device),
+                &bytes,
+                layout(0, Some(256), None),
+                at(&texture, [0, 0, 0]),
+                [4, 4, 1],
+            );
+            let expected = format!("0x0DE1 0 0,0 4x4 {order} {content}");
+            assert_eq!(written, [expected], "{format:?}");
+        }
+    }
+
+    // GL-270
+    #[test]
+    fn a_three_dimensional_texture_is_written_at_a_smaller_mip_level() {
+        let (fixture, device) = Fixture::open();
+        let size = extent([8, 8, 8]);
+        let usage = TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
+        let format = TextureFormat::R8Unorm;
+        let mut desc = TextureDescriptor::new(TextureDimension::D3, size, format, usage);
+        desc.mip_level_count = 2;
+        let texture = device.create_texture(&desc).unwrap();
+        let starts = [0, 256, 512, 768, 1024, 1280, 1536, 1792];
+        let (bytes, content) = numbered_rows(1796, 4, &starts);
+        let mut target = at(&texture, [0, 0, 1]);
+        target.mip_level = 1;
+        let written = uploaded(
+            (&fixture, &device),
+            &bytes,
+            layout(0, Some(256), Some(4)),
+            target,
+            [4, 4, 2],
+        );
+        let expected = format!("0x806F 1 0,0,1 4x4x2 0x1903 0x1401 {content}");
+        assert_eq!(written, [expected]);
+    }
+
+    // GL-270
+    #[test]
+    fn a_one_dimensional_texture_is_written_as_a_row() {
+        let (fixture, device) = Fixture::open();
+        let format = TextureFormat::Rgba8Unorm;
+        let texture = texture(&device, TextureDimension::D1, format, [8, 1, 1]);
+        let (bytes, content) = numbered_rows(12, 12, &[0]);
+        let written = uploaded(
+            (&fixture, &device),
+            &bytes,
+            layout(0, None, None),
+            at(&texture, [2, 0, 0]),
+            [3, 1, 1],
+        );
+        let expected = format!("0x0DE1 0 2,0 3x1 0x1908 0x1401 {content}");
+        assert_eq!(written, [expected]);
+    }
+
+    // GL-270
+    #[test]
+    fn a_buffer_freed_after_the_submission_is_kept_until_the_completion() {
+        // 投入の完了を確かめられないので、解放しても GL の buffer を残す。
+        let (fixture, device) = Fixture::open_with(ES30, 0x9118);
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = device.allocate(64, DOWNLOAD).unwrap();
+        let id = source.__backend_id();
+        submit(&device, |encoder| {
+            let layout = layout(0, None, None);
+            let target = at(&texture, [0, 0, 0]);
+            let size = extent([2, 1, 1]);
+            device
+                .record_buffer_to_texture(encoder, &source, layout, target, size)
+                .unwrap();
+        })
+        .unwrap();
+        let ((), calls) = fixture.during(|| device.free(source));
+        let deleted = Call::Gl(GlCall::DeleteBuffers);
+        assert!(calls.iter().all(|logged| logged.call != deleted));
+        let buffers = device.lock_buffers();
+        assert!(buffers.doomed.iter().any(|doomed| doomed.id == id));
     }
 }
