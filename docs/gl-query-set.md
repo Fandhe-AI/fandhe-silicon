@@ -1,18 +1,19 @@
-# GL の背後実装の問合せの組（TASK-2695）
+# GL の背後実装の問合せの組（TASK-2695・TASK-2696）
 
 GL の背後実装が、問合せの種類から GL の target を選ぶ関数と、device の内側で組を作って破棄する関数と、問合せの命令を記録先へ足す関数と GL へ送る関数の所在と、模擬で確かめた動きを置く。
-対応は TASK-2695（private spec 側の記録に従う。ポインタのみ）。
+対応は TASK-2695・TASK-2696（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 選ぶ関数 | `crates/contract/src/backend_gl/query.rs` の `target`。`#![forbid(unsafe_code)]` で、GL を呼ばない | 同ファイル |
-| GL の呼び出し | `crates/contract/src/backend_gl/gl.rs` の `Current::create_query`・`delete_query`・`begin_query`・`end_query`・`write_timestamp`（[gl-backend-skeleton](gl-backend-skeleton.md)）。1 回に 1 つ | 同ファイル |
+| GL の呼び出し | `crates/contract/src/backend_gl/gl.rs` の `Current::create_query`・`delete_query`・`begin_query`・`end_query`・`write_timestamp`・`write_results_to_buffer`（[gl-backend-skeleton](gl-backend-skeleton.md)） | 同ファイル |
 | 作成と破棄 | `crates/contract/src/backend_gl/device/query_sets.rs` の `GlDevice::create_query_set`・`destroy_query_set` | 同ファイル |
 | 命令の記録 | 同じファイルの `GlDevice::begin_query`・`end_query`・`write_timestamp`。命令は `crates/contract/src/backend_gl/encoder.rs` の `Command`（[gl-command-encoder](gl-command-encoder.md)） | 同ファイル |
 | 命令の実行 | 同じファイルの `QuerySets::begin`・`end`・`write_timestamp`。投入（[gl-submit](gl-submit.md)）が順番の間に呼ぶ | 同ファイル |
-| 呼ぶ所 | 作成・破棄・記録を呼ぶのは試験だけなので、公開の投入がこの命令を実行することは無い。右のコマンドが出す試験でない行は、上の「命令の実行」のもの。`Device::query_sets()` は `None` | `grep -rnE '\.((create\|destroy)_query_set\|(begin\|end)_query\|write_timestamp)\(' crates/contract/src/backend_gl` |
+| 解決 | 同じファイルの `GlDevice::resolve_query_set`（記録）・`run_resolve`（実行）。台帳は共通の `ResolveLedger`（`crates/core/src/query_set.rs`） | 同ファイル |
+| 呼ぶ所 | 作成・破棄・記録を呼ぶのは試験だけなので、公開の投入がこの命令を実行することは無い。右のコマンドが出す試験でない行は、上の「命令の実行」のもの。`Device::query_sets()` は `None` | `grep -rnE '\.((create\|destroy\|resolve)_query_set\|(begin\|end)_query\|write_timestamp)\(' crates/contract/src/backend_gl` |
 
 ## target の選び方
 
@@ -81,9 +82,31 @@ GL の背後実装が、問合せの種類から GL の target を選ぶ関数�
 | 破棄した組を使う投入は `InvalidArgument` で、命令を 1 つも送らない | `a_submission_with_a_released_set_is_refused_without_calling_gl` |
 | 照らした後に別のスレッドが組を破棄しても、その投入は同じ query を使う | `a_set_destroyed_while_its_submission_runs_keeps_its_queries` |
 
-- 結果は読み出さない。模擬は、問合せの値を持たない
+- 結果は CPU 側へ読み出さない。buffer へ書かせる動きは、下の「解決」。模擬は、問合せの値を持たない
 
 コマンドは、上の節のものと同じ。
+
+## 解決
+
+`resolve_query_set` は、組の結果を 1 件 8 バイトで、解決先の offset から添字の順に書く命令を記録する。試験は `backend_gl::device::query_sets::tests` と `backend_gl::gl::tests`。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 記録の時点に照らし、断ると列は変わらない。GL は呼ばない。個数 0 は何も足さない | `a_resolve_is_refused_at_the_record_without_gl` |
+| 実行は、0 で作った一時の buffer に結果を書かせ、`glCopyBufferSubData` で解決先の範囲へ写して、一時の buffer を消す | `a_resolve_reads_only_written_queries_into_a_zeroed_buffer_and_copies_it` |
+| 書いていない query と、始めたままの query は読まない。その場所には 0 が入り、待たない | `a_resolve_of_nothing_written_copies_zeros_without_reading`・`a_query_begun_again_is_read_after_it_is_ended` |
+| 結果の書き込み先は、`GL_QUERY_BUFFER` に束縛できたと GL が答えたときだけ使う | `driver_query_results_are_written_only_while_the_buffer_is_bound`・`simulated_query_results_need_one_of_the_extensions` |
+| 拡張 `GL_ARB_query_buffer_object`・`GL_AMD_query_buffer_object` のどちらも無い context、GLES、GL の buffer を持たない解決先では、投入が `Unsupported`。番号を使わず、どの物も使用中にしない | `a_resolve_is_refused_at_the_submission_where_it_cannot_be_written` |
+| 解決先は、呼び出し側がその投入の印の `poll`・`poll_ex`・`wait_blocking` で完了を確かめるまで、後の投入・解決の記録・CPU 側への読み出しで `InvalidArgument`。`poll_device`・`wait_device` は確かめた状態にしない | `a_destination_is_used_only_after_the_caller_confirms_its_submission`・`only_wait_blocking_confirms_a_destination_among_the_waits`・`an_unconfirmed_destination_is_not_read_by_the_host`・`a_token_of_another_device_does_not_confirm_a_destination`・`a_copy_from_an_unconfirmed_destination_is_refused` |
+| 同じ投入の中で、解決より後に解決先を使う記録は `InvalidArgument`。前の使用は断らない | `a_use_after_the_resolve_in_the_same_submission_is_refused` |
+| 書けなかった解決を含む投入は失敗になり、解決先は解放まで確かめていないまま | `a_failed_resolve_keeps_the_destination_unconfirmed_until_it_is_freed` |
+| 一時の buffer の確保で `GL_OUT_OF_MEMORY` を読んだ投入は `DeviceLost` で、解決先は確かめていないまま | `a_staging_buffer_without_memory_loses_the_device_and_confirms_nothing` |
+| 確かめていない解決先が無い間、`poll`・`poll_ex` は台帳のためにバッファの表の錠を取らない | `a_poll_takes_the_buffer_table_lock_only_while_a_destination_is_unconfirmed` |
+
+- 遮蔽の問合せの値は、GL の target が答える真偽（0 か 1）で、通った数ではない
+- 本物の GL の context での結果は、この頁に無い
+
+コマンドは、上の節のものと同じ。`wait_blocking` を呼ぶ試験は `native-blocking-wait` を足す。
 
 ## 完了の条件の確かめ（TASK-2695 の 5/5）
 

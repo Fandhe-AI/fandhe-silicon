@@ -19,7 +19,7 @@ use super::*;
 
 /// 記録の時点の、ハンドル 1 本の事実。表の中身は写しで持ち、錠は残さない。
 #[derive(Clone, Copy)]
-struct Operand {
+pub(super) struct Operand {
     /// ハンドルの払い出し元がこの device か。
     same_device: bool,
     /// ハンドルの世代が今の世代と同じか。
@@ -30,20 +30,20 @@ struct Operand {
 
 /// 表の項目の事実。
 #[derive(Clone, Copy)]
-struct Entry {
-    id: u64,
+pub(super) struct Entry {
+    pub(super) id: u64,
     /// 発行した世代がハンドルの世代と同じか。
     issued_matches: bool,
     /// ハンドルの大きさが表の長さと同じか。
     size_matches: bool,
-    usage: BufferUsage,
-    byte_len: u64,
+    pub(super) usage: BufferUsage,
+    pub(super) byte_len: u64,
     /// GL の buffer を持つか。確保の後は変わらない。
     gl_buffer: bool,
 }
 
 /// device・世代・表・大きさを、この順に照らして表の事実を返す。
-fn check_operand(operand: Operand) -> Result<Entry, ContractError> {
+pub(super) fn check_operand(operand: Operand) -> Result<Entry, ContractError> {
     if !operand.same_device {
         return Err(ContractError::DeviceMismatch);
     }
@@ -94,13 +94,13 @@ fn check_alignment(op: &str, offsets: &[u64], size: u64) -> Result<(), ContractE
 }
 
 /// `byte_len` のバッファの `offset` から `size` バイトの範囲。収まらなければ `None`。
-fn range_within(offset: u64, size: u64, byte_len: u64) -> Option<Range<usize>> {
+pub(super) fn range_within(offset: u64, size: u64, byte_len: u64) -> Option<Range<usize>> {
     let end = offset.checked_add(size).filter(|end| *end <= byte_len)?;
     Some(usize::try_from(offset).ok()?..usize::try_from(end).ok()?)
 }
 
 /// 範囲の先頭と長さを、GL に渡す型にする。`i32` に収まらなければ `None`。
-fn gl_span(range: &Range<usize>) -> Option<(i32, i32)> {
+pub(super) fn gl_span(range: &Range<usize>) -> Option<(i32, i32)> {
     let offset = i32::try_from(range.start).ok()?;
     let size = i32::try_from(range.len()).ok()?;
     offset.checked_add(size)?;
@@ -108,7 +108,7 @@ fn gl_span(range: &Range<usize>) -> Option<(i32, i32)> {
 }
 
 impl GlDevice {
-    fn operand(&self, buffers: &Buffers, handle: &BufferHandle) -> Operand {
+    pub(super) fn operand(&self, buffers: &Buffers, handle: &BufferHandle) -> Operand {
         let generation = handle.__backend_generation();
         let id = handle.__backend_id();
         let entry = buffers.live.get(&id).map(|buffer| Entry {

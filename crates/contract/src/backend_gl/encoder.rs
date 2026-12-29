@@ -35,6 +35,14 @@ pub(super) enum Command {
     },
     /// `buffer` の `offset` から `size` バイトを 0 で埋める。
     ClearBuffer { buffer: u64, offset: u64, size: u64 },
+    /// `set` の組の `first` 番から `count` 個の結果を、`buffer` の `offset` から 8 バイトずつ書く。
+    ResolveQuerySet {
+        set: u64,
+        first: u32,
+        count: u32,
+        buffer: u64,
+        offset: u64,
+    },
     /// 試験で列の順を見分ける命令。
     #[cfg(test)]
     Numbered(u32),
@@ -80,6 +88,9 @@ impl Command {
             Self::ClearBuffer { buffer, .. } => Some(Used::Buffer(buffer)),
             Self::CopyBuffer { src, dst, .. } => {
                 return [Some(Used::Buffer(src)), Some(Used::Buffer(dst))];
+            }
+            Self::ResolveQuerySet { set, buffer, .. } => {
+                return [Some(Used::QuerySet(set)), Some(Used::Buffer(buffer))];
             }
             #[cfg(test)]
             Self::Numbered(_) => None,

@@ -59,6 +59,8 @@ impl GlDevice {
         let last_use = {
             let buffers = self.lock_buffers();
             let buffer = self.lookup(&buffers, handle)?;
+            // 解決先は、呼び出し側が完了を確かめるまで読ませない。GL は呼ばない。
+            buffers.resolves.check_host_access(handle.__backend_id())?;
             let Some(memory) = &buffer.memory else {
                 return Err(unsupported(OP));
             };
