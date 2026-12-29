@@ -18,6 +18,8 @@ use crate::texture_format::TextureFormat;
 
 mod drm;
 pub use drm::{DrmDeviceNumber, DrmFormatModifier, DrmNode};
+#[cfg(unix)]
+pub use drm::{DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle};
 
 mod same_gpu;
 pub use same_gpu::{

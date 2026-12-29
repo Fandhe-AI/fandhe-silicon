@@ -161,6 +161,10 @@ fn drm_node_keeps_both_sides_apart() {
 #[cfg(unix)]
 mod fd_ownership {
     use super::*;
+    use fandhe_silicon_core::interop::{
+        DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle,
+    };
+    use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, OwnedFd};
 
     /// `/dev/null` を開いた fd を作る（unsafe を使わない）。
@@ -187,6 +191,64 @@ mod fd_ownership {
         let mut image = ExternalImageHandle::__backend_new(1, false).__backend_with_fd(some_fd());
         assert!(image.__backend_take_fd().is_some());
         assert!(image.__backend_take_fd().is_none());
+    }
+
+    /// `handle` を捨てた後、pipe の読み側が EOF を得る（書き側の fd が閉じた）ことを確かめる。
+    fn assert_drop_closes_writer<H>(make: impl FnOnce(OwnedFd) -> H) {
+        let (mut reader, writer) = std::io::pipe().expect("pipe");
+        drop(make(OwnedFd::from(writer)));
+        let mut buf = [0u8; 1];
+        assert_eq!(reader.read(&mut buf).expect("read"), 0);
+    }
+
+    /// 取り出した fd が元の番号のままで、書ける（開いている）ことを確かめる。
+    fn assert_fd_moved_out<H>(make: impl FnOnce(OwnedFd) -> H, take: impl FnOnce(H) -> OwnedFd) {
+        let (mut reader, writer) = std::io::pipe().expect("pipe");
+        let writer = OwnedFd::from(writer);
+        let raw = writer.as_raw_fd();
+        let fd = take(make(writer));
+        assert_eq!(fd.as_raw_fd(), raw);
+        std::fs::File::from(fd).write_all(&[7]).expect("write");
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).expect("read");
+        assert_eq!(buf, [7]);
+    }
+
+    #[test]
+    fn dma_buf_handle_closes_its_fd_once_when_dropped() {
+        assert_drop_closes_writer(|fd| ExternalDmaBufHandle::__backend_new(fd, 16, 4096));
+    }
+
+    #[test]
+    fn drm_image_handle_closes_its_fd_once_when_dropped() {
+        assert_drop_closes_writer(|fd| ExternalDrmImageHandle::__backend_new(fd, 0, Vec::new()));
+    }
+
+    #[test]
+    fn into_fd_moves_the_fd_out() {
+        assert_fd_moved_out(
+            |fd| ExternalDmaBufHandle::__backend_new(fd, 16, 4096),
+            ExternalDmaBufHandle::into_fd,
+        );
+        assert_fd_moved_out(
+            |fd| ExternalDrmImageHandle::__backend_new(fd, 0, Vec::new()),
+            ExternalDrmImageHandle::into_fd,
+        );
+    }
+
+    #[test]
+    fn dma_buf_handle_keeps_both_sizes_apart() {
+        let handle = ExternalDmaBufHandle::__backend_new(some_fd(), 16, 4096);
+        assert_eq!((handle.byte_len(), handle.allocation_size()), (16, 4096));
+    }
+
+    #[test]
+    fn drm_image_handle_keeps_modifier_and_planes() {
+        let plane = DrmPlaneLayout::new(64, 256, 1024);
+        assert_eq!((plane.offset, plane.row_pitch, plane.size), (64, 256, 1024));
+        let planes = vec![plane, DrmPlaneLayout::new(1088, 128, 512)];
+        let handle = ExternalDrmImageHandle::__backend_new(some_fd(), 9, planes.clone());
+        assert_eq!((handle.modifier(), handle.planes()), (9, &planes[..]));
     }
 
     #[test]
