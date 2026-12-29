@@ -331,7 +331,7 @@ pub(super) fn translate_as(
     )
 }
 
-fn translate_limited(
+pub(super) fn translate_limited(
     dialect: Dialect,
     header: &[String],
     validated: &ValidatedCompute,
