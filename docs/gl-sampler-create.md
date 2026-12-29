@@ -70,8 +70,8 @@ private spec 側の記録に従う（ポインタのみ）。
 | (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
 | (2) | 試験 | 出力 (2) の 3 つの feature の組 | どれも 0 failed |
 | (3) | この頁の試験 | 「値の写し」と「作成と破棄」の試験の名前を、出力 (2) の 1 つ目の出力と照らす | 19 個がすべて出力にあり、ok |
-| (4) | 依存と CI の設定 | 3 つの squash の親との差と、時点のコミットの `make deps-check` | 差は無く、終了コード 0 |
-| (5) | unsafe | 3 つの squash の親との差の `unsafe` を含む行と、個数の表の `gl.rs` の値 | 足したのは 2/4 の 5 行だけ。block は 42 から 45、fn は 39 から 41 |
+| (4) | 依存と CI の設定 | 3 つの squash の親との差と、時点のコミットの `make deps-check`（出力 (3)） | 差は無く、終了コード 0 |
+| (5) | unsafe | 3 つの squash の親との差の `unsafe` を含む行と、個数の表の `gl.rs` の値（出力 (4)） | 足したのは 2/4 の 5 行だけ。block は 42 から 45、fn は 39 から 41 |
 | (6) | 利用者のビルドから届かないこと | 出力 (2) の `build_backends::tests::gl_is_never_enabled` と `the_device_offers_no_texture_operations` | どちらも ok |
 | (7) | CI | 時点のコミットの main の push の run（出力 (5)） | success |
 
