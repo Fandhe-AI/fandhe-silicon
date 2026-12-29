@@ -249,3 +249,11 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | -- | --------------- | -------------- |
 | `cap:RESIDENCY_SET`・`cap:RESIDENCY_LIMIT`・`cap:RESIDENCY_PRIORITY`・`cap:PAGEABLE_DEVICE_MEMORY` | `UNLISTED_FEATURE_QUERY` → `metal_residency_query` の答え | `cargo test -p fandhe-silicon-contract --features backend-metal --lib residency_rule_tests` |
 | `xlimit:max_residency_sets_per_command_buffer` | `UNLISTED_LIMIT_VALUE_QUERY` → `metal_residency_limit_of` の答え | 同上 |
+
+## 今の値の補い（base 3ce692b5）
+
+記録時点の表と既存の節は書き換えない。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の表の「表」の行の行数 | `METAL_FEATURE_TABLE` は 15 行 → 16 行（`SHADER_LOG` の 1 行を足した。規則は `MetalRule::AppleFamilyAndMsl`。TASK-1567。[shader-log-capability](shader-log-capability.md)） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |

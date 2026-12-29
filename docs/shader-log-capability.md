@@ -1,12 +1,13 @@
 # シェーダーのログの能力の鍵（TASK-1569）
 
-シェーダー（カーネル）の中から出したログを、診断の口で受け取れるかを能力の問合せで問う鍵と、CUDA の背後実装が返す値の所在を置く。診断の口とメッセージの型は [diagnostic-message](diagnostic-message.md)、ログを受け取る指定は [shader-log-request](shader-log-request.md)。
+シェーダー（カーネル）の中から出したログを、診断の口で受け取れるかを能力の問合せで問う鍵と、CUDA・Metal の背後実装が返す値の所在を置く。診断の口とメッセージの型は [diagnostic-message](diagnostic-message.md)、ログを受け取る指定は [shader-log-request](shader-log-request.md)。
 
 ## 所在
 
 | 項目 | 内容 |
 | ---- | ---- |
 | 鍵 | `crates/core/src/diagnostic_message.rs` の `SHADER_LOG`（`cap:SHADER_LOG`）。公開のパスは `fandhe_silicon_core::diagnostic_message::SHADER_LOG`（feature の条件なし） |
+| Metal の値 | `crates/contract/src/backend_metal.rs` の `METAL_FEATURE_TABLE` の 1 行。規則は `MetalRule::AppleFamilyAndMsl` |
 | CUDA の値 | `crates/contract/src/backend_cuda.rs` の `preset_query`。`cuda_capability_of` が能力の表を引く前に呼ぶ |
 
 - 鍵は `FEATURE_QUERY_KEYS` に入らない。値を持たず能力の表を引いて答える背後実装は、表に行の無い鍵と同じ `Unsupported`・`UnknownFeature` を返す
@@ -19,6 +20,19 @@
 | `SHADER_LOG` | `Unsupported` | `NoApi` | なし |
 
 device を作る時点で捕捉した値と probe の結果を読まない。段階は行の無い鍵と同じ `Unsupported` で、理由は行の無い鍵の `UnknownFeature` と異なる。
+
+## Metal の値
+
+捕捉した Apple の GPU family の世代と、OS の版から決まる MSL の版で答える。
+
+| 捕捉した値 | 段階 | 理由 | 根拠 |
+| ---------- | ---- | ---- | ---- |
+| 世代が 6 以上で、MSL が 3.2 以上 | `S2` | なし | `RuntimeApi` |
+| どちらかが届かない、または読めない | `Unsupported` | `NotSupported` | `RuntimeApi` |
+| 捕捉に失敗した | `S0` | なし | なし |
+
+閾値は Metal Feature Set Tables の Shader logging の行と、Metal Shading Language Specification の `os_log` の節による。
+試験は `crates/contract/src/backend_metal/shader_log.rs` の `the_key_and_the_request_agree_for_every_family_and_version`。
 
 ## 失敗のログの観察
 

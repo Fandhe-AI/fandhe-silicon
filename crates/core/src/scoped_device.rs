@@ -12,6 +12,7 @@ use crate::capability::{
 use crate::capability_entries::CapabilityEntries;
 #[cfg(feature = "ext-interop")]
 use crate::capability_extension_key::EXTERNAL_INTEROP;
+use crate::capability_extension_key::MULTI_QUEUE;
 use crate::capture::{CaptureDestination, CaptureRegion, DeviceCapture};
 use crate::compute_extension::SyncCombination;
 use crate::cuda_tile::TileEntry;
@@ -1851,7 +1852,11 @@ impl Device for ScopedDevice {
         let added = self.run(
             "device.create_queue",
             self.fields(Vec::new),
-            |d| d.create_queue(descriptor),
+            |d| {
+                // WebGPU の queue は 1 つなので、厳しい旗の下では中の device を呼ぶ前に断る。
+                self.gate("create_queue", MULTI_QUEUE)?;
+                d.create_queue(descriptor)
+            },
             |_| Vec::new(),
         )?;
         Ok(Box::new(ScopedQueue {

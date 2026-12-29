@@ -327,6 +327,9 @@ pub trait CommandQueue {
 
     /// 複数の記録先を値で消費して 1 回で投入し、結果を指す印を 1 つ返す（CMD-67）。
     /// `after` は先に完了を待つ投入の印、`wait` は `submit` と同じく先に待つ取り込み済みセマフォ。
+    ///
+    /// Metal の背後実装は、別の列（`Device::create_queue`）の印を渡されると、この呼び出しの中で、先の投入が終わるまで待つ。
+    /// 期限は無い。先の投入が失敗していれば、この投入も、自分の仕事が終わった後に失敗と答える。
     fn submit_many(
         &self,
         commands: Vec<CommandEncoder>,

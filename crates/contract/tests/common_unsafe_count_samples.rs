@@ -483,7 +483,7 @@ const CUDA_EXTRA: [ExpectedFile; 16] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 10] = [
+const METAL_EXTRA: [ExpectedFile; 13] = [
     ExpectedFile {
         path: "src/backend_metal/imp/buffer_map_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/buffer_map_device_tests.rs"),
@@ -510,6 +510,19 @@ const METAL_EXTRA: [ExpectedFile; 10] = [
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/shader_log.rs",
+        source: include_str!("../src/backend_metal/imp/shader_log.rs"),
+        expected: UnsafeCounts {
+            block: 3,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/shader_log_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/shader_log_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/transient_heap.rs",
         source: include_str!("../src/backend_metal/imp/transient_heap.rs"),
         expected: UnsafeCounts {
@@ -525,6 +538,11 @@ const METAL_EXTRA: [ExpectedFile; 10] = [
     ExpectedFile {
         path: "src/backend_metal/indirect_dispatch.rs",
         source: include_str!("../src/backend_metal/indirect_dispatch.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/multi_queue.rs",
+        source: include_str!("../src/backend_metal/multi_queue.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
