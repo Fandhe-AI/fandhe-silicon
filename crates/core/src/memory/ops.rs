@@ -120,6 +120,11 @@ pub trait MemoryOps {
     ///
     /// 対応付け中のバッファへの `upload`・`download_*` は、対応付けた範囲の外でも `InvalidArgument`。
     ///
+    /// 投入の完了を待つ実装では、待ちの間も対応付け中と同じに扱う。そのバッファを使う記録と投入は
+    /// `InvalidArgument`。待ちの間の `unmap`・`free`・`destroy` は待ちを取り消し、`callback` に
+    /// `InvalidArgument` を渡す。対応付け中の `free`・`destroy` は解除を兼ねる。ビューを貸している間の
+    /// `free`・`destroy` は受けるが、貸しているメモリは、ビューが戻るまで解放せず、ほかの確保にも渡さない。
+    ///
     /// native では callback が `Send` でなければならない。`Send` でない値を持つ callback は渡せない:
     ///
     /// ```compile_fail,E0277
@@ -539,12 +544,13 @@ pub trait MemoryOps {
 
     /// `Unified` の置き場のバッファの範囲を、`to` の側へ先に移すよう求める口。
     ///
-    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
-    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    /// 扱う実装は、中身を変えない。扱わない実装は何も変えずに `Unsupported` を返す。
     ///
     /// # Errors
     ///
-    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    /// device を失った後は `DeviceLost`、扱わない背後実装と、移せない device は `Unsupported`。扱う実装では、
+    /// `Unified` でないバッファ、範囲の外、解決の結果や読み戻しを待つバッファは `InvalidArgument`、移せる device かを
+    /// 読めないときと下位の呼び出しが失敗したときは `BackendFailure`。
     fn prefetch_buffer(
         &self,
         buffer: &BufferHandle,
@@ -555,12 +561,12 @@ pub trait MemoryOps {
 
     /// `Unified` の置き場のバッファの範囲の、使われ方を助言する口。
     ///
-    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
-    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    /// 扱う実装は、中身を変えない。扱わない実装は何も変えずに `Unsupported` を返す。
     ///
     /// # Errors
     ///
-    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。扱う実装では、`Unified` でないバッファと
+    /// 範囲の外は `InvalidArgument`、下位の呼び出しが失敗したときは `BackendFailure`。
     fn advise_buffer(
         &self,
         buffer: &BufferHandle,

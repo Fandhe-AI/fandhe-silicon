@@ -353,6 +353,24 @@ pub trait Device: Capabilities + Any {
         None
     }
 
+    /// 診断メッセージの登録と取り出しの口。既定は `None`（持たない）。
+    ///
+    /// 持つ実装だけが上書きする。`None` の device は診断メッセージを届けず、溜めもしない。
+    /// 対応するタスクのポインタ: TASK-1551・TASK-1567。
+    fn diagnostic_messages(
+        &self,
+    ) -> Option<&dyn crate::diagnostic_message::DiagnosticMessageNotify> {
+        None
+    }
+
+    /// 背後実装の側で捨てたログの件数の口。既定は `None`（持たない）。
+    ///
+    /// シェーダーのログを受け取る device だけが上書きする。`None` は、ログを受け取らないことを表し、0 件とは別の答え。
+    /// 対応するタスクのポインタ: TASK-1552・TASK-1567。
+    fn dropped_logs(&self) -> Option<&dyn crate::diagnostic_message::DroppedLogReport> {
+        None
+    }
+
     /// N・G のカーネルを走らせる口。既定は `None`（持たない）。
     ///
     /// 持つ背後実装だけが上書きする。feature `native-blocking-wait` のビルドにだけある。対応するタスクのポインタ: TASK-933。

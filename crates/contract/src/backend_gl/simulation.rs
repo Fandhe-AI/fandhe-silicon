@@ -54,6 +54,9 @@ calls! {
         BufferStorage = "glBufferStorage",
         CopyBufferSubData = "glCopyBufferSubData",
         DeleteBuffers = "glDeleteBuffers",
+        GetBufferSubData = "glGetBufferSubData",
+        MapBufferRange = "glMapBufferRange",
+        UnmapBuffer = "glUnmapBuffer",
         GenFramebuffers = "glGenFramebuffers",
         DeleteFramebuffers = "glDeleteFramebuffers",
         CreateShader = "glCreateShader",
@@ -96,6 +99,9 @@ calls! {
         DeleteSamplers = "glDeleteSamplers",
         GenQueries = "glGenQueries",
         DeleteQueries = "glDeleteQueries",
+        BeginQuery = "glBeginQuery",
+        EndQuery = "glEndQuery",
+        QueryCounter = "glQueryCounter",
         GetQueryObjectuiv = "glGetQueryObjectuiv",
         GetQueryObjectui64v = "glGetQueryObjectui64v",
     }
@@ -255,6 +261,11 @@ impl Simulation {
                 .extend(values.iter().map(|value| (call, *value)));
         });
         self
+    }
+
+    /// `call` の次の回に返す値を、残っている値の前に足す。
+    pub(super) fn answer_next(&self, call: Call, value: u64) {
+        self.with_state(|state| state.answers.insert(0, (call, value)));
     }
 
     /// 値を返す呼び出しを 1 回受ける。失敗の回なら値を使わずに失敗を返し、そうでなければ `answering` の値を 1 つ返す。

@@ -106,6 +106,19 @@ cargo test -p fandhe-silicon-core --lib diagnostic_message
 cargo test -p fandhe-silicon-core --doc diagnostic_message
 ```
 
+## device の口（TASK-1567）
+
+- 所在: `crates/core/src/device.rs` の `Device::diagnostic_messages`（`DiagnosticMessageNotify`）と `Device::dropped_logs`（`DroppedLogReport`）
+- 既定はどちらも `None`。`dropped_logs` の `None` はログを受け取らないことを表し、`Counted(0)`・`Unavailable` とは別の答え
+- どの背後実装も上書きしない
+- device を包む型は、中の device の口をそのまま返す（`crates/core/src/scoped_device.rs`・`validation_layer.rs`、`crates/contract/src/shared_device.rs`・`dispatch_call_probe.rs`・`backend_metal.rs` の `SharedMetalDevice`）
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `crates/core/tests/query_set_device_default.rs` の `diagnostic_ports_default_to_none` | 既定が `None` |
+| `crates/core/tests/scoped_device_forward.rs`・`validation_layer_forward.rs` の `diagnostic_ports_reach_the_inner_device`・`optional_ports_follow_the_inner_device` | 包む型が中の口へ 1 回ずつ届き、中が `None` なら `None` |
+| `crates/contract/src/shared_device.rs` の `every_holder_reaches_the_same_diagnostic_ports` | 分け合う device のどれからも同じ値へ届く |
+
 ## 公開のパスからの試験（5/6）
 
 ### 所在

@@ -1,5 +1,5 @@
 //! instance と adapter の trait と、その値の型を持つ（TASK-2967）。
-//! `InstanceDescriptor`・`MemoryBudgetThresholds` の 2 つの型は値を持つだけで、背後実装を呼ぶ動きは持たない。
+//! `InstanceDescriptor`・`MemoryBudgetThresholds`・`ShaderLogOptions` の 3 つの型は値を持つだけで、背後実装を呼ぶ動きは持たない。
 //! trait の `Instance`・`Adapter` は結果をコールバックで受ける口で、feature の条件なしで公開される。
 //! その場で結果を返す `SyncInstance`・`SyncAdapter` と `AdapterList` は feature `sync-request` の裏にある。
 //! 無効な構成では解決できず、下の例はコンパイルに失敗する。
@@ -55,19 +55,93 @@ pub struct MemoryBudgetThresholds {
     pub for_device_loss: Option<u8>,
 }
 
+/// シェーダー（カーネル）の中から出したログを、診断の口で受け取るための指定。
+///
+/// 既定は受け取らない。`enabled` を立てた記述子で作る device は、`diagnostic_message::SHADER_LOG` が `S2` の
+/// device に限られる。`buffer_bytes` は `enabled` に依らず `check` の範囲に入れる。既定から変えた `buffer_bytes` も、
+/// ログを受け取れない device の要求では断る。
+///
+/// 外の crate は `default()` の後に欄へ代入して組み立てる。
+///
+/// ```
+/// use fandhe_silicon_core::instance::ShaderLogOptions;
+///
+/// let mut options = ShaderLogOptions::default();
+/// assert!(!options.enabled);
+/// assert_eq!(options.buffer_bytes, ShaderLogOptions::DEFAULT_BUFFER_BYTES);
+/// options.enabled = true;
+/// options.buffer_bytes = 64 * 1024;
+/// assert_eq!(options.check(), Ok(()));
+/// ```
+///
+/// 構造体の式では作れない。
+///
+/// ```compile_fail,E0639
+/// use fandhe_silicon_core::instance::ShaderLogOptions;
+///
+/// let _options = ShaderLogOptions {
+///     enabled: true,
+///     buffer_bytes: 1024,
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ShaderLogOptions {
+    /// ログを受け取るか。既定は `false`。
+    pub enabled: bool,
+    /// device の側でログを溜めるバッファの大きさ（バイト）。既定は [`Self::DEFAULT_BUFFER_BYTES`]。
+    pub buffer_bytes: u32,
+}
+
+impl ShaderLogOptions {
+    /// `buffer_bytes` の既定（1 MiB）。
+    pub const DEFAULT_BUFFER_BYTES: u32 = 1 << 20;
+
+    /// `buffer_bytes` の上限（64 MiB。この値を含む）。
+    pub const MAX_BUFFER_BYTES: u32 = 64 << 20;
+
+    /// `buffer_bytes` が 1 以上 [`Self::MAX_BUFFER_BYTES`] 以下かを確かめる。
+    ///
+    /// # Errors
+    ///
+    /// 範囲の外: `ContractError::InvalidArgument`
+    pub fn check(&self) -> Result<(), ContractError> {
+        if (1..=Self::MAX_BUFFER_BYTES).contains(&self.buffer_bytes) {
+            return Ok(());
+        }
+        Err(ContractError::InvalidArgument(format!(
+            "shader log buffer size must be between 1 and {} bytes: {}",
+            Self::MAX_BUFFER_BYTES,
+            self.buffer_bytes
+        )))
+    }
+}
+
+impl Default for ShaderLogOptions {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            buffer_bytes: Self::DEFAULT_BUFFER_BYTES,
+        }
+    }
+}
+
 /// instance を作るときに渡す記述子。
 ///
 /// 外の crate は `default()` の後に欄へ代入して組み立てる。
 ///
 /// ```
 /// use fandhe_silicon_core::backend_set::BackendSet;
-/// use fandhe_silicon_core::instance::{InstanceDescriptor, MemoryBudgetThresholds};
+/// use fandhe_silicon_core::instance::{
+///     InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
+/// };
 /// use fandhe_silicon_core::instance_flags::InstanceFlags;
 ///
 /// let mut descriptor = InstanceDescriptor::default();
 /// assert_eq!(descriptor.backends, BackendSet::all());
 /// assert_eq!(descriptor.flags, InstanceFlags::empty());
 /// assert_eq!(descriptor.memory_budget_thresholds, MemoryBudgetThresholds::default());
+/// assert_eq!(descriptor.shader_log, ShaderLogOptions::default());
 /// descriptor.backends = BackendSet::VULKAN;
 /// assert_eq!(descriptor.backends, BackendSet::VULKAN);
 /// ```
@@ -76,13 +150,16 @@ pub struct MemoryBudgetThresholds {
 ///
 /// ```compile_fail,E0639
 /// use fandhe_silicon_core::backend_set::BackendSet;
-/// use fandhe_silicon_core::instance::{InstanceDescriptor, MemoryBudgetThresholds};
+/// use fandhe_silicon_core::instance::{
+///     InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
+/// };
 /// use fandhe_silicon_core::instance_flags::InstanceFlags;
 ///
 /// let _descriptor = InstanceDescriptor {
 ///     backends: BackendSet::all(),
 ///     flags: InstanceFlags::empty(),
 ///     memory_budget_thresholds: MemoryBudgetThresholds::default(),
+///     shader_log: ShaderLogOptions::default(),
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +171,8 @@ pub struct InstanceDescriptor {
     pub flags: InstanceFlags,
     /// メモリ予算の閾値。既定は 2 欄とも `None`。
     pub memory_budget_thresholds: MemoryBudgetThresholds,
+    /// シェーダーのログの受け取りの指定。既定は受け取らない。
+    pub shader_log: ShaderLogOptions,
 }
 
 // `BackendSet` は `Default` を持たないため、derive にせず手で書く。
@@ -103,6 +182,7 @@ impl Default for InstanceDescriptor {
             backends: BackendSet::all(),
             flags: InstanceFlags::empty(),
             memory_budget_thresholds: MemoryBudgetThresholds::default(),
+            shader_log: ShaderLogOptions::default(),
         }
     }
 }

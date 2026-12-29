@@ -138,6 +138,7 @@ fn table_values() {
         listed(accepted_pipeline_inputs(BackendKind::Metal)),
         vec![
             K::Msl,
+            K::Wgsl,
             K::MslSpecialized,
             K::MslWithOptions,
             K::MslSpecializedWithOptions
@@ -162,7 +163,7 @@ fn table_is_const() {
 fn tail(backend: BackendKind) -> &'static str {
     match backend {
         BackendKind::Metal => {
-            "accepted inputs are Msl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions"
+            "accepted inputs are Msl, Wgsl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions"
         }
         BackendKind::Cuda => "accepted inputs are CudaC, Ptx, Wgsl, CudaCWithOptions",
         _ => "it accepts no inputs",

@@ -13,10 +13,15 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_metal.rs",
         source: include_str!("../src/backend_metal.rs"),
         expected: UnsafeCounts {
-            block: 30,
+            block: 32,
             func: 3,
             ..UnsafeCounts::ZERO
         },
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/buffer_map_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/buffer_map_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
         path: "src/backend_metal/imp/indirect_dispatch_device_tests.rs",
@@ -64,6 +69,11 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_metal/residency.rs",
         source: include_str!("../src/backend_metal/residency.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/shader_log.rs",
+        source: include_str!("../src/backend_metal/shader_log.rs"),
         expected: UnsafeCounts::ZERO,
     },
 ];

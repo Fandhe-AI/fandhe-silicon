@@ -19,6 +19,7 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::graphics::DepthFormat;
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::sampler::SamplerDescriptor;
+use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -92,6 +93,14 @@ fn wgsl() -> PipelineInput<'static> {
     PipelineInput::Wgsl {
         source: "s",
         entry_point: "k",
+    }
+}
+
+fn wgsl_with_options() -> PipelineInput<'static> {
+    PipelineInput::WgslWithOptions {
+        source: "s",
+        entry_point: "k",
+        options: WgslOptions::new(),
     }
 }
 
@@ -269,7 +278,7 @@ fn unsupported_languages_are_rejected_by_every_pipeline_entry_through_the_public
 }
 
 // ERR-13
-/// `Wgsl` と、提供しない操作（`create_sampler`・空でない `wait` の投入）が、操作の名前つきの `Unsupported` を返し、番号を消費しない。
+/// compute の `WgslWithOptions` と、描画の `Wgsl` と、提供しない操作（`create_sampler`・空でない `wait` の投入）が、操作の名前つきの `Unsupported` を返し、番号を消費しない。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_with_their_names() {
@@ -280,10 +289,12 @@ fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_
         let empty = BindingLayout::new(vec![]);
         let mut errors = Vec::new();
 
-        let plain = compute.create_pipeline(wgsl(), &empty).err();
+        let plain = compute.create_pipeline(wgsl_with_options(), &empty).err();
         assert_eq!(plain, unsupported("create_pipeline"));
         errors.extend(plain);
-        let checked = compute.create_pipeline_checked(wgsl(), &empty, &[]).err();
+        let checked = compute
+            .create_pipeline_checked(wgsl_with_options(), &empty, &[])
+            .err();
         assert_eq!(checked, unsupported("create_pipeline"));
 
         let layout = render_layout();

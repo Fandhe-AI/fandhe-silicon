@@ -27,12 +27,28 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 
 | 実装 | 返し |
 | ---- | ---- |
-| Metal・Vulkan・CUDA・GL の背後実装 | ロスト済みなら `DeviceLost`、違えば `Unsupported`（`op` は操作の名前）。引数は照らさない。`map_async` は呼び出しの中でコールバックに渡す |
+| Vulkan・CUDA・GL の背後実装 | ロスト済みなら `DeviceLost`、違えば `Unsupported`（`op` は操作の名前）。引数は照らさない。`map_async` は呼び出しの中でコールバックに渡す |
+| Metal の背後実装 | 下の「Metal の背後実装の動き」の節のとおり |
 | 試験用の device（`StubDevice`） | 下の「試験用の device の動き」の節のとおり |
 | `ScopedDevice`（`__backend_scoped` の包み） | 引数を変えずに中の device へ渡す。記録つきなら 1 行を書く。`map_async` の行は結果が届いた時点で書き、`write` は書き込みの向きなら 1 |
 | `ValidationLayer` | 引数を変えずに中の device へ渡す。`map_async` だけ、渡す前に用途を照らす（読み出しは `MAP_READ`、書き込みは `MAP_WRITE`）。食い違えばコールバックに `ValidationFailed` を渡し、中の device を呼ばない |
 
-`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の問合せの値（[metal-capability-query](metal-capability-query.md)・[cuda-capability-query](cuda-capability-query.md)）は device の性質から決まり、Metal と CUDA では `S2` になる device がある。その device でも、4 つの操作は `Unsupported` を返す。
+`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の問合せの値（[metal-capability-query](metal-capability-query.md)・[cuda-capability-query](cuda-capability-query.md)）は device の性質から決まり、Metal と CUDA では `S2` になる device がある。Metal は、この値が `Unsupported` でも `S0` でもない device で対応付けを持つ。CUDA は、`S2` の device でも 4 つの操作が `Unsupported` を返す。
+
+## Metal の背後実装の動き
+
+`crates/contract/src/backend_metal.rs`。照らす順は、ロスト・能力・別の device・ハンドル・操作ごとの条件。
+
+| 項目 | 動き |
+| ---- | ---- |
+| 対応付けられるバッファ | shared の storage のもの。取り込んだバッファ（`buffer_from_native`）は `map_async` が `Unsupported` |
+| `map_async` の完了 | そのバッファを使う投入が終わっていなければ、`download_async` と同じ駆動の点で 1 回渡す。終わっていれば呼び出しの中で渡す。待った投入が失敗なら `BackendFailure`、ロストなら `DeviceLost` で、対応付けは残らない |
+| `map_async` の拒否 | 読み戻しが待っている間と、確かめていない解決先は `InvalidArgument` |
+| 対応付けの待ちの間と対応付け中 | `upload`・`download_*`・`map_async` と、そのバッファを使う記録と投入が `InvalidArgument` |
+| ビュー | バッファの共有のメモリをそのまま指す。読み取り用は同時に複数、書き込み用は 1 つだけ |
+| `unmap` | 待ちの間は取り消して、コールバックに `InvalidArgument` を渡す。書いた内容は、解除の後の投入と `download_*` で読める |
+| ビューを貸している間の `free`・`destroy` | 受ける。実体は、ビューが全部戻り、使った投入が終わった後の回収で手放す。待つ間は `pending_release_count` に数える |
+| 落とさないビュー | 解除は拒まれ、実体は device を落とした後も解放しない |
 
 ## 試験用の device の動き
 
@@ -72,7 +88,9 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | `crates/core/tests/stub_device_map.rs` の `strict_devices_map_the_buffers_they_accept` | 旗の下で、通る 4 組のバッファを対応付けられること |
 | `crates/core/tests/device_trace_ops.rs` の `a_mapping_line_carries_the_direction_and_the_range` | 記録の行の字句 |
 | `crates/core/tests/validation_layer_checks.rs` の `map_async_checks_the_usage_of_its_direction`・`a_loss_reported_by_unmap_or_a_view_stops_the_checks` | 用途の照らしと、`DeviceLost` を受けた後に照らしが止まること |
-| `crates/contract/tests/memory_map_ports_source.rs` | Metal・Vulkan・CUDA の背後実装の本体が上の表の形であること（ソースを読む。device は開かない） |
+| `crates/contract/tests/memory_map_ports_source.rs` | Vulkan・CUDA の背後実装の本体が上の表の形であることと、Metal がメモリを貸す前と、バッファに触れる所で照らすこと（ソースを読む。device は開かない） |
+| `crates/contract/src/backend_metal.rs` の `map_ledger_tests` | Metal の対応付けの状態と貸し出しの数え（device は開かない） |
+| `crates/contract/src/backend_metal/imp/buffer_map_device_tests.rs` | Metal の上の節の動き（Metal の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_gl/device.rs` の単体試験 `every_other_operation_is_unsupported_and_calls_no_gl_function`・`a_missing_mark_loses_the_device_and_a_release_still_deletes_later` | GL の背後実装の返し（ロストの前は `Unsupported`、後は `DeviceLost`）。模擬の GL を使う |
 
 ## 確かめ方
@@ -81,6 +99,8 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 cargo test -p fandhe-silicon-core --all-features --test memory_map_ports --test stub_device_map --test device_trace_ops --test scoped_device_strict --test validation_layer_checks
 cargo test -p fandhe-silicon-core --all-features --lib stub_device
 cargo test -p fandhe-silicon-contract --test memory_map_ports_source
+cargo test -p fandhe-silicon-contract --features backend-metal --lib map_ledger
+cargo test -p fandhe-silicon-contract --features backend-metal --lib buffer_map_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-gl --lib backend_gl::device
 cargo test -p fandhe-silicon-core --all-features --doc memory::ops
 make doctest-error-code-check

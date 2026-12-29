@@ -41,13 +41,14 @@ context を current にする口（`MarkSource`）を実装する型は試験の
 | 落とす | 順番を取り、作ったのと逆の順に 1 回ずつ消す | 同上 |
 | 名前を作れないとき | そこで止め、エラーを読み切り、それまでに作った物を 1 回ずつ消して `DeviceUnavailable` | `each_failed_creation_deletes_what_was_made_and_ends_the_context` |
 | 最後にエラーがあるとき | 全部の物を 1 回ずつ消して `DeviceUnavailable` | `an_error_at_the_end_deletes_everything` |
+| 前の device が残したエラー | 2 回目からは、物を作る前に読み切って取っておき、次の投入の失敗にする。続けられないエラーなら `DeviceUnavailable` | `an_error_left_by_an_earlier_device_is_kept_and_the_next_one_opens`・`a_fatal_error_left_by_an_earlier_device_stops_the_next_opening` |
 | メモリ不足の後 | 名前を作れなかったか、読んだエラーに `GL_OUT_OF_MEMORY` があった context では、次からは GL の関数を呼ばずに `DeviceUnavailable`。ほかのエラーの後は、もう 1 回開ける | `each_failed_creation_deletes_what_was_made_and_ends_the_context`・`an_error_at_the_end_deletes_everything`・`a_context_that_failed_without_running_out_of_memory_opens_again` |
 | エラーが無くならないとき | 16 回で読むのをやめ、エラーがあったものとして扱う | `a_driver_that_repeats_an_error_does_not_hang_the_opening` |
 | 順番が来ないとき | 開く処理は `DeviceUnavailable`。落とすときは物を残す。どちらも呼び出しは 1 回もしない | `without_the_turn_nothing_is_called_and_the_objects_are_left` |
 | 印を作れないとき | 順番が来ないときと同じで、GL の関数は呼ばない | `a_missing_mark_calls_no_gl_function` |
 | 要求 | `Shared`・`Imported` は `Unsupported`、`CpuOnly` は `InvalidCombination`、`Graphics` は feature `graphics` が無ければ `InvalidCombination`。順番を取る前に返す。feature `graphics` があれば `Graphics` の要求で開ける | `a_request_it_cannot_serve_is_rejected_before_any_call`・`a_graphics_request_opens_with_the_feature` |
 | device の情報 | 世代は作るたびに増え、診断の背後実装の名前は `gl`。device が在る間は context が落ちない | `the_device_describes_itself_and_keeps_the_context_alive` |
-| 操作 | バッファの確保と解放・メモリの報告と最大の戻し（[gl-buffer-create](gl-buffer-create.md)）のほかは、メモリと投入の操作は `Unsupported`、投入の印の問合せは `Lost`、上限はどれも 0。GL の関数は呼ばない | `every_other_operation_is_unsupported_and_calls_no_gl_function` |
+| 操作 | バッファの確保と解放・メモリの報告と最大の戻し（[gl-buffer-create](gl-buffer-create.md)）のほかは、メモリの操作は `Unsupported`、この device が返していない投入の印の問合せは `Lost`、上限はどれも 0。投入と待ちは [gl-submit](gl-submit.md)。GL の関数は呼ばない | `every_other_operation_is_unsupported_and_calls_no_gl_function` |
 | バッファの計数器と割り当ての報告 | 開いた直後は、作成と解放も下位の確保も 0、報告は空。遅延解放の件数は 0。開くときに作る 0 で埋めたバッファは数えない（[device-resource-report](device-resource-report.md)） | 同上 |
 
 - 残した物は、context が終わるまで消えない
@@ -107,7 +108,7 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 - 上限（`GL_MAX_LABEL_LENGTH`）より短い名前は、関数のポインタが無い context では送らず、命名の失敗に数えない
 - バッファは名前を受ける引数が無く、付けない。問合せの組の query は、使うまで GL の物でないので付けない
 - 基盤が内側で使う物（vertex array object・0 で埋めたバッファ・framebuffer・シェーダーとプログラム）と sync には付けない
-- グループを GL に積む関数は無い
+- 記録先の名前を debug の組にする動きは [gl-submit](gl-submit.md) の「記録先の名前」
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
 
@@ -124,6 +125,108 @@ private spec 側の記録に従う（ポインタのみ）。
 | 4 | 口を実装する型が試験のビルドにだけ在ることと、GL を数えないことの試験 | `git grep -n 'MarkSource for' <時点のコミット> -- crates`、`git grep -n -A1 'cfg(test)' <時点のコミット> -- crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/context.rs`、`cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib build_backends::tests::gl_is_never_enabled` | 実装は 3 件。`context.rs` の 2 件は `#[cfg(test)]` の付いた `tests` の中、`simulation.rs` の 1 件は `#[cfg(test)]` で取り込む module の中。試験は終了コード 0、1 passed |
 | 5 | main の push の CI | `gh run view 51833550710 --json status,conclusion,headSha` と `git merge-base --is-ancestor a88d74d0 a88d74d0ff85bd59abaaba77ac7d452f0c89f61b` | run `51833550710`（headSha `a88d74d0ff85bd59abaaba77ac7d452f0c89f61b`）は completed / success。祖先の確かめは終了コード 0 |
 | 6 | 依存の記録が変わっていないこと | `git diff --name-only <squash>~1 <squash> -- Cargo.lock deps-approved.toml` を squash ごと | 3 つとも出力は空 |
+
+試験は模擬の口だけを使う。本物の GL の context での結果は、この頁に無い。
+
+## 完了の条件の確かめ（TASK-2610 の 4/4）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `83d6ec8ff2308a4a1d12409fde08e147070943df`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/4 | #23167 | `eecfd6db` |
+| 2/4 | #23238 | `da409c92` |
+| 3/4 | #23365 | `7ee74c80` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
+| (2) | 試験 | 出力 (2) の 3 つの feature の組 | どれも 0 failed |
+| (3) | 名前を送る所の試験 | この頁の「名前を送るかの門」「物に名前を付ける」と [gl-adapter](gl-adapter.md) の「debug の関数の選び方」の試験の名前を、出力 (2) の 1 つ目の出力と照らす | 18 個がすべて出力にあり、ok |
+| (4) | 依存と CI の設定 | 3 つの squash の親との差と、時点のコミットの `make deps-check` | 差は無く、終了コード 0 |
+| (5) | unsafe | 3 つの squash の親との差の `unsafe` を含む行と、個数の表の `gl.rs` の値 | 足したのは 3/4 の 4 行だけ。block は 46 から 48、fn は 42 から 44 |
+| (6) | 利用者のビルドから届かないこと | 出力 (2) の `build_backends::tests::gl_is_never_enabled` と、出力 (5) | 試験は ok。`egl.rs` に `object_label` の行は無い |
+| (7) | CI | 時点のコミットの main の push の run（出力 (6)） | success |
+
+出力 (1):
+
+```text
+$ for c in eecfd6db da409c92 7ee74c80; do git merge-base --is-ancestor $c 83d6ec8f; echo "$c exit=$?"; done
+eecfd6db exit=0
+da409c92 exit=0
+7ee74c80 exit=0
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples
+running 465 tests
+test result: ok. 465 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics,native-blocking-wait,sync-request,test-support --lib
+running 556 tests
+test result: ok. 556 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,api-validation --lib
+running 467 tests
+test result: ok. 467 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in eecfd6db da409c92 7ee74c80; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== eecfd6db
+== da409c92
+== 7ee74c80
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in eecfd6db da409c92 7ee74c80; do echo "$c +$(git diff -U0 $c^ $c -- crates | grep '^+' | grep -v -e '^+++ ' -e 'forbid(unsafe_code)' | grep -c unsafe) -$(git diff -U0 $c^ $c -- crates | grep '^-' | grep -v -e '^--- ' -e 'forbid(unsafe_code)' | grep -c unsafe)"; done
+eecfd6db +0 -0
+da409c92 +0 -0
+7ee74c80 +4 -0
+$ git show 7ee74c80^:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 46,
+            func: 42,
+$ git show 7ee74c80:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 48,
+            func: 44,
+```
+
+出力 (5):
+
+```text
+$ git grep -c object_label 83d6ec8f -- crates/contract/src/backend_gl/egl.rs; echo "exit=$?"
+exit=1
+```
+
+出力 (6):
+
+```text
+$ gh run view 52320530310 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+83d6ec8ff2308a4a1d12409fde08e147070943df
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+```
 
 試験は模擬の口だけを使う。本物の GL の context での結果は、この頁に無い。
 

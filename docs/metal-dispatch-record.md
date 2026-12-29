@@ -57,7 +57,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_met
 
 - `free` は、そのバッファを最後に使った投入が終わっていなければ、ゼロ化も pool への回しもせず、解放の保留へ置く。
 - 投入が終わった（完了または失敗）後、駆動する 6 つの呼び出しの中で回収し、ゼロ化して pool へ回す（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）。
-- 使用中のバッファへの `upload`・`download_blocking` は `InvalidArgument` で、内容を変えない。`download_async` は登録して戻り、投入が終わった後の駆動で 1 回渡す。完了の後は通る。
+- 使用中のバッファへの `upload` は `InvalidArgument` で、内容を変えない。`download_blocking` は使った投入が終わるまで待って読む（[memory-placement](memory-placement.md)）。`download_async` は登録して戻り、投入が終わった後の駆動で 1 回渡す。完了の後は通る。
 
 | 試験（`pending_release_tests`） | 期待 |
 | ------------------------------- | ---- |
@@ -141,7 +141,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_me
 | `an_offset_past_the_length_is_rejected_and_the_exact_length_runs` | 長さを超える offset は拒否し、長さちょうどは走る |
 | `freeing_a_buffer_of_a_held_submission_keeps_it_until_completion` | 投入中のバッファの `free` は完了まで解放の保留に置かれる |
 | `reads_and_writes_of_an_in_use_buffer_are_rejected_until_completion` | 使用中のバッファの読み書きは完了まで拒否される |
-| `download_blocking_of_an_in_use_buffer_is_rejected_until_completion` | 使用中のバッファの `download_blocking` は完了まで拒否される |
+| `download_blocking_does_not_wait_for_an_uncommitted_submission` | 確定していない投入が使うバッファの `download_blocking` は、待たずに `BackendFailure` を返す |
 | `submit_many_with_two_encoders_completes_both_with_one_token` | 2 つの記録先を `submit_many` で投入し、1 つの印で両方が完了する |
 | `record_time_rejections_leave_the_encoder_records_unchanged` | 記録の時点の拒否は記録先の記録を変えない |
 
@@ -289,7 +289,7 @@ compute パイプラインの中身の出どころを、作る口が device の�
 
 ## WGSL から作ったパイプラインの照らし（TASK-496 の 3/5）
 
-dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indirect_ex` が使う）は、WGSL から作ったパイプラインなら、`check_dispatch_args` が通った後に `check_wgsl_dispatch`（device に触らない純粋関数）で照らす。拒否は記録の前に返る。WGSL を MSL にする変換の口を持つのは単体試験のビルドだけなので、製品のビルドにこの照らしが働くパイプラインは無い。
+dispatch の記録の本体 `record_dispatch`（`dispatch_ex` と `dispatch_indirect_ex` が使う）は、WGSL から作ったパイプラインなら、`check_dispatch_args` が通った後に `check_wgsl_dispatch`（device に触らない純粋関数）で照らす。拒否は記録の前に返る。製品のビルドでも、`Wgsl` から作ったパイプラインにこの照らしが働く。記録の投入は、ほかのパイプラインと同じく `Unsupported`。
 
 | 項目 | 拒否の入力 | 値 |
 | ---- | ---------- | -- |

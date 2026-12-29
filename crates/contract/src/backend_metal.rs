@@ -166,6 +166,7 @@ use fandhe_silicon_core::memory::{
     validate_placement, validate_usage_for_role,
 };
 use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
+use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType, RecordedUse, ResolveLedger};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -223,6 +224,10 @@ use objc2_metal::MTLOrigin;
 // グループの数をバッファから読む dispatch の記録の値と照らし（TASK-777 のポインタ）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod indirect_dispatch;
+
+// シェーダーのログの写しと受け皿の表（TASK-1567 のポインタ）。
+#[cfg_attr(not(test), allow(dead_code))]
+mod shader_log;
 
 // 追加の queue の順序の判定（TASK-326 のポインタ）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -305,9 +310,9 @@ type AcceptedPipelineInput<'a> = (&'a str, &'a str, &'a [FunctionConstant], bool
 /// `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` は取り出して返す
 /// （`Msl`・`MslWithOptions` の function constant は空の並びで、末尾は `false`。
 /// `MslSpecialized`・`MslSpecializedWithOptions` は並びが空でも末尾が `true`）。
-/// WGSL は、この背後実装が提供しない操作として `Unsupported` にする。
+/// WGSL は `Unsupported` にする（compute の作る操作の `Wgsl` は、`with_msl_input` が変換した MSL の入力で届く）。
 /// ほかの言語の成果物は `ArtifactRejected { kind: "unsupported-input", .. }` にし、理由に受け取った
-/// variant 名と受け付ける variant を英語で載せる。`PipelineInput` は `#[non_exhaustive]` なので、
+/// variant 名と受け付ける variant（描画の段と共通の、上の 4 つ）を英語で載せる。`PipelineInput` は `#[non_exhaustive]` なので、
 /// 知らない variant も `Unsupported` にする（fail-closed）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn classify_pipeline_input<'a>(
@@ -1914,8 +1919,8 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
     Ok((msl, wgsl))
 }
 
-/// 検証を通した入口点を MSL にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる。単体試験のビルドだけにある（TASK-1627）。
-#[cfg(test)]
+/// 検証を通した入口点を MSL にする変換の口。範囲の検査なしの出力は、束縛した範囲の外の添字を範囲の中へ寄せる（TASK-1627）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn translate_to_msl(
     validated: &ValidatedCompute,
     bounds_checks: bool,
@@ -1927,6 +1932,16 @@ fn translate_to_msl(
         entry_point,
         lengths,
     })
+}
+
+/// 単体試験のほかのビルドの、入力の種類ごとの変換の口。`Wgsl` だけが持ち、`WgslWithOptions` は選択によらず持たない（TASK-1627）。
+/// core の受け付けの表（`accepted_pipeline_inputs`）の `Metal` の列と同じ種類にする。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn wgsl_translator_of(kind: PipelineInputKind) -> Option<WgslToMsl> {
+    match kind {
+        PipelineInputKind::Wgsl => Some(translate_to_msl),
+        _ => None,
+    }
 }
 
 /// WGSL から作ったパイプラインが、投入の記録の照らしとコンパイルの情報のために持つもの。
@@ -4017,6 +4032,34 @@ fn judge_read<E>(
     })
 }
 
+/// `download_blocking` が待った後の判定を結果に写す。`Ok` のときだけ内容を読んでよい。
+///
+/// `None`（待った後も終わったと分からない投入がある）は、内容を読ませずに `BackendFailure` にする。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn blocking_read_result(
+    outcome: Option<ReadOutcome<Option<String>>>,
+    current_generation: u64,
+) -> Result<(), ContractError> {
+    let failure = |detail: String| {
+        Err(ContractError::BackendFailure {
+            op: "download_blocking",
+            backend: BackendKind::Metal,
+            detail,
+        })
+    };
+    match outcome {
+        Some(ReadOutcome::Read) => Ok(()),
+        Some(ReadOutcome::Lost) => Err(ContractError::DeviceLost {
+            generation: current_generation,
+        }),
+        Some(ReadOutcome::Failed(detail)) => {
+            failure(detail.unwrap_or_else(|| "the submission ended with an error".into()))
+        }
+        None => failure("a submission is still pending after the wait".into()),
+    }
+}
+
 /// 読み戻しの待ち 1 件。
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
 struct PendingRead<T> {
@@ -4140,7 +4183,7 @@ impl<T> PendingReads<T> {
 }
 
 /// 対応付け 1 件の状態。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct Mapping {
     /// `begin` が払い出す番号。解除の後に同じバッファを対応付け直したものと区別する。
     ticket: u64,
@@ -4157,14 +4200,14 @@ struct Mapping {
     released: bool,
 }
 
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl Mapping {
     fn is_lent(&self) -> bool {
         self.writer || self.readers > 0
     }
 }
 
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Default)]
 struct MapState {
     /// バッファの slot から対応付けへの表。
@@ -4175,7 +4218,7 @@ struct MapState {
     last: u64,
 }
 
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl MapState {
     fn issue(&mut self) -> Result<u64, ContractError> {
         self.last = self.last.checked_add(1).ok_or_else(|| {
@@ -4190,13 +4233,13 @@ impl MapState {
 /// ビューの戻し先は `Arc` でこの値だけを持ち、Metal の物を持たない（別のスレッドで落としてもよい）。
 /// 戻しは数えを減らすだけで、バッファの手放しは device の回収の点が行う。
 /// 中の錠は葉で、持ったままほかの錠を取らない。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Default)]
 struct MapLedger {
     state: Mutex<MapState>,
 }
 
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl MapLedger {
     fn lock(&self) -> MutexGuard<'_, MapState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -22819,8 +22862,6 @@ mod imp {
     use super::sweep_stale_table;
     #[cfg(feature = "native-blocking-wait")]
     use super::unissued_wait_error;
-    #[cfg(feature = "native-blocking-wait")]
-    use super::wait_result;
     use super::with_msl_input;
     use super::{ArgList, BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
     use super::{
@@ -22874,6 +22915,8 @@ mod imp {
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
     use super::{WgslDispatch, check_wgsl_dispatch};
+    #[cfg(feature = "native-blocking-wait")]
+    use super::{blocking_read_result, judge_read, wait_result};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::object_label::label_for_native;
@@ -22901,6 +22944,7 @@ mod imp {
     use fandhe_silicon_core::pipeline_compile_info::{
         CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
     };
+    use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
     use fandhe_silicon_core::query_set::{RecordedUse, ResolveLedger};
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -22917,6 +22961,7 @@ mod imp {
     use super::artifact_path_str;
     use super::{ARTIFACT_READ_LIMIT, read_written_artifact};
     use crate::metal_cache_scratch::CacheScratch;
+    use core::mem::MaybeUninit;
     #[cfg(feature = "artifact-inspection")]
     use fandhe_silicon_core::artifact::ArtifactHooks;
     use fandhe_silicon_core::capability::{
@@ -22941,10 +22986,12 @@ mod imp {
     };
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
+    use fandhe_silicon_core::feature_key::FEATURE_MAPPABLE_PRIMARY_BUFFERS;
     use fandhe_silicon_core::memory::{
         AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
         MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority, ResidencySetHandle, UsageRole,
-        check_memory_budget, validate_allocation_size,
+        check_memory_budget, validate_allocation_size, validate_buffer_range,
+        validate_map_alignment, validate_usage_for_role,
     };
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
@@ -23627,6 +23674,18 @@ mod imp {
 
         fn pipeline_caches(&self) -> Option<&dyn PipelineCacheOps> {
             self.inner.pipeline_caches()
+        }
+
+        fn diagnostic_messages(
+            &self,
+        ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DiagnosticMessageNotify> {
+            self.inner.diagnostic_messages()
+        }
+
+        fn dropped_logs(
+            &self,
+        ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DroppedLogReport> {
+            self.inner.dropped_logs()
         }
 
         #[cfg(feature = "graphics")]
@@ -24993,8 +25052,8 @@ mod imp {
     /// 読み戻しの結果を受ける callback。投入が終わった後の駆動の中で 1 回だけ呼ぶ。
     type ReadCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
 
-    /// 読み戻しの待ちの間に、そのバッファを使う投入・記録・`upload` を拒むときの文言。
-    const PENDING_READ: &str = "buffer has a download_async read waiting for delivery";
+    /// 読み戻し（`download_async`・`download_blocking`）の待ちの間に、そのバッファを使う投入・記録・`upload` を拒むときの文言。
+    const PENDING_READ: &str = "buffer has a read-back waiting for its submissions";
 
     /// `free` が読み戻しの待ちを取り消すときに callback へ渡す文言。
     const CANCELLED_READ: &str = "download_async was cancelled because the buffer was freed";
@@ -25020,8 +25079,6 @@ mod imp {
     const CANCELLED_MAP: &str = "map_async was cancelled before it completed";
 
     /// `map_async` の待ちの 1 件（識別子は一覧側が持つ）。
-    // 作る所（`map_async`）は次の段で足す。
-    #[allow(dead_code)]
     struct MapRequest {
         buffer_generation: u64,
         /// バッファの slot と、`MapLedger::begin` が返した番号。
@@ -25041,6 +25098,35 @@ mod imp {
         src_offset: u64,
         byte_len: u64,
         callback: ReadCallback,
+    }
+
+    /// `download_blocking` の表の錠の下での照らしの結果。
+    #[cfg(feature = "native-blocking-wait")]
+    enum BlockingRead<'a> {
+        /// 待つ投入が無い。その場で読む。
+        Now,
+        /// 投入を待つ。`groups` は待つ投入の列の写し、`hold` は読み終えるまで生かす印。
+        Wait {
+            waits: Vec<u64>,
+            groups: Vec<Vec<CommandBuffer>>,
+            hold: HeldRead<'a>,
+        },
+    }
+
+    /// `download_blocking` が待って読み終えるまで、そのバッファを読み戻しの待ちとして数える印。
+    ///
+    /// 生きている間、そのバッファを使う記録・投入・`upload` は `PENDING_READ` で拒まれる。どの経路で戻っても落とすときに外れる。
+    #[cfg(feature = "native-blocking-wait")]
+    struct HeldRead<'a> {
+        device: &'a MetalDevice,
+        buffer: u64,
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    impl Drop for HeldRead<'_> {
+        fn drop(&mut self) {
+            self.device.lock_reads().release_delivering([self.buffer]);
+        }
     }
 
     /// `download_async` の表の錠の下での照らしの結果。callback は錠の外で呼ぶ。
@@ -25281,7 +25367,7 @@ mod imp {
         /// 試験専用。`compile_function` が最後にコンパイルに使った計画。製品のビルドには存在しない。
         #[cfg(test)]
         last_compile_plan: Mutex<Option<CompilePlan>>,
-        /// 試験専用。WGSL を MSL にする変換の口。製品のビルドには存在しない。
+        /// 試験専用。WGSL を MSL にする変換の口の差し込み。ほかのビルドには存在しない（`wgsl_translator_of` を使う）。
         #[cfg(test)]
         wgsl_translator: Option<super::WgslToMsl>,
         /// 試験専用。`lock_buffers` でバッファの表の錠を取った回数の通算。製品のビルドには存在しない。
@@ -26757,6 +26843,89 @@ mod imp {
             first_panic
         }
 
+        /// 対応付けの操作の先頭の照らし。ロスト、対応付けの機能があると分からない device の順に断る。
+        fn check_mappable(&self, op: &'static str) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            if matches!(
+                self.query(FEATURE_MAPPABLE_PRIMARY_BUFFERS),
+                CapabilityLevel::Unsupported | CapabilityLevel::S0
+            ) {
+                return self.map_unsupported(op);
+            }
+            Ok(())
+        }
+
+        /// 引数と状態を照らして対応付けの待ちを始める。待つ投入が無ければ、その場で決まった結果を返す。
+        ///
+        /// 受け付けなかったときは `callback` を残して `Err` を返し、状態を変えない。
+        fn begin_map(
+            &self,
+            handle: &BufferHandle,
+            mode: MapMode,
+            offset: u64,
+            len: u64,
+            callback: &mut Option<MapCallback>,
+        ) -> Result<Option<SettledMap>, ContractError> {
+            self.check_mappable("map_async")?;
+            let id = handle.__backend_id();
+            // 照らしから登録まで表の錠を放さない（間に投入・`upload`・`free` を入れない）。
+            let buffers = self.lock_buffers();
+            let (slot, waits) = self.with_buffer(&buffers, handle, |entry| {
+                check_handle_record(
+                    handle.__backend_generation(),
+                    handle.size(),
+                    entry.generation,
+                    entry.allocation_len,
+                )?;
+                // 取り込んだバッファは、呼び出し元も同じ物を持つので、CPU へ貸さない。
+                // 表の錠を持っているので、ロストを確かめ直す `map_unsupported` は呼ばない。
+                if matches!(entry.origin, BufferOrigin::Imported) {
+                    return Err(ContractError::Unsupported {
+                        op: "map_async",
+                        backend: BACKEND,
+                    });
+                }
+                let role = match mode {
+                    MapMode::Read => UsageRole::MapRead,
+                    MapMode::Write => UsageRole::MapWrite,
+                };
+                validate_usage_for_role(entry.usage, role)?;
+                validate_buffer_range(offset, len, entry.allocation_len)?;
+                validate_map_alignment(offset, len)?;
+                self.maps.check_not_mapped(entry.slot)?;
+                buffers.resolves.check_host_access(id)?;
+                if self.lock_reads().is_waiting(id) {
+                    return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+                }
+                check_cpu_access(&entry.buffer)?;
+                let subs = self.lock_submissions();
+                let waits = entry.in_flight.unfinished(|used| {
+                    subs.is_finished(used, |group| self.group_state_settled(group))
+                });
+                Ok((entry.slot, waits))
+            })?;
+            let ticket = self.maps.begin(slot, mode, offset, len)?;
+            let Some(callback) = callback.take() else {
+                self.maps.abort(slot, ticket);
+                return Ok(None);
+            };
+            let generation = handle.__backend_generation();
+            let request = MapRequest {
+                buffer_generation: generation,
+                slot,
+                ticket,
+                callback,
+            };
+            let mut list = self.lock_map_waits();
+            let subs = self.lock_submissions();
+            let current = self.current_generation();
+            Ok(list
+                .register(id, generation, current, waits, request, |sequence| {
+                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                })
+                .map(|(request, outcome)| (id, request, outcome)))
+        }
+
         /// 対応付けの待ちの間と対応付け中のバッファを使う記録を `InvalidArgument` で拒む。
         ///
         /// 記録の操作が、引数を照らした後、表の錠を持たない所で呼ぶ。投入の時点でも同じく照らす。
@@ -26779,6 +26948,41 @@ mod imp {
                 }
             }
             Ok(())
+        }
+
+        /// ビューを 1 つ貸し、置き場の先頭・バイト数・貸し出しの番号を返す。
+        ///
+        /// 返すポインタは、バッファの中の `offset` から `len` バイトを指し、番号が戻るまで解放されない。
+        fn lend_view(
+            &self,
+            op: &'static str,
+            handle: &BufferHandle,
+            mode: MapMode,
+            offset: u64,
+            len: u64,
+        ) -> Result<(*mut u8, usize, u64), ContractError> {
+            self.check_mappable(op)?;
+            let too_large =
+                |_| ContractError::InvalidArgument("mapped range does not fit in usize".into());
+            let buffers = self.lock_buffers();
+            self.with_buffer(&buffers, handle, |entry| {
+                check_handle_record(
+                    handle.__backend_generation(),
+                    handle.size(),
+                    entry.generation,
+                    entry.allocation_len,
+                )?;
+                let start = usize::try_from(offset).map_err(too_large)?;
+                let count = usize::try_from(len).map_err(too_large)?;
+                let buffer = &entry.buffer;
+                // 置き場の先頭を読む前に照らす（private の storage は CPU の領域を持たない）。
+                check_cpu_access(buffer)?;
+                let base = buffer.contents().as_ptr().cast::<u8>();
+                // 貸し出しは最後に数える（ここより後で失敗すると、番号が戻らないまま残る）。
+                let loan = self.maps.lend(entry.slot, mode, offset, len)?;
+                // `lend` が `offset + len` を対応付けた範囲（確保の大きさの中）に照らしている。
+                Ok((base.wrapping_add(start), count, loan))
+            })
         }
 
         /// 決まった読み戻しを順に配達する。callback が panic しても残りを配達し切り、最初の panic の中身を返す
@@ -27786,6 +27990,100 @@ mod imp {
                             (limit - elapsed).min(std::time::Duration::from_millis(1)),
                         );
                     }
+                }
+            }
+        }
+
+        /// `download_blocking` の本体。検査をすべて通してから、そのバッファを使う投入が終わるまで `wait` で待って読む。
+        ///
+        /// 待つ投入の番号を決めるのと、待ちの印を付けるのは、同じ表の錠の下で行う。印は読み終えるまで生かすので、
+        /// 待つ番号を決めた後に、このバッファを使う投入や書き込みは増えない。`wait` はどの錠も持たずに 1 回だけ呼ぶ
+        /// （製品では `wait_groups`。試験は待つ間の拒否を照らすために差し替える）。
+        #[cfg(feature = "native-blocking-wait")]
+        fn read_after_wait(
+            &self,
+            src: &BufferHandle,
+            src_offset: u64,
+            byte_len: u64,
+            wait: impl FnOnce(&Self, &[Vec<CommandBuffer>]),
+        ) -> Result<Vec<u8>, ContractError> {
+            const OP: &str = "download_blocking";
+            self.check_not_lost()?;
+            let step = self.with_host_buffer(src, |entry| {
+                let (_, len) = usage_access_range(
+                    OP,
+                    UsageRole::ReadbackSource,
+                    entry.usage,
+                    || false,
+                    src_offset,
+                    byte_len,
+                    entry.allocation_len,
+                )?;
+                // 長さ 0 は読むバイトが無いので待たない。
+                if len == 0 {
+                    return Ok(None);
+                }
+                // 錠の順は、読み戻しの一覧、投入済みの表。
+                let mut reads = self.lock_reads();
+                let subs = self.lock_submissions();
+                let waits = entry.in_flight.unfinished(|used| {
+                    subs.is_finished(used, |group| self.group_state_settled(group))
+                });
+                if waits.is_empty() {
+                    return Ok(Some(BlockingRead::Now));
+                }
+                // 待つ前に、結果の領域が確保できるかだけ確かめる。
+                if Vec::<u8>::new().try_reserve_exact(len).is_err() {
+                    return Err(ContractError::AllocationFailed {
+                        requested_bytes: byte_len,
+                    });
+                }
+                let groups = waits
+                    .iter()
+                    .filter_map(|sequence| subs.pending.get(sequence).cloned())
+                    .collect();
+                reads.hold_delivering([src.__backend_id()]);
+                Ok(Some(BlockingRead::Wait {
+                    waits,
+                    groups,
+                    hold: HeldRead {
+                        device: self,
+                        buffer: src.__backend_id(),
+                    },
+                }))
+            })?;
+            let (waits, groups, hold) = match step {
+                None => return Ok(Vec::new()),
+                Some(BlockingRead::Now) => {
+                    return self.read_range(OP, src, src_offset, byte_len);
+                }
+                Some(BlockingRead::Wait {
+                    waits,
+                    groups,
+                    hold,
+                }) => (waits, groups, hold),
+            };
+            wait(self, &groups);
+            self.check_not_lost()?;
+            let current = self.current_generation();
+            let outcome = {
+                let subs = self.lock_submissions();
+                judge_read(src.__backend_generation(), current, &waits, |sequence| {
+                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                })
+            };
+            blocking_read_result(outcome, current)?;
+            let result = self.read_range(OP, src, src_offset, byte_len);
+            drop(hold);
+            result
+        }
+
+        /// 列を順に待つ。確定していないコマンドバッファを含む列は、完了が来ないので待たない（後の判定が失敗にする）。
+        #[cfg(feature = "native-blocking-wait")]
+        fn wait_groups(&self, groups: &[Vec<CommandBuffer>]) {
+            for group in groups {
+                if group.iter().all(dep_waitable) {
+                    self.wait_group(group);
                 }
             }
         }
@@ -29021,7 +29319,7 @@ mod imp {
         /// 空でない `wait` は何も投入せず `Unsupported`。記録先がこの device の開いている表に無ければ
         /// `InvalidArgument`（別の device の記録先を含む）で、何も投入しない。記録先は取り出した時点で消費され、
         /// 記録したバッファが投入の前に解放されていた場合（COMP-39）も `InvalidArgument` で、何も積まず通し番号も払い出さない。
-        /// 記録したバッファに `download_async` の読み戻しの待ちがある場合も同じ。
+        /// 記録したバッファに `download_async`・`download_blocking` の読み戻しの待ちがある場合も同じ。
         /// 使う各バッファの使っている投入の組に、払い出した通し番号を足す。記録が無いときは空のコマンドバッファを確定する。
         fn submit(
             &self,
@@ -29035,7 +29333,7 @@ mod imp {
         ///
         /// 順は、`after` の照合（別 device は `DeviceMismatch`、世代違いは `DeviceLost`）、
         /// 空の列（`InvalidArgument`）、`wait`（`Unsupported`）、記録先の所属（`InvalidArgument`）、
-        /// 記録したバッファ（束縛、コピーの元と先、クリアの対象）の確かめ（`InvalidArgument`。`download_async` の読み戻しの待ちの間のバッファを含む）。
+        /// 記録したバッファ（束縛、コピーの元と先、クリアの対象）の確かめ（`InvalidArgument`。`download_async`・`download_blocking` の読み戻しの待ちの間のバッファを含む）。
         /// 検査に当たると何も投入しない。
         /// コマンドバッファは 1 つで、記録のある記録先ごとに、記録の順に compute encoder と blit encoder を渡した順に積む（記録の無い記録先は開かない）。
         /// コマンドバッファの名前は、渡した順で最初に名前のある記録先の名前。
@@ -29588,7 +29886,7 @@ mod imp {
         /// （定数の長さが 1 件ずつ 4 の倍数か、続けて `check_dispatch_args`、WGSL から作ったパイプラインならさらに `check_wgsl_dispatch`）。
         /// 引数の値の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直し、
         /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
-        /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
+        /// 最後に、束縛のバッファが `download_async`・`download_blocking` の読み戻しの待ちの間なら `InvalidArgument`。
         /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
         /// 照らしは全部の引数に掛ける。WGSL から作ったパイプラインでは、WGSL がバッファとして使わない番号の引数を
         /// encoder に設定しない（束縛は記録に残り、投入の完了まで使用中に数える）。変換した MSL がバッファの長さの列を受けるなら、
@@ -29968,15 +30266,16 @@ mod imp {
     }
 
     impl MetalDevice {
-        /// WGSL を MSL にする変換の口。製品のビルドでは `None`。
-        fn wgsl_translator(&self) -> Option<super::WgslToMsl> {
+        /// `kind` の入力の、WGSL を MSL にする変換の口。単体試験のビルドは種類によらず差し込みの欄、ほかのビルドは `wgsl_translator_of`。
+        fn wgsl_translator(&self, kind: PipelineInputKind) -> Option<super::WgslToMsl> {
             #[cfg(test)]
             {
+                let _ = kind;
                 self.wgsl_translator
             }
             #[cfg(not(test))]
             {
-                None
+                super::wgsl_translator_of(kind)
             }
         }
 
@@ -30081,7 +30380,7 @@ mod imp {
         ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
             with_msl_input(
-                self.wgsl_translator(),
+                self.wgsl_translator(input.kind()),
                 &input,
                 layout,
                 self,
@@ -30353,7 +30652,8 @@ mod imp {
 
         /// MSL のソースから compute パイプラインを作り、表に登録して返す。
         ///
-        /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`。
+        /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` と、MSL に変換してから同じ経路に入る `Wgsl`。
+        /// `WgslWithOptions` は `Unsupported`。
         /// オプション付きの入力は、`Safe` なら数学モードを設定し、`Fast` と `MslFloatFunctions::Fast` は
         /// 何も設定せず、`Precise` なら関数の精度を設定する。言語版は設定しない。設定の関数を持たない
         /// 環境では `Unsupported`。`Msl`・`MslSpecialized` は既定のオプションでコンパイルする。
@@ -30399,7 +30699,7 @@ mod imp {
         /// MSL のソースから、宣言を照らしたうえで compute パイプラインを作り、表に置いて handle を返す。
         ///
         /// 順は、ロスト（`DeviceLost`）、slot の重複・宣言の件数と次元数（`InvalidArgument`。
-        /// ここまで Metal の API は呼ばない）、（変換の口があれば）WGSL の検証と変換、コンパイルと状態の作成（失敗は `ArtifactRejected`）、
+        /// ここまで Metal の API は呼ばない）、（変換の口がある入力なら）WGSL の検証と変換、コンパイルと状態の作成（失敗は `ArtifactRejected`）、
         /// 状態の reflection と宣言の比べ（違えば `InvalidArgument`）、表への登録。WGSL から作るときに reflection と比べるのは、
         /// WGSL がバッファとして使う番号の宣言だけ。
         /// 拒否では表を変えない。
@@ -30414,7 +30714,7 @@ mod imp {
             validate_declared_operands(declared, layout)?;
             check_layout_matches_declared(declared, layout)?;
             with_msl_input(
-                self.wgsl_translator(),
+                self.wgsl_translator(input.kind()),
                 &input,
                 layout,
                 self,
@@ -30434,7 +30734,7 @@ mod imp {
         /// 能力の要求を照らしてから compute パイプラインを作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
         ///
         /// 順は、ロスト、宣言のまとめ、入力の分類、計画・slot・定数の検査、能力、Metal の API。
-        /// 変換の口があるときの `Wgsl`・`WgslWithOptions` は、宣言のまとめの後に選択、slot の重複、能力、WGSL の検証と変換の順に照らし、変換した MSL を上の順に通す。
+        /// 変換の口がある WGSL の入力は、宣言のまとめの後に選択、slot の重複、能力、WGSL の検証と変換の順に照らし、変換した MSL を上の順に通す。
         /// 不足は最初の 1 件の `CapabilityInsufficient` で、WGSL のソースを読まず、Metal の API も呼ばずに返す。
         fn create_pipeline_with_requirements(
             &self,
@@ -30445,7 +30745,7 @@ mod imp {
             self.check_not_lost()?;
             merge_requirements(&[], requirements)?;
             with_msl_input(
-                self.wgsl_translator(),
+                self.wgsl_translator(input.kind()),
                 &input,
                 layout,
                 self,
@@ -33280,7 +33580,7 @@ mod imp {
         /// 記録先にバッファの 0 埋めを積む。投入が blit encoder に積む。
         ///
         /// 照らす順は、ロスト・記録先・device・表と世代と大きさ・用途（`UPLOAD`）・範囲・整列・長さ 0。
-        /// 長さ 0 は何も記録せず `Ok(())`。その後、対象が `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
+        /// 長さ 0 は何も記録せず `Ok(())`。その後、対象が `download_async`・`download_blocking` の読み戻しの待ちの間なら `InvalidArgument`。
         /// 拒否は記録先・表・バッファを変えない。
         fn clear_buffer(
             &self,
@@ -33370,10 +33670,13 @@ mod imp {
             })
         }
 
-        /// `src` の `src_offset` から `byte_len` バイトを読み出す。待たずに返る。
+        /// `src` の `src_offset` から `byte_len` バイトを、そのバッファを使った投入が全部終わるまで待って読み出す。
         ///
-        /// 記録した用途に `DOWNLOAD` が無いバッファ（長さ 0 の読み出しを含む）は `InvalidArgument` で、読まない。
-        /// 使った投入が 1 つでも終わっていないバッファも `InvalidArgument` で、読まない。
+        /// 待つのは、呼んだ時点で終わっていない、そのバッファを使った投入だけ。期限は無く、待つ間は device の錠を持たない。
+        /// ロスト・ハンドル・確かめていない解決先・用途・範囲は待つ前に照らし、長さ 0 は待たずに空を返す。
+        /// 待って読み終えるまで、そのバッファを使う記録・投入・`upload` は `InvalidArgument`。ほかの読み戻しは拒まない。
+        /// 待った投入が失敗なら内容を読まずに `BackendFailure`、ロストなら `DeviceLost`。
+        /// 完了の callback はこの中では呼ばず、次の駆動で呼ぶ。
         #[cfg(feature = "native-blocking-wait")]
         fn download_blocking(
             &self,
@@ -33381,7 +33684,7 @@ mod imp {
             src_offset: u64,
             byte_len: u64,
         ) -> Result<Vec<u8>, ContractError> {
-            self.read_range("download_blocking", src, src_offset, byte_len)
+            self.read_after_wait(src, src_offset, byte_len, Self::wait_groups)
         }
 
         /// 読み出しを `callback` に 1 回だけ渡す。失敗も `callback` に渡す。待たずに返る。
@@ -33722,38 +34025,98 @@ mod imp {
             })
         }
 
-        /// 対応付けを持たないので、呼び出しの中で callback を 1 回呼んで拒む。値は `map_unsupported` が決める。
+        /// shared の storage のバッファを対応付ける。呼ぶ前の投入がそのバッファを使っていなければ、呼び出しの中で
+        /// callback を呼ぶ。使っていれば、`download_async` と同じ駆動の点で 1 回呼ぶ。
         fn map_async(
             &self,
-            _buffer: &BufferHandle,
-            _mode: MapMode,
-            _offset: u64,
-            _len: u64,
+            buffer: &BufferHandle,
+            mode: MapMode,
+            offset: u64,
+            len: u64,
             callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
         ) {
-            callback(self.map_unsupported("map_async"));
+            let mut slot = Some(callback);
+            match self.begin_map(buffer, mode, offset, len, &mut slot) {
+                Err(error) => {
+                    if let Some(callback) = slot.take() {
+                        callback(Err(error));
+                    }
+                }
+                Ok(Some(settled)) => {
+                    if let Some(payload) = self.deliver_maps(vec![settled]) {
+                        std::panic::resume_unwind(payload);
+                    }
+                }
+                Ok(None) => {}
+            }
         }
 
-        fn unmap(&self, _buffer: &mut BufferHandle) -> Result<(), ContractError> {
-            self.map_unsupported("unmap")
+        /// 対応付けを解く。待ちの間なら取り消し、その callback に `InvalidArgument` を渡してから戻る。
+        fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+            self.check_mappable("unmap")?;
+            let cancelled = {
+                let buffers = self.lock_buffers();
+                self.with_buffer(&buffers, buffer, |entry| {
+                    check_handle_record(
+                        buffer.__backend_generation(),
+                        buffer.size(),
+                        entry.generation,
+                        entry.allocation_len,
+                    )?;
+                    self.maps.unmap(entry.slot)
+                })?;
+                self.lock_map_waits().cancel_buffer(buffer.__backend_id())
+            };
+            if let Some(payload) = self.cancel_maps(cancelled) {
+                std::panic::resume_unwind(payload);
+            }
+            Ok(())
         }
 
         fn mapped_range<'a>(
             &'a self,
-            _buffer: &'a BufferHandle,
-            _offset: u64,
-            _len: u64,
+            buffer: &'a BufferHandle,
+            offset: u64,
+            len: u64,
         ) -> Result<MappedRange<'a>, ContractError> {
-            self.map_unsupported("mapped_range")
+            let (pointer, count, loan) =
+                self.lend_view("mapped_range", buffer, MapMode::Read, offset, len)?;
+            // SAFETY: `lend_view` は shared の storage と照らした後で、`contents()` の中の `offset + len` が確保の
+            // 大きさを超えない位置を返すので、`pointer` は null でなく、`count` バイトが 1 つの Metal のバッファの中にある。
+            // バイトは初期化済み（新しいバッファは Metal が 0 にし、再利用と一時資源の場所は 0 で埋めてから渡す）。
+            // 貸し出しの番号が戻るまで、(1) 書き込み用のビューは貸さず、(2) `upload`・`download_*`・投入は拒み、
+            // (3) 対応付けは待つ投入が全部終わった後に完了するので GPU も書かず、(4) `free`・`destroy` は実体の
+            // 手放し（0 埋めを含む）を回収の点へ遅らせる。番号はビューの `Drop` でしか戻らず、落とさないビューの
+            // バッファは device の `Drop` でも解放しない（`keep_lent_memory`）。
+            // 返す参照の寿命は device の借用に結ぶので、device より長く残らない。
+            let bytes: &'a [u8] = unsafe { core::slice::from_raw_parts(pointer, count) };
+            Ok(MappedRange::__backend_new_lent(
+                bytes,
+                self.maps.clone(),
+                loan,
+            ))
         }
 
         fn mapped_range_mut<'a>(
             &'a self,
-            _buffer: &'a mut BufferHandle,
-            _offset: u64,
-            _len: u64,
+            buffer: &'a mut BufferHandle,
+            offset: u64,
+            len: u64,
         ) -> Result<MappedRangeMut<'a>, ContractError> {
-            self.map_unsupported("mapped_range_mut")
+            let (pointer, count, loan) =
+                self.lend_view("mapped_range_mut", buffer, MapMode::Write, offset, len)?;
+            // SAFETY: `lend_view` が返す `pointer` と `count` の根拠は `mapped_range` と同じ。排他は貸し出しの数えに置く。書き込み用の
+            // ビューの番号が戻るまで、同じバッファのほかのビューは（写したハンドルからでも）貸さないので、この範囲を
+            // 指す Rust の参照は、この 1 つだけである。`upload`・`download_*`・投入・手放しの扱いは `mapped_range` と
+            // 同じで、CPU の別の道も GPU も読み書きしない。要素は `MaybeUninit<u8>` で、初期化の状態に前提を置かない。
+            let bytes: &'a mut [MaybeUninit<u8>] = unsafe {
+                core::slice::from_raw_parts_mut(pointer.cast::<MaybeUninit<u8>>(), count)
+            };
+            Ok(MappedRangeMut::__backend_new_lent(
+                bytes,
+                self.maps.clone(),
+                loan,
+            ))
         }
     }
 
@@ -34036,6 +34399,9 @@ mod imp {
         }
     }
 
+    // バッファの対応付けの、device の要る試験（TASK-323 のポインタ）。
+    #[cfg(test)]
+    mod buffer_map_device_tests;
     // グループの数をバッファから読む dispatch の、device の要る試験（TASK-777 のポインタ）。
     #[cfg(test)]
     mod indirect_dispatch_device_tests;
@@ -37267,7 +37633,7 @@ mod imp {
         /// dispatch の記録・投入の時の積み・完了を、小さなカーネルで確かめる（TASK-775 のポインタ）。
         ///
         /// 結果は CPU で計算した参照とバイトで比べる。待ちは `poll` の繰り返しで、feature に依らない。
-        mod dispatch {
+        pub(super) mod dispatch {
             use super::*;
             use fandhe_silicon_core::execution::{
                 Binding, CheckedBindings, ConstantBinding, ThreadgroupMemory,
@@ -37321,7 +37687,11 @@ mod imp {
                             dst[gid] = gid + 7;\n\
                         }\n";
 
-            fn pipeline(device: &MetalDevice, entry: &str, slots: Vec<u32>) -> PipelineHandle {
+            pub(in crate::backend_metal::imp) fn pipeline(
+                device: &MetalDevice,
+                entry: &str,
+                slots: Vec<u32>,
+            ) -> PipelineHandle {
                 device
                     .create_pipeline(
                         PipelineInput::Msl {
@@ -38463,11 +38833,12 @@ mod imp {
                 assert_eq!(other.lock().expect("lock").len(), 1);
             }
 
-            /// 使用中のバッファの `download_blocking` は拒まれ、完了の後は通る。
+            /// 確定していない投入は完了が来ないので、`download_blocking` は待たずに `BackendFailure` を返し、内容を渡さない。
+            /// 完了の後は通る。
             #[cfg(feature = "native-blocking-wait")]
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
-            fn download_blocking_of_an_in_use_buffer_is_rejected_until_completion() {
+            fn download_blocking_does_not_wait_for_an_uncommitted_submission() {
                 let device = new_device();
                 let held = HeldCommits::new(&device);
                 let p = pipeline(&device, "copy_u32", vec![0, 1]);
@@ -38484,7 +38855,10 @@ mod imp {
                     .expect("dispatch");
                 let token = device.submit(enc, &[]).expect("submit");
                 let r = device.download_blocking(&dst, 0, 16);
-                assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+                assert!(
+                    matches!(r, Err(ContractError::BackendFailure { .. })),
+                    "{r:?}"
+                );
                 held.release();
                 wait_done(&device, token);
                 let bytes = device.download_blocking(&dst, 0, 16).expect("download");
@@ -48247,7 +48621,7 @@ mod imp {
         /// 使った投入が終わっていないバッファの読み書きを拒む文。
         const IN_USE: &str = "buffer is in use by an unfinished submission";
 
-        /// コピー・クリアの投入が終わるまで、コピーの元と先・クリアの対象の `upload`・`download_blocking` は `IN_USE` で拒まれる。
+        /// コピー・クリアの投入が確定していない間、コピーの元と先・クリアの対象の `upload` は `IN_USE`、`download_blocking` は `BackendFailure`。
         /// `download_async` は登録して戻り、完了の後に内容を 1 回渡す。拒まれた書き込みは内容に出ない。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -48274,10 +48648,11 @@ mod imp {
                     Err(in_use.clone()),
                     "{name}"
                 );
-                assert_eq!(
-                    device.download_blocking(buffer, 0, LEN),
-                    Err(in_use.clone()),
-                    "{name}"
+                // 確定していない投入は待たず、内容を渡さない。
+                let read = device.download_blocking(buffer, 0, LEN);
+                assert!(
+                    matches!(read, Err(ContractError::BackendFailure { .. })),
+                    "{name}: {read:?}"
                 );
                 let seen: Downloads = Arc::new(Mutex::new(Vec::new()));
                 let sink = Arc::clone(&seen);
@@ -48486,11 +48861,11 @@ mod imp {
             let (uncommitted, first) =
                 finish_only_the_second_reader(&device, &src, &first_dst, &second_dst);
             let in_use = ContractError::InvalidArgument(IN_USE.into());
-            assert_eq!(
-                device.upload(&src, 0, &[0xFF; LEN as usize]),
-                Err(in_use.clone())
-            );
-            assert_eq!(device.download_blocking(&src, 0, LEN), Err(in_use));
+            assert_eq!(device.upload(&src, 0, &[0xFF; LEN as usize]), Err(in_use));
+            assert!(matches!(
+                device.download_blocking(&src, 0, LEN),
+                Err(ContractError::BackendFailure { .. })
+            ));
             assert_eq!(read_all(&device, &second_dst), ramp());
             drop(uncommitted);
             device.wait_blocking(first, None).expect("wait_blocking");
@@ -48610,7 +48985,7 @@ mod imp {
             std::thread::sleep(Duration::from_millis(50));
             assert_eq!(device.poll(token), CompletionState::Pending);
             assert!(matches!(
-                device.download_blocking(&dst, 0, LEN),
+                device.read_range("read", &dst, 0, LEN),
                 Err(ContractError::InvalidArgument(_))
             ));
             assert!(started.elapsed() < GATE_EXPIRY / 2);
@@ -48622,6 +48997,171 @@ mod imp {
                 device.download_blocking(&dst, 0, LEN).expect("download"),
                 ramp()
             );
+        }
+
+        // ここから 5 本は TASK-1814 のポインタ。
+        /// `download_blocking` は、書き先を使う投入が終わるまで待ってから、書かれた内容を返す。使う投入の無いバッファは待たない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn download_blocking_waits_for_the_submissions_that_use_the_buffer() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let other = buffer_with(&device, &[0x11; LEN as usize]);
+            arm(&device);
+            let started = Instant::now();
+            let token = submit_copy(&device, &src, &dst);
+            assert_eq!(
+                device.download_blocking(&other, 0, LEN),
+                Ok(vec![0x11; LEN as usize])
+            );
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            // 門は上限で開く。
+            assert_eq!(device.download_blocking(&dst, 0, LEN), Ok(ramp()));
+            let elapsed = started.elapsed();
+            assert!(elapsed >= GATE_EXPIRY, "{elapsed:?}");
+            assert!(elapsed < WAIT_LIMIT, "{elapsed:?}");
+            assert_eq!(device.poll(token), CompletionState::Complete);
+        }
+
+        /// 待つ間、そのバッファを使う記録・前に記録した投入・`upload` は `PENDING_READ` で拒まれる。ほかの読み戻しとほかのバッファは
+        /// 拒まれない。戻った後は全部通る。待つ間は device の錠を持たない（持っていれば、この試験は進まない）。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn uses_of_the_buffer_are_refused_only_while_download_blocking_waits() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let other = buffer_with(&device, &[0x11; LEN as usize]);
+            let copy = |from: &BufferHandle, to: &BufferHandle| {
+                let mut encoder = device.create_encoder();
+                let recorded = device.copy_buffer_to_buffer(&mut encoder, from, 0, to, 0, LEN);
+                (encoder, recorded)
+            };
+            let (earlier, recorded) = copy(&other, &dst);
+            assert_eq!(recorded, Ok(()));
+            arm(&device);
+            submit_copy(&device, &src, &dst);
+            let refused = Err(ContractError::InvalidArgument(PENDING_READ.into()));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let read = device.read_after_wait(&dst, 0, LEN, |device, groups| {
+                assert_eq!(groups.len(), 1);
+                assert_eq!(copy(&other, &dst).1, refused);
+                assert_eq!(copy(&dst, &other).1, refused);
+                assert_eq!(device.submit(earlier, &[]).map(drop), refused);
+                // 使用中の照らしが先に当たるので、文言は問わない。
+                assert!(matches!(
+                    device.upload(&dst, 0, &[0; 4]),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+                assert_eq!(device.upload(&other, 0, &[0x22; 4]), Ok(()));
+                let sink = Arc::clone(&seen);
+                device.download_async(
+                    &dst,
+                    0,
+                    LEN,
+                    Box::new(move |result| sink.lock().expect("lock").push(result)),
+                );
+                assert_eq!(device.download_blocking(&dst, 0, LEN), Ok(ramp()));
+                // 内側の読み戻しが戻っても、外側の印は残り、投入が終わった後も拒む。
+                assert_eq!(device.upload(&dst, 0, &[0; 4]).map_err(|_| ()), Err(()));
+                assert_eq!(copy(&other, &dst).1, refused);
+                device.wait_groups(groups);
+            });
+            assert_eq!(read, Ok(ramp()));
+            // 登録した読み戻しは次の駆動で渡り、その後は拒まれない。
+            assert!(seen.lock().expect("lock").is_empty());
+            device.free(device.allocate(4, rw()).expect("allocate"));
+            assert_eq!(*seen.lock().expect("lock"), [Ok(ramp())]);
+            assert_eq!(device.upload(&dst, 0, &[0; 4]), Ok(()));
+            assert_eq!(copy(&other, &dst).1, Ok(()));
+        }
+
+        /// 引数の誤りと長さ 0 は、使った投入が終わるのを待たずに返る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn download_blocking_checks_its_arguments_before_waiting() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let unreadable = device
+                .allocate(LEN, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+                .expect("allocate");
+            arm(&device);
+            let started = Instant::now();
+            submit_copy(&device, &src, &dst);
+            for (offset, len) in [(0, LEN + 1), (LEN, 1), (u64::MAX, 2)] {
+                assert!(matches!(
+                    device.download_blocking(&dst, offset, len),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+            }
+            assert_eq!(device.download_blocking(&dst, LEN, 0), Ok(Vec::new()));
+            if let Some(entry) = device
+                .lock_buffers()
+                .map
+                .get_mut(&unreadable.__backend_id())
+            {
+                entry.usage = BufferUsage::UPLOAD;
+            }
+            assert!(matches!(
+                device.download_blocking(&unreadable, 0, 4),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+        }
+
+        /// 待った投入が失敗で終わると、内容を渡さずに `BackendFailure` を返し、待ちの印を外す。device は失われない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn download_blocking_reports_the_failure_of_a_waited_submission() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            device
+                .lock_submissions()
+                .arm_failure("injected failure".into());
+            arm(&device);
+            submit_copy(&device, &src, &dst);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN),
+                Err(ContractError::BackendFailure {
+                    op: "download_blocking",
+                    backend: BACKEND,
+                    detail: "injected failure".into(),
+                })
+            );
+            assert_eq!(device.check_not_lost(), Ok(()));
+            assert_eq!(device.upload(&dst, 0, &[0x33; LEN as usize]), Ok(()));
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN),
+                Ok(vec![0x33; LEN as usize])
+            );
+        }
+
+        /// 待つ間に device を失うと、内容を渡さずに `DeviceLost` を返す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn download_blocking_reports_a_loss_during_the_wait() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            submit_copy(&device, &src, &dst);
+            let read = device.read_after_wait(&dst, 0, LEN, |device, groups| {
+                device
+                    .simulate_device_lost(DeviceLostReason::Unknown)
+                    .expect("simulate");
+                device.wait_groups(groups);
+            });
+            assert_eq!(
+                read,
+                Err(ContractError::DeviceLost {
+                    generation: device.current_generation(),
+                })
+            );
+            assert!(!device.lock_reads().is_waiting(dst.__backend_id()));
         }
 
         /// 開けない門は、積んでから上限が過ぎると開き、投入が完了する。
@@ -55421,6 +55961,31 @@ mod precheck_tests {
         assert_eq!(subs.callbacks.len(), 1);
     }
 
+    // TASK-1814 のポインタ。
+    /// 内容を読んでよいのは、待った投入が全部正常に終わったと分かったときだけ。
+    #[test]
+    fn blocking_read_result_reads_only_after_every_submission_succeeded() {
+        let detail = |outcome| match blocking_read_result(outcome, 7) {
+            Err(ContractError::BackendFailure {
+                op: "download_blocking",
+                backend: BackendKind::Metal,
+                detail,
+            }) => detail,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(blocking_read_result(Some(ReadOutcome::Read), 7), Ok(()));
+        assert_eq!(
+            blocking_read_result(Some(ReadOutcome::Lost), 7),
+            Err(ContractError::DeviceLost { generation: 7 })
+        );
+        assert_eq!(detail(Some(ReadOutcome::Failed(Some("d".into())))), "d");
+        assert_eq!(
+            detail(Some(ReadOutcome::Failed(None))),
+            "the submission ended with an error"
+        );
+        assert_eq!(detail(None), "a submission is still pending after the wait");
+    }
+
     #[test]
     fn wait_result_does_not_report_a_failure_as_device_lost() {
         assert!(wait_result(CompletionState::Complete, None).is_ok());
@@ -62160,6 +62725,7 @@ mod wgsl_input_tests {
     use fandhe_silicon_core::capability::LimitsTable;
     use fandhe_silicon_core::execution::{Binding, ConstantBinding};
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::pipeline_input_kind::accepted_pipeline_inputs;
     use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
@@ -62401,6 +62967,50 @@ mod wgsl_input_tests {
                 })
             );
         }
+    }
+
+    /// 単体試験のほかのビルドの口は、`Wgsl` だけを core の変換に通し、`WgslWithOptions` は選択によらず `Unsupported`。
+    #[test]
+    fn outside_unit_tests_only_the_plain_wgsl_input_is_translated() {
+        let create = |translator: Option<WgslToMsl>, input: &PipelineInput<'_>| {
+            with_msl_input(
+                translator,
+                input,
+                &BindingLayout::new(vec![2, 0]),
+                &LimitCaps(Some(1024)),
+                &[],
+                |input, wgsl| {
+                    classify_pipeline_input(input)?;
+                    Ok((see(input), wgsl))
+                },
+            )
+        };
+        let plain = wgsl(SOURCE, "k");
+        let made = create(wgsl_translator_of(plain.kind()), &plain);
+        assert!(matches!(made, Ok((Seen::SafeMsl(..), Some(_)))), "{made:?}");
+        assert_eq!(made, create(Some(translate_to_msl), &plain));
+        for (bounds_checks, loop_bounding) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let input = with_checks(SOURCE, bounds_checks, loop_bounding);
+            assert_eq!(
+                create(wgsl_translator_of(input.kind()), &input),
+                Err(ContractError::Unsupported {
+                    op: "create_pipeline",
+                    backend: BackendKind::Metal,
+                })
+            );
+        }
+        // 受け付けの表と同じ種類が口を持つ。
+        let accepted = accepted_pipeline_inputs(BackendKind::Metal);
+        for kind in [PipelineInputKind::Wgsl, PipelineInputKind::WgslWithOptions] {
+            assert_eq!(
+                wgsl_translator_of(kind).is_some(),
+                accepted.contains(kind),
+                "{kind:?}"
+            );
+        }
+        assert!(accepted.contains(PipelineInputKind::Wgsl));
     }
 
     #[test]

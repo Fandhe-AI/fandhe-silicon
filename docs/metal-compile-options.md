@@ -241,3 +241,11 @@ crates/contract/src/backend_metal.rs-23719-            #[test]
 crates/contract/src/backend_metal.rs-23720-            #[ignore = "touches the Metal device; run only in a dedicated device session"]
 crates/contract/src/backend_metal.rs:23721:            fn default_msl_gemm_dispatch_reports_error_against_reference() {
 ```
+
+## 今の値の補い（base 379cf402）
+
+記録時点の表と既存の節は書き換えない。以下は base `379cf402` に対するこの変更の後の今の値（TASK-1627）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「オプション付きの入力の生成（1/3）」の `Wgsl` の行 | `create_pipeline` の値は `Unsupported` → 変換した MSL を、数学モードが `Safe` の `MslWithOptions` として同じ経路に通す（[wgsl-msl](wgsl-msl.md)）。`WgslWithOptions` は `Unsupported`。`classify_pipeline_input` に渡したときの値と、理由の文は同じ | `outside_unit_tests_only_the_plain_wgsl_input_is_translated` |

@@ -1,11 +1,15 @@
 //! GL の device の投入と、投入の完了の確かめと待ち（TASK-2694 のポインタ）。
 //!
-//! 公開の操作からは呼ばない。完了と扱うのは `Submissions::confirmed` までの投入だけで、これを進めるのは、
+//! 公開の `CommandQueue` の操作の本体を持つ。完了と扱うのは `Submissions::confirmed` までの投入だけで、これを進めるのは、
 //! sync の状態と GL のエラーを、順番を放さずに続けて読んだ後に限る。失われた context は、sync の状態に完了と答えるため。
 
+use std::mem;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::Duration;
+#[cfg(feature = "native-blocking-wait")]
+use std::time::Instant;
 
-use fandhe_silicon_core::error::CompletionStateEx;
+use fandhe_silicon_core::error::{CompletionState, CompletionStateEx};
 
 use super::super::encoder::{Command, Used, open_query};
 use super::super::fence::{self, Fence, WaitOutcome};
@@ -17,6 +21,74 @@ const WAIT_OP: &str = "wait_blocking";
 
 /// 時刻の問合せの 1 刻みのナノ秒。GL の時刻はナノ秒で返る。
 const TIMESTAMP_PERIOD: f64 = 1.0;
+
+/// GL の待ち 1 回に指定できる時間の上限（`fence::wait` が切り詰める値）。
+#[cfg(feature = "native-blocking-wait")]
+const FENCE_WAIT_LIMIT: Duration = Duration::from_nanos(i32::MAX as u64);
+
+/// `wait` が `Timeout` を返す間、残りの時間（上限は `FENCE_WAIT_LIMIT`）を渡して繰り返す。1 回は必ず呼ぶ。
+///
+/// 残りは、`timeout` から `elapsed`（待ち始めてからの時間）を引いたもの。`wait` は、順番が来ずに渡した時間より早く戻ることも、
+/// 順番を待って遅く戻ることもある。
+#[cfg(feature = "native-blocking-wait")]
+fn repeat_wait(
+    timeout: Option<Duration>,
+    elapsed: impl Fn() -> Duration,
+    mut wait: impl FnMut(Option<Duration>) -> Result<(), ContractError>,
+) -> Result<(), ContractError> {
+    let mut left = timeout;
+    loop {
+        let result = wait(left.map(|left| left.min(FENCE_WAIT_LIMIT)));
+        if result != Err(ContractError::Timeout) {
+            return result;
+        }
+        if let Some(timeout) = timeout {
+            let rest = timeout.saturating_sub(elapsed());
+            if rest.is_zero() {
+                return result;
+            }
+            left = Some(rest);
+        }
+    }
+}
+
+/// `on_complete` の通知先。
+type Callback = Box<dyn FnOnce(CompletionState) + Send>;
+
+/// 呼んでいない通知先と、待っている投入の印。預かった順。
+pub(super) type Callbacks = Vec<(SubmitToken, Callback)>;
+
+/// 公開の `poll` と通知に渡す値。失敗した投入と知らない番号は、完了を報告できないので `Lost`。
+pub(super) fn completion(state: CompletionStateEx) -> CompletionState {
+    match state {
+        CompletionStateEx::Pending => CompletionState::Pending,
+        CompletionStateEx::Complete => CompletionState::Complete,
+        _ => CompletionState::Lost,
+    }
+}
+
+/// 外した通知先を順に 1 回ずつ呼ぶ。1 つが panic しても残りを呼び切り、最初の panic をその後で伝える。
+///
+/// 錠も GL の順番も持たずに呼ぶこと。ほかの panic で巻き戻している最中は、通知先の panic を伝えない。
+pub(super) fn run_callbacks(ready: Vec<(CompletionState, Callback)>) {
+    let mut first = None;
+    for (state, callback) in ready {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback(state))) {
+            match first {
+                None => first = Some(payload),
+                // 落とすと、もう一度 panic しうる。
+                Some(_) => mem::forget(payload),
+            }
+        }
+    }
+    if let Some(payload) = first {
+        if std::thread::panicking() {
+            mem::forget(payload);
+        } else {
+            resume_unwind(payload);
+        }
+    }
+}
 
 /// 投入の表。番号は 1 から増え、fence の値と印の通し番号を兼ねる。
 #[derive(Default)]
@@ -137,7 +209,7 @@ impl GlDevice {
         }
 
         let gl = self.enter()?;
-        let number = self.start_submission(&recordings)?;
+        let number = self.start_submission(&gl, &recordings)?;
         for (recording, label) in recordings.iter().zip(&labels) {
             self.restore_state(&gl);
             let label = label.as_deref();
@@ -200,10 +272,14 @@ impl GlDevice {
 
     /// 番号を取り、命令が使う物を使用中にする。
     ///
-    /// 1 つでも解放されていれば `InvalidArgument`、束縛か問合せの命令があれば `Unsupported` で、番号も取らない。
+    /// 1 つでも解放されていれば `InvalidArgument`、GL へ送れない命令があれば `Unsupported` で、番号も取らない。
     ///
     /// 順番を取っている間に呼ぶので、番号を取るスレッドは 1 つだけ。
-    fn start_submission(&self, recordings: &[Vec<Command>]) -> Result<u64, ContractError> {
+    pub(super) fn start_submission(
+        &self,
+        gl: &Current<'_>,
+        recordings: &[Vec<Command>],
+    ) -> Result<u64, ContractError> {
         let last = self.lock_submissions().last;
         let number = last
             .checked_add(1)
@@ -224,15 +300,11 @@ impl GlDevice {
             for used in used() {
                 tables.last_use(used)?;
             }
-            // GL へ送る所が無い命令。捨てて実行すると、違う資源を読み書きし、問合せに値が入らない。
-            let is_not_run = |command: &Command| {
-                matches!(
-                    command,
-                    Command::Bind { .. }
-                        | Command::BeginQuery { .. }
-                        | Command::EndQuery { .. }
-                        | Command::WriteTimestamp { .. }
-                )
+            // GL へ送れない命令。捨てて実行すると、違う資源を読み書きし、問合せに時刻が入らない。
+            let is_not_run = |command: &Command| match command {
+                Command::Bind { .. } => true,
+                Command::WriteTimestamp { .. } => !gl.has_query_counter(),
+                _ => false,
             };
             if recordings.iter().flatten().any(is_not_run) {
                 return Err(unsupported(OP));
@@ -254,16 +326,14 @@ impl GlDevice {
     }
 
     /// 命令を 1 つ実行する。使う物は `start_submission` が確かめていて、順番を放すまで消えない。
-    #[cfg_attr(
-        not(test),
-        expect(unused_variables, reason = "only the commands for tests call GL")
-    )]
-    fn run(&self, gl: &Current<'_>, command: &Command) {
+    pub(super) fn run(&self, gl: &Current<'_>, command: &Command) {
         match *command {
-            Command::Bind { .. }
-            | Command::BeginQuery { .. }
-            | Command::EndQuery { .. }
-            | Command::WriteTimestamp { .. } => unreachable!("start_submission refuses it"),
+            Command::Bind { .. } => unreachable!("start_submission refuses it"),
+            Command::BeginQuery { set, index } => self.lock_query_sets().begin(gl, set, index),
+            Command::EndQuery { set } => self.lock_query_sets().end(gl, set),
+            Command::WriteTimestamp { set, index } => {
+                self.lock_query_sets().write_timestamp(gl, set, index);
+            }
             #[cfg(test)]
             Command::Numbered(_) | Command::Use(_) => {}
             #[cfg(test)]
@@ -326,6 +396,88 @@ impl GlDevice {
             Err(ContractError::Timeout) => CompletionStateEx::Pending,
             Err(_) => CompletionStateEx::Lost,
         }
+    }
+
+    fn lock_callbacks(&self) -> MutexGuard<'_, Callbacks> {
+        self.callbacks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `on_complete` の本体。通知先を預かってから、呼べるものを呼ぶ。
+    pub(super) fn register_callback(&self, token: SubmitToken, callback: Callback) {
+        self.lock_callbacks().push((token, callback));
+        self.drive_callbacks();
+    }
+
+    /// 終わりが決まった投入の通知先を呼ぶ。錠も順番も持たずに呼ぶこと。GPU の完了も順番も待たない。
+    pub(super) fn drive_callbacks(&self) {
+        run_callbacks(self.take_ready_callbacks());
+    }
+
+    /// 終わりが決まった投入の通知先を、渡す値と一緒に外す。終わりを確かめていない投入があり、順番が空いていれば、先に確かめる。
+    fn take_ready_callbacks(&self) -> Vec<(CompletionState, Callback)> {
+        let mut ready = self.take_settled_callbacks();
+        if self.lock_callbacks().is_empty() {
+            return ready;
+        }
+        match self.entered(self.part.context.try_enter_now()) {
+            Ok(gl) => drop(self.delete_doomed(&gl)),
+            // 順番が空いていない。
+            Err(ContractError::Timeout) => return ready,
+            Err(_) => {}
+        }
+        // どちらの途中のロストも、ここの照らしが見る。
+        ready.extend(self.take_settled_callbacks());
+        ready
+    }
+
+    /// GL を呼ばずに終わりが分かる通知先を外す。
+    fn take_settled_callbacks(&self) -> Vec<(CompletionState, Callback)> {
+        let mut waiting = self.lock_callbacks();
+        let mut ready = Vec::new();
+        for (token, callback) in mem::take(&mut *waiting) {
+            let state = if self.check_not_lost().is_err() || self.check_owner(&token).is_err() {
+                Some(CompletionState::Lost)
+            } else {
+                self.lock_submissions()
+                    .state(token.sequence)
+                    .map(completion)
+            };
+            match state {
+                Some(state) => ready.push((state, callback)),
+                None => waiting.push((token, callback)),
+            }
+        }
+        ready
+    }
+
+    /// device を落とすときに、預かった通知先を全部外す。終わりを確かめられないものは `Lost`。
+    pub(super) fn take_all_callbacks(&self) -> Vec<(CompletionState, Callback)> {
+        let mut ready = self.take_ready_callbacks();
+        let left = mem::take(&mut *self.lock_callbacks());
+        ready.extend(
+            left.into_iter()
+                .map(|(_, callback)| (CompletionState::Lost, callback)),
+        );
+        ready
+    }
+
+    /// 公開の `wait_blocking` の待ち。指定が無ければ完了まで、あれば呼んでから `timeout` が経つまで `wait_submission` を繰り返す。
+    ///
+    /// 指定が無いとき、GPU が終わらなければ戻らない。
+    #[cfg(feature = "native-blocking-wait")]
+    pub(super) fn wait_to_the_end(
+        &self,
+        token: SubmitToken,
+        timeout: Option<Duration>,
+    ) -> Result<(), ContractError> {
+        let started = Instant::now();
+        repeat_wait(
+            timeout,
+            || started.elapsed(),
+            |part| self.wait_submission(token, part),
+        )
     }
 
     /// 投入の完了を `timeout` まで待つ。時間の上限と区切りは `fence::wait` のとおりで、指定が無くても約 2.1 秒で `Timeout`。
@@ -525,6 +677,11 @@ mod tests {
 
         /// 名前の扱いを選んで、同じ context に device を開く。
         fn another_named(&self, labels: Labels) -> GlDevice {
+            if self.part.context.has_opened() {
+                self.source
+                    .simulation
+                    .answer_next(Call::Gl(GlCall::GetError), 0);
+            }
             let request = DeviceRequest {
                 backend: BACKEND,
                 profile: Profile::ComputeOnly,
@@ -819,7 +976,7 @@ mod tests {
         let ((), calls) = fixture.during(|| {
             let gl = device.enter().unwrap();
             let recordings = [vec![Command::BindBuffer(id)]];
-            assert_eq!(device.start_submission(&recordings), Ok(1));
+            assert_eq!(device.start_submission(&gl, &recordings), Ok(1));
             // 順番は投入が持っているので、解放は消さずに戻る。
             device.free(first);
             assert!(!device.lock_buffers().live.contains_key(&id));
@@ -1063,7 +1220,7 @@ mod tests {
     #[test]
     fn a_token_the_device_did_not_return_is_told_apart() {
         let (fixture, device, [first, _]) = Fixture::open(Simulation::new(), &[0]);
-        let token = submit(&device, &[&first]).unwrap();
+        submit(&device, &[&first]).unwrap();
         let (generation, id) = (device.generation(), device.id);
         let ((), calls) = fixture.during(|| {
             for (generation, sequence, id, state) in [
@@ -1075,8 +1232,15 @@ mod tests {
                 let token = SubmitToken::__backend_new(generation, sequence, id);
                 assert_eq!(device.submission_state(token), state, "{token:?}");
             }
-            // 公開の操作は、内側の投入を知らない。
-            assert_eq!(device.poll(token), CompletionState::Lost);
+            // 公開の `poll` は、知らない番号も持ち主の違う印も `Lost`。
+            for (generation, sequence, id) in [
+                (generation, 2, id),
+                (generation - 1, 1, id),
+                (generation, 1, id + 1),
+            ] {
+                let token = SubmitToken::__backend_new(generation, sequence, id);
+                assert_eq!(device.poll(token), CompletionState::Lost, "{token:?}");
+            }
         });
         assert_calls(&calls, &[]);
     }
@@ -1571,5 +1735,223 @@ mod tests {
             assert_eq!(device.query(LABEL_DELIVERY), expected.level);
             assert_eq!(device.query_ex(CAPTURE_REGION), NOT_SUPPORTED);
         }
+    }
+
+    /// 通知先が受けた値。
+    type Heard = Arc<Mutex<Vec<(u32, CompletionState)>>>;
+
+    /// `heard` に `mark` と一緒に値を残す通知先を預ける。
+    fn listen(device: &GlDevice, token: SubmitToken, heard: &Heard, mark: u32) {
+        let heard = Arc::clone(heard);
+        let callback = move |state| heard.lock().unwrap().push((mark, state));
+        device.queue().on_complete(token, Box::new(callback));
+    }
+
+    #[test]
+    fn the_queue_submits_and_tells_the_state() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0]);
+        let queue = device.queue();
+        let (token, calls) = fixture.during(|| queue.submit(recorded(&device, &[&first]), &[]));
+        let token = token.unwrap();
+        assert_calls(&calls, &[MARK, RESTORE, BIND_61, SYNC, FLUSH, READ_ERROR]);
+        assert_eq!(queue.poll(token), CompletionState::Pending);
+        assert_eq!(queue.poll(token), CompletionState::Complete);
+        assert_eq!(queue.poll_ex(token), CompletionStateEx::Complete);
+        let empty = queue.submit_many(vec![], &[], &[]);
+        assert!(matches!(empty, Err(ContractError::InvalidArgument(_))));
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_failed_submission_is_lost_to_poll_and_a_runtime_error_to_poll_ex() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0x0502, 0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let queue = device.queue();
+        assert_eq!(queue.poll(token), CompletionState::Lost);
+        assert_eq!(queue.poll_ex(token), CompletionStateEx::RuntimeError);
+        let heard = Heard::default();
+        listen(&device, token, &heard, 1);
+        assert_eq!(*heard.lock().unwrap(), [(1, CompletionState::Lost)]);
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_callback_waits_until_an_operation_sees_the_completion() {
+        // 通知先を預ける 2 回と、1 回目の問合せの中の 2 回は、終わっていないと答える。
+        let answers = [PENDING, PENDING, PENDING, PENDING, DONE];
+        let simulation = Simulation::new().answering(GET_SYNC, &answers);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let heard = Heard::default();
+        listen(&device, token, &heard, 1);
+        listen(&device, token, &heard, 2);
+        assert_eq!(*heard.lock().unwrap(), []);
+        assert_eq!(device.queue().poll(token), CompletionState::Pending);
+        assert_eq!(*heard.lock().unwrap(), []);
+        // 状態の問合せが完了を確かめ、同じ呼び出しで預かった順に呼ぶ。
+        assert_eq!(device.queue().poll(token), CompletionState::Complete);
+        let complete = [
+            (1, CompletionState::Complete),
+            (2, CompletionState::Complete),
+        ];
+        assert_eq!(*heard.lock().unwrap(), complete);
+        // 確かめ終えた投入は、GL を呼ばずにその場で呼ぶ。
+        let ((), calls) = fixture.during(|| listen(&device, token, &heard, 3));
+        assert_calls(&calls, &[]);
+        assert_eq!(heard.lock().unwrap()[2], (3, CompletionState::Complete));
+        // 同じ番号でも、別の device の印は `Lost`。
+        let other = SubmitToken::__backend_new(device.generation(), token.sequence, device.id + 1);
+        listen(&device, other, &heard, 4);
+        assert_eq!(heard.lock().unwrap()[3], (4, CompletionState::Lost));
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_later_submission_that_sees_the_completion_calls_the_callback() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let heard = Heard::default();
+        listen(&device, token, &heard, 1);
+        assert_eq!(*heard.lock().unwrap(), []);
+        let queue = device.queue();
+        queue.submit(recorded(&device, &[]), &[]).unwrap();
+        assert_eq!(*heard.lock().unwrap(), [(1, CompletionState::Complete)]);
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn a_callback_for_another_token_is_lost_without_calling_gl() {
+        let (fixture, device, _) = Fixture::open(Simulation::new(), &[]);
+        let heard = Heard::default();
+        let other = SubmitToken::__backend_new(device.generation(), 1, device.id + 1);
+        let unknown = SubmitToken::__backend_new(device.generation(), 7, device.id);
+        let ((), calls) = fixture.during(|| {
+            listen(&device, other, &heard, 1);
+            listen(&device, unknown, &heard, 2);
+        });
+        assert_calls(&calls, &[]);
+        let lost = [(1, CompletionState::Lost), (2, CompletionState::Lost)];
+        assert_eq!(*heard.lock().unwrap(), lost);
+    }
+
+    /// 完了を確かめに行ってロストが分かったら、同じ呼び出しで `Lost` を渡す。順番が空いていないだけなら、預かったまま。
+    #[test]
+    fn a_loss_found_while_confirming_calls_the_callbacks_at_once() {
+        let (fixture, device, [first, _]) = Fixture::open(Simulation::new(), &[0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let heard = Heard::default();
+        let context = &fixture.part.context;
+        let turn = context.try_enter_now().unwrap();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| listen(&device, token, &heard, 1))
+                .join()
+                .unwrap();
+        });
+        drop(turn);
+        assert_eq!(*heard.lock().unwrap(), []);
+        // 同じ context の別の device がメモリ不足を見た。
+        context.set_out_of_memory();
+        listen(&device, token, &heard, 2);
+        let lost = [(1, CompletionState::Lost), (2, CompletionState::Lost)];
+        assert_eq!(*heard.lock().unwrap(), lost);
+        fixture.assert_errors_read();
+    }
+
+    #[test]
+    fn dropping_the_device_calls_every_callback_that_is_left() {
+        for (state, expected) in [
+            (PENDING, CompletionState::Lost),
+            (DONE, CompletionState::Complete),
+        ] {
+            let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, state]);
+            let errors: &[u64] = if state == DONE { &[0, 0] } else { &[0] };
+            let (_fixture, device, [first, _]) = Fixture::open(simulation, errors);
+            let token = submit(&device, &[&first]).unwrap();
+            let heard = Heard::default();
+            listen(&device, token, &heard, 1);
+            assert_eq!(*heard.lock().unwrap(), []);
+            drop(device);
+            assert_eq!(*heard.lock().unwrap(), [(1, expected)]);
+        }
+    }
+
+    #[test]
+    fn a_panicking_callback_does_not_stop_the_others() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, PENDING, DONE]);
+        let (_fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        let heard = Heard::default();
+        device
+            .queue()
+            .on_complete(token, Box::new(|_| panic!("callback")));
+        listen(&device, token, &heard, 2);
+        let polled = catch_unwind(AssertUnwindSafe(|| device.queue().poll(token)));
+        assert!(polled.is_err());
+        assert_eq!(*heard.lock().unwrap(), [(2, CompletionState::Complete)]);
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn a_blocking_wait_repeats_after_the_longest_wait_of_gl() {
+        // 1 回の待ちは、10 ミリ秒の区切り 215 回まで。
+        const SLICES: usize = 215;
+        let waits = |log: &[Logged]| log.iter().filter(|logged| logged.call == WAIT).count();
+        let over = FENCE_WAIT_LIMIT + Duration::from_millis(10);
+        for (timeout, expired, expected) in [
+            (Some(Duration::ZERO), 1, Err(ContractError::Timeout)),
+            // 模擬の待ちは時間を使わないので、時間は余っている。
+            (Some(over), SLICES, Ok(())),
+            (None, SLICES * 2, Ok(())),
+        ] {
+            let mut answers = vec![EXPIRED; expired];
+            let done = expected.is_ok();
+            answers.extend(done.then_some(SATISFIED));
+            let states: &[u64] = if done { &[DONE] } else { &[] };
+            let simulation = Simulation::new()
+                .answering(WAIT, &answers)
+                .answering(GET_SYNC, states);
+            let (fixture, device, [first, _]) = Fixture::open(simulation, &[0; 8]);
+            let token = submit(&device, &[&first]).unwrap();
+            let queue = device.queue();
+            let (result, calls) = fixture.during(|| queue.wait_blocking(token, timeout));
+            assert_eq!(result, expected, "{timeout:?}");
+            assert_eq!(waits(&calls), answers.len(), "{timeout:?}");
+        }
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn a_blocking_wait_counts_only_the_time_that_has_passed() {
+        let seconds = Duration::from_secs;
+        let rest = Duration::from_millis(10);
+        // 1 回の待ちで `step` だけ進む時計で、待ちに渡した時間を集める。
+        let parts = |timeout, step| {
+            let now = std::cell::Cell::new(Duration::ZERO);
+            let mut parts = Vec::new();
+            let result = repeat_wait(
+                Some(timeout),
+                || now.get(),
+                |part| {
+                    parts.push(part.unwrap());
+                    now.set(now.get() + step);
+                    Err(ContractError::Timeout)
+                },
+            );
+            assert_eq!(result, Err(ContractError::Timeout));
+            parts
+        };
+        let limit = FENCE_WAIT_LIMIT;
+        assert_eq!(parts(limit + rest, limit), [limit, rest]);
+        // 順番が 1 秒来なかった待ち。
+        assert_eq!(
+            parts(seconds(3), seconds(1)),
+            [limit, seconds(2), seconds(1)]
+        );
+        // 順番を待って、渡した時間より遅く戻った待ち。
+        assert_eq!(parts(seconds(3), seconds(6)), [limit]);
     }
 }

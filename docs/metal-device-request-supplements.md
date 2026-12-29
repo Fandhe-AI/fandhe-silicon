@@ -34,7 +34,7 @@
 
 - 「所在」の表の `unsafe` の行: 読み書きのコピー 2 つと function constant の設定 1 つに加えて、compute encoder への設定の関数 `set_bindings`・`set_constants`・`set_threadgroup_memory` が `unsafe` を持つ。個数は `crates/contract/tests/backend_metal_unsafe_count.rs` の表が持つ。確かめ方: `grep -n 'fn set_bindings\|fn set_constants\|fn set_threadgroup_memory' crates/contract/src/backend_metal.rs`
 - 「所在」の表の依存の行: `objc2-metal` の feature に `MTLCommandEncoder`・`MTLComputeCommandEncoder`・`MTLTypes` が加わった。crate と版は変わらない。確かめ方: `grep -n 'objc2-metal' crates/contract/Cargo.toml`
-- `free` は、最後に使った投入が終わっていないバッファを解放の保留に置く。使用中のバッファへの `upload`・`download_blocking`・`download_async` は `InvalidArgument` で拒む。
+- `free` は、最後に使った投入が終わっていないバッファを解放の保留に置く。使用中のバッファへの `upload` は `InvalidArgument` で拒む。`download_blocking`・`download_async` は使った投入が終わった後に読む。
 - dispatch の記録と積みの所在・試験は [metal-dispatch-record](metal-dispatch-record.md) に置く。
 - 行頭の `#[ignore` の件数（`crates/contract/tests/backend_metal_device.rs`）は 53 → 55。数えたコマンド: `grep -cE '^\s*#\[ignore' crates/contract/tests/backend_metal_device.rs`
 

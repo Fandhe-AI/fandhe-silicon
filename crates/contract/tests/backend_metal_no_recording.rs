@@ -779,6 +779,44 @@ const TARGET_DESCRIPTOR_SAFETY: &[(&str, &[&str])] = &[
     ),
 ];
 
+// TASK-323 のポインタ。
+/// 対応付けたビューを作る 2 つの `// SAFETY:` の印と、それぞれが含んでいなければならない語句。
+const MAPPED_VIEW_SAFETY_MARKER: &str = "`lend_view`";
+const MAPPED_VIEW_SAFETY: &[&[&str]] = &[
+    &[
+        "shared の storage と照らした",
+        "確保の大きさを超えない",
+        "初期化済み",
+        "書き込み用のビューは貸さず",
+        "投入は拒み",
+        "投入が全部終わった後に完了",
+        "回収の点へ遅らせる",
+        "`keep_lent_memory`",
+        "device の借用に結ぶ",
+    ],
+    &[
+        "同じバッファのほかのビューは",
+        "貸さない",
+        "GPU も読み書きしない",
+        "`MaybeUninit<u8>`",
+    ],
+];
+
+#[test]
+fn backend_metal_mapped_view_safety_comments_state_who_else_may_touch_the_memory() {
+    let found: Vec<String> = safety_comments()
+        .iter()
+        .map(|(_, text)| flatten(text))
+        .filter(|flat| flat.contains(MAPPED_VIEW_SAFETY_MARKER))
+        .collect();
+    assert_eq!(found.len(), MAPPED_VIEW_SAFETY.len(), "{FIX_HINT}");
+    for (flat, phrases) in found.iter().zip(MAPPED_VIEW_SAFETY) {
+        for phrase in *phrases {
+            assert!(flat.contains(phrase), "missing `{phrase}`\n{FIX_HINT}");
+        }
+    }
+}
+
 /// コメントの記号と改行を除いてつなぐ（行末の折り返しをまたぐ語句を拾えるようにする）。
 fn flatten(text: &str) -> String {
     text.lines()
@@ -793,7 +831,8 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
         .iter()
         .filter(|(_, text)| {
             let flat = flatten(text);
-            !flat.contains(CONSTANT_SAFETY_MARKER)
+            !flat.contains(MAPPED_VIEW_SAFETY_MARKER)
+                && !flat.contains(CONSTANT_SAFETY_MARKER)
                 && !flat.contains(DESCRIPTOR_SAFETY_MARKER)
                 && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
                 && !flat.contains(NATIVE_TEXTURE_SAFETY_MARKER)
@@ -1138,20 +1177,38 @@ fn compact_code() -> String {
         .collect()
 }
 
-/// WGSL を MSL にする変換の口は、単体試験のビルドの外では `None` である。
+/// WGSL を MSL にする変換の口は、単体試験のほかのビルドでは `wgsl_translator_of` で、`Wgsl` だけに `translate_to_msl` を返す。
+/// 作る操作は、受けた入力の種類をそのまま口へ渡す。
 #[test]
-fn backend_metal_wgsl_translator_is_absent_outside_unit_tests() {
-    let expected = "fnwgsl_translator(&self)->Option<super::WgslToMsl>{\
-                    #[cfg(test)]{self.wgsl_translator}#[cfg(not(test))]{None}}";
-    assert_eq!(compact_code().matches(expected).count(), 1);
+fn backend_metal_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tests() {
+    let code = compact_code();
+    for (line, count) in [
+        (
+            "fnwgsl_translator(&self,kind:PipelineInputKind)->Option<super::WgslToMsl>{\
+                #[cfg(test)]{let_=kind;self.wgsl_translator}#[cfg(not(test))]{super::wgsl_translator_of(kind)}}",
+            1,
+        ),
+        (
+            "fnwgsl_translator_of(kind:PipelineInputKind)->Option<WgslToMsl>{\
+                matchkind{PipelineInputKind::Wgsl=>Some(translate_to_msl),_=>None,}}",
+            1,
+        ),
+        (
+            "with_msl_input(self.wgsl_translator(input.kind()),&input,",
+            3,
+        ),
+        ("self.wgsl_translator(", 3),
+    ] {
+        assert_eq!(code.matches(line).count(), count, "{line}");
+    }
 }
 
-/// core の変換を呼ぶ口は単体試験のビルドの `translate_to_msl` だけで、範囲の検査の有無は `WgslWithOptions` の選択から届く（`Wgsl` の選択は既定）。表に置く名前は、WGSL から作ったものでは WGSL の名前である。
+/// core の変換を呼ぶ口は `translate_to_msl` だけで、範囲の検査の有無は `WgslWithOptions` の選択から届く（`Wgsl` の選択は既定）。表に置く名前は、WGSL から作ったものでは WGSL の名前である。
 #[test]
-fn backend_metal_wgsl_translation_follows_the_selection_and_is_only_in_unit_tests() {
+fn backend_metal_wgsl_translation_follows_the_selection() {
     let code = compact_code();
     for line in [
-        "#[cfg(test)]fntranslate_to_msl(validated:&ValidatedCompute,bounds_checks:bool,)->Result<TranslatedMsl,&'staticstr>{\
+        "fntranslate_to_msl(validated:&ValidatedCompute,bounds_checks:bool,)->Result<TranslatedMsl,&'staticstr>{\
             let(source,entry_point,lengths)=fandhe_silicon_core::wgsl::__backend_translate_msl(validated,bounds_checks)?;",
         "PipelineInput::Wgsl{source,entry_point,}=>Some((source,entry_point,WgslOptions::new())),\
             PipelineInput::WgslWithOptions{source,entry_point,options,}=>Some((source,entry_point,options)),_=>None,",
@@ -1185,7 +1242,7 @@ fn backend_metal_wgsl_diagnostics_return_before_the_compilation() {
 fn backend_metal_wgsl_requirements_are_checked_before_the_translation() {
     let code = compact_code();
     for line in [
-        "with_msl_input(self.wgsl_translator(),&input,layout,self,requirements,|input,wgsl|{\
+        "with_msl_input(self.wgsl_translator(input.kind()),&input,layout,self,requirements,|input,wgsl|{\
             let(_,merged)=accept_compute_request(self,input,layout,requirements)?;",
         "__backend_check_wgsl_options(&options)?;check_unique_slots(&layout.slots)?;\
             check_requirements(caps,&merge_requirements(&[],requirements)?)?;\
@@ -1699,7 +1756,7 @@ fn draw_and_draw_ex_both_delegate_to_record_draw() {
 }
 
 // TASK-1814 のポインタ。
-/// CPU がバッファの中身に触れる `contents()` は 2 つの関数だけにあり、どちらも直前の行で shared の storage と確かめる。
+/// CPU がバッファの中身に触れる `contents()` は 3 つの関数だけにあり、どれも直前の行で shared の storage と確かめる。
 #[test]
 fn backend_metal_checks_the_storage_right_before_every_contents_call() {
     let code: Vec<(usize, &str)> = code_lines().collect();
@@ -1712,6 +1769,7 @@ fn backend_metal_checks_the_storage_right_before_every_contents_call() {
         owners,
         [
             "fn native_bytes(",
+            "fn lend_view(",
             "fn read_range(",
             "fn write_buffer_bytes("
         ],
@@ -1749,6 +1807,30 @@ fn backend_metal_fills_a_gpu_only_buffer_before_it_enters_the_table() {
             "ifstate==GroupState::Completed{returnOk(());}",
             "Err(failure(",
         ],
+    );
+}
+
+// TASK-1814 のポインタ。
+/// `download_blocking` は、照らし、待ちの印、待ち、ロストの照らし、判定、読み出し、印の外し、の順に進む。
+#[test]
+fn backend_metal_download_blocking_judges_the_waited_submissions_before_reading() {
+    assert_order(
+        "fnread_after_wait(",
+        &[
+            "usage_access_range(",
+            "reads.hold_delivering([src.__backend_id()]);",
+            "hold:HeldRead{",
+            "wait(self,&groups);",
+            "self.check_not_lost()?;",
+            "judge_read(",
+            "blocking_read_result(outcome,current)?;",
+            "self.read_range(OP,",
+            "drop(hold);",
+        ],
+    );
+    assert!(
+        SOURCE.contains("self.read_after_wait(src, src_offset, byte_len, Self::wait_groups)"),
+        "{FIX_HINT}"
     );
 }
 

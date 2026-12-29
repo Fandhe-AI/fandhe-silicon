@@ -203,6 +203,7 @@ use crate::placement_support::{
 use crate::shared_device::{SharedDevice, SharedTable};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -270,9 +271,10 @@ use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attr
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
     AllocationDescriptor, BufferHandle, BufferUsage, HeapKinds, HeapReport, MapMode, MappedRange,
-    MappedRangeMut, MemoryEvents, MemoryOps, MemoryPlacement, MemoryReport, MemoryValue,
-    ResidencyPriority, ResidencySetHandle, UsageRole, check_memory_budget,
-    validate_allocation_size, validate_buffer_range, validate_placement, validate_usage_for_role,
+    MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryPlacement,
+    MemoryReport, MemoryValue, ResidencyPriority, ResidencySetHandle, UsageRole,
+    check_memory_budget, validate_allocation_size, validate_buffer_range, validate_placement,
+    validate_usage_for_role,
 };
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
@@ -1064,9 +1066,12 @@ fn open_device_with(
             can_map_host_memory_of(|| ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY));
         // 読み取りの失敗は device の作成を失敗させず、統合メモリの鍵の値だけを `S0` にする。
         let unified_memory = flag_of(ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_INTEGRATED).ok());
+        // 統合メモリの区分と、プリフェッチの可否に使う。読めなければ、プリフェッチは `BackendFailure` にする。
+        let concurrent_access = ctx
+            .attribute(Attr::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS)
+            .ok();
         let managed_paradigm = managed_paradigm_of(
-            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS)
-                .ok(),
+            concurrent_access,
             ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS)
                 .ok(),
             ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES)
@@ -1074,6 +1079,7 @@ fn open_device_with(
         );
         // 読めなければ、`Unified` の置き場の確保を `BackendFailure` にする。
         let managed_memory = flag_of(ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY).ok());
+        let concurrent_managed_access = flag_of(concurrent_access);
         // 読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
         let shared_memory = compute_extension::shared_memory_limits_of(
             ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
@@ -1114,6 +1120,7 @@ fn open_device_with(
             unified_memory,
             managed_paradigm,
             managed_memory,
+            concurrent_managed_access,
             #[cfg(feature = "ext-interop")]
             physical_gpu_id,
             compute_capability: attributes.compute_capability,
@@ -5114,6 +5121,15 @@ enum Hold {
     Length(u64),
 }
 
+/// `offset` から `size` バイトが長さ `len` の確保の中かを照らす。あふれと外は `InvalidArgument`。
+fn range_within(offset: u64, size: u64, len: u64) -> Result<Range<usize>, ContractError> {
+    let refused = || ContractError::InvalidArgument("range is out of the buffer".into());
+    let end = offset.checked_add(size).filter(|end| *end <= len);
+    let start = usize::try_from(offset).map_err(|_| refused())?;
+    let end = usize::try_from(end.ok_or_else(refused)?).map_err(|_| refused())?;
+    Ok(start..end)
+}
+
 /// 置き場つきの確保が managed のメモリを使うか。扱わない置き場は `Unsupported`、managed のメモリがあるかを読めていなければ
 /// `BackendFailure`。`managed_memory` は device を作るときに読んだ値。
 fn managed_placement(
@@ -5138,6 +5154,24 @@ fn managed_placement(
             }),
         },
         MemoryPlacement::CpuVisible | MemoryPlacement::TileOnly => Err(unsupported()),
+    }
+}
+
+/// この device でプリフェッチを積めるか。同時に使えない device は `Unsupported`、使えるかを読めていなければ
+/// `BackendFailure`。`concurrent_managed_access` は device を作るときに読んだ値。
+fn prefetch_access(concurrent_managed_access: Option<bool>) -> Result<(), ContractError> {
+    const OP: &str = "prefetch_buffer";
+    match concurrent_managed_access {
+        Some(true) => Ok(()),
+        Some(false) => Err(ContractError::Unsupported {
+            op: OP,
+            backend: BACKEND,
+        }),
+        None => Err(ContractError::BackendFailure {
+            op: OP,
+            backend: BACKEND,
+            detail: "whether managed memory can be accessed concurrently could not be read".into(),
+        }),
     }
 }
 
@@ -5600,6 +5634,8 @@ struct CudaDevice {
     managed_paradigm: Option<ManagedParadigm>,
     /// 作るときに読んだ「managed のメモリを確保できるか」。読めなければ `None`。
     managed_memory: Option<bool>,
+    /// 作るときに読んだ「CPU と GPU が managed のメモリを同時に使えるか」。読めなければ `None`。
+    concurrent_managed_access: Option<bool>,
     /// `open_device_with` で 1 回だけ試した probe の結果。`None` は probe を実施していない。`query`・`query_ex` が読む。
     probe: Option<CudaProbeSnapshot>,
     /// probe が 1 行を試した回数。試験のビルドだけで数える。
@@ -8368,6 +8404,24 @@ impl CudaDevice {
         access_range(op, role, entry.usage, entry.slice.len() as u64, offset, len)
     }
 
+    /// `Unified` のバッファの中の範囲と、その確保。照らす順は、ハンドル、置き場、範囲。
+    fn managed_range<'t>(
+        &self,
+        buffers: &'t Buffers,
+        handle: &BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<(&'t ManagedSlice, Range<usize>), ContractError> {
+        let entry = self.entry_of(&buffers.map, handle)?;
+        let BufferMemory::Managed(memory) = &*entry.slice else {
+            return Err(ContractError::InvalidArgument(
+                "buffer was not allocated with a unified placement".into(),
+            ));
+        };
+        let range = range_within(offset, size, memory.len() as u64)?;
+        Ok((memory, range))
+    }
+
     /// ハンドルが指す表の項目。照らす順は、device、世代、表。
     fn entry_of<'t>(
         &self,
@@ -9648,7 +9702,72 @@ impl MemoryOps for CudaDevice {
         }
     }
 
-    refuse_managed_memory_ops!(BACKEND);
+    /// `Unified` のバッファの範囲を `to` の側へ移す命令を、device の stream に積む。待たず、中身は変えない。
+    ///
+    /// 照らす順は、ロスト、ハンドル、置き場、範囲、解決と読み戻しの待ち、device が扱えるか。置き場と範囲の誤りは
+    /// `InvalidArgument`。別の stream の転送が終わっていないバッファ（解決の結果や読み戻しを待つ物）も
+    /// `InvalidArgument`。CPU と GPU が managed のメモリを同時に使えない device は `Unsupported`、使えるかを
+    /// 読めなければ `BackendFailure`。
+    fn prefetch_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        to: MemoryLocation,
+    ) -> Result<(), ContractError> {
+        const OP: &str = "prefetch_buffer";
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
+        let buffers = self.lock();
+        let (memory, range) = self.managed_range(&buffers, buffer, offset, size)?;
+        // 解決と読み戻しの転送は別の stream に積むので、この stream に積む移動はその後に並ばない。
+        buffers.resolves.check_host_access(buffer.__backend_id())?;
+        if self.readback_marked(&[buffer.__backend_id()]).is_some() {
+            return Err(ContractError::InvalidArgument(
+                "prefetch_buffer: buffer is being read back".into(),
+            ));
+        }
+        prefetch_access(self.concurrent_managed_access)?;
+        if range.is_empty() {
+            return Ok(());
+        }
+        let sent = guard_memory_panic(OP, || {
+            managed_memory::prefetch(memory, range, to, &self.stream).ok_or_else(out_of_buffer)
+        })?;
+        self.driver_result(OP, sent, |e| backend_failure(OP, e))
+    }
+
+    /// `Unified` のバッファの範囲の使われ方を助言する。stream の仕事を待たず、中身は変えない。
+    ///
+    /// 内容を動かさないので、解決や読み戻しを待つバッファも受ける。照らす順は、ロスト、ハンドル、置き場、範囲。
+    /// 置き場と範囲の誤りは `InvalidArgument`。device が扱えるかは下位の API の返しに従う。
+    fn advise_buffer(
+        &self,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+        advice: MemoryAdvice,
+    ) -> Result<(), ContractError> {
+        const OP: &str = "advise_buffer";
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
+        let buffers = self.lock();
+        let (memory, range) = self.managed_range(&buffers, buffer, offset, size)?;
+        if range.is_empty() {
+            return Ok(());
+        }
+        let advised = guard_memory_panic(OP, || {
+            managed_memory::advise(memory, range, advice, &self.stream).ok_or(
+                ContractError::Unsupported {
+                    op: OP,
+                    backend: BACKEND,
+                },
+            )
+        })?;
+        self.driver_result(OP, advised, |e| backend_failure(OP, e))
+    }
+
+    refuse_managed_memory_ops!(discard BACKEND);
 
     /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
     /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。
@@ -16681,6 +16800,42 @@ mod teardown_tests {
         assert_eq!((all, passed), (false, vec![1, 2, 3]));
         assert!(release_all([1, 2], |_| true));
         assert!(release_all(std::iter::empty::<u8>(), |_| false));
+    }
+
+    // TASK-1816 のポインタ。
+    #[test]
+    fn a_range_of_a_managed_block_is_checked_without_overflow() {
+        assert_eq!(range_within(0, 64, 64), Ok(0..64));
+        assert_eq!(range_within(64, 0, 64), Ok(64..64));
+        for (offset, size) in [(0, 65), (65, 0), (1, u64::MAX), (u64::MAX, 1)] {
+            assert!(
+                matches!(
+                    range_within(offset, size, 64),
+                    Err(ContractError::InvalidArgument(_))
+                ),
+                "{offset} {size}"
+            );
+        }
+    }
+
+    // TASK-1816 のポインタ。
+    #[test]
+    fn a_prefetch_is_accepted_refused_or_unknown() {
+        assert_eq!(prefetch_access(Some(true)), Ok(()));
+        assert_eq!(
+            prefetch_access(Some(false)),
+            Err(ContractError::Unsupported {
+                op: "prefetch_buffer",
+                backend: BACKEND,
+            })
+        );
+        assert!(matches!(
+            prefetch_access(None),
+            Err(ContractError::BackendFailure {
+                op: "prefetch_buffer",
+                ..
+            })
+        ));
     }
 
     // TASK-1816 のポインタ。

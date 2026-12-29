@@ -33,7 +33,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `create_residency_set`・`residency_set_add`・`residency_set_remove`・`residency_set_commit` | `MemoryOps` | `Unsupported { op, backend }`（`op` は操作の名前） |
 | `release_residency_set` | `MemoryOps` | 戻り値なし。何もしない |
 | `set_residency_priority`・`set_residency_limit` | `MemoryOps` | `Unsupported { op, backend }` |
-| `submit_with_residency_sets` | `CommandQueue` | 集合の列が空なら `submit_many` と同じ結果（GL の device は `submit_many` も `Unsupported`）。空でなければ、何も投入せずに `Unsupported { op, backend }` |
+| `submit_with_residency_sets` | `CommandQueue` | 集合の列が空なら `submit_many` と同じ結果。空でなければ、何も投入せずに `Unsupported { op, backend }` |
 
 - どれも既定の本体を持たない必須のメソッド
 - `ResidencySetHandle` は `Clone`・`Copy` を持たず、解放は値で受けて消費する。`ResidencyPriority` は 0.0 以上 1.0 以下の値だけを持つ

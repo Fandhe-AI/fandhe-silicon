@@ -252,6 +252,18 @@ impl<D: Device> Device for SharedDevice<D> {
         self.inner.pipeline_caches()
     }
 
+    fn diagnostic_messages(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DiagnosticMessageNotify> {
+        self.inner.diagnostic_messages()
+    }
+
+    fn dropped_logs(
+        &self,
+    ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DroppedLogReport> {
+        self.inner.dropped_logs()
+    }
+
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
         self.inner.native_kernels()
@@ -284,6 +296,10 @@ impl<D: Device> Device for SharedDevice<D> {
 mod tests {
     use super::*;
     use fandhe_silicon_core::device::NativeDeviceHandle;
+    use fandhe_silicon_core::diagnostic_message::{
+        DiagnosticMessageNotify, DiagnosticMessageRouter, DroppedLogCount, DroppedLogCounter,
+        DroppedLogReport,
+    };
     use std::cell::Cell;
 
     fn made(value: u32) -> impl FnOnce() -> Result<u32, &'static str> {
@@ -394,6 +410,8 @@ mod tests {
         ownership: DeviceOwnership,
         errors: ErrorRouter,
         limits: LimitsTable,
+        messages: DiagnosticMessageRouter,
+        dropped_logs: DroppedLogCounter,
         dropped: Count,
         destroyed: Count,
     }
@@ -441,6 +459,12 @@ mod tests {
         fn allocator_report(&self) -> AllocatorReport {
             unreachable!()
         }
+        fn diagnostic_messages(&self) -> Option<&dyn DiagnosticMessageNotify> {
+            Some(&self.messages)
+        }
+        fn dropped_logs(&self) -> Option<&dyn DroppedLogReport> {
+            Some(&self.dropped_logs)
+        }
         fn destroy(self: Box<Self>) {
             self.destroyed.set(self.destroyed.get() + 1);
         }
@@ -457,6 +481,8 @@ mod tests {
                 max_dispatch_dims: [1; 3],
                 max_texture_size: 1,
             },
+            messages: DiagnosticMessageRouter::new(),
+            dropped_logs: DroppedLogCounter::counting(),
             dropped: Rc::clone(dropped),
             destroyed: Rc::clone(destroyed),
         }
@@ -484,6 +510,30 @@ mod tests {
         assert_eq!((dropped.get(), destroyed.get()), (0, 0));
         c.destroy();
         assert_eq!((dropped.get(), destroyed.get()), (1, 1));
+    }
+
+    /// 診断の 2 つの口は、分け合うどの device からも中の device の同じ値へ届く。
+    #[test]
+    fn every_holder_reaches_the_same_diagnostic_ports() {
+        let (dropped, destroyed) = (Count::default(), Count::default());
+        let inner = Rc::new(counted(1, &dropped, &destroyed));
+        inner.dropped_logs.record(3);
+        for _ in 0..2 {
+            let shared = SharedDevice::new(Rc::clone(&inner));
+            let logs = shared.dropped_logs().expect("dropped_logs");
+            assert_eq!(logs.dropped_log_count(), DroppedLogCount::Counted(3));
+            inner.dropped_logs.report_increase(&inner.messages);
+        }
+        let shared = SharedDevice::new(Rc::clone(&inner));
+        let messages = shared.diagnostic_messages().expect("diagnostic_messages");
+        assert_eq!(messages.take_diagnostic_messages().messages().len(), 1);
+        assert!(
+            inner
+                .messages
+                .take_diagnostic_messages()
+                .messages()
+                .is_empty()
+        );
     }
 
     /// 最後の 1 つを落とせば、中の device は `destroy` を通らずに 1 回だけ落ちる。

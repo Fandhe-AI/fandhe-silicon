@@ -268,3 +268,13 @@ fn pipeline_caches_defaults_to_none() {
     };
     assert!(d.pipeline_caches().is_none());
 }
+
+#[test]
+fn diagnostic_ports_default_to_none() {
+    let d = DefaultDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
+        ownership: DeviceOwnership::ProductIndependent,
+    };
+    assert!(d.diagnostic_messages().is_none());
+    assert!(d.dropped_logs().is_none());
+}

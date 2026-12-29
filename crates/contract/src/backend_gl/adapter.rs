@@ -173,7 +173,7 @@ mod tests {
     };
     use fandhe_silicon_core::device::{DeviceOwnership, Profile, as_custom};
     use fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
-    use fandhe_silicon_core::instance::MemoryBudgetThresholds;
+    use fandhe_silicon_core::instance::{MemoryBudgetThresholds, ShaderLogOptions};
     use fandhe_silicon_core::instance_flags::InstanceFlags;
     use fandhe_silicon_core::limit_value::XLIMIT_SIMD_WIDTH;
     use fandhe_silicon_core::texture_format::TextureFormat;
@@ -687,6 +687,7 @@ mod tests {
         let context = PartContext {
             flags,
             memory_budget_thresholds: MemoryBudgetThresholds::default(),
+            shader_log: ShaderLogOptions::default(),
         };
         adapter.create_device(request, context)
     }

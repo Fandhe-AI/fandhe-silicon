@@ -68,7 +68,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ------ | -------- |
 | `allocate_placed` | 記述子の置き場に確保する。新しいバッファの全バイトは 0 |
 | `is_write_combined` | `CpuVisible`・`Unified` で確保したバッファの、write-combined の指定を返す。ほかのバッファは `InvalidArgument` |
-| `prefetch_buffer`・`advise_buffer`・`discard_buffer`・`discard_and_prefetch_buffer` | `Unified` のバッファの範囲についての求め。扱う実装は無く、どれも `Unsupported` を返す |
+| `prefetch_buffer`・`advise_buffer` | `Unified` のバッファの範囲を移す・使われ方を助言する。中身は変えない。扱う実装は CUDA だけで、ほかは `Unsupported` |
+| `discard_buffer`・`discard_and_prefetch_buffer` | `Unified` のバッファの範囲の内容が要らないことを知らせる。扱う実装は無く、どれも `Unsupported` |
 
 `allocate_placed` を扱う実装は、大きさ（`allocate` と同じ値）、組の誤り（`InvalidArgument`）、扱わない置き場（`Unsupported`）の順に照らす。拒否では何も変えず、ほかの置き場に替えて確保することは無い。通った指定は、続けて `allocate` と同じ使用量の上限（`set_memory_limit`）に照らし、超えれば保留の回収・再利用・確保の前に `AllocationFailed` を返す。上限の照らしが見る増分は、同じ大きさ・同じ確保の種類のバッファが再利用の一覧にあれば 0、無ければ確保の長さ。予算の指定がある確保は、上限の次に予算を照らす（[memory-usage-report](memory-usage-report.md) の「予算を指定した確保」）。
 
@@ -77,7 +78,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 背後実装 | `allocate_placed`・`is_write_combined` | ほかの 4 つ |
 | -------- | --------------------------------------- | ----------- |
 | Metal | `CpuVisible`・`GpuOnly` と、統合メモリの device の `Unified`。`TileOnly` は `Unsupported` | `Unsupported` |
-| CUDA | `GpuOnly` と、managed のメモリがある device の `Unified`。ほかは `Unsupported`。`is_write_combined` は `Unified` が `false`、`GpuOnly` が `InvalidArgument` | `Unsupported` |
+| CUDA | `GpuOnly` と、managed のメモリがある device の `Unified`。ほかは `Unsupported`。`is_write_combined` は `Unified` が `false`、`GpuOnly` が `InvalidArgument` | `prefetch_buffer`・`advise_buffer` は `Unified` のバッファで扱う。捨てる 2 つは `Unsupported` |
 | Vulkan・GL | `Unsupported` | `Unsupported` |
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は `CpuVisible` だけを扱う。
@@ -114,6 +115,28 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 再利用の一覧に入れない。`free` と破棄は待たない。使った投入の完了の後で stream に印を積み、その完了を後の呼び出し（`poll`・`submit`・`allocate`・`release_cached_memory` ほか）が確かめてから解放する。それまでは `pending_release_count` と使用量の上限に数える。印を確かめられないときは同期を確かめてから解放し、確かめられなければ解放せずに手放す
 - managed のメモリがあるかを読めなかった device では `BackendFailure`。write-combined の指定との組は `Unsupported`
 
+`prefetch_buffer`・`advise_buffer`（`backend_cuda/managed_memory.rs`）:
+
+- `Unified` でないバッファと、確保の外の範囲は、下位の API を呼ばずに `InvalidArgument`。ほかの照らしを通った長さ 0 は、下位の API を呼ばずに `Ok`
+- `prefetch_buffer` は、解決の結果や読み戻しを待っているバッファを `InvalidArgument` で断る。`advise_buffer` はどちらも受ける
+- `prefetch_buffer` は device の stream に積むので、先に投入した仕事の後に動く。CPU と GPU が managed のメモリを同時に使えない device は `Unsupported`、使えるかを読めなければ `BackendFailure`（長さ 0 でも、この照らしが先）
+
+## Metal の `download_blocking` の待ち
+
+`crates/contract/src/backend_metal.rs` の `read_after_wait`・`HeldRead`。
+
+| 場面 | 動き |
+| ---- | ---- |
+| ロスト・ハンドル・用途・範囲の誤り | 待たずにそのエラー |
+| 長さ 0 | 待たずに空 |
+| そのバッファを使った投入が残っている | 全部終わるまで待って読む。期限は無く、待つ間は device の錠を持たない |
+| 待って読み終えるまでの、そのバッファを使う記録・投入・`upload` | `InvalidArgument`。ほかの読み戻しと、ほかのバッファの操作は拒まない |
+| 待った投入が失敗 | 内容を渡さず `BackendFailure`（`op` は `download_blocking`） |
+| 待つ間に device を失った | 内容を渡さず `DeviceLost` |
+| 終わったと確かめられない投入が残る | 内容を渡さず `BackendFailure` |
+
+完了の callback と `download_async` の配達は、この中では行わず、次の駆動で行う。`upload` は、使った投入が残っていれば `InvalidArgument` を返す。
+
 ## 試験
 
 | ファイル | 確かめること |
@@ -122,22 +145,28 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `crates/core/tests/placed_allocation_stub.rs` | `StubDevice` と `ValidationLayer` での操作の値 |
 | `crates/core/tests/scoped_device_forward.rs`・`validation_layer_forward.rs` | 包む型が中の値を変えずに返すこと |
 | `crates/contract/src/backend_gl/device.rs` の `every_other_operation_is_unsupported_and_calls_no_gl_function` | GL の返し |
-| `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | 背後実装が使う返しのマクロの 6 つの操作（Metal と CUDA が使うのは、中身を移す・助言する・捨てる 4 つ）が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
+| `crates/contract/src/placement_support.rs` の `the_loss_is_returned_before_unsupported` | 背後実装が使う返しのマクロの 6 つの操作（Metal が使うのは中身を移す・助言する・捨てる 4 つ、CUDA が使うのは捨てる 2 つ）が、ロストの後は `DeviceLost`、それまでは `Unsupported` を返すこと |
 | Vulkan の `resource_report_device_tests.rs` の `placed_allocations_are_refused` | Vulkan の返しと `MEMORY_PLACEMENT` の鍵の答え（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused`・`a_budgeted_allocation_is_refused_without_changing_anything` | CUDA の置き場の扱いと、中身を移す・助言する・捨てる 4 つの操作の拒否と、予算の指定がある確保の拒否（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_lost_device_refuses_placed_allocations` | device を失った後の置き場つきの確保・`is_write_combined`・上の 4 つの操作が `DeviceLost` を返すこと（feature `fault-injection`。device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_unified_allocation_is_zeroed_readable_and_never_pooled` | `Unified` の 0・書いて読み戻す値・再利用の一覧に入らないこと（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_unified_buffer_is_copied_cleared_and_destroyed` | `Unified` のバッファの `Unified` どうしと `allocate` の device のメモリとの間のコピー・クリアの値と、破棄で再利用の一覧に入らずに手放すこと（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_kernel_reads_and_writes_unified_buffers_with_a_free_right_after_the_submit` | カーネルが `Unified` のバッファを読み書きした値と、投入の直後に `free` しても出力の値が変わらないこと。投入がまだ未完了に見えたときは、手放していないことも照らす（未完了の間に `free` できたかは決まらない。device が要るので `#[ignore]`） |
+| CUDA の `resource_report_device_tests.rs` の `prefetch_and_advise_keep_the_contents_and_discard_stays_unsupported` | 移す・助言するの前後で中身が変わらないことと、長さ 0 の返しと、拒否（device が要るので `#[ignore]`） |
+| `backend_cuda.rs` の `a_range_of_a_managed_block_is_checked_without_overflow` | 範囲の照らし（device に触らない） |
 | `backend_cuda.rs` の `a_placement_is_managed_refused_or_unknown` | 置き場の照らし（device に触らない） |
+| `backend_cuda.rs` の `a_prefetch_is_accepted_refused_or_unknown` | `prefetch_buffer` の、CPU と GPU が managed のメモリを同時に使えるかの照らし（device に触らない） |
+| `backend_cuda/managed_memory.rs` の `each_advice_maps_to_its_set_value_and_location` | 助言を下位の API の値と場所へ写すこと（device に触らない） |
 | `crates/contract/tests/backend_cuda_budget_source.rs` | CUDA の予算の照らしが、回収と下位の確保より前にあること（ソースの字句。device に触らない） |
-| `crates/contract/tests/backend_cuda_managed_source.rs` | CUDA の managed の確保が、0 埋めと stream の同期の後に台帳に載ること、解放が印の完了か同期の確認の後になること、ホストの側の読み書きの口が無いこと（ソースの字句。device に触らない） |
+| `crates/contract/tests/backend_cuda_managed_source.rs` | CUDA の managed の確保が、0 埋めと stream の同期の後に台帳に載ること、解放が印の完了か同期の確認の後になること、ホストの側の読み書きの口が無いことと、`prefetch_buffer` が下位の呼び出しの前に照らすことと、`advise_buffer` が解決と読み戻しの待ちを照らさないこと（ソースの字句。device に触らない） |
 | `crates/contract/src/placement_support.rs` の単体試験 | 鍵の値の区別 |
 | 背後実装ごとの `resource_report_device_tests.rs` の `the_unified_memory_keys_answer_what_is_known` | Vulkan・CUDA・Metal の鍵の値（device が要るので `#[ignore]`）。CUDA は属性を読み直して照らし、読んだ値を出力する |
 | `backend_metal.rs` の `taking_the_cache_takes_every_buffer_class` | 再利用の空きを手放すとき、確保の種類に依らず全部を取り出すこと（device に触らない） |
 | `backend_metal.rs` の `pool_growth_counts_another_class_as_new_memory` | 使用量の上限の照らしに渡す増分が、同じ鍵の空きがあるときだけ 0 になること（device に触らない） |
 | `backend_metal.rs` の `pool_reuses_only_the_same_class`・`only_a_gpu_only_buffer_rounds_its_native_length_up`・`retire_disposition_keeps_gpu_only_buffers_out_of_the_pool`・`a_class_tells_a_wrong_argument_an_unsupported_placement_and_an_unknown_answer_apart` | 再利用の鍵・下位に求める長さ・解放のときの扱い・置き場の照らし（device に触らない） |
 | `crates/contract/src/backend_metal/imp/placement_device_tests.rs` | Metal の確保（device が要るので `#[ignore]`） |
+| `backend_metal.rs` の `blocking_read_result_reads_only_after_every_submission_succeeded` | 待った後の判定（device に触らない） |
+| `backend_metal.rs` の `gate_device_tests` の `download_blocking_*` 4 本と `uses_of_the_buffer_are_refused_only_while_download_blocking_waits` | 待ち・待つ間の拒否・検査の順・失敗・ロスト（device が要るので `#[ignore]`） |
 | `crates/core/tests/strict_gate.rs` | 旗の有無での鍵の答え |
 
 ## 確かめ方

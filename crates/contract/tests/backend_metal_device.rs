@@ -20,6 +20,8 @@ use fandhe_silicon_core::execution::{
     OperandSpec, PipelineHandle, PipelineInput, SubmitToken,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
+use fandhe_silicon_core::shader_runtime_checks::{ShaderRuntimeChecks, WgslOptions};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -1413,6 +1415,77 @@ fn dispatch_through_the_public_device_is_recorded_and_submit_is_unsupported() {
         memory.download_blocking(&dst, 0, 16).expect("download"),
         vec![0; 16]
     );
+}
+
+/// 単体試験のほかのビルドで、`Wgsl` からはパイプラインを作れ、投入は断られる。選択つきの入力は、選択によらず作れない（TASK-1627）。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_wgsl_source_makes_a_pipeline_that_is_not_launched() {
+    const SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
+        @compute @workgroup_size(1) fn k(@builtin(global_invocation_id) id: vec3<u32>) { a[id.x] = 1u; }";
+    let device = new_device();
+    let accepted = device.accepted_pipeline_inputs();
+    assert!(accepted.contains(PipelineInputKind::Wgsl));
+    assert!(!accepted.contains(PipelineInputKind::WgslWithOptions));
+    let compute = device
+        .compute()
+        .expect("a Metal device must expose compute()");
+    let layout = BindingLayout::new(vec![0]);
+    let wgsl = PipelineInput::Wgsl {
+        source: SOURCE,
+        entry_point: "k",
+    };
+    let pipeline = compute
+        .create_pipeline(wgsl, &layout)
+        .expect("create_pipeline");
+    for (bounds_checks, loop_bounding) in
+        [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let checks = ShaderRuntimeChecks::checked()
+            .with_bounds_checks(bounds_checks)
+            .with_loop_bounding(loop_bounding);
+        let input = PipelineInput::WgslWithOptions {
+            source: SOURCE,
+            entry_point: "k",
+            options: WgslOptions::new().with_runtime_checks(checks),
+        };
+        assert_eq!(
+            compute.create_pipeline(input, &layout).map(drop),
+            Err(ContractError::Unsupported {
+                op: "create_pipeline",
+                backend: BackendKind::Metal,
+            })
+        );
+    }
+
+    let memory = device.memory();
+    let buffer = memory.allocate(16, usage()).expect("allocate");
+    let queue = device.queue();
+    let mut encoder = queue.create_encoder();
+    queue
+        .dispatch(
+            &mut encoder,
+            &pipeline,
+            &[Binding::new(0, &buffer, 0)],
+            [1, 1, 1],
+        )
+        .expect("dispatch");
+    let r = queue.submit(encoder, &[]);
+    assert!(
+        matches!(
+            r,
+            Err(ContractError::Unsupported {
+                op: "submit",
+                backend: BackendKind::Metal
+            })
+        ),
+        "{r:?}"
+    );
+    assert_eq!(
+        memory.download_blocking(&buffer, 0, 16).expect("download"),
+        vec![0; 16]
+    );
+    memory.free(buffer);
 }
 
 /// COMP-35・COMP-87 のポインタ。公開の `Device` から、記録の時点の拒否が variant で区別できる。

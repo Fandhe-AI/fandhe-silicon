@@ -58,6 +58,7 @@
 ├── docs/contract-interop-types.md  # 相互運用の公開の型と `ExternalInterop` の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-717）
 ├── docs/interop-rejection-counting.md  # 同一 GPU の拒否の後の共有の操作の計数の所在と、本リポの現状の事実・試験（1/3）・試験（2/3）・確かめ方・完了の条件の確かめ（3/3）（TASK-753）
 ├── docs/residency-ledger.md  # 常駐の集合の帳簿（TASK-1824）の所在と、本リポの現状の事実・操作の判定
+├── docs/metal-shader-log.md  # Metal のシェーダーのログの所在・写し・受け皿の表・試験・確かめ方（TASK-1567）
 ├── docs/metal-residency.md   # Metal の常駐の集合と合計の上限（TASK-1824）の所在と、本リポの現状の事実・操作の返す値・投入に付ける集合・問合せの答え・試験・確かめ（8/8）
 ├── docs/interop-flow-check.md  # 外部メモリと完了の合図を別の device へ渡して描く 4 段の試験の所在と、本リポの現状の事実・所在・4 段の試験（1/4）・例外 API の走査（2/4）・確かめ方・完了の条件の確かめ（4/4）（TASK-991）
 ├── docs/contract-buffer-query.md  # バッファの大きさ・用途の問合せの所在と、本リポの現状の事実・現状の形（2/6・3/6）・試験（4/6）・方針の整理（5/6）・完了の条件の確かめ（6/6）（TASK-310）
@@ -77,7 +78,7 @@
 ├── docs/entry-gate.md # 操作の入口の有無の照らしと、確かめの結果の問合せの値への写しと次元と範囲の形の検査と検査の順を 1 つにした入口の関数・非対応の入口の試験・取得の失敗の試験・形の不一致の試験・完了の条件の確かめの所在と、本リポの現状の事実（TASK-2740）
 ├── docs/launch-failure-mark.md # 失敗した起動の印の表の所在と、本リポの現状の事実（TASK-1576）
 ├── docs/device-descriptor.md # device の記述子の所在と、本リポの現状の事実・記述子の型と値の検査（1/5）・申告を能力の問合せに当てる検査（2/5）・呼び出しの記録の書き出し（3/5）・操作の記録（4/5）・完了の条件の確かめ（5/5）（TASK-1422）
-├── docs/memory-placement.md # バッファの置き場の口の所在と、本リポの現状の事実・値と記述子・能力の鍵・操作・Metal の確保・試験（TASK-1814）
+├── docs/memory-placement.md # バッファの置き場の口の所在と、本リポの現状の事実・値と記述子・能力の鍵・操作・Metal の確保と読み戻しの待ち・試験（TASK-1814）
 ├── docs/memory-residency.md # メモリの常駐の口の所在と、本リポの現状の事実・鍵・記述子の欄・操作・試験（TASK-1826）
 ├── docs/debug-labels.md # 記録先の名前の所在と、本リポの現状の事実・操作・包む型の転送・鍵・Metal の動き・ほかの背後実装・捕捉・試験・確かめ方（TASK-1918）
 ├── docs/capture-types.md # 投入の捕捉の操作と値の所在と、本リポの現状の事実・操作・型・包む型の転送・鍵・Metal の動き・試験・確かめ方（TASK-1918）
@@ -87,10 +88,11 @@
 ├── docs/indirect-args-types.md  # 間接実行の引数の型の所在と、本リポの現状の事実・現状の形（2/6・3/6）・試験（4/6）・試験（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base dd1a116）（TASK-1878）・今の値の補い（base 70ab958）
 ├── docs/dispatch-indirect.md  # グループの数をバッファから読む dispatch の操作の所在・引数・既定の本体・包む型の転送・Metal の動き・CUDA の動き・試験・確かめ方・Metal の確かめ（TASK-807・TASK-777）
 ├── docs/launch-check-dry-run.md  # 起動の前の照らしの関数・dry run の入口・compute の指定の型・指定を受ける操作・総スレッド数の dispatch と最大スレッド数の問合せの口の所在・試験・確かめ方（TASK-2040）
-├── docs/buffer-map-ports.md  # バッファの対応付けの操作の所在・操作の形・実装ごとの返し・試験用の device の動き・`STRICT_WEBGPU_COMPLIANCE` を持たせた device・試験・確かめ方・完了の条件の確かめ（4/4）（TASK-2959）
+├── docs/buffer-map-ports.md  # バッファの対応付けの操作の所在・操作の形・実装ごとの返し・Metal の背後実装の動き・試験用の device の動き・`STRICT_WEBGPU_COMPLIANCE` を持たせた device・試験・確かめ方・完了の条件の確かめ（4/4）（TASK-2959）
 ├── docs/query-check.md       # 問合せの結果の配置と問合せの組・解決先の検査の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・段の表（TASK-1877）
 ├── docs/pipeline-cache-object.md  # パイプラインのキャッシュの入れ物と操作・バイト列の封筒と断る理由の型の所在・動き・封筒の並び・試験（TASK-506）
 ├── docs/pipeline-cache-capability-keys.md  # パイプラインの作成とキャッシュまわりの能力の 4 つの鍵と CUDA の値の所在・鍵・値・試験・確かめ方（TASK-1705）
+├── docs/shader-log-request.md  # シェーダーのログの受け取りの指定の所在・記述子の欄・device の要求・試験・確かめ方（TASK-1567）
 ├── docs/shader-log-capability.md  # シェーダーの中から出したログを受け取れるかを問う能力の鍵と CUDA の値の所在・値・失敗のログの観察・試験・確かめ方（TASK-1569）
 ├── docs/query-set-types.md   # 問合せの組の型・操作の口・確かめた解決先の台帳の所在・型の動き・台帳・試験用の device の動き・試験（TASK-609）
 ├── docs/native-kernel-port.md  # N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答えの所在・型の動き・試験・確かめ方・出力の見方（TASK-933）
