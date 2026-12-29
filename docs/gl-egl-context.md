@@ -196,4 +196,4 @@ context の側のメッセージで、上の EGL のメッセージとは別の�
 | ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る | `a_gl_debug_message_reaches_the_enumeration_once_through_the_egl_part` |
 | context を落とすとき、先に番号を表から外し、順番を待たずに current にできれば受け取りを解除する。できなければ解除を飛ばす | `dropping_the_context_releases_the_registration_when_it_can_be_made_current`・`an_id_is_removed_even_when_the_context_cannot_be_made_current_to_release_it`・`a_context_without_a_registration_is_not_made_current_when_dropped` |
 
-同期の出力（`GL_DEBUG_OUTPUT_SYNCHRONOUS`）は有効にしないので、メッセージは生んだ呼び出しの後に届くことがある。debug でない context では、何も届かないことがある。
+同期の出力（`GL_DEBUG_OUTPUT_SYNCHRONOUS`）は有効にしないので、メッセージは生んだ呼び出しの後に届くことがある。debug でない context では、何も届かないことがある。関数が無い・current にできない・番号が尽きたのどれかで登録しなかったときは、その理由を `messages` に載せない。

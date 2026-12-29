@@ -729,6 +729,8 @@ pub(super) struct FunctionPointers {
     pub(super) pop_debug_group: Option<WithoutArguments>,
     /// `glEnable`。
     pub(super) enable: Enable,
+    /// `glDebugMessageCallback`。名前は `glObjectLabel` と同じく、版と拡張で `glDebugMessageCallbackKHR` になる。無ければ
+    /// `None`。
     pub(super) debug_message_callback: Option<DebugMessageCallback>,
     /// `glFlush`。
     pub(super) flush: WithoutArguments,
