@@ -128,6 +128,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 cargo test -p fandhe-silicon-contract --features backend-metal --lib buffer_map_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib buffer_map_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-gl --lib backend_gl::device
+cargo test -p fandhe-silicon-contract --features backend-gl,api-validation --lib backend_gl::device::views
 cargo test -p fandhe-silicon-core --all-features --doc memory::ops
 make doctest-error-code-check
 ```
