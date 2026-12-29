@@ -274,7 +274,8 @@ use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
-    ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
+    DrmFormatModifier, DrmNode, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
+    PhysicalGpuId,
 };
 use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
@@ -291,6 +292,8 @@ use fandhe_silicon_core::pipeline_compile_info::{
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::shader_runtime_checks::{__backend_check_wgsl_options, WgslOptions};
+#[cfg(feature = "ext-interop")]
+use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 use fandhe_silicon_core::value_key::ValueKey;
 use fandhe_silicon_core::wgsl::{
@@ -9520,7 +9523,7 @@ impl Device for CudaDevice {
     }
 }
 
-/// 相互運用の操作。必須の 4 操作は `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
+/// 相互運用の操作。必須の 4 操作と DRM の問合せは `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
 #[cfg(feature = "ext-interop")]
 impl ExternalInterop for CudaDevice {
     fn export_memory(&self, _buffer: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
@@ -9570,6 +9573,21 @@ impl ExternalInterop for CudaDevice {
         let _fd = take_timeline_fd(&mut external)?;
         Err(ContractError::Unsupported {
             op: "import_semaphore_timeline",
+            backend: BACKEND,
+        })
+    }
+    fn drm_format_modifiers(
+        &self,
+        _format: TextureFormat,
+    ) -> Result<Vec<DrmFormatModifier>, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "drm_format_modifiers",
+            backend: BACKEND,
+        })
+    }
+    fn drm_node(&self) -> Result<DrmNode, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "drm_node",
             backend: BACKEND,
         })
     }
