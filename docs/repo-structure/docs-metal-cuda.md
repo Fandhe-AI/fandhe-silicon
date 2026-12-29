@@ -4,7 +4,7 @@
 
 ```text
 ├── docs/metal-pvrtc-create-check.md  # Metal の device で PVRTC の形式のテクスチャの作成を試みる試験の所在と、本リポの現状の事実・試験の振る舞い・確かめ（2/2）（TASK-1380）
-├── docs/metal-memory-thresholds.md  # Metal の背後実装のメモリの予算の閾値（TASK-1397）の所在と、本リポの現状の事実と確かめ方（1/6）・資源の作成の閾値（2/6）
+├── docs/metal-memory-thresholds.md  # Metal の背後実装のメモリの予算の閾値（TASK-1397）の所在と、本リポの現状の事実と確かめ方（1/6）・資源の作成の閾値（2/6）・喪失の閾値（3/6）
 ├── docs/metal-offscreen-target.md  # Metal の背後実装の描画先の作成（TASK-377）の所在と、本リポの現状の事実・描画先の作成と描画の口（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 1f797625）・今の値の補い（base 78b65718）
 ├── docs/metal-offscreen-target-formats.md  # Metal の背後実装の `Bgra8Unorm`・`Rgba32Float` の描画先の作成の試験（TASK-380）の所在と、本リポの現状の事実・`Bgra8Unorm`・`Rgba32Float` の描画先の作成の試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/metal-offscreen-sizes.md  # Metal の背後実装の `Rgba8Unorm` の描画先の大きさの作成の試験（TASK-381）の所在と、本リポの現状の事実・試験（1/2）・完了の条件の確かめ（2/2）

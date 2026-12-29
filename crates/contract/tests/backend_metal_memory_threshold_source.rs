@@ -61,6 +61,31 @@ fn every_resource_creation_is_checked_before_metal_is_called() {
 }
 
 #[test]
+fn the_loss_threshold_is_observed_before_the_lost_state_is_answered() {
+    let (_, body) = SOURCE
+        .split_once("fn check_not_lost(&self) -> Result<(), ContractError> {\n            self.observe_pending();")
+        .expect("check_not_lost");
+    let positions: Vec<usize> = [
+        "self.observe_loss_budget();",
+        "self.enter_observed_loss()?;",
+        "super::lost_result(",
+    ]
+    .iter()
+    .map(|step| body.find(step).expect(step))
+    .collect();
+    assert!(positions.is_sorted(), "{positions:?}");
+    // 閾値で立てるのは実際のロストと同じ印で、ロストへの移しは 1 つの本体に任せる。
+    let (_, observe) = SOURCE
+        .split_once("fn observe_loss_budget(&self) {")
+        .expect("observe_loss_budget");
+    let (observe, _) = observe
+        .split_once("fn check_creation_threshold(")
+        .expect("next method");
+    assert!(observe.contains("self.loss_seen.store(true, Ordering::Release);"));
+    assert!(!observe.contains("enter_lost("));
+}
+
+#[test]
 fn a_thresholded_request_checks_the_budget_and_skips_the_shared_table() {
     let (_, body) = SOURCE
         .split_once("fn request_build(")

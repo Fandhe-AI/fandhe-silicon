@@ -52,3 +52,13 @@ grep -n -B1 'impl DeviceLostNotify for MetalDevice' crates/contract/src/backend_
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib threshold
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test backend_metal_memory_threshold_source
 ```
+
+## 喪失の閾値（3/6）
+
+`for_device_loss` があるとき、ロストを照らす所（操作の先頭など）で `usage * 100 >= budget * percent` を読み、当たれば実際のロストの検出と同じ印を立てる。
+ロストへの移しと通知は、実際のロストと同じ本体が行い、理由は `DeviceLostReason::Unknown`。
+通知先の登録は、ほかのロストと同じく feature `fault-injection` の下にある。
+
+| 試験（どの OS でも流れる） | 確かめること |
+| ------------------------- | ------------ |
+| `the_loss_threshold_is_observed_before_the_lost_state_is_answered` | ロストを照らす所が、値を返す前に閾値を読み、同じ印を使うこと（ソースの字句） |
