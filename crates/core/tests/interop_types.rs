@@ -7,9 +7,9 @@
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{ImportedSemaphoreHandle, SubmitToken};
 use fandhe_silicon_core::interop::{
-    ExportedImageHandle, ExternalImageDescriptor, ExternalImageFormat, ExternalImageHandle,
-    ExternalImageLayout, ExternalImageTiling, ExternalInterop, ExternalMemoryHandle,
-    ExternalSemaphoreHandle, PhysicalGpuId,
+    DrmDeviceNumber, DrmFormatModifier, DrmNode, ExportedImageHandle, ExternalImageDescriptor,
+    ExternalImageFormat, ExternalImageHandle, ExternalImageLayout, ExternalImageTiling,
+    ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 
@@ -134,6 +134,28 @@ fn memory_handle_carries_source_gpu() {
     assert_eq!(handle.__backend_source_gpu(), Some(&id));
     let none = ExternalMemoryHandle::__backend_new(1, false, None);
     assert_eq!(none.__backend_source_gpu(), None);
+}
+
+#[test]
+fn drm_format_modifier_keeps_both_fields() {
+    let value = DrmFormatModifier::new(0x0100_0000_0000_0001, 3);
+    assert_eq!(
+        (value.modifier, value.plane_count),
+        (0x0100_0000_0000_0001, 3)
+    );
+}
+
+#[test]
+fn drm_node_keeps_both_sides_apart() {
+    let primary = DrmDeviceNumber::new(226, 1);
+    let render = DrmDeviceNumber::new(226, 128);
+    assert_eq!((primary.major, primary.minor), (226, 1));
+    let node = DrmNode::new(Some(primary), Some(render));
+    assert_eq!((node.primary, node.render), (Some(primary), Some(render)));
+    assert_ne!(
+        DrmNode::new(Some(primary), None),
+        DrmNode::new(None, Some(primary))
+    );
 }
 
 #[cfg(unix)]
