@@ -177,6 +177,60 @@ type TexImage3d = unsafe extern "system" fn(
     pixels: *const c_void,
 );
 
+/// `glTexSubImage2D`。`pixels` は、`GL_PIXEL_UNPACK_BUFFER` に束縛があればバッファの中の位置、無ければホストのポインタ。
+/// 下の 3 つの `pixels`・`data` も同じ。
+type TexSubImage2d = unsafe extern "system" fn(
+    target: u32,
+    level: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    external: u32,
+    data_type: u32,
+    pixels: *const c_void,
+);
+/// `glTexSubImage3D`。
+type TexSubImage3d = unsafe extern "system" fn(
+    target: u32,
+    level: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    width: i32,
+    height: i32,
+    depth: i32,
+    external: u32,
+    data_type: u32,
+    pixels: *const c_void,
+);
+/// `glCompressedTexSubImage2D`。
+type CompressedTexSubImage2d = unsafe extern "system" fn(
+    target: u32,
+    level: i32,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    internal: u32,
+    image_size: i32,
+    data: *const c_void,
+);
+/// `glCompressedTexSubImage3D`。
+type CompressedTexSubImage3d = unsafe extern "system" fn(
+    target: u32,
+    level: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    width: i32,
+    height: i32,
+    depth: i32,
+    internal: u32,
+    image_size: i32,
+    data: *const c_void,
+);
+
 const GL_EXTENSIONS: u32 = 0x1F03;
 const GL_STATIC_DRAW: u32 = 0x88E4;
 
@@ -217,6 +271,8 @@ impl IntegerName {
     pub(super) const DEBUG_GROUP_STACK_DEPTH: Self = Self(0x826D);
     /// `GL_QUERY_BUFFER_BINDING`。`GL_QUERY_BUFFER` を持たない context は値を書かない。
     const QUERY_BUFFER_BINDING: Self = Self(0x9193);
+    /// `GL_PIXEL_UNPACK_BUFFER_BINDING`。
+    const PIXEL_UNPACK_BUFFER_BINDING: Self = Self(0x88EF);
 }
 
 /// 画素の行をそろえるバイト数の名前。
@@ -227,6 +283,105 @@ pub(super) enum PixelAlignment {
     Unpack = 0x0CF5,
     /// `GL_PACK_ALIGNMENT`。
     Pack = 0x0D05,
+}
+
+/// `GL_UNPACK_ROW_LENGTH`。
+const GL_UNPACK_ROW_LENGTH: u32 = 0x0CF2;
+/// `GL_UNPACK_IMAGE_HEIGHT`。
+const GL_UNPACK_IMAGE_HEIGHT: u32 = 0x806E;
+
+/// テクスチャへ書く中身の元。
+#[derive(Clone, Copy)]
+pub(super) enum Unpack<'a> {
+    /// CPU 側のメモリ。`GL_PIXEL_UNPACK_BUFFER` の束縛を 0 にして、先頭から読ませる。
+    Memory(&'a [u8]),
+    /// 大きさ `len` の `buffer` の、`offset` バイト目から読ませる。
+    Buffer {
+        buffer: &'a Buffer,
+        len: u64,
+        offset: u64,
+    },
+}
+
+/// テクスチャの書き込み先の範囲。テクスチャは呼び手が束縛する。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Region {
+    /// 画像の target。cube では面の番号。
+    pub(super) target: u32,
+    pub(super) level: i32,
+    /// x と y。
+    pub(super) origin: [i32; 2],
+    /// 幅と高さ。
+    pub(super) size: [i32; 2],
+    /// 3 次元の命令で書く target では、z と枚数。ほかは `None`。
+    pub(super) layers: Option<[i32; 2]>,
+}
+
+/// 非圧縮の元の並び。単位は行の画素の数と、枚の行の数。0 は、書く大きさのとおりに詰まっている。
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Strides {
+    pub(super) row_length: i32,
+    pub(super) image_height: i32,
+}
+
+/// 元が読む長さに足りないか、`GL_PIXEL_UNPACK_BUFFER` を束縛できないので、GL に書かせなかった。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UnpackRefused;
+
+/// `UNPACK_ALIGNMENT` が 1 で `strides` を設定したときに、GL が元の先頭から読むバイト数。`texel` は画素 1 つのバイト数。
+///
+/// 負の値があるか、数が `u64` に収まらなければ `None`。
+fn unpacked_len(size: [i32; 3], texel: u32, strides: Strides) -> Option<u64> {
+    let [width, height, depth] = size.map(|value| u64::try_from(value).ok());
+    let (width, height, depth) = (width?, height?, depth?);
+    let row = u64::try_from(strides.row_length).ok()?;
+    let rows = u64::try_from(strides.image_height).ok()?;
+    if width == 0 || height == 0 || depth == 0 {
+        return Some(0);
+    }
+    let row = if row == 0 { width } else { row };
+    let rows = if rows == 0 { height } else { rows };
+    let texel = u64::from(texel);
+    let stride = row.checked_mul(texel)?;
+    let images = (depth - 1).checked_mul(stride.checked_mul(rows)?)?;
+    let lines = (height - 1).checked_mul(stride)?;
+    images
+        .checked_add(lines)?
+        .checked_add(width.checked_mul(texel)?)
+}
+
+/// 模擬の、GL が読むバイト。行と枚の間の詰め物は入らない。`data` は `unpacked_len` の長さを持つ。
+#[cfg(test)]
+fn simulated_texels(data: &[u8], size: [i32; 3], texel: u32, strides: Strides) -> Vec<u8> {
+    let [width, height, depth] = size.map(|value| value as usize);
+    let texel = texel as usize;
+    let or = |value: i32, packed: usize| if value == 0 { packed } else { value as usize };
+    let stride = or(strides.row_length, width) * texel;
+    let image = stride * or(strides.image_height, height);
+    let mut read = Vec::new();
+    for layer in 0..depth {
+        for line in 0..height {
+            let start = layer * image + line * stride;
+            read.extend_from_slice(&data[start..start + width * texel]);
+        }
+    }
+    read
+}
+
+/// 模擬の記録の、元と書き込み先の書き方。
+#[cfg(test)]
+fn simulated_region(region: Region) -> String {
+    let Region {
+        target,
+        level,
+        origin: [x, y],
+        size: [width, height],
+        layers,
+    } = region;
+    match layers {
+        Some([z, depth]) => format!("{target:#06X} {level} {x},{y},{z} {width}x{height}x{depth}"),
+        None => format!("{target:#06X} {level} {x},{y} {width}x{height}"),
+    }
 }
 
 /// 名前で指す GL の物の種類。
@@ -550,6 +705,14 @@ pub(super) struct FunctionPointers {
     pub(super) tex_image_2d: TexImage2d,
     /// `glTexImage3D`。
     pub(super) tex_image_3d: TexImage3d,
+    /// `glTexSubImage2D`。
+    pub(super) tex_sub_image_2d: TexSubImage2d,
+    /// `glTexSubImage3D`。
+    pub(super) tex_sub_image_3d: TexSubImage3d,
+    /// `glCompressedTexSubImage2D`。
+    pub(super) compressed_tex_sub_image_2d: CompressedTexSubImage2d,
+    /// `glCompressedTexSubImage3D`。
+    pub(super) compressed_tex_sub_image_3d: CompressedTexSubImage3d,
     /// `glTexStorage2D`。無い版では `None`（下の 3 つも同じ）。
     pub(super) tex_storage_2d: Option<CountedStorage2d>,
     /// `glTexStorage3D`。
@@ -790,6 +953,8 @@ impl<'c> Current<'c> {
                 .call_with(Call::Gl(GlCall::GetIntegerv), name.to_string(), || {
                     if name == IntegerName::QUERY_BUFFER_BINDING {
                         simulated_result_buffer(simulation, values)
+                    } else if name == IntegerName::PIXEL_UNPACK_BUFFER_BINDING {
+                        simulated_binding(simulation, Target::PixelUnpack)
                     } else {
                         values.integer(name)
                     }
@@ -837,16 +1002,219 @@ impl<'c> Current<'c> {
 
     /// 画素の行を `bytes` バイトにそろえる。
     pub(super) fn set_pixel_alignment(&self, name: PixelAlignment, bytes: i32) {
+        self.pixel_store(name as u32, bytes, &format_args!("{name:?}"));
+    }
+
+    /// `glPixelStorei`。`label` は模擬の記録にだけ使う名前。
+    ///
+    /// `UNPACK_*` は GL が元から読む範囲を変えるので、この module の外からは `set_pixel_alignment` しか通さない。
+    fn pixel_store(&self, name: u32, value: i32, label: &std::fmt::Arguments<'_>) {
         match &self.calls {
             // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、受けない値はエラーになるだけ。
             Calls::Driver(functions) => unsafe {
-                (functions.0.pixel_storei)(name as u32, bytes);
+                let _ = label;
+                (functions.0.pixel_storei)(name, value);
             },
             #[cfg(test)]
             Calls::Simulated { simulation, .. } => {
-                simulated_call(simulation, GlCall::PixelStorei, format!("{name:?}={bytes}"));
+                simulated_call(simulation, GlCall::PixelStorei, format!("{label}={value}"));
             }
         }
+    }
+
+    /// 束縛したテクスチャの `region` へ、非圧縮の画素を書く。
+    ///
+    /// - `source` が `strides` の並びで読まれる長さに足りなければ、GL を呼ばずに `Err` を返す。
+    /// - `GL_PIXEL_UNPACK_BUFFER` と `UNPACK_*` の扱いは `unpacking` のとおり。
+    /// - 大きさの外、形式の合わない組は、GL のエラーになるだけで、`error` にだけ出る。
+    pub(super) fn write_texture_pixels(
+        &self,
+        region: Region,
+        pixels: Pixels,
+        source: Unpack<'_>,
+        strides: Strides,
+    ) -> Result<(), UnpackRefused> {
+        let texel = pixels.texel_bytes().ok_or(UnpackRefused)?;
+        let [width, height] = region.size;
+        let depth = region.layers.map_or(1, |[_, depth]| depth);
+        // `UNPACK_IMAGE_HEIGHT` は、3 次元の命令だけが読む。
+        let strides = Strides {
+            image_height: region.layers.map_or(0, |_| strides.image_height),
+            ..strides
+        };
+        let needed = unpacked_len([width, height, depth], texel, strides).ok_or(UnpackRefused)?;
+        let Pixels {
+            external,
+            data_type,
+        } = pixels;
+        let Region {
+            target,
+            level,
+            origin: [x, y],
+            layers,
+            ..
+        } = region;
+        self.unpacking(source, needed, strides, |pointer, _data| {
+            match &self.calls {
+                Calls::Driver(functions) => {
+                    if let Some([z, depth]) = layers {
+                        // SAFETY: context は current（`Current::new` の条件）。`pointer` は `unpacking` が用意した元で、
+                        // 束縛が 0 なら `needed` バイト以上を読めるスライスの先頭、束縛があるならバッファの中の位置。GL が
+                        // 読むのは、ここで渡す大きさと `unpacking` が設定した `UNPACK_*` で決まる `needed` バイトまで
+                        // （`unpacked_len`）。`UNPACK_SKIP_*` はこの module が変えないので 0。GL は呼び出しの中で写し終える。
+                        unsafe {
+                            (functions.0.tex_sub_image_3d)(
+                                target, level, x, y, z, width, height, depth, external, data_type,
+                                pointer,
+                            );
+                        }
+                    } else {
+                        // SAFETY: 上の `tex_sub_image_3d` と同じ。
+                        unsafe {
+                            (functions.0.tex_sub_image_2d)(
+                                target, level, x, y, width, height, external, data_type, pointer,
+                            );
+                        }
+                    }
+                }
+                #[cfg(test)]
+                Calls::Simulated { simulation, .. } => {
+                    let call = match layers {
+                        Some(_) => GlCall::TexSubImage3D,
+                        None => GlCall::TexSubImage2D,
+                    };
+                    let read = match _data {
+                        Some(data) => {
+                            let read =
+                                simulated_texels(data, [width, height, depth], texel, strides);
+                            format!("{read:?}")
+                        }
+                        None => format!("offset={}", pointer.addr()),
+                    };
+                    let region = simulated_region(region);
+                    let args = format!("{region} {external:#06X} {data_type:#06X} {read}");
+                    simulated_call(simulation, call, args);
+                }
+            }
+        })
+    }
+
+    /// 束縛した圧縮のテクスチャの `region` へ、`image_size` バイトのブロックを詰めて渡して書く。
+    ///
+    /// - `source` が `image_size` バイトを持たなければ、GL を呼ばずに `Err` を返す。
+    /// - 大きさと合わない `image_size` は、GL のエラーになるだけで、`error` にだけ出る。
+    pub(super) fn write_compressed_texture(
+        &self,
+        region: Region,
+        internal: u32,
+        source: Unpack<'_>,
+        image_size: i32,
+    ) -> Result<(), UnpackRefused> {
+        let needed = u64::try_from(image_size).map_err(|_| UnpackRefused)?;
+        let [width, height] = region.size;
+        let Region {
+            target,
+            level,
+            origin: [x, y],
+            layers,
+            ..
+        } = region;
+        let strides = Strides::default();
+        self.unpacking(source, needed, strides, |pointer, _data| {
+            match &self.calls {
+                Calls::Driver(functions) => {
+                    if let Some([z, depth]) = layers {
+                        // SAFETY: context は current（`Current::new` の条件）。`pointer` は `unpacking` が用意した元で、
+                        // 束縛が 0 なら `image_size` バイト以上を読めるスライスの先頭、束縛があるならバッファの中の位置。
+                        // `UNPACK_ROW_LENGTH`・`UNPACK_IMAGE_HEIGHT` は 0 で、圧縮のブロックの設定はこの module が変えない
+                        // ので 0。GL が読むのは `image_size` バイトまでで、呼び出しの中で写し終える。
+                        unsafe {
+                            (functions.0.compressed_tex_sub_image_3d)(
+                                target, level, x, y, z, width, height, depth, internal, image_size,
+                                pointer,
+                            );
+                        }
+                    } else {
+                        // SAFETY: 上の `compressed_tex_sub_image_3d` と同じ。
+                        unsafe {
+                            (functions.0.compressed_tex_sub_image_2d)(
+                                target, level, x, y, width, height, internal, image_size, pointer,
+                            );
+                        }
+                    }
+                }
+                #[cfg(test)]
+                Calls::Simulated { simulation, .. } => {
+                    let call = match layers {
+                        Some(_) => GlCall::CompressedTexSubImage3D,
+                        None => GlCall::CompressedTexSubImage2D,
+                    };
+                    let read = match _data {
+                        Some(data) => format!("{:?}", &data[..needed as usize]),
+                        None => format!("offset={}", pointer.addr()),
+                    };
+                    let region = simulated_region(region);
+                    let args = format!("{region} {internal:#06X} size={image_size} {read}");
+                    simulated_call(simulation, call, args);
+                }
+            }
+        })
+    }
+
+    /// テクスチャへ書く呼び出し `write` の前後で、元と `UNPACK_*` を整える。
+    ///
+    /// - `source` が先頭（バッファでは `offset`）から `needed` バイトを持たなければ、GL を何も呼ばずに `Err` を返す。
+    /// - 元がメモリなら `GL_PIXEL_UNPACK_BUFFER` の束縛を 0 にし、`write` にスライスの先頭のポインタを渡す。
+    /// - 元がバッファなら束縛し、束縛できたと GL が答えたときだけ、`write` にバッファの中の位置を渡す。終わりに解く。
+    /// - `UNPACK_ALIGNMENT` は 1、`UNPACK_ROW_LENGTH`・`UNPACK_IMAGE_HEIGHT` は `strides` にし、終わりに後の 2 つを
+    ///   0 へ戻す。
+    /// - `write` の 2 つ目の引数は、元がメモリのときのスライス。
+    fn unpacking(
+        &self,
+        source: Unpack<'_>,
+        needed: u64,
+        strides: Strides,
+        write: impl FnOnce(*const c_void, Option<&[u8]>),
+    ) -> Result<(), UnpackRefused> {
+        let (pointer, data, buffer) = match source {
+            Unpack::Memory(data) => {
+                if u64::try_from(data.len()).map_err(|_| UnpackRefused)? < needed {
+                    return Err(UnpackRefused);
+                }
+                (data.as_ptr().cast(), Some(data), None)
+            }
+            Unpack::Buffer {
+                buffer,
+                len,
+                offset,
+            } => {
+                if offset.checked_add(needed).is_none_or(|end| end > len) {
+                    return Err(UnpackRefused);
+                }
+                let offset = usize::try_from(offset).map_err(|_| UnpackRefused)?;
+                (std::ptr::without_provenance(offset), None, Some(buffer))
+            }
+        };
+        self.bind_buffer(Target::PixelUnpack, buffer);
+        // 束縛が無いまま位置を渡すと、GL はホストの番地として読む。束縛は GL の答えで確かめる。
+        let bound = buffer.is_none_or(|buffer| {
+            let name = self.integer(IntegerName::PIXEL_UNPACK_BUFFER_BINDING);
+            name.cast_unsigned() == buffer.0.get()
+        });
+        if bound {
+            let row_length = &format_args!("RowLength");
+            let image_height = &format_args!("ImageHeight");
+            self.set_pixel_alignment(PixelAlignment::Unpack, 1);
+            self.pixel_store(GL_UNPACK_ROW_LENGTH, strides.row_length, row_length);
+            self.pixel_store(GL_UNPACK_IMAGE_HEIGHT, strides.image_height, image_height);
+            write(pointer, data);
+            self.pixel_store(GL_UNPACK_ROW_LENGTH, 0, row_length);
+            self.pixel_store(GL_UNPACK_IMAGE_HEIGHT, 0, image_height);
+        }
+        if buffer.is_some() {
+            self.bind_buffer(Target::PixelUnpack, None);
+        }
+        if bound { Ok(()) } else { Err(UnpackRefused) }
     }
 
     /// vertex array object を作る。作れなければ `None`。
@@ -2091,7 +2459,13 @@ fn simulated_result_buffer(simulation: &Simulation, values: &GlValues) -> i32 {
     if !offered {
         return 0;
     }
-    let target = format!("{:#06X} ", Target::Query as u32);
+    simulated_binding(simulation, Target::Query)
+}
+
+/// 模擬の、`target` に最後に束縛した名前。
+#[cfg(test)]
+fn simulated_binding(simulation: &Simulation, target: Target) -> i32 {
+    let target = format!("{:#06X} ", target as u32);
     simulation
         .log()
         .iter()
@@ -2550,6 +2924,78 @@ mod tests {
         ));
     }
 
+    extern "system" fn sub_image_2d_of(
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        external: u32,
+        data_type: u32,
+        pixels: *const c_void,
+    ) {
+        receive(format!(
+            "sub 2d {target:#06X} {level} {x},{y} {width}x{height} {external:#06X} {data_type:#06X} {}",
+            pixels.addr()
+        ));
+    }
+
+    extern "system" fn sub_image_3d_of(
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        width: i32,
+        height: i32,
+        depth: i32,
+        external: u32,
+        data_type: u32,
+        pixels: *const c_void,
+    ) {
+        receive(format!(
+            "sub 3d {target:#06X} {level} {x},{y},{z} {width}x{height}x{depth} {external:#06X} {data_type:#06X} {}",
+            pixels.addr()
+        ));
+    }
+
+    extern "system" fn compressed_2d_of(
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        internal: u32,
+        image_size: i32,
+        data: *const c_void,
+    ) {
+        receive(format!(
+            "compressed 2d {target:#06X} {level} {x},{y} {width}x{height} {internal:#06X} {image_size} {}",
+            data.addr()
+        ));
+    }
+
+    extern "system" fn compressed_3d_of(
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        width: i32,
+        height: i32,
+        depth: i32,
+        internal: u32,
+        image_size: i32,
+        data: *const c_void,
+    ) {
+        receive(format!(
+            "compressed 3d {target:#06X} {level} {x},{y},{z} {width}x{height}x{depth} {internal:#06X} {image_size} {}",
+            data.addr()
+        ));
+    }
+
     extern "system" fn image_3d_of(
         target: u32,
         level: i32,
@@ -2651,6 +3097,10 @@ mod tests {
                 tex_parameteri: tex_parameter_of,
                 tex_image_2d: image_2d_of,
                 tex_image_3d: image_3d_of,
+                tex_sub_image_2d: sub_image_2d_of,
+                tex_sub_image_3d: sub_image_3d_of,
+                compressed_tex_sub_image_2d: compressed_2d_of,
+                compressed_tex_sub_image_3d: compressed_3d_of,
                 tex_storage_2d: Some(counted_of::<1>),
                 tex_storage_3d: Some(storage_3d_of),
                 tex_storage_2d_multisample: Some(multisample_of::<1>),
@@ -2679,6 +3129,209 @@ mod tests {
     fn driver(functions: &Functions) -> Current<'_> {
         // SAFETY: `functions` の関数は context を使わないので、current の条件も、表と context の対応の条件も要らない。
         unsafe { Current::new(functions, Box::new(Nothing)) }
+    }
+
+    const BYTES: Pixels = Pixels {
+        external: 0x1908,
+        data_type: 0x1401,
+    };
+    const FLAT: Region = Region {
+        target: 0x0DE1,
+        level: 1,
+        origin: [2, 3],
+        size: [2, 2],
+        layers: None,
+    };
+    const LAYERED: Region = Region {
+        layers: Some([4, 2]),
+        ..FLAT
+    };
+
+    #[test]
+    fn the_read_length_follows_the_size_and_the_strides() {
+        let packed = Strides::default();
+        let padded = Strides {
+            row_length: 5,
+            image_height: 3,
+        };
+        let cases: [([i32; 3], Strides, Option<u64>); 7] = [
+            ([2, 2, 1], packed, Some(16)),
+            // 最後の行と最後の枚は、詰め物を読まない。
+            ([2, 2, 1], padded, Some(28)),
+            ([2, 2, 3], padded, Some(2 * 60 + 28)),
+            ([0, 2, 1], padded, Some(0)),
+            ([-1, 2, 1], packed, None),
+            (
+                [1, 1, 1],
+                Strides {
+                    row_length: -1,
+                    image_height: 0,
+                },
+                None,
+            ),
+            (
+                [i32::MAX, i32::MAX, i32::MAX],
+                Strides {
+                    row_length: i32::MAX,
+                    image_height: i32::MAX,
+                },
+                None,
+            ),
+        ];
+        for (size, strides, expected) in cases {
+            assert_eq!(
+                unpacked_len(size, 4, strides),
+                expected,
+                "{size:?} {strides:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_driver_write_from_memory_unbinds_the_unpack_buffer_and_restores_the_strides() {
+        let functions = functions();
+        let gl = driver(&functions);
+        let data = [0_u8; 128];
+        let address = data.as_ptr().addr();
+        RECEIVED.take();
+        let strides = Strides {
+            row_length: 4,
+            image_height: 3,
+        };
+        let source = Unpack::Memory(&data);
+        assert_eq!(
+            gl.write_texture_pixels(FLAT, BYTES, source, strides),
+            Ok(())
+        );
+        let around = |call: String, image_height: i32| {
+            vec![
+                "bind buffer 0x88EC 0".to_owned(),
+                "pixel 0x0CF5 1".to_owned(),
+                "pixel 0x0CF2 4".to_owned(),
+                format!("pixel 0x806E {image_height}"),
+                call,
+                "pixel 0x0CF2 0".to_owned(),
+                "pixel 0x806E 0".to_owned(),
+            ]
+        };
+        let call = format!("sub 2d 0x0DE1 1 2,3 2x2 0x1908 0x1401 {address}");
+        // 2 次元の命令では、`UNPACK_IMAGE_HEIGHT` を使わない。
+        assert_eq!(RECEIVED.take(), around(call, 0));
+        assert_eq!(
+            gl.write_texture_pixels(LAYERED, BYTES, source, strides),
+            Ok(())
+        );
+        let call = format!("sub 3d 0x0DE1 1 2,3,4 2x2x2 0x1908 0x1401 {address}");
+        assert_eq!(RECEIVED.take(), around(call, 3));
+    }
+
+    #[test]
+    fn a_driver_write_from_a_buffer_passes_the_offset_only_while_it_is_bound() {
+        let functions = functions();
+        NAME.set(10);
+        let gl = driver(&functions);
+        let buffer = gl.create_buffer().unwrap();
+        RECEIVED.take();
+        let source = Unpack::Buffer {
+            buffer: &buffer,
+            len: 64,
+            offset: 16,
+        };
+        INTEGER.set(Some(12));
+        let written = gl.write_compressed_texture(FLAT, 0x83F1, source, 8);
+        assert_eq!(written, Ok(()));
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "bind buffer 0x88EC 12",
+                "pixel 0x0CF5 1",
+                "pixel 0x0CF2 0",
+                "pixel 0x806E 0",
+                "compressed 2d 0x0DE1 1 2,3 2x2 0x83F1 8 16",
+                "pixel 0x0CF2 0",
+                "pixel 0x806E 0",
+                "bind buffer 0x88EC 0",
+            ]
+        );
+        assert_eq!(
+            gl.write_compressed_texture(LAYERED, 0x83F1, source, 16),
+            Ok(())
+        );
+        let call = "compressed 3d 0x0DE1 1 2,3,4 2x2x2 0x83F1 16 16".to_owned();
+        assert!(RECEIVED.take().contains(&call));
+        // GL が束縛できたと答えないときは、書かせない。
+        for answer in [None, Some(0), Some(13)] {
+            INTEGER.set(answer);
+            let strides = Strides::default();
+            let written = gl.write_texture_pixels(FLAT, BYTES, source, strides);
+            assert_eq!(written, Err(UnpackRefused), "{answer:?}");
+            assert_eq!(
+                RECEIVED.take(),
+                ["bind buffer 0x88EC 12", "bind buffer 0x88EC 0"],
+                "{answer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_shorter_than_the_read_length_calls_no_gl_function() {
+        let functions = functions();
+        NAME.set(10);
+        let gl = driver(&functions);
+        let buffer = gl.create_buffer().unwrap();
+        INTEGER.set(Some(12));
+        RECEIVED.take();
+        let data = [0_u8; 15];
+        let strides = Strides::default();
+        let inside = |offset, len| Unpack::Buffer {
+            buffer: &buffer,
+            len,
+            offset,
+        };
+        let sources = [Unpack::Memory(&data), inside(4, 19), inside(u64::MAX, 64)];
+        for source in sources {
+            let written = gl.write_texture_pixels(FLAT, BYTES, source, strides);
+            assert_eq!(written, Err(UnpackRefused));
+            let written = gl.write_compressed_texture(FLAT, 0x83F1, source, 16);
+            assert_eq!(written, Err(UnpackRefused));
+        }
+        let written = gl.write_compressed_texture(FLAT, 0x83F1, Unpack::Memory(&data), -1);
+        assert_eq!(written, Err(UnpackRefused));
+        let unknown = Pixels {
+            external: 0x1908,
+            data_type: 0,
+        };
+        let long = [0_u8; 64];
+        let written = gl.write_texture_pixels(FLAT, unknown, Unpack::Memory(&long), strides);
+        assert_eq!(written, Err(UnpackRefused));
+        assert_eq!(RECEIVED.take(), [""; 0]);
+    }
+
+    #[test]
+    fn a_simulated_write_logs_the_bytes_without_the_padding() {
+        let simulation = Simulation::new();
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        // 2x2 の 1 バイトの画素。行は 3 画素分で、枚は 3 行分。9 は詰め物。
+        let data = [1, 2, 9, 3, 4, 9, 9, 9, 9, 5, 6, 9, 7, 8];
+        let pixels = Pixels {
+            external: 0x1903,
+            data_type: 0x1401,
+        };
+        let strides = Strides {
+            row_length: 3,
+            image_height: 3,
+        };
+        let written = gl.write_texture_pixels(LAYERED, pixels, Unpack::Memory(&data), strides);
+        assert_eq!(written, Ok(()));
+        let sent = simulation
+            .log()
+            .into_iter()
+            .find(|logged| logged.call == Call::Gl(GlCall::TexSubImage3D))
+            .unwrap();
+        assert_eq!(
+            sent.args,
+            "0x0DE1 1 2,3,4 2x2x2 0x1903 0x1401 [1, 2, 3, 4, 5, 6, 7, 8]"
+        );
     }
 
     #[test]
