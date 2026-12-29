@@ -154,6 +154,8 @@ pub(super) fn select(
 pub(in crate::backend_gl) enum OpenFailure {
     /// EGL のライブラリを開けない。中は、試した名前と原因の組。
     Library(Vec<(&'static str, String)>),
+    /// Apple の target なので、EGL のライブラリを開いていない。
+    AppleTarget,
     /// 経路に要る `eglGetPlatformDisplay` が無い。
     NoPlatformDisplay,
     /// display を得る呼び出しが display を返さなかった。
@@ -175,6 +177,9 @@ impl From<OpenFailure> for ContractError {
     fn from(failure: OpenFailure) -> Self {
         Self::DeviceUnavailable(match failure {
             OpenFailure::Library(causes) => format!("unable to open libEGL: {causes:?}"),
+            OpenFailure::AppleTarget => {
+                "no usable GL adapter: libEGL is not opened on Apple targets".into()
+            }
             OpenFailure::NoPlatformDisplay => {
                 "failed to get MESA surfaceless display: eglGetPlatformDisplay is missing".into()
             }
@@ -215,6 +220,17 @@ pub(super) fn open_first<T, E: Debug>(
         }
     }
     Err(OpenFailure::Library(causes))
+}
+
+/// 製品の道で EGL のライブラリを開く入口。`apple` が真の target では、どの名前も `open` に渡さない。
+pub(super) fn open_library<T, E: Debug>(
+    apple: bool,
+    open: impl FnMut(&'static str) -> Result<T, E>,
+) -> Result<T, OpenFailure> {
+    if apple {
+        return Err(OpenFailure::AppleTarget);
+    }
+    open_first(library_names(apple), open)
 }
 
 /// display を得るのに使う EGL の呼び出し。
@@ -445,6 +461,27 @@ mod tests {
             code: 0x3000,
         };
         assert_eq!(open_display(&egl, None, NO_FLAGS), Err(failure));
+    }
+
+    // GL-8
+    #[test]
+    fn the_library_is_not_opened_on_apple_targets() {
+        let refused: Result<(), _> = open_library(true, |name| -> Result<(), ()> {
+            panic!("{name} was opened")
+        });
+        assert_eq!(refused, Err(OpenFailure::AppleTarget));
+        let error = ContractError::from(OpenFailure::AppleTarget);
+        assert!(matches!(error, ContractError::DeviceUnavailable(_)));
+        let text = error.to_string();
+        assert!(text.contains("not opened on Apple targets"), "{text}");
+
+        let mut tried = Vec::new();
+        let opened = open_library(false, |name| {
+            tried.push(name);
+            Ok::<_, ()>(name)
+        });
+        assert_eq!(opened, Ok("libEGL.so.1"));
+        assert_eq!(tried, ["libEGL.so.1"]);
     }
 
     #[test]
