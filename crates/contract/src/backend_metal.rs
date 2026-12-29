@@ -24845,8 +24845,8 @@ mod imp {
         generation: AtomicU64,
         /// ロストの状態（理由とコールバック）。模擬のロストと実際のロストの検出が共有する。
         lost: super::LostState,
-        /// 実際のロストの印（TASK-192）。`observe_group` が、ロストを示すエラーで終わったコマンドバッファを見たら立てる
-        /// （錠の中でも立ててよい）。ロストへの移しと通知は、錠を持たない所で `enter_observed_loss` が行う。下ろす所は無い。
+        /// 実際のロストの印（TASK-192）。`observe_group` がロストを示すエラーで終わったコマンドバッファを見たときと、
+        /// `observe_loss_budget` が使用量の閾値への到達を見たときに立てる（錠の中でも立ててよい）。ロストへの移しと通知は、錠を持たない所で `enter_observed_loss` が行う。下ろす所は無い。
         loss_seen: AtomicBool,
         /// 検証の報告の受け口。登録を保持するだけで、報告は出さない。
         validation: ValidationReporter,
@@ -25845,11 +25845,13 @@ mod imp {
 
         /// ロスト済みなら、呼んだ時点の `generation()` を載せた `DeviceLost` を返す。
         ///
-        /// 先に投入済みの表の未回収の列を分類してロストの印を確かめ、印があればロストへ移す（`enter_observed_loss`）。
+        /// 先に投入済みの表の未回収の列の分類と使用量の閾値の照らしでロストの印を確かめ、印があればロストへ移す
+        /// （`enter_observed_loss`）。
         /// 錠を持った所からは呼ばない（移しは利用者のコールバックを呼ぶ）。
         /// 移し（`enter_observed_loss`）が `Err` を返したときはそれを返す。
         fn check_not_lost(&self) -> Result<(), ContractError> {
             self.observe_pending();
+            self.observe_loss_budget();
             self.enter_observed_loss()?;
             super::lost_result(self.lost.is_lost(), self.current_generation())
         }
@@ -33219,6 +33221,23 @@ mod imp {
         /// 閾値の照らしに使う予算。`recommendedMaxWorkingSetSize` のこの時点の値。
         fn threshold_budget(&self) -> u64 {
             self.device.recommendedMaxWorkingSetSize()
+        }
+
+        /// 喪失の閾値（`for_device_loss`）があり、使用量が予算のその割合以上なら、ロストの印を立てる。
+        ///
+        /// 指定が無いときと、印が立った後は、下位の値を読まない。移しと通知はしない。投入中の資源は、
+        /// ほかのロストと同じく、使った投入が終わるまで手放さない。
+        fn observe_loss_budget(&self) {
+            let Some(percent) = self.thresholds.for_device_loss else {
+                return;
+            };
+            if self.loss_seen.load(Ordering::Acquire) {
+                return;
+            }
+            let usage = self.device.currentAllocatedSize() as u64;
+            if super::budget_threshold_reached(usage, 0, self.threshold_budget(), percent) {
+                self.loss_seen.store(true, Ordering::Release);
+            }
         }
 
         /// 資源を作る前の閾値（`for_resource_creation`）の照らし。指定が無ければ下位の値を読まない。
