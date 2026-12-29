@@ -11,7 +11,7 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | 待ちと周期 | 同じファイルの `wait_submission`・`wait_idle`・`timestamp_period` | 同ファイル |
 | 呼ぶ所 | 公開の `CommandQueue` の `submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking` と、`Device` の `poll_device`・`wait_device`（[device 全体の確かめと待ち](#device-全体の確かめと待ち)）。`wait_idle` と `timestamp_period` を呼ぶのは試験だけで、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_to_the_end\|device_state\|wait_for_device\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
 | 投入の表 | `Submissions`。番号・完了を確かめた番号・fence（[gl-fence](gl-fence.md)）・失敗を控えた投入を持つ | 同ファイル |
-| 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）、問合せの 4 つ（[gl-query-set](gl-query-set.md)）、下の「バッファの 0 クリアとコピー」の命令。`Bind` を含む投入は断る。動きは、問合せの命令と、試験の命令（バッファを束縛する命令と、使ったことだけを残す命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
+| 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）、問合せの 4 つ（[gl-query-set](gl-query-set.md)）、バッファの 0 クリアとコピーの命令（[gl-buffer-transfer](gl-buffer-transfer.md)）。`Bind` を含む投入は断る。動きは、問合せの命令と、試験の命令（バッファを束縛する命令と、使ったことだけを残す命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
 
 ## 投入
 
@@ -31,23 +31,6 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | sync を作れなければ、エラーの種類によらず `DeviceLost` で、device は以後使えない。同じ context の別の device も使えなくなるのは、`GL_OUT_OF_MEMORY` を読んだときだけ | `a_sync_that_is_not_created_loses_the_device_and_keeps_what_it_used` |
 | 投入の後に読んだエラーが `GL_OUT_OF_MEMORY`・`GL_CONTEXT_LOST`・16 回読んでも無くならないものなら `DeviceLost` | `a_fatal_error_after_a_submission_loses_the_device` |
 | ほかのエラーでは印を返し、その投入の状態は、完了の後に `RuntimeError` になる。前に context へ取っておいたエラーも、その投入の分にする。ほかの投入の状態は変わらない | `another_error_fails_only_the_token_of_its_submission` |
-
-## バッファの 0 クリアとコピー
-
-公開の `MemoryOps` の記録の操作と、投入の中の実行（TASK-2680。private spec 側の記録に従う。ポインタのみ）。所在は `crates/contract/src/backend_gl/device/transfers.rs`。試験は `backend_gl::device::transfers::tests`。
-
-| 事実 | 試験 |
-| ---- | ---- |
-| `clear_buffer` は GL を呼ばずに記録する。照らす順は、ロスト、記録先、device、世代と表と大きさ、用途（`UPLOAD`）、範囲、4 の倍数。長さ 0 は、照らしを通れば何も記録しない | `a_clear_is_checked_when_it_is_recorded` |
-| GL の buffer は、device の 0 で埋めた 256 KiB のバッファから分けて写す。束縛する target は、用途が `INDEX` なら `GL_ELEMENT_ARRAY_BUFFER`、ほかは `GL_ARRAY_BUFFER` で、終わりに解く | `a_clear_of_a_gl_buffer_copies_the_zero_buffer_in_chunks_to_its_target` |
-| GL の buffer を持たないバッファは、GL を呼ばずに CPU 側のメモリを 0 にする。書くのは `submit` が命令を順に実行するときで、記録のときには書かない | `a_clear_of_a_cpu_buffer_happens_at_the_submission_without_gl` |
-| 実行の時点に範囲が表の長さに収まらない命令は、何も書かず、残りの命令は続ける。その投入の待ちは `BackendFailure`（`op` はその操作の名前） | `a_range_that_does_not_fit_fails_only_its_submission_and_writes_nothing`・`a_copy_whose_range_does_not_fit_writes_nothing_and_fails_its_submission` |
-| `copy_buffer_to_buffer` は GL を呼ばずに記録する。照らす順は、ロスト、記録先、device、世代と表と大きさ、用途（元は `DOWNLOAD`、先は `UPLOAD`）、範囲、4 の倍数、同じバッファ（区間が重ならなくても断る）。元だけが GL の buffer を持つ組は `Unsupported` | `a_copy_is_checked_when_it_is_recorded` |
-| GL の buffer どうしは `glCopyBufferSubData` で写し、終わりに束縛を解く。target は、元と先の用途の target が同じなら写し専用の 2 つ、元が index なら元は写し専用で先は `GL_ELEMENT_ARRAY_BUFFER`、ほかはそれぞれの target | `a_copy_between_gl_buffers_picks_the_targets_from_the_usages` |
-| GL の buffer を持たないバッファどうしは、GL を呼ばずに CPU 側のメモリを写す。`submit` が積んだ順に実行するので、後の命令は写した結果を見る | `a_copy_between_cpu_buffers_happens_in_the_recorded_order_without_gl` |
-| 元だけが GL の buffer を持たないときは、その命令を実行するときの CPU 側のメモリを `glBufferSubData` で先へ書く。先の投入が書いた内容は、その投入が終わっていなくても含む。先の target は GL の buffer どうしと同じ選び方 | `contents_on_the_cpu_side_reach_a_gl_buffer_at_the_position_of_the_copy`・`a_later_submission_reads_what_an_unfinished_one_wrote_to_the_cpu_side` |
-| 記録の後、投入の前に解放したバッファを使う投入は `InvalidArgument` | `a_submission_with_a_released_buffer_is_refused`・`a_submission_with_a_released_copy_operand_is_refused` |
-| 投入の番号を付けた後に解放したバッファは、GL の名前も CPU 側のメモリも、完了を確かめるまで残り、確かめた後に消す | `a_buffer_released_while_its_submission_runs_keeps_its_contents`・`a_released_gl_buffer_is_kept_until_its_submission_is_confirmed` |
 
 ## 公開の操作
 
@@ -274,4 +257,5 @@ make verify + build-profiles (macos-latest): success
 - [gl-fence](gl-fence.md)
 - [gl-command-encoder](gl-command-encoder.md)
 - [gl-buffer-create](gl-buffer-create.md)
+- [gl-buffer-transfer](gl-buffer-transfer.md)
 - [gl-device](gl-device.md)

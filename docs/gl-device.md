@@ -48,7 +48,7 @@ context を current にする口（`MarkSource`）を実装する型は試験の
 | 印を作れないとき | 順番が来ないときと同じで、GL の関数は呼ばない | `a_missing_mark_calls_no_gl_function` |
 | 要求 | `Shared`・`Imported` は `Unsupported`、`CpuOnly` は `InvalidCombination`、`Graphics` は feature `graphics` が無ければ `InvalidCombination`。順番を取る前に返す。feature `graphics` があれば `Graphics` の要求で開ける | `a_request_it_cannot_serve_is_rejected_before_any_call`・`a_graphics_request_opens_with_the_feature` |
 | device の情報 | 世代は作るたびに増え、診断の背後実装の名前は `gl`。device が在る間は context が落ちない | `the_device_describes_itself_and_keeps_the_context_alive` |
-| 操作 | バッファの確保と解放・メモリの報告と最大の戻し（[gl-buffer-create](gl-buffer-create.md)）と、0 クリアとコピー（[gl-submit](gl-submit.md)）のほかは、メモリの操作は `Unsupported`、この device が返していない投入の印の問合せは `Lost`、上限はどれも 0。投入と待ちは [gl-submit](gl-submit.md)。GL の関数は呼ばない | `every_other_operation_is_unsupported_and_calls_no_gl_function` |
+| 操作 | バッファの確保と解放・メモリの報告と最大の戻し（[gl-buffer-create](gl-buffer-create.md)）と、0 クリアとコピー（[gl-buffer-transfer](gl-buffer-transfer.md)）のほかは、メモリの操作は `Unsupported`、この device が返していない投入の印の問合せは `Lost`、上限はどれも 0。投入と待ちは [gl-submit](gl-submit.md)。GL の関数は呼ばない | `every_other_operation_is_unsupported_and_calls_no_gl_function` |
 | バッファの計数器と割り当ての報告 | 開いた直後は、作成と解放も下位の確保も 0、報告は空。遅延解放の件数は 0。開くときに作る 0 で埋めたバッファは数えない（[device-resource-report](device-resource-report.md)） | 同上 |
 
 - 残した物は、context が終わるまで消えない
