@@ -14,6 +14,10 @@
 use crate::error::ContractError;
 use crate::execution::{ImportedSemaphoreHandle, SubmitToken};
 use crate::memory::{BufferHandle, BufferUsage};
+use crate::texture_format::TextureFormat;
+
+mod drm;
+pub use drm::{DrmDeviceNumber, DrmFormatModifier, DrmNode};
 
 mod same_gpu;
 pub use same_gpu::{
@@ -428,5 +432,21 @@ pub trait ExternalInterop {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "import_semaphore_timeline",
         })
+    }
+
+    /// `format` で使える DRM の並べ方の一覧を返す。
+    /// 既定は `UnsupportedExtensionDefault { op: "drm_format_modifiers" }`。
+    fn drm_format_modifiers(
+        &self,
+        _format: TextureFormat,
+    ) -> Result<Vec<DrmFormatModifier>, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "drm_format_modifiers",
+        })
+    }
+
+    /// device に対応する DRM のノード番号を返す。既定は `UnsupportedExtensionDefault { op: "drm_node" }`。
+    fn drm_node(&self) -> Result<DrmNode, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault { op: "drm_node" })
     }
 }

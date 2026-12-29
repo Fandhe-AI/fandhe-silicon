@@ -43,9 +43,9 @@ use fandhe_silicon_core::graphics::{
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
-    ExternalImageDescriptor, ExternalImageFormat, ExternalImageHandle, ExternalImageLayout,
-    ExternalImageTiling, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
-    ImportedImageHandle,
+    DrmDeviceNumber, DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageFormat,
+    ExternalImageHandle, ExternalImageLayout, ExternalImageTiling, ExternalInterop,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
 };
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
@@ -1648,6 +1648,28 @@ impl ExternalInterop for Counted {
         self.op("import_semaphore_timeline");
         self.result(ImportedSemaphoreHandle::__backend_new(wait_value))
     }
+
+    // 引数が届いたことを見分けられるよう、形式ごとに違う値を返す。
+    fn drm_format_modifiers(
+        &self,
+        format: TextureFormat,
+    ) -> Result<Vec<DrmFormatModifier>, ContractError> {
+        self.op("drm_format_modifiers");
+        let planes = if format == TextureFormat::Rgba8Unorm {
+            1
+        } else {
+            2
+        };
+        self.result(vec![DrmFormatModifier::new(71, planes)])
+    }
+
+    fn drm_node(&self) -> Result<DrmNode, ContractError> {
+        self.op("drm_node");
+        self.result(DrmNode::new(
+            Some(DrmDeviceNumber::new(226, 1)),
+            Some(DrmDeviceNumber::new(226, 129)),
+        ))
+    }
 }
 
 #[cfg(feature = "native-blocking-wait")]
@@ -2366,6 +2388,28 @@ pub fn timed(query_set: &QuerySetHandle) -> DispatchOptions<'_> {
     options
 }
 
+/// DRM の問合せの引数と戻り値が、包みを通っても変わらないこと。
+#[cfg(feature = "ext-interop")]
+pub fn check_drm_queries(device: &dyn Device) {
+    let interop = device.external_interop().unwrap();
+    for (format, planes) in [
+        (TextureFormat::Rgba8Unorm, 1),
+        (TextureFormat::Bgra8Unorm, 2),
+    ] {
+        assert_eq!(
+            interop.drm_format_modifiers(format),
+            Ok(vec![DrmFormatModifier::new(71, planes)])
+        );
+    }
+    assert_eq!(
+        interop.drm_node(),
+        Ok(DrmNode::new(
+            Some(DrmDeviceNumber::new(226, 1)),
+            Some(DrmDeviceNumber::new(226, 129)),
+        ))
+    );
+}
+
 /// 任意の口が要る `Result` を返す操作の表。
 pub fn port_failable() -> Vec<Failable> {
     #[cfg_attr(
@@ -2520,7 +2564,7 @@ pub fn port_failable() -> Vec<Failable> {
         }),
     ];
     #[cfg(feature = "ext-interop")]
-    rows.extend::<[Failable; 8]>([
+    rows.extend::<[Failable; 10]>([
         ("export_memory", |d| {
             d.external_interop()
                 .unwrap()
@@ -2572,6 +2616,15 @@ pub fn port_failable() -> Vec<Failable> {
                 .unwrap()
                 .import_semaphore_timeline(ExternalSemaphoreHandle::__backend_new(1, true), 5)
                 .map(drop)
+        }),
+        ("drm_format_modifiers", |d| {
+            d.external_interop()
+                .unwrap()
+                .drm_format_modifiers(TextureFormat::Rgba8Unorm)
+                .map(drop)
+        }),
+        ("drm_node", |d| {
+            d.external_interop().unwrap().drm_node().map(drop)
         }),
     ]);
     #[cfg(feature = "native-blocking-wait")]

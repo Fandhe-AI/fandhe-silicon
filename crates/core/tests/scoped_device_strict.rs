@@ -81,6 +81,8 @@ const INTEROP_OPS: &[&str] = &[
     "import_image",
     "export_semaphore_timeline",
     "import_semaphore_timeline",
+    "drm_format_modifiers",
+    "drm_node",
 ];
 
 /// provider と同じ形に包んだ device へ旗を持たせる。
@@ -186,7 +188,7 @@ fn strict_rejects_only_the_listed_operations_before_the_inner_device() {
         }
     }
     assert_eq!(gated, GATED_OPS.len());
-    let expected = if cfg!(feature = "ext-interop") { 8 } else { 0 };
+    let expected = if cfg!(feature = "ext-interop") { 10 } else { 0 };
     assert_eq!(hidden, expected);
     for (name, call) in others() {
         ops.borrow_mut().clear();

@@ -31,14 +31,14 @@ use scoped_device::{
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
     101 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
-        + 9 * usize::from(cfg!(feature = "ext-interop"))
+        + 11 * usize::from(cfg!(feature = "ext-interop"))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
     70 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
-        + 9 * usize::from(cfg!(feature = "ext-interop"))
+        + 11 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
 
@@ -1231,4 +1231,11 @@ fn diagnostic_ports_reach_the_inner_device() {
             "dropped_log_count"
         ]
     );
+}
+
+#[cfg(feature = "ext-interop")]
+#[test]
+fn drm_queries_reach_the_wrapped_device() {
+    let (inner, _, _) = Counted::new(None);
+    scoped_device::check_drm_queries(&*__backend_scoped(Box::new(inner)));
 }

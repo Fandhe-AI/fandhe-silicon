@@ -653,7 +653,7 @@ fn interop_and_graphics_ports_that_disappear_return_unsupported() {
     let (inner, ops, gets) = Counted::with_ports(None, Ports::FirstOnly);
     let device = ValidationLayer::new(Box::new(inner));
     let rows = interop_and_graphics_failable();
-    let expected_rows = 8 * usize::from(cfg!(feature = "ext-interop"))
+    let expected_rows = 10 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"));
     assert_eq!(rows.len(), expected_rows);
     for (name, call) in rows {
@@ -730,4 +730,11 @@ fn diagnostic_ports_reach_the_inner_device() {
             "dropped_log_count"
         ]
     );
+}
+
+#[cfg(feature = "ext-interop")]
+#[test]
+fn drm_queries_reach_the_wrapped_device() {
+    let (inner, _, _) = Counted::new(None);
+    scoped_device::check_drm_queries(&ValidationLayer::new(Box::new(inner)));
 }

@@ -48,7 +48,7 @@
 | `opengl32.dll` を最初に開き、開けないライブラリの名前を載せた `DeviceUnavailable` を返す | `a_library_that_is_not_opened_is_reported_by_name` |
 | 専用のスレッドがウィンドウと device context を作り、値を落とすと同じスレッドが返して壊す | `one_thread_creates_the_window_and_destroys_it_when_dropped` |
 | ウィンドウクラスの登録はプロセスに 1 回で、失敗したときだけ次に登録し直す | `the_class_is_registered_once_and_again_only_after_a_failure` |
-| 登録・ウィンドウ・device context の失敗は、段の名前を載せた `DeviceUnavailable`。作ったウィンドウは壊す | `each_failure_is_reported_under_its_step_and_leaves_no_window` |
+| スレッドの作成・登録・ウィンドウ・device context の失敗は、段の名前を載せた `DeviceUnavailable`。スレッドを作れないか、結果を返さずに終わったときも失敗にし、作ったウィンドウは壊す | `a_thread_that_is_not_created_is_reported_and_nothing_is_called`・`a_thread_that_ends_without_a_result_is_reported`・`each_failure_is_reported_under_its_step_and_leaves_no_window` |
 | クラスの名前は番地を含み、NUL で終わる | `the_class_name_holds_the_address_and_ends_with_nul` |
 | NUL で終わらない名前は、OS に渡す前に失敗にする（`system` が使う照らし） | `a_name_that_does_not_end_with_nul_is_refused` |
 
