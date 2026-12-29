@@ -95,6 +95,7 @@
 //! `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`・`FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING`）の行は、捕捉した値を読まずに
 //! `Unsupported`・`NoApi`・根拠なしを返す（TASK-1226 のポインタ）。
 //! 能力の表の `FEATURE_POLYGON_MODE_LINE` の行は、捕捉した値を読まずに `S1`・理由なし・`StaticVendorTable` を返す（TASK-1189 のポインタ）。
+//! `FEATURE_SHADER_EARLY_DEPTH_TEST` の行も、捕捉した値を読まずに同じ値を返す（TASK-1166 のポインタ）。
 //! compute の拡張の 16 の鍵の行は `METAL_COMPUTE_EXTENSION_TABLE` にあり、規則はどれも `MetalRule::NoApi`（TASK-2051 のポインタ）。
 //! 能力の表の `FEATURE_TEXTURE_ATOMIC` の行は、捕捉した Apple の GPU family の世代と MSL の版で答える（TASK-1951 のポインタ）。
 //! feature `artifact-inspection` のビルドでは `Device::artifact_hooks()` が `ArtifactHooks` の実装（binary archive の書き出しと読み込み、metallib からのパイプラインの生成）を返す（TASK-492 のポインタ）。
@@ -151,10 +152,11 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
     FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT,
-    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
-    FEATURE_SURFACE, FEATURE_TEXTURE_ATOMIC, FEATURE_TEXTURE_COMPRESSION_ASTC_HDR,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+    FEATURE_SHADER_EARLY_DEPTH_TEST, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC,
+    FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE, FEATURE_TEXTURE_ATOMIC,
+    FEATURE_TEXTURE_COMPRESSION_ASTC_HDR, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+    FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::{
@@ -9433,7 +9435,7 @@ enum MetalRule {
 
 /// Metal の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 16] = [
+static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 17] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: MetalRule::AppleFamily {
@@ -9547,6 +9549,11 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 16] = [
             min_msl: SHADER_LOG_MIN_MSL,
         },
         source: "Metal Feature Set Tables; Metal Shading Language Specification",
+    },
+    FeatureRow {
+        feature: FEATURE_SHADER_EARLY_DEPTH_TEST,
+        rule: MetalRule::VendorTable,
+        source: "Metal Shading Language Specification",
     },
 ];
 
@@ -11920,7 +11927,7 @@ mod capability_tests {
         }
     }
 
-    /// probe が無い・全行が通らないときは、`FEATURE_POLYGON_MODE_LINE` は `S1`、ほかの鍵は `S0`・`S2`・`Unsupported` のどれか。
+    /// probe が無い・全行が通らないときは、`VendorTable` の行の鍵は `S1`、ほかの鍵は `S0`・`S2`・`Unsupported` のどれか。
     /// 全行が通ったときは、表の値が `S2` の登録の 3 鍵だけが `S3`・`ProbeCompile` になる。
     #[test]
     fn s3_is_returned_only_for_probed_keys_when_s2_holds() {
@@ -11939,7 +11946,7 @@ mod capability_tests {
             for s in captures() {
                 for probe in [None, Some(&none_passed)] {
                     let q = metal_capability_with_probe(s.as_ref(), probe, key);
-                    if key == FEATURE_POLYGON_MODE_LINE {
+                    if super::polygon_line_feature_tests::VENDOR_TABLE_KEYS.contains(&key) {
                         assert_eq!(
                             q,
                             CapabilityQuery {
@@ -14335,6 +14342,10 @@ mod polygon_line_feature_tests {
         evidence: Some(CapabilityEvidence::StaticVendorTable),
     };
 
+    /// `MetalRule::VendorTable` の行を持つ鍵（表の並び順）。
+    pub(super) const VENDOR_TABLE_KEYS: [FeatureId; 2] =
+        [FEATURE_POLYGON_MODE_LINE, FEATURE_SHADER_EARLY_DEPTH_TEST];
+
     // TASK-1189 のポインタ（COVF-86）。
     #[test]
     fn polygon_mode_line_has_one_vendor_table_row() {
@@ -14349,11 +14360,12 @@ mod polygon_line_feature_tests {
             "Metal API reference objc2-metal 0.3.2: MTLTriangleFillMode"
         );
         assert!(include_str!("../Cargo.toml").contains("objc2-metal = { version = \"=0.3.2\""));
-        let vendor_rows = METAL_FEATURE_TABLE
+        let vendor_rows: Vec<FeatureId> = METAL_FEATURE_TABLE
             .iter()
             .filter(|row| row.rule == MetalRule::VendorTable)
-            .count();
-        assert_eq!(vendor_rows, 1);
+            .map(|row| row.feature)
+            .collect();
+        assert_eq!(vendor_rows, VENDOR_TABLE_KEYS);
     }
 
     // TASK-1189 のポインタ（COVF-86）。
@@ -14385,7 +14397,7 @@ mod polygon_line_feature_tests {
 
     // TASK-1189 のポインタ（COVF-86）。
     #[test]
-    fn only_polygon_mode_line_returns_s1_or_vendor_table() {
+    fn only_the_vendor_table_keys_return_s1_or_vendor_table() {
         for keys in [
             fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS,
             DOWNLEVEL_QUERY_KEYS,
@@ -14397,7 +14409,7 @@ mod polygon_line_feature_tests {
                     let q = metal_capability_of(s.as_ref(), key);
                     let hit = q.level == CapabilityLevel::S1
                         || q.evidence == Some(CapabilityEvidence::StaticVendorTable);
-                    assert_eq!(hit, key == FEATURE_POLYGON_MODE_LINE, "{key:?} {s:?}");
+                    assert_eq!(hit, VENDOR_TABLE_KEYS.contains(&key), "{key:?} {s:?}");
                 }
             }
         }
@@ -14428,6 +14440,53 @@ mod polygon_line_feature_tests {
                     metal_evaluate(&row.rule, s.as_ref()),
                     "{:?} {s:?}",
                     row.feature
+                );
+            }
+        }
+    }
+}
+
+/// シェーダーの諸機能の行の試験（TASK-1166。どの OS でも流れる）。
+#[cfg(test)]
+mod shader_misc_feature_tests {
+    use super::polygon_line_feature_tests::EXPECTED;
+    use super::vulkan_only_feature_tests::captures;
+    use super::*;
+
+    // TASK-1166 のポインタ。
+    #[test]
+    fn early_depth_test_has_one_vendor_table_row() {
+        let rows: Vec<&FeatureRow<MetalRule>> = METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.feature == FEATURE_SHADER_EARLY_DEPTH_TEST)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].rule, MetalRule::VendorTable);
+        assert_eq!(rows[0].source, "Metal Shading Language Specification");
+    }
+
+    // TASK-1166 のポインタ。
+    #[test]
+    fn early_depth_test_is_s1_for_every_capture() {
+        let none_passed = MetalProbeSnapshot {
+            passed: [false; METAL_PROBE_COUNT],
+        };
+        let all_passed = MetalProbeSnapshot {
+            passed: [true; METAL_PROBE_COUNT],
+        };
+        for s in captures() {
+            let key = FEATURE_SHADER_EARLY_DEPTH_TEST;
+            assert_eq!(metal_capability_of(s.as_ref(), key), EXPECTED, "{s:?}");
+            for probe in [None, Some(&none_passed), Some(&all_passed)] {
+                assert_eq!(
+                    metal_capability_with_probe(s.as_ref(), probe, key),
+                    EXPECTED,
+                    "{s:?}"
+                );
+                assert_eq!(
+                    metal_capability_with_ledger(s.as_ref(), probe, key),
+                    EXPECTED,
+                    "{s:?}"
                 );
             }
         }

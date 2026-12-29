@@ -82,7 +82,9 @@
 //! 前の失敗の記録を取り出してからもう 1 度同期し、最初の失敗を返す。それも失敗したときは、転送が触りうる自前のメモリを
 //! 解放しない（TASK-342）。
 //!
-//! `download_async` は、読むバッファを最後に使った投入が未完了なら、登録して待たずに戻る。登録した読み戻しは `submit`・
+//! `download_blocking`・`download_async`・対応付けは、呼んだ時点で終わっていなかった、読むバッファを使う投入の全部の成否を
+//! 見る。1 つでも失敗していれば内容を渡さず `BackendFailure`。呼ぶ前に終わって失敗した投入は見ない。
+//! `download_async` は、読むバッファを使う投入に未完了のものがあれば、登録して待たずに戻る。登録した読み戻しは `submit`・
 //! `submit_many`・`poll`・`on_complete`・`allocate`・`wait_blocking`・`poll_device`・`wait_device` の中で投入の終端が分かった時に、呼んだスレッドが配達する（TASK-344）。
 //! 待つ投入が無ければ、登録せずに `download_blocking` と同じ流れで device の stream の転送と同期まで呼び出しの中で終え、callback を
 //! 1 回呼ぶ（範囲が空なら空の成功を 1 回）。この場合は待つ。同じ stream に積まれたほかの投入の完了も待つ。登録した読み戻しだけが、駆動の点で device ごとの別の stream へ積む転送で配達される。
@@ -272,7 +274,8 @@ use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
-    ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
+    DrmFormatModifier, DrmNode, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
+    PhysicalGpuId,
 };
 use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
@@ -289,6 +292,8 @@ use fandhe_silicon_core::pipeline_compile_info::{
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::shader_runtime_checks::{__backend_check_wgsl_options, WgslOptions};
+#[cfg(feature = "ext-interop")]
+use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 use fandhe_silicon_core::value_key::ValueKey;
 use fandhe_silicon_core::wgsl::{
@@ -2917,8 +2922,8 @@ struct ReadbackWait {
     src_offset: u64,
     /// 読み出す長さ（バイト）。
     byte_len: u64,
-    /// 完了を待つ投入の通し番号。
-    wait_sequence: u64,
+    /// 完了を待つ投入の通し番号。登録の時点で終わっていなかった、そのバッファを使う投入の全部（`Submissions::read_waits`）。
+    waits: Vec<u64>,
     /// 登録の前に確保した結果の領域。
     out: Vec<u8>,
     /// 配達の値を受け取る callback。
@@ -3195,6 +3200,43 @@ fn take_of_mapping<T>(
     taken
 }
 
+/// 待つ投入の全部の状態から、読み戻しの扱いを決める。未完了が 1 つでもあれば `None`、次に失敗が 1 つでもあれば
+/// `Failed`、ほかは `Ready`。
+fn judge_waits(
+    waits: &[u64],
+    state_of: impl Fn(u64) -> CompletionState,
+) -> Option<ReadbackJudgement> {
+    let states: Vec<CompletionState> = waits.iter().map(|&sequence| state_of(sequence)).collect();
+    if states.contains(&CompletionState::Pending) {
+        None
+    } else if states
+        .iter()
+        .any(|&state| state != CompletionState::Complete)
+    {
+        Some(ReadbackJudgement::Failed)
+    } else {
+        Some(ReadbackJudgement::Ready)
+    }
+}
+
+/// 待つ投入を順に終わりまで待ち、全部が成功したかを返す。失敗を見た所で打ち切る。`state_of` は観測を進めるので、
+/// 解決の書き込みが残る番号もここで進む。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn wait_for_uses(
+    waits: &[u64],
+    mut state_of: impl FnMut(u64) -> CompletionState,
+    mut sleep: impl FnMut(),
+) -> bool {
+    waits.iter().all(|&sequence| {
+        loop {
+            match state_of(sequence) {
+                CompletionState::Pending => sleep(),
+                state => break state == CompletionState::Complete,
+            }
+        }
+    })
+}
+
 /// 配達待ちの読み戻しの判定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadbackJudgement {
@@ -3340,6 +3382,29 @@ impl<G> Submissions<G> {
         stale
     }
 
+    /// 読み戻しと対応付けが、終わりと成否を見る投入。呼ぶ前に `reclaim` しておく。対応付けは範囲が空でも見て、
+    /// ほかの読み出しは範囲が空なら何も見ない。
+    ///
+    /// `uses` のうち表に残るもの・`wait_blocking` の待ちが失敗したもの・解決の書き込みが残るものを返す。driver へ
+    /// 問い合わせ直さずに表の所属で選ぶので、回収が先頭で止まった後ろの番号は、終わっていても含む。回収で表から
+    /// 外れた番号（呼ぶ前に終わって失敗したものを含む）は含めない。
+    ///
+    /// stream は 1 本で投入は積んだ順に終わるが、後の番号の成功は先の番号の成功を意味しないので、1 件ずつ持つ。
+    fn read_waits(&self, uses: &InFlightUses, mapping: bool, len: u64) -> Vec<u64> {
+        if !mapping && len == 0 {
+            return Vec::new();
+        }
+        uses.sequences
+            .iter()
+            .copied()
+            .filter(|sequence| {
+                self.pending.contains_key(sequence)
+                    || self.wait_failures.contains_key(sequence)
+                    || self.host_writes_due.contains(sequence)
+            })
+            .collect()
+    }
+
     /// 配達を待つ読み戻しを末尾に積む。
     fn register_readback(&mut self, wait: ReadbackWait) {
         self.readbacks.push(wait);
@@ -3359,13 +3424,9 @@ impl<G> Submissions<G> {
             let judgement = match wait.device_generation.cmp(&current_generation) {
                 std::cmp::Ordering::Less => Some(ReadbackJudgement::Lost),
                 std::cmp::Ordering::Greater => None,
-                std::cmp::Ordering::Equal => match self.state_of(wait.wait_sequence, &classify) {
-                    CompletionState::Complete => Some(ReadbackJudgement::Ready),
-                    CompletionState::Lost | CompletionState::Cancelled => {
-                        Some(ReadbackJudgement::Failed)
-                    }
-                    CompletionState::Pending => None,
-                },
+                std::cmp::Ordering::Equal => {
+                    judge_waits(&wait.waits, |sequence| self.state_of(sequence, &classify))
+                }
             };
             match judgement {
                 Some(judgement) => due.push((wait, judgement)),
@@ -5552,13 +5613,6 @@ impl InFlightUses {
         self.sequences.iter().any(|&used| unfinished(used))
     }
 
-    /// 覚えている番号のうち最も新しいもの。
-    ///
-    /// stream は 1 本で投入は積んだ順に終わるので、読み戻しはこの番号を待てば、組の番号を全部待ったことになる。
-    fn newest(&self) -> Option<u64> {
-        self.sequences.iter().copied().max()
-    }
-
     /// 番号を 1 つも覚えていないか。
     fn is_empty(&self) -> bool {
         self.sequences.is_empty()
@@ -6125,7 +6179,9 @@ fn discard_panic(payload: Box<dyn std::any::Any + Send>) {
     }
 }
 
-/// 読み戻しが待つ投入の通し番号。直近の投入が未完了のときだけその番号を返し、無い・完了・失敗は `None`。
+/// `download_blocking` が転送の前に待つ、stream の直近の投入の通し番号。未完了のときだけその番号を返し、無い・完了・失敗は
+/// `None`。バッファを使う投入の成否は、これとは別に `Submissions::read_waits` の組で見る。
+#[cfg(any(test, feature = "native-blocking-wait"))]
 fn wait_target(
     last_submission: Option<u64>,
     state_of: impl Fn(u64) -> CompletionState,
@@ -6135,6 +6191,7 @@ fn wait_target(
 }
 
 /// 範囲が空の読み戻しは待つ投入を判定せず `None`。それ以外は `wait_target`（TASK-344）。
+#[cfg(any(test, feature = "native-blocking-wait"))]
 fn async_wait_target(
     len: u64,
     last_submission: Option<u64>,
@@ -8969,7 +9026,7 @@ impl CudaDevice {
         len: u64,
     ) -> Result<Vec<u8>, ContractError> {
         self.check_not_lost()?;
-        let (started, mark, target) = {
+        let (started, mark, target, waits) = {
             let (buffers, subs) = self.lock_observed();
             // 観測の中で sticky error を受けてロストへ移った場合は、検査に入らずロストの値を返す。
             self.check_not_lost()?;
@@ -8979,6 +9036,11 @@ impl CudaDevice {
             let target = async_wait_target(len, subs.newest_pending(), |sequence| {
                 subs.state_of(sequence, |e| self.classify_event(e))
             });
+            // このバッファを使う投入は、待った後に成否を 1 件ずつ見る。
+            let waits = buffers
+                .map
+                .get(&src.__backend_id())
+                .map_or_else(Vec::new, |entry| subs.read_waits(&entry.uses, false, len));
             // 待つ投入の判定の中でロストへ移った場合も、領域の写しを印より先に落としてロストの値を返す。
             if let Err(lost) = self.check_not_lost() {
                 let ReadStart { slice, .. } = started;
@@ -8986,7 +9048,7 @@ impl CudaDevice {
                 drop(mark);
                 return Err(lost);
             }
-            (started, mark, target)
+            (started, mark, target, waits)
         };
         if let Some(sequence) = target {
             let begun = std::time::Instant::now();
@@ -8999,6 +9061,26 @@ impl CudaDevice {
             .and_then(|_| self.check_not_lost());
             if let Err(e) = waited {
                 // 領域の写しを印より先に落とす。
+                let ReadStart { slice, .. } = started;
+                drop(slice);
+                drop(mark);
+                return Err(e);
+            }
+        }
+        if !waits.is_empty() {
+            let succeeded = wait_for_uses(
+                &waits,
+                |sequence| self.observed_state_of(sequence),
+                || std::thread::sleep(WAIT_POLL_INTERVAL),
+            );
+            let outcome = self.check_not_lost().and_then(|()| {
+                if succeeded {
+                    Ok(())
+                } else {
+                    Err(failed_wait(op))
+                }
+            });
+            if let Err(e) = outcome {
                 let ReadStart { slice, .. } = started;
                 drop(slice);
                 drop(mark);
@@ -9071,14 +9153,22 @@ impl CudaDevice {
             .get(&id)
             .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
         // 対応付けは、範囲が空でも、先の投入の完了の後に済ませる。
-        let waited_len = if is_mapping(role) { len.max(1) } else { len };
-        let target = async_wait_target(waited_len, entry.uses.newest(), |sequence| {
+        let waits = subs.read_waits(&entry.uses, is_mapping(role), len);
+        let decided = judge_waits(&waits, |sequence| {
             subs.state_of(sequence, |e| self.classify_event(e))
         });
         // 待つ投入の判定の中でロストへ移った場合も、登録せずにロストの値を返す。
         self.check_not_lost()?;
         let (callback, mapping) = admit(&entry.slice)?;
-        let Some(wait_sequence) = target else {
+        // 待つ投入が全部終わっていて失敗があるのは、`wait_blocking` の待ちが失敗した番号を含むときと、回収がほかの
+        // 未完了の投入で止まって表に残ったこのバッファの投入が、全部終わっていて失敗を含むとき。内容は読まない。
+        if decided == Some(ReadbackJudgement::Failed) {
+            return Ok(AsyncStart::Failed {
+                callback,
+                error: failed_wait(op),
+            });
+        }
+        if decided.is_some() {
             let mark = ReadbackMark::for_read(&self.readback, id, mapping);
             return Ok(AsyncStart::Now {
                 started,
@@ -9100,7 +9190,7 @@ impl CudaDevice {
             device_generation: generation,
             src_offset: offset,
             byte_len: len,
-            wait_sequence,
+            waits,
             out,
             callback,
             mapping,
@@ -9118,6 +9208,12 @@ enum AsyncStart<'a> {
         started: ReadStart,
         mark: ReadbackMark<'a>,
         callback: ReadbackCallback,
+    },
+    /// 待つ先が残っておらず、失敗を含む。`wait_blocking` の待ちが失敗した投入か、回収がほかの未完了の投入で止まって
+    /// 表に残った、失敗で終わった投入。読まずに `error` を callback に渡す。
+    Failed {
+        callback: ReadbackCallback,
+        error: ContractError,
     },
 }
 
@@ -9427,7 +9523,7 @@ impl Device for CudaDevice {
     }
 }
 
-/// 相互運用の操作。必須の 4 操作は `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
+/// 相互運用の操作。必須の 4 操作と DRM の問合せは `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
 #[cfg(feature = "ext-interop")]
 impl ExternalInterop for CudaDevice {
     fn export_memory(&self, _buffer: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
@@ -9477,6 +9573,21 @@ impl ExternalInterop for CudaDevice {
         let _fd = take_timeline_fd(&mut external)?;
         Err(ContractError::Unsupported {
             op: "import_semaphore_timeline",
+            backend: BACKEND,
+        })
+    }
+    fn drm_format_modifiers(
+        &self,
+        _format: TextureFormat,
+    ) -> Result<Vec<DrmFormatModifier>, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "drm_format_modifiers",
+            backend: BACKEND,
+        })
+    }
+    fn drm_node(&self) -> Result<DrmNode, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "drm_node",
             backend: BACKEND,
         })
     }
@@ -9697,7 +9808,7 @@ impl MemoryOps for CudaDevice {
         self.read("download_blocking", src, src_offset, byte_len)
     }
 
-    /// 最後に使った投入が未完了なら、読み戻しを登録して待たずに戻る。
+    /// このバッファを使う投入に未完了のものがあれば、読み戻しを登録して待たずに戻る。
     ///
     /// 登録した読み戻しは、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`allocate`・`poll_device`・`wait_blocking`・
     /// `wait_device`（`wait_blocking` と `wait_device` は feature `native-blocking-wait` の下）の中で投入の終端が分かった時に、device ごとの別の stream へ転送を積んで戻る。積んだ転送の
@@ -9705,7 +9816,7 @@ impl MemoryOps for CudaDevice {
     /// `wait_blocking`・`wait_device` だけは積んだ転送の完了を待ち、期限つきは完了したものだけを配る。配達までの間、そのバッファを使う
     /// `upload`・`submit`・`submit_many` は `InvalidArgument` で拒まれ、ほかの読み戻しは拒まれない。
     ///
-    /// 待つ投入が無い（最後に使った投入が無い・完了・失敗で終端）場合は、登録せずに `download_blocking` と同じ流れで device の
+    /// 待つ投入が無い（このバッファを使う投入が全部、呼んだ時点で終わっている）場合は、登録せずに `download_blocking` と同じ流れで device の
     /// stream の転送と同期まで呼び出しの中で終え、戻る前に callback を 1 回呼ぶ。この同期は、先に device の stream に積まれた
     /// 別のバッファの投入の完了も待つ。完了を進める `poll` などは `SubmitToken` を
     /// 受けるので、投入を持たない呼び出しには完了を進める手段が無く、一部を積んだ後に失敗した投入は番号を持たず待つ投入の
@@ -9740,6 +9851,7 @@ impl MemoryOps for CudaDevice {
         );
         let settled = match started {
             Ok(AsyncStart::Registered) => None,
+            Ok(AsyncStart::Failed { callback, error }) => Some((callback, Err(error))),
             // 待つ投入が無いときは `download_blocking` と同じ流れで、device の stream の同期まで呼び出しの中で終える。
             Ok(AsyncStart::Now {
                 started,
@@ -16124,6 +16236,63 @@ mod readback_wait_device_tests {
         .expect("dispatch_ex");
     }
 
+    // MEM-6
+    /// 先の投入の待ちが失敗し、後の投入が成功した後の `download_blocking` は `BackendFailure` を返し、device はロストへ
+    /// 移らない。差し替えは `event_synchronize` だけに当たり、呼ぶのは先の投入の `wait_blocking` だけ。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn download_blocking_fails_after_an_earlier_use_failed_and_a_later_one_succeeded() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut first = d.create_encoder();
+            record_copy(&d, &mut first, &p, &x, &z);
+            // 門で先の投入を止め、待ちが完了の印を持ったことを見てから開ける。
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(first, &[]).expect("submit");
+            let sequence = token.sequence;
+            let holders = || {
+                d.lock_submissions()
+                    .pending
+                    .get(&sequence)
+                    .map(|span| Arc::strong_count(&span.end))
+            };
+            d.injection
+                .arm("event_synchronize", R::CUDA_ERROR_INVALID_VALUE);
+            std::thread::scope(|s| {
+                let waiter = s.spawn(|| d.wait_blocking(token, None));
+                while holders() != Some(2) {
+                    assert!(!waiter.is_finished(), "the wait did not reach the event");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(d.open_gate(), Ok(()));
+                assert!(matches!(
+                    waiter.join().expect("waiter"),
+                    Err(ContractError::BackendFailure {
+                        op: "event_synchronize",
+                        ..
+                    })
+                ));
+            });
+            let mut second = d.create_encoder();
+            record_copy(&d, &mut second, &p, &x, &z);
+            let token = d.submit(second, &[]).expect("submit");
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            assert!(matches!(
+                d.download_blocking(&x, 0, 16),
+                Err(ContractError::BackendFailure {
+                    op: "download_blocking",
+                    ..
+                })
+            ));
+            assert!(!d.is_lost());
+            d.free(x);
+            d.free(z);
+        });
+    }
+
     // MEM-123
     /// `download_blocking` の待ちの間、そのバッファへの `upload` と、そのバッファを記録した記録先の `submit`・`submit_many` は
     /// `InvalidArgument` で拒まれ、投入の回数は変わらず、拒否は読み戻しの待ちを待たずに返る。読み戻しが終わると印は 0 で、
@@ -16539,6 +16708,57 @@ mod readback_wait_device_tests {
             d.free(x);
             d.free(z);
             d.free(other);
+        });
+    }
+
+    // MEM-6
+    /// 先の書き手だけが失敗し、後の書き手が成功しても、待っている読み戻しは `BackendFailure` を受ける。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failed_earlier_writer_fails_the_read_back_after_a_later_one_succeeds() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            assert_eq!(d.arm_gate(), Ok(()));
+            let tokens: Vec<SubmitToken> = (0..2)
+                .map(|_| {
+                    let mut fill = d.create_encoder();
+                    record_copy(&d, &mut fill, &p, &x, &z);
+                    d.submit(fill, &[]).expect("submit")
+                })
+                .collect();
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            d.download_async(&x, 0, 16, Box::new(move |r| sink.lock().unwrap().push(r)));
+            // 回収は番号の順に問い合わせるので、差し替えは先の投入に当たる。
+            d.injection.arm("cuEventQuery", R::CUDA_ERROR_INVALID_VALUE);
+            let _ = d.poll(copy_of(&tokens[0]));
+            assert!(got.lock().unwrap().is_empty());
+            assert_eq!(d.open_gate(), Ok(()));
+            let start = std::time::Instant::now();
+            while d.poll(copy_of(&tokens[1])) != CompletionState::Complete {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(10),
+                    "the token did not complete in time"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            {
+                let received = got.lock().unwrap();
+                assert_eq!(received.len(), 1);
+                assert!(matches!(
+                    received[0],
+                    Err(ContractError::BackendFailure {
+                        op: "download_async",
+                        ..
+                    })
+                ));
+            }
+            assert!(!d.is_lost());
+            d.free(x);
+            d.free(z);
         });
     }
 
@@ -20223,8 +20443,6 @@ mod in_flight_uses_tests {
     fn every_unfinished_submission_is_remembered() {
         let uses = uses(&[1, 2, 2, 3]);
         assert_eq!(uses.sequences, [1, 2, 3]);
-        assert_eq!(uses.newest(), Some(3));
-        assert_eq!(InFlightUses::default().newest(), None);
     }
 
     /// 途中の番号だけ、または新しい番号だけが終わった間は使用中のままで、全部が終わると空く。
@@ -34853,7 +35071,7 @@ mod readback_wait_tests {
             device_generation,
             src_offset: 4,
             byte_len: 8,
-            wait_sequence,
+            waits: vec![wait_sequence],
             out: vec![0; 8],
             callback: Box::new(move |_| {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -34866,11 +35084,149 @@ mod readback_wait_tests {
         assert_eq!(wait.buffer_id, expected.0);
         assert_eq!(wait.buffer_generation, expected.1);
         assert_eq!(wait.device_generation, expected.2);
-        assert_eq!(wait.wait_sequence, expected.3);
+        assert_eq!(wait.waits, [expected.3]);
         assert_eq!(wait.src_offset, 4);
         assert_eq!(wait.byte_len, 8);
         assert_eq!(wait.out.len(), 8);
         (wait.callback)(Ok(wait.out));
+    }
+
+    /// 通し番号 `1..=n` を `states` の順に払い出し、全部の番号を使うバッファの組を返す。
+    fn used_by(states: &[GroupState]) -> (Submissions<GroupState>, InFlightUses) {
+        let mut t = Submissions::<GroupState>::new();
+        let uses = InFlightUses {
+            sequences: states
+                .iter()
+                .map(|&state| t.issue(|| Ok(state)).expect("issue"))
+                .collect(),
+        };
+        (t, uses)
+    }
+
+    fn waiting(waits: Vec<u64>, calls: &Arc<AtomicUsize>) -> ReadbackWait {
+        ReadbackWait {
+            waits,
+            ..wait_of(7, 1, 1, 0, calls)
+        }
+    }
+
+    // MEM-6
+    /// 先の投入が失敗して後の投入が成功する順でも、待っていた読み戻しは `Failed` になる。
+    #[test]
+    fn a_read_back_fails_when_an_earlier_use_fails_and_the_later_one_succeeds() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (mut t, uses) = used_by(&[GroupState::Pending, GroupState::Pending]);
+        let waits = t.read_waits(&uses, false, 4);
+        assert_eq!(waits, [1, 2]);
+        t.register_readback(waiting(waits, &calls));
+        t.pending.insert(1, GroupState::Failed);
+        t.reclaim(|g| *g);
+        assert!(t.take_due_readbacks(1, |g| *g).is_empty());
+        t.pending.insert(2, GroupState::Completed);
+        t.reclaim(|g| *g);
+        let due = t.take_due_readbacks(1, |g| *g);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1, ReadbackJudgement::Failed);
+    }
+
+    // MEM-6
+    /// 後の投入の完了を先に観測しても、先の投入が未完了の間は配らない。
+    #[test]
+    fn a_read_back_waits_for_every_use_not_only_the_newest() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (mut t, uses) = used_by(&[GroupState::Pending, GroupState::Pending]);
+        let waits = t.read_waits(&uses, false, 4);
+        t.register_readback(waiting(waits, &calls));
+        t.pending.insert(2, GroupState::Completed);
+        t.reclaim(|g| *g);
+        assert!(t.take_due_readbacks(1, |g| *g).is_empty());
+        t.pending.insert(1, GroupState::Completed);
+        t.reclaim(|g| *g);
+        let due = t.take_due_readbacks(1, |g| *g);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1, ReadbackJudgement::Ready);
+    }
+
+    // MEM-6
+    /// 呼ぶ前に終わって失敗した投入は見ない。待ちが失敗した番号は見て、`Failed` にする。
+    #[test]
+    fn read_waits_skips_finished_uses_and_keeps_wait_failures() {
+        let (mut t, uses) = used_by(&[GroupState::Failed, GroupState::Completed]);
+        t.reclaim(|g| *g);
+        assert!(t.read_waits(&uses, false, 4).is_empty());
+        assert_eq!(
+            judge_waits(&[], |_| CompletionState::Lost),
+            Some(ReadbackJudgement::Ready)
+        );
+        t.wait_failures.insert(2, failed_wait_error());
+        let waits = t.read_waits(&uses, false, 4);
+        assert_eq!(waits, [2]);
+        assert_eq!(
+            judge_waits(&waits, |sequence| t.state_of(sequence, |g| *g)),
+            Some(ReadbackJudgement::Failed)
+        );
+    }
+
+    // MEM-6
+    /// 回収が先頭で止まった後ろの投入は、失敗で終わっていても見る。先頭の成功の後に `Failed` になる。
+    #[test]
+    fn a_failed_use_behind_a_pending_one_is_still_watched() {
+        let (mut t, uses) = used_by(&[GroupState::Pending, GroupState::Failed]);
+        t.reclaim(|g| *g);
+        let waits = t.read_waits(&uses, false, 4);
+        assert_eq!(waits, [1, 2]);
+        t.pending.insert(1, GroupState::Completed);
+        t.reclaim(|g| *g);
+        assert_eq!(
+            judge_waits(&waits, |sequence| t.state_of(sequence, |g| *g)),
+            Some(ReadbackJudgement::Failed)
+        );
+    }
+
+    // MEM-6
+    /// ほかのバッファの未完了の投入で回収が止まると、このバッファの投入が全部終わっていても表に残り、失敗があれば
+    /// 呼び出しの時点で `Failed` になる。
+    #[test]
+    fn a_failed_use_behind_another_buffers_pending_one_is_judged_at_once() {
+        let (mut t, mut uses) = used_by(&[GroupState::Pending, GroupState::Failed]);
+        uses.sequences.retain(|&sequence| sequence == 2);
+        t.reclaim(|g| *g);
+        let waits = t.read_waits(&uses, false, 4);
+        assert_eq!(waits, [2]);
+        assert_eq!(
+            judge_waits(&waits, |sequence| t.state_of(sequence, |g| *g)),
+            Some(ReadbackJudgement::Failed)
+        );
+    }
+
+    // MEM-6
+    /// 待つ読み出しは全部の投入の終わりを待ち、後の投入が成功しても、先の投入が失敗していれば成功にしない。
+    #[test]
+    fn a_blocking_read_succeeds_only_when_every_use_succeeded() {
+        let run = |states: [&[CompletionState]; 2]| {
+            let mut answers = states.map(|s| s.iter().copied());
+            let mut sleeps = 0;
+            let succeeded = wait_for_uses(
+                &[1, 2],
+                |sequence| answers[sequence as usize - 1].next().expect("an answer"),
+                || sleeps += 1,
+            );
+            (succeeded, sleeps)
+        };
+        use CompletionState::{Complete, Lost, Pending};
+        assert_eq!(run([&[Complete], &[Pending, Complete]]), (true, 1));
+        assert_eq!(run([&[Pending, Lost], &[]]), (false, 1));
+        assert_eq!(run([&[Complete], &[Pending, Lost]]), (false, 1));
+    }
+
+    // MEM-77
+    /// 範囲が空の読み出しは投入を見ない。範囲が空の対応付けは見る。
+    #[test]
+    fn only_a_mapping_watches_uses_for_an_empty_range() {
+        let (t, uses) = used_by(&[GroupState::Pending]);
+        assert!(t.read_waits(&uses, false, 0).is_empty());
+        assert_eq!(t.read_waits(&uses, true, 0), [1]);
+        assert_eq!(t.read_waits(&uses, false, 4), [1]);
     }
 
     // MEM-6

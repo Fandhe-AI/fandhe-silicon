@@ -13,8 +13,8 @@ use crate::execution::{
 };
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
-    ExternalImageDescriptor, ExternalImageHandle, ExternalInterop, ExternalMemoryHandle,
-    ExternalSemaphoreHandle, ImportedImageHandle,
+    DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageHandle, ExternalInterop,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
 };
 use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{
@@ -23,6 +23,8 @@ use crate::memory::{
     ResidencySetHandle, UsageRole,
 };
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
+#[cfg(feature = "ext-interop")]
+use crate::texture_format::TextureFormat;
 
 /// 対応付けの向きに要る用途の役割。
 fn map_role(mode: MapMode) -> UsageRole {
@@ -1206,6 +1208,23 @@ impl ExternalInterop for ValidationLayer {
         self.call(|d| match d.external_interop() {
             Some(ops) => ops.import_semaphore_timeline(external, wait_value),
             None => Err(self.missing("import_semaphore_timeline")),
+        })
+    }
+
+    fn drm_format_modifiers(
+        &self,
+        format: TextureFormat,
+    ) -> Result<Vec<DrmFormatModifier>, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.drm_format_modifiers(format),
+            None => Err(self.missing("drm_format_modifiers")),
+        })
+    }
+
+    fn drm_node(&self) -> Result<DrmNode, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.drm_node(),
+            None => Err(self.missing("drm_node")),
         })
     }
 }

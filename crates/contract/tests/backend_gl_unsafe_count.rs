@@ -65,6 +65,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/device/map_ops.rs",
+        source: include_str!("../src/backend_gl/device/map_ops.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_gl/device/query_sets.rs",
         source: include_str!("../src/backend_gl/device/query_sets.rs"),
         expected: UnsafeCounts::ZERO,
@@ -95,9 +100,27 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/device/texture_copies.rs",
+        source: include_str!("../src/backend_gl/device/texture_copies.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_gl/device/transitions.rs",
         source: include_str!("../src/backend_gl/device/transitions.rs"),
         expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/device/views.rs",
+        source: include_str!("../src/backend_gl/device/views.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/map_views.rs",
+        source: include_str!("../src/backend_gl/map_views.rs"),
+        expected: UnsafeCounts {
+            block: 2,
+            ..UnsafeCounts::ZERO
+        },
     },
     ExpectedFile {
         path: "src/backend_gl/egl.rs",
@@ -143,8 +166,8 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 65,
-            func: 59,
+            block: 69,
+            func: 63,
             ..UnsafeCounts::ZERO
         },
     },

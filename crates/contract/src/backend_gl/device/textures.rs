@@ -3,6 +3,8 @@
 //! 渡す記述子は、共通の検査（`validate_texture_descriptor`・`validate_texture_capabilities`）を通したもの。ここでは調べ直さない。
 //! 確保した中身は決まっていない。読む操作の側が、書かれていない所を読ませないこと。
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 
@@ -100,22 +102,41 @@ pub(super) struct Textures {
     /// 発行済みのテクスチャ。鍵はハンドルの識別子。
     live: BTreeMap<u64, LiveTexture>,
     /// 破棄を受け付けて、GL から消していない物。
-    doomed: Vec<LiveTexture>,
+    doomed: Vec<(u64, LiveTexture)>,
 }
 
 impl Textures {
     /// 破棄を受け付けた物のうち、使った投入の完了を確かめた物を GL から消す。`confirmed` は、確かめた最後の投入。
     pub(super) fn delete_doomed(&mut self, gl: &Current<'_>, confirmed: u64) {
-        let unused = |texture: &mut LiveTexture| texture.last_use <= confirmed;
-        for texture in self.doomed.extract_if(.., unused) {
+        let unused = |(_, texture): &mut (u64, LiveTexture)| texture.last_use <= confirmed;
+        for (_, texture) in self.doomed.extract_if(.., unused) {
             texture.name.delete(gl);
         }
     }
 
     /// 持っている物を全部 GL から消す。使っている投入が残っていないときに呼ぶ。
     pub(super) fn delete_all(self, gl: &Current<'_>) {
-        for texture in self.doomed.into_iter().chain(self.live.into_values()) {
+        let doomed = self.doomed.into_iter().map(|(_, texture)| texture);
+        for texture in doomed.chain(self.live.into_values()) {
             texture.name.delete(gl);
+        }
+    }
+
+    /// `id` の GL のテクスチャの名前・target・作ったときの値。破棄を受け付けていても、消すまでは在る。
+    ///
+    /// GL のテクスチャでない物（renderbuffer と既定の framebuffer）と、知らない識別子は `None`。
+    pub(super) fn held(
+        &self,
+        id: u64,
+    ) -> Option<(&Texture, texture::Target, &TextureDescriptor<'static>)> {
+        let doomed = || self.doomed.iter().find(|(doomed, _)| *doomed == id);
+        let texture = self
+            .live
+            .get(&id)
+            .or_else(|| doomed().map(|(_, texture)| texture))?;
+        match &texture.name {
+            Name::Texture { name, target } => Some((name, *target, &texture.desc)),
+            Name::Renderbuffer(_) | Name::DefaultFramebuffer => None,
         }
     }
 
@@ -301,7 +322,7 @@ impl GlDevice {
                 return;
             }
             if let Some(texture) = textures.live.remove(&id) {
-                textures.doomed.push(texture);
+                textures.doomed.push((id, texture));
             }
         }
         self.flush_doomed();
@@ -334,6 +355,14 @@ impl GlDevice {
     /// エラー: ほかの device のハンドルは `DeviceMismatch`、表に無いハンドルは `InvalidArgument`。
     pub(super) fn check_texture(&self, handle: &TextureHandle) -> Result<(), ContractError> {
         self.with_texture(handle, |_| ())
+    }
+
+    /// テクスチャを作ったときの値。照らす順とエラーは `check_texture` と同じ。
+    pub(super) fn texture_descriptor(
+        &self,
+        handle: &TextureHandle,
+    ) -> Result<TextureDescriptor<'static>, ContractError> {
+        self.with_texture(handle, |live| live.desc.clone())
     }
 
     /// view を破棄する。この device の表に無い view では何もしない。GL は呼ばない。
