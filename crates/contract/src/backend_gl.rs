@@ -21,6 +21,7 @@ mod fence;
 mod format;
 mod gl;
 mod info;
+mod mapping;
 mod query;
 mod sampler;
 mod texture;
