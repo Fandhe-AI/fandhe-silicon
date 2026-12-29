@@ -1050,13 +1050,12 @@ impl<'t> Translator<'t, '_> {
     #[inline(never)]
     fn repeat(&mut self, parts: &Repeat<'_>) -> Result<(), &'static str> {
         let remaining = self.temporary()?;
-        let (wide, suffix) = (self.dialect.wide(), self.dialect.suffix());
-        self.out
-            .line(&format!("  {wide} {remaining} = {}{suffix};", u64::MAX))?;
+        let start = self.dialect.counter_start(&remaining);
+        self.out.line(&format!("  {start}"))?;
         self.out.line("  while (true) {")?;
-        self.break_when(&format!("{remaining} == 0{suffix}"))?;
-        self.out
-            .line(&format!("  {remaining} = {remaining} - 1{suffix};"))?;
+        self.break_when(&self.dialect.counter_ended(&remaining))?;
+        let step = self.dialect.counter_step(&remaining);
+        self.out.line(&format!("  {step}"))?;
         if let Some(condition) = parts.condition {
             let condition = self.condition(condition)?;
             self.break_when(&format!("!{condition}"))?;

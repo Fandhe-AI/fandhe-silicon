@@ -935,12 +935,10 @@ impl Translator<'_, '_> {
         }
         let ty = self.value_type(index)?.concretize();
         let value = self.value(index, &ty)?;
-        let wide = self.dialect.wide();
-        let text = match Kind::of(&value.ty)? {
-            Kind::I32 => format!("({wide})({}){}", self.dialect.signed_wide(), value.text),
-            Kind::U32 => format!("({wide}){}", value.text),
-            _ => return Err(UNSUPPORTED_EXPRESSION),
-        };
+        let text = self
+            .dialect
+            .widened(Kind::of(&value.ty)?, &value.text)
+            .ok_or(UNSUPPORTED_EXPRESSION)?;
         self.wide(&text)
     }
 

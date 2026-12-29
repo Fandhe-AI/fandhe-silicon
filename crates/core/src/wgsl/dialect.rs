@@ -39,7 +39,7 @@ impl Dialect {
     }
 
     /// 64 ビットの符号つき整数の型。
-    pub(super) fn signed_wide(self) -> &'static str {
+    fn signed_wide(self) -> &'static str {
         match self {
             Self::CudaC => "long long",
             Self::Msl => "long",
@@ -87,6 +87,31 @@ impl Dialect {
     /// 型 `ty` の、まとまりの 0 の値の字句。代入の右辺に置ける。
     pub(super) fn empty_value(self, ty: &str) -> String {
         format!("{ty}{{}}")
+    }
+
+    /// 型 `kind` の字句 `x` を 64 ビットの符号なし整数に広げる字句。`i32` は符号を保つ。整数でない型は `None`。
+    pub(super) fn widened(self, kind: Kind, x: &str) -> Option<String> {
+        let wide = self.wide();
+        match kind {
+            Kind::I32 => Some(format!("({wide})({}){x}", self.signed_wide())),
+            Kind::U32 => Some(format!("({wide}){x}")),
+            Kind::F32 | Kind::Bool => None,
+        }
+    }
+
+    /// 繰り返しの残りの回数 `name` を、上限の値で宣言する文。
+    pub(super) fn counter_start(self, name: &str) -> String {
+        format!("{} {name} = {}{};", self.wide(), u64::MAX, self.suffix())
+    }
+
+    /// 残りの回数 `name` が尽きた条件。
+    pub(super) fn counter_ended(self, name: &str) -> String {
+        format!("{name} == 0{}", self.suffix())
+    }
+
+    /// 残りの回数 `name` を 1 減らす文。
+    pub(super) fn counter_step(self, name: &str) -> String {
+        format!("{name} = {name} - 1{};", self.suffix())
     }
 
     /// `unsigned int` の字句 `x` のビットの並びを `float` にする字句。
