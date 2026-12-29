@@ -126,6 +126,81 @@ fn finish(device: &MetalDevice, token: SubmitToken) {
     assert_eq!(device.poll(token), CompletionState::Complete);
 }
 
+/// 最後に使った投入が呼ぶ前に失敗して終わっていれば、一部だけの `upload` の後でも 3 つの読み出しは失敗する。全体の
+/// `upload` の後と、後の投入の成功の後は読める。device はロストへ移らない。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn reads_after_a_failed_last_use_fail_until_the_bytes_are_replaced() {
+    let device = new_device();
+    let src = buffer(&device, readable());
+    let mut dst = buffer(&device, readable());
+    // 書き込みの向きの対応付けに使う。`dst` と同じ投入が書く。
+    let mut written = buffer(&device, writable());
+    let fill = |dst: &BufferHandle, written: &BufferHandle| {
+        let mut encoder = device.create_encoder();
+        for target in [dst, written] {
+            device
+                .copy_buffer_to_buffer(&mut encoder, &src, 0, target, 0, LEN)
+                .expect("record");
+        }
+        device.submit(encoder, &[]).expect("submit")
+    };
+    device.upload(&src, 0, &ramp()).expect("upload");
+    let failed = |result: Result<(), ContractError>| {
+        assert!(
+            matches!(result, Err(ContractError::BackendFailure { .. })),
+            "{result:?}"
+        );
+    };
+    let download = |buffer: &BufferHandle| {
+        let (sender, receiver) = channel();
+        device.download_async(
+            buffer,
+            0,
+            LEN,
+            Box::new(move |result| sender.send(result).expect("send")),
+        );
+        receiver.try_recv().expect("called in the call")
+    };
+    for replace_by_upload in [true, false] {
+        device.lock_submissions().arm_failure("injected".into());
+        let token = fill(&dst, &written);
+        while device.poll(token) == CompletionState::Pending {
+            std::thread::yield_now();
+        }
+        assert_eq!(device.poll(token), CompletionState::Lost);
+        device.upload(&dst, 0, &ramp()[..32]).expect("partial");
+        failed(download(&dst).map(|_| ()));
+        failed(
+            map(&device, &dst, MapMode::Read, 0, LEN)
+                .try_recv()
+                .expect("called in the call"),
+        );
+        #[cfg(feature = "native-blocking-wait")]
+        failed(device.download_blocking(&dst, 0, LEN).map(|_| ()));
+        failed(
+            map(&device, &written, MapMode::Write, 0, LEN)
+                .try_recv()
+                .expect("called in the call"),
+        );
+        if replace_by_upload {
+            device.upload(&dst, 0, &ramp()).expect("whole");
+            device.upload(&written, 0, &ramp()).expect("whole");
+        } else {
+            let token = fill(&dst, &written);
+            complete(&device, token);
+        }
+        assert_eq!(download(&dst), Ok(ramp()));
+        #[cfg(feature = "native-blocking-wait")]
+        assert_eq!(device.download_blocking(&dst, 0, LEN), Ok(ramp()));
+        map_now(&device, &dst, MapMode::Read);
+        device.unmap(&mut dst).expect("unmap");
+        map_now(&device, &written, MapMode::Write);
+        device.unmap(&mut written).expect("unmap");
+    }
+    assert_eq!(device.check_not_lost(), Ok(()));
+}
+
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn a_read_view_returns_the_uploaded_bytes() {

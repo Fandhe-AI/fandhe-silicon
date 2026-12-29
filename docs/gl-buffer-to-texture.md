@@ -55,6 +55,124 @@ GL の背後実装が、バッファの中身をテクスチャへ写す命令�
 
 試験は模擬の口だけを使う。本物の GL の context での結果は、この頁に無い。
 
+## 完了の条件の確かめ（TASK-2681 の 6/6）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `a9890ff1917b182d758dbc97384aeb34acf6534d`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 2/6 | #23447 | `416ec07f` |
+| 3/6〜5/6 | #23454 | `6bbefa93` |
+
+1/6 の PR は無い。3/6〜5/6 は 1 本の PR にした。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
+| (2) | 試験 | 出力 (2) の 3 つの feature の組 | どれも 0 failed |
+| (3) | この頁の表の試験（時点のコミットの版の頁に限って数え、この節は入らない） | 表の試験の名前を、出力 (2) の 1 つ目の出力と照らす | 31 個がすべて出力にあり、ok |
+| (4) | 依存と CI の設定 | 2 つの squash の親との差と、時点のコミットの `make deps-check`（出力 (3)） | 差は無く、終了コード 0 |
+| (5) | unsafe | 2 つの squash の親との差の `unsafe` を含む行と、個数の表の `gl.rs` の値（出力 (4)） | `unsafe` を含む行が増減するのは 2/6 だけ |
+| (6) | 呼ぶ所と、利用者のビルドから届かないこと | 出力 (5) と、出力 (2) の `build_backends::tests::gl_is_never_enabled` | 記録の関数を呼ぶのは試験だけ。試験は ok |
+| (7) | CI | 時点のコミットの main の push の run（出力 (6)） | success |
+
+完了の条件に当たる動きと、それを照らす試験（出力 (2) の 1 つ目の組）は次のとおり。
+
+| 確かめる動き | 試験 | 結果 |
+| ------------ | ---- | ---- |
+| 非圧縮のコピーで、元の行と枚の間隔を `UNPACK_ROW_LENGTH`・`UNPACK_IMAGE_HEIGHT` に直して渡す | `a_copy_from_a_gl_buffer_binds_it_for_unpacking_and_passes_the_offset`・`layered_targets_are_written_in_one_call_without_the_padding` | ok |
+| 元が GL のバッファなら束縛して位置を渡し、CPU 側のメモリなら該当のバイトを渡す | `a_copy_from_a_gl_buffer_binds_it_for_unpacking_and_passes_the_offset`・`a_copy_from_a_cpu_buffer_writes_its_bytes_at_the_submission`・`a_driver_write_from_memory_unbinds_the_unpack_buffer_and_restores_the_strides`・`a_driver_write_from_a_buffer_passes_the_offset_only_while_it_is_bound` | ok |
+| 配列・cube の配列・3 次元は 3 次元の命令、ほかは 2 次元の命令で書く | `layered_targets_are_written_in_one_call_without_the_padding`・`a_cube_array_is_written_at_its_layer_in_one_call`・`a_copy_from_a_cpu_buffer_writes_its_bytes_at_the_submission`・`a_cube_is_written_face_by_face_with_an_advancing_offset`・`a_one_dimensional_texture_is_written_as_a_row` | ok |
+| GL に渡す大きさを、mip の段の大きさまでに切り詰める（切り詰めが起きる圧縮の形式で照らす） | `the_size_passed_to_gl_stops_at_the_edge_of_the_mip_level` | ok |
+| 圧縮の形式は、圧縮の 2 次元・3 次元の命令で書く | `blocks_in_a_gl_buffer_are_read_from_each_row_offset`・`packed_blocks_are_written_in_one_call`・`a_compressed_cube_is_written_face_by_face` | ok |
+| z の位置は、配列・cube の配列では層の番号、3 次元では原点の z | `layered_targets_are_written_in_one_call_without_the_padding`・`a_cube_array_is_written_at_its_layer_in_one_call`・`a_three_dimensional_texture_is_written_at_a_smaller_mip_level` | ok |
+| 層を持たない target には z の位置を返さず、停止しない | `only_layered_targets_have_a_layer_offset` | ok |
+| CPU 側のメモリに書いた中身が、コピーの先のテクスチャへ書く呼び出しに渡る | `a_copy_from_a_cpu_buffer_writes_its_bytes_at_the_submission`・`a_copy_sees_the_memory_in_the_order_of_the_records` | ok |
+
+出力 (1):
+
+```text
+$ for c in 416ec07f 6bbefa93; do git merge-base --is-ancestor $c a9890ff1; echo "$c exit=$?"; done
+416ec07f exit=0
+6bbefa93 exit=0
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples
+running 726 tests
+test result: ok. 726 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics,native-blocking-wait,sync-request,test-support --lib
+running 824 tests
+test result: ok. 824 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,api-validation --lib
+running 729 tests
+test result: ok. 729 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in 416ec07f 6bbefa93; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== 416ec07f
+== 6bbefa93
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in 416ec07f 6bbefa93; do echo "$c +$(git diff -U0 $c^ $c -- crates | grep '^+' | grep -v -e '^+++ ' -e 'forbid(unsafe_code)' | grep -c unsafe) -$(git diff -U0 $c^ $c -- crates | grep '^-' | grep -v -e '^--- ' -e 'forbid(unsafe_code)' | grep -c unsafe)"; done
+416ec07f +8 -0
+6bbefa93 +0 -0
+```
+
+```text
+$ git show 416ec07f^:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 65,
+            func: 59,
+$ git show 416ec07f:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 69,
+            func: 63,
+```
+
+出力 (5)（2 つ目は、`texture_copies.rs` の試験より前の行で呼ぶ所の数）:
+
+```text
+$ git grep -nE '\.record_buffer_to_texture\(' a9890ff1 -- crates/contract/src/backend_gl ':!crates/contract/src/backend_gl/device/texture_copies.rs'; echo "exit=$?"
+exit=1
+$ git show a9890ff1:crates/contract/src/backend_gl/device/texture_copies.rs | awk '/^#\[cfg\(test\)\]/{exit} {print}' | grep -cE '\.record_buffer_to_texture\('
+0
+```
+
+出力 (6):
+
+```text
+$ gh run view 52491363735 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+a9890ff1917b182d758dbc97384aeb34acf6534d
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+```
+
+試験は模擬の関数だけを使う。本物の GL の context では流していない。
+
 ## 関連
 
 - [gl-buffer-transfer](gl-buffer-transfer.md)

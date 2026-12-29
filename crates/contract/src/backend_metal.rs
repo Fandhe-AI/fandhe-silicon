@@ -3207,6 +3207,23 @@ impl<G, C> Submissions<G, C> {
         }
     }
 
+    /// 読み戻しと対応付けが、終わりと成否を見る番号。読み取りだけ。
+    ///
+    /// `uses` のうち終わっていないものの全部。加えて、最も新しい番号（バッファを最後に使った投入）が失敗していれば、
+    /// 呼ぶ前に終わっていても含める。後の投入がそのバッファを使っていれば、前の失敗は含めない。失敗の記録は
+    /// `failed`（失敗した投入ごとに 1 件。device の破棄で捨てる）で、新しい記録は持たない。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn read_waits(&self, uses: &InFlightUses, classify: impl Fn(&G) -> GroupState) -> Vec<u64> {
+        let mut waits = uses.unfinished(|used| self.is_finished(used, &classify));
+        if let Some(last) = uses.sequences.iter().copied().max()
+            && !waits.contains(&last)
+            && matches!(self.waited_state(last, &classify), WaitedState::Failed(_))
+        {
+            waits.push(last);
+        }
+        waits
+    }
+
     /// 読み戻しが待つ投入 1 つの状態。呼ぶ前に `reclaim` しなくてよい（読み取りだけ）。
     ///
     /// 走っている列と状態の分からない番号（0・未払い出しを含む）は `Running`、完了は `Done`、失敗は説明つきの `Failed`。
@@ -4050,6 +4067,16 @@ impl InFlightUses {
         self.sequences.retain(|used| !is_finished(*used));
         if !self.sequences.contains(&sequence) {
             self.sequences.push(sequence);
+        }
+    }
+
+    /// 成功した `upload` が確保の全体（`offset` が 0 で `len` が `allocation_len`、長さ 0 は除く）を書いたら、使いを忘れる。
+    ///
+    /// 中身が全部決まるので、前の投入の失敗は読み出しが見なくてよい。`upload` は使った投入が全部終わったと照らした後で
+    /// しか書かないので、忘れても使用中と解放の判定は変わらない。一部だけの書き込みは何も変えない。
+    fn forget_after_upload(&mut self, offset: u64, len: u64, allocation_len: u64) {
+        if offset == 0 && len != 0 && len == allocation_len {
+            self.sequences.clear();
         }
     }
 
@@ -26824,9 +26851,8 @@ mod imp {
                 }
                 check_cpu_access(&entry.buffer)?;
                 let subs = self.lock_submissions();
-                let waits = entry.in_flight.unfinished(|used| {
-                    subs.is_finished(used, |group| self.group_state_settled(group))
-                });
+                let waits =
+                    subs.read_waits(&entry.in_flight, |group| self.group_state_settled(group));
                 Ok((entry.slot, waits))
             })?;
             let ticket = self.maps.begin(slot, mode, offset, len)?;
@@ -27968,9 +27994,8 @@ mod imp {
                 // 錠の順は、読み戻しの一覧、投入済みの表。
                 let mut reads = self.lock_reads();
                 let subs = self.lock_submissions();
-                let waits = entry.in_flight.unfinished(|used| {
-                    subs.is_finished(used, |group| self.group_state_settled(group))
-                });
+                let waits =
+                    subs.read_waits(&entry.in_flight, |group| self.group_state_settled(group));
                 if waits.is_empty() {
                     return Ok(Some(BlockingRead::Now));
                 }
@@ -33634,6 +33659,9 @@ mod imp {
         ///
         /// 記録した用途に `UPLOAD` が無いバッファ（長さ 0 の書き込みを含む）は `InvalidArgument` で、内容を変えない。
         /// 使った投入が 1 つでも終わっていないバッファも `InvalidArgument` で、内容を変えない。
+        ///
+        /// 確保の全体を 1 回で書いて成功すると、読み出しは前の投入の失敗を見なくなる。一部だけ・長さ 0・失敗した `upload`
+        /// は打ち消さず、分けて書いた分も足し合わせない。
         fn upload(
             &self,
             dst: &BufferHandle,
@@ -33660,13 +33688,19 @@ mod imp {
                     len,
                     entry.allocation_len,
                 )?;
-                write_range(entry, dst_offset, bytes)
+                write_range(entry, dst_offset, bytes)?;
+                entry
+                    .in_flight
+                    .forget_after_upload(dst_offset, len, entry.allocation_len);
+                Ok(())
             })
         }
 
         /// `src` の `src_offset` から `byte_len` バイトを、そのバッファを使った投入が全部終わるまで待って読み出す。
         ///
         /// 待つのは、呼んだ時点で終わっていない、そのバッファを使った投入だけ。期限は無く、待つ間は device の錠を持たない。
+        /// そのバッファを最後に使った投入が失敗して終わっていれば、呼ぶ前に終わっていても、待った投入の失敗と同じ値を返す
+        /// （後の投入がそのバッファを使っているか、確保の全体を書く `upload` が成功した後は見ない）。
         /// ロスト・ハンドル・確かめていない解決先・用途・範囲は待つ前に照らし、長さ 0 は待たずに空を返す。
         /// 待って読み終えるまで、そのバッファを使う記録・投入・`upload` は `InvalidArgument`。ほかの読み戻しは拒まない。
         /// 待った投入が失敗なら内容を読まずに `BackendFailure`、ロストなら `DeviceLost`。
@@ -33685,6 +33719,8 @@ mod imp {
         ///
         /// 呼んだ時点の検査（ロスト・別の device・表に無い・世代違い・確かめていない解決先・用途・範囲）に当たるとき、
         /// 長さ 0 のとき、使った投入が全部終わっているときは、その場で `callback` を呼ぶ。
+        /// そのバッファを最後に使った投入が失敗して終わっていれば、内容を渡さず、待った投入の失敗と同じ値をその場で渡す
+        /// （後の投入がそのバッファを使っているか、確保の全体を書く `upload` が成功した後は見ない。長さ 0 は見ない）。
         /// 終わっていない投入があるバッファは登録して戻り、その投入が終わった後の駆動
         /// （`submit`・`submit_many`・`allocate`・`allocate_transient`・`poll`・`poll_ex`・`wait_blocking`）の中で、呼んだスレッドが 1 回だけ渡す。
         /// 待った投入が失敗なら内容を渡さず `BackendFailure`、ロストなら `DeviceLost` を渡す。
@@ -33715,12 +33751,9 @@ mod imp {
                     byte_len,
                     entry.allocation_len,
                 )?;
-                let waits = {
-                    let subs = self.lock_submissions();
-                    entry.in_flight.unfinished(|used| {
-                        subs.is_finished(used, |group| self.group_state_settled(group))
-                    })
-                };
+                let waits = self
+                    .lock_submissions()
+                    .read_waits(&entry.in_flight, |group| self.group_state_settled(group));
                 if len == 0 {
                     return Ok(ReadStep::Empty);
                 }
@@ -34023,7 +34056,8 @@ mod imp {
         }
 
         /// shared の storage のバッファを対応付ける。呼ぶ前の投入がそのバッファを使っていなければ、呼び出しの中で
-        /// callback を呼ぶ。使っていれば、`download_async` と同じ駆動の点で 1 回呼ぶ。
+        /// callback を呼ぶ。使っていれば、`download_async` と同じ駆動の点で 1 回呼ぶ。最後に使った投入が失敗して終わっていれば、
+        /// 読みと書きのどちらの対応付けも、呼び出しの中で待った投入の失敗と同じ値を渡し、対応付けは残らない。
         fn map_async(
             &self,
             buffer: &BufferHandle,
@@ -56182,6 +56216,38 @@ mod precheck_tests {
         let subs = table(&[vec![Failed], vec![Done]]);
         let outcome = judge_read(1, 1, &waits, |s| subs.waited_state(s, classify));
         assert_eq!(outcome, Some(ReadOutcome::Read));
+    }
+
+    /// 読み出しは、終わっていない使いの全部と、最後の使いの失敗を見る。回収の後も同じで、後の使いは前の失敗を隠す。
+    #[test]
+    fn read_waits_include_a_failed_last_use_until_a_later_use() {
+        let mut uses = InFlightUses::default();
+        uses.add(1, |_| false);
+        let mut subs = table(&[vec![Failed], vec![Done]]);
+        assert_eq!(subs.read_waits(&uses, classify), vec![1]);
+        subs.reclaim(classify);
+        assert_eq!(subs.read_waits(&uses, classify), vec![1]);
+        let outcome = judge_read(1, 1, &[1], |s| subs.waited_state(s, classify));
+        assert_eq!(outcome, Some(ReadOutcome::Failed(None)));
+        uses.add(2, |_| false);
+        assert!(subs.read_waits(&uses, classify).is_empty());
+
+        // 前の使いが走っていても、最後の使いの失敗は一緒に見る。
+        let subs = table(&[vec![Running], vec![Failed]]);
+        assert_eq!(subs.read_waits(&uses, classify), vec![1, 2]);
+    }
+
+    /// 使いを忘れるのは、確保の全体を書いたときだけ。
+    #[test]
+    fn only_a_whole_upload_forgets_the_uses() {
+        let mut uses = InFlightUses::default();
+        uses.add(1, |_| false);
+        for (offset, len) in [(0, 15), (1, 15), (1, 16), (0, 0)] {
+            uses.forget_after_upload(offset, len, 16);
+            assert_eq!(uses.sequences, [1], "{offset} {len}");
+        }
+        uses.forget_after_upload(0, 16, 16);
+        assert!(uses.sequences.is_empty());
     }
 
     #[test]
