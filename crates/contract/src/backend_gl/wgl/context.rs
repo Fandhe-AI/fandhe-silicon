@@ -15,6 +15,8 @@ const PFD_DOUBLEBUFFER: u32 = 0x0000_0001;
 const PFD_DRAW_TO_WINDOW: u32 = 0x0000_0004;
 const PFD_SUPPORT_OPENGL: u32 = 0x0000_0020;
 const PFD_TYPE_RGBA: u8 = 0;
+/// `ChoosePixelFormat` に渡す、色バッファ全体のビット数の希望の値（1 チャンネルの幅ではない）。
+/// 選ばれる形式の色のビット数は、この値と同じとは限らない。
 const COLOR_BITS: u8 = 8;
 
 /// Win32 の `PIXELFORMATDESCRIPTOR`。欄の順と型は Win32 の宣言のとおり。
