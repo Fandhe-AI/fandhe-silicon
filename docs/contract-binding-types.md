@@ -52,7 +52,7 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | `crates/core/tests/binding_types.rs` | 宣言の欄と複製、種類の区別と `match`、可視性の重ならない定数と和、2 つの配置の写しと空き、組の配置の借用と項目の写し |
 | `crates/core/tests/binding_array_declaration.rs` | 配列の宣言の欄と等価性、旗の集合、記述子と配置の旗、パイプラインの配置への写し、配列の宣言での可視性の照らし（TASK-1147） |
 | `crates/core/tests/binding_non_exhaustive.rs` | 5 つの列挙（`BindingType`・`SamplerBindingType`・`TextureSampleType`・`BufferBindingType`・`BindingResource`）が別の crate から `_` の腕つきでだけ `match` できること |
-| `binding.rs` の rustdoc（`compile_fail,E0639`） | 宣言・種類の変種・2 つの記述子・`BufferBinding`・`BindGroupEntry` の構造体式が拒まれること。それぞれ通る書き方の陽性対照つき |
+| `binding.rs` の rustdoc（`compile_fail,E0639`） | 宣言・種類の変種・3 つの記述子・`BufferBinding`・`BindGroupEntry` の構造体式が拒まれること。それぞれ通る書き方の陽性対照つき |
 | 同（`compile_fail,E0004`・`E0423`） | `_` の腕のない `match`、`ShaderStageSet(1)`・`BindGroupLayoutFlags(1)` が拒まれること |
 | 同（`compile_fail,E0451`） | `BindGroupLayout`・`PipelineLayout`・`BindGroup` の構造体式が拒まれること |
 | 同（`compile_fail,E0599`・`E0505`・`E0597`） | `BindGroup` の `clone`、組が生きている間の資源・配置の手放しが拒まれること。資源を組の後に手放す書き方の陽性対照つき |

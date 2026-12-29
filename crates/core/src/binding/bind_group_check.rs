@@ -97,7 +97,7 @@ where
 /// 束縛の組の項目を、device の上限を受けずに照らし、項目の順に、解決した範囲を返す。
 ///
 /// `byte_len` の扱いは [`validate_bind_group_buffers`] と同じ。
-/// `offset` の整列と、大きさの上限は照らさない。使う側は、上限を持つなら別に照らす。
+/// `offset` の整列と、大きさの上限は照らさない。
 ///
 /// ```
 /// use core::num::NonZeroU64;
