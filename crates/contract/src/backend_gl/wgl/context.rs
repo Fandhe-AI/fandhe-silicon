@@ -15,7 +15,7 @@ use std::ops::Deref;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
-use super::super::gl::HoldsCurrent;
+use super::super::gl::{Capability, Current, HoldsCurrent};
 
 thread_local! {
     /// このスレッドに `make_current` の値（`Binding`）が在るか。最初の context が current なことは数えない。
@@ -40,6 +40,11 @@ const CONTEXT_CORE_PROFILE_BIT_ARB: i32 = 0x0001;
 const PROFILE_EXTENSION: &str = "WGL_ARB_create_context_profile";
 /// robust access を求められることを示す拡張の名前。
 const ROBUSTNESS_EXTENSION: &str = "WGL_ARB_create_context_robustness";
+
+/// sRGB の framebuffer を持つことを示す、WGL の拡張の名前。
+const WGL_SRGB_EXTENSIONS: [&str; 2] = ["WGL_EXT_framebuffer_sRGB", "WGL_ARB_framebuffer_sRGB"];
+/// 同じことを示す、GL の拡張の名前。
+const GL_SRGB_EXTENSION: &str = "GL_ARB_framebuffer_sRGB";
 
 const PFD_DOUBLEBUFFER: u32 = 0x0000_0001;
 const PFD_DRAW_TO_WINDOW: u32 = 0x0000_0004;
@@ -289,12 +294,12 @@ fn core_attributes(flags: InstanceFlags, robust: bool) -> Vec<i32> {
 /// どれかが無ければ最初の context を使う。robust access は拡張が在れば求め、その作成が失敗すれば無しで 1 回だけ作り直す。
 /// 作り直しで外すのは robust access の旗だけで、版・profile・debug の旗は最初の作成と同じ。debug の旗が原因の失敗は
 /// 作り直しても残り、作成の失敗になる。使えたかは返さず、範囲外アクセスの守りとしては数えない。返す context は、どのスレッドでも current でない。
-/// 呼ぶ側は、`initial` を作ったのと同じ `dc` を渡し、戻り値より長く生かす。
+/// 呼ぶ側は、`initial` を作ったのと同じ `dc` を渡し、戻り値より長く生かす。`load` には、WGL の拡張の並びを渡す。
 pub(super) fn settle_context<C: ExtensionCalls + Clone, T>(
     initial: InitialContext<C>,
     dc: NonZeroUsize,
     flags: InstanceFlags,
-    load: impl FnOnce() -> Result<T, ContractError>,
+    load: impl FnOnce(&str) -> Result<T, ContractError>,
 ) -> Result<(OwnedContext<C>, T), ContractError> {
     let InitialContext { owned: first, .. } = initial;
     refuse_while_bound("unable to create OpenGL context")?;
@@ -321,12 +326,29 @@ pub(super) fn settle_context<C: ExtensionCalls + Clone, T>(
         first
     };
     // `load` と外しの失敗では、`owned` が落ちて、current のままの context も外して消す。
-    let loaded = load()?;
+    let loaded = load(&listed)?;
     owned
         .calls
         .release_current()
         .map_err(|cause| unavailable("unable to unset the current WGL context", cause))?;
     Ok((owned, loaded))
+}
+
+/// sRGB の framebuffer を持てば `FRAMEBUFFER_SRGB` を有効にして、持つかを返す。
+///
+/// `wgl_extensions` は `settle_context` が `load` に渡す並び。WGL の拡張に無ければ、GL の拡張の並びを読む。
+/// デスクトップの GL は、有効にしないと書き込みの sRGB 変換をしない。
+pub(super) fn enable_framebuffer_srgb(gl: &Current<'_>, wgl_extensions: &str) -> bool {
+    let capable = wgl_extensions
+        .split_ascii_whitespace()
+        .any(|name| WGL_SRGB_EXTENSIONS.contains(&name))
+        || gl
+            .extensions()
+            .is_some_and(|listed| listed.iter().any(|name| name == GL_SRGB_EXTENSION));
+    if capable {
+        gl.enable(Capability::FramebufferSrgb);
+    }
+    capable
 }
 
 /// 順番に並べて使う context と、current にする先の device context。
@@ -404,6 +426,8 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::backend_gl::simulation::{Call, GlCall, NoContext};
+    use crate::backend_gl::values::{GlValues, SAMPLE};
 
     const DC: NonZeroUsize = NonZeroUsize::new(0x10).unwrap();
     const CHOSEN: NonZeroUsize = NonZeroUsize::new(7).unwrap();
@@ -562,7 +586,7 @@ mod tests {
         simulation: &Rc<Simulation>,
         flags: InstanceFlags,
     ) -> Result<OwnedContext<Rc<Simulation>>, ContractError> {
-        settle_context(initial(simulation), DC, flags, || {
+        settle_context(initial(simulation), DC, flags, |_| {
             simulation
                 .call("load")
                 .map_err(ContractError::DeviceUnavailable)
@@ -650,7 +674,7 @@ mod tests {
         let simulation = Simulation::offering("", BOTH, true);
         let initial = initial(&simulation);
         simulation.fails.set("attributes");
-        let failure = settle_context(initial, DC, InstanceFlags::empty(), || Ok(()))
+        let failure = settle_context(initial, DC, InstanceFlags::empty(), |_| Ok(()))
             .map(drop)
             .unwrap_err();
         assert!(
@@ -682,13 +706,58 @@ mod tests {
         assert!(second.log.take().is_empty());
 
         // 最初の context を作った後で current にされたときは、作り直さずに、最初の context を消す。
-        let failure = settle_context(started, DC, InstanceFlags::empty(), || Ok(()))
+        let failure = settle_context(started, DC, InstanceFlags::empty(), |_| Ok(()))
             .map(drop)
             .unwrap_err();
         assert!(failure.to_string().contains("already current"), "{failure}");
         assert_eq!(simulation.log.take(), ["delete"]);
         drop(binding);
         assert!(create_initial_context(second, DC).is_ok());
+    }
+
+    // GL-38
+    #[test]
+    fn framebuffer_srgb_is_enabled_when_any_of_the_extensions_is_listed() {
+        for (wgl, gl, capable) in [
+            ("WGL_EXT_framebuffer_sRGB", &[][..], true),
+            ("a WGL_ARB_framebuffer_sRGB b", &[][..], true),
+            ("", &["GL_ARB_framebuffer_sRGB"][..], true),
+            (
+                "WGL_EXT_framebuffer_sRGB_x GL_ARB_framebuffer_sRGB",
+                &["GL_ARB_framebuffer_sRGB_x", "WGL_EXT_framebuffer_sRGB"][..],
+                false,
+            ),
+        ] {
+            let values = GlValues {
+                extensions: gl,
+                ..SAMPLE.gl
+            };
+            let simulation = crate::backend_gl::simulation::Simulation::new();
+            let current = Current::simulated(&simulation, &values, Box::new(NoContext));
+            assert_eq!(enable_framebuffer_srgb(&current, wgl), capable, "{wgl}");
+            let enabled: Vec<_> = simulation
+                .log()
+                .into_iter()
+                .filter(|logged| logged.call == Call::Gl(GlCall::Enable))
+                .map(|logged| logged.args)
+                .collect();
+            let expected: &[&str] = if capable { &["0x8DB9"] } else { &[] };
+            assert_eq!(enabled, expected, "{wgl}");
+        }
+    }
+
+    #[test]
+    fn the_listed_extensions_reach_the_load_while_the_context_is_current() {
+        let simulation = Simulation::new("");
+        let started = initial(&simulation);
+        let (_owned, listed) = settle_context(started, DC, InstanceFlags::empty(), |listed| {
+            assert!(simulation.bound.get().is_some());
+            Ok(listed.to_owned())
+        })
+        .map_err(drop)
+        .unwrap();
+        assert_eq!(listed, "WGL_ARB_create_context_profile");
+        assert_eq!(simulation.bound.get(), None);
     }
 
     // GL-37
@@ -738,7 +807,7 @@ mod tests {
             let initial = initial(&simulation);
             // 最初の context を作った後の呼び出しから失敗させる。
             simulation.fails.set(fails);
-            let failure = settle_context(initial, DC, InstanceFlags::empty(), || {
+            let failure = settle_context(initial, DC, InstanceFlags::empty(), |_| {
                 simulation
                     .call("load")
                     .map_err(ContractError::DeviceUnavailable)
@@ -805,7 +874,7 @@ mod tests {
         let simulation = Simulation::new("");
         let initial = initial(&simulation);
         simulation.fails.set("current");
-        let failure = settle_context(initial, DC, InstanceFlags::empty(), || Ok(()))
+        let failure = settle_context(initial, DC, InstanceFlags::empty(), |_| Ok(()))
             .map(drop)
             .unwrap_err();
         let text = failure.to_string();

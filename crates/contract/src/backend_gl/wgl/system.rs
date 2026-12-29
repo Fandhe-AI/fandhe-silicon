@@ -18,10 +18,10 @@ use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLi
 
 use super::super::adapter::GlPart;
 use super::super::context::{Held, MarkSource, SharedContext};
-use super::super::gl::{self, Current, load::is_function_address};
+use super::super::gl::{self, Current, HoldsCurrent, load::is_function_address};
 use super::context::{
     ContextCalls, DESCRIPTOR_SIZE, ExtensionCalls, PixelFormatDescriptor, PooledContext,
-    create_initial_context, make_current, settle_context,
+    create_initial_context, enable_framebuffer_srgb, make_current, settle_context,
 };
 use super::open_libraries;
 use super::window::{HiddenWindow, WindowCalls, WindowClass, class_name, nul_terminated};
@@ -418,7 +418,7 @@ impl SystemCalls {
         // SAFETY: context が current であることは呼ぶ側の約束。番地は、閉じない `opengl32.dll` と、context の実装のもの。
         unsafe { gl::load::load(&mut address) }.map_err(|error| {
             ContractError::DeviceUnavailable(format!(
-                "unable to create OpenGL context: {}",
+                "unable to load OpenGL functions: {}",
                 error.cause()
             ))
         })
@@ -496,6 +496,11 @@ impl MarkSource for WglSource {
     }
 }
 
+/// 読み込みの間の印が持つ値。context を current から外すのは `settle_context` なので、何も持たない。
+struct Loading;
+
+impl HoldsCurrent for Loading {}
+
 /// ウィンドウクラスの登録の印。番地はクラスの名前にも使う。
 static CLASS: WindowClass = WindowClass::new();
 
@@ -507,8 +512,17 @@ fn open_shared_context(flags: InstanceFlags) -> Result<SharedContext, ContractEr
     let window = HiddenWindow::create(calls, &CLASS, name)?;
     let dc = window.device_context();
     let initial = create_initial_context(calls, dc)?;
-    // SAFETY: `settle_context` は、使う context が current の間に読み込みを呼ぶ。表はその context の値と組にする。
-    let load = || unsafe { calls.load_table() };
+    let load = |extensions: &str| {
+        // SAFETY: `settle_context` は、使う context が current の間に読み込みを呼ぶ。表はその context の値と組にする。
+        let functions = unsafe { calls.load_table() }?;
+        // SAFETY: `functions` は、このスレッドで current の context で今読み込んだ表。`gl` を落とすまで context は
+        // current のままで、この context はまだほかのスレッドへ渡っていない。
+        let gl = unsafe { Current::new(&functions, Box::new(Loading)) };
+        // 有効にした状態は context に残る。外す前に済ませるので、外せなければ作成は失敗になる。
+        enable_framebuffer_srgb(&gl, extensions);
+        drop(gl);
+        Ok(functions)
+    };
     let (owned, functions) = settle_context(initial, dc, flags, load)?;
     Ok(SharedContext::new(Arc::new(WglSource {
         context: Mutex::new(PooledContext::new(owned, dc)),
