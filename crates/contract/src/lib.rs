@@ -135,13 +135,15 @@ mod object_label;
         not(target_arch = "wasm32")
     )
 ))]
-// Metal の device は macOS でだけビルドするので、ほかの OS で Metal だけを有効にすると使う device が無い。
+// 使う device をビルドしない組（macOS 以外の Metal だけ・wasm32）では、本体が使われない。
 #[cfg_attr(
-    all(
-        feature = "backend-metal",
-        not(target_os = "macos"),
-        not(any(feature = "backend-vulkan", feature = "backend-cuda"))
-    ),
+    not(any(
+        all(feature = "backend-metal", target_os = "macos"),
+        all(
+            any(feature = "backend-vulkan", feature = "backend-cuda"),
+            not(target_arch = "wasm32")
+        )
+    )),
     allow(dead_code)
 )]
 mod binding_ops;
