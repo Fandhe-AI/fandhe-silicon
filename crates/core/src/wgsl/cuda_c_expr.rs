@@ -1050,6 +1050,8 @@ impl Translator<'_, '_> {
                     path.length = length.saturating_add(tail.len());
                     self.out.fits(path.length)?;
                     path.segments.push(Segment::Member { index: used, last });
+                    // ここの長さの数え方は `named_read` の組み立てと揃える。
+                    debug_assert_eq!(path.length, self.dialect.named_read(&path.segments).len());
                 }
                 _ => return Err(FAILED),
             },
