@@ -176,7 +176,11 @@ impl From<NoPlatformDisplay> for OpenFailure {
 impl From<OpenFailure> for ContractError {
     fn from(failure: OpenFailure) -> Self {
         Self::DeviceUnavailable(match failure {
-            OpenFailure::Library(causes) => format!("unable to open libEGL: {causes:?}"),
+            // 原因の文は読み込みの側のもので、利用者の名前を含むパスが入りうる。理由には、こちらで決めた名前だけを載せる。
+            OpenFailure::Library(causes) => {
+                let names: Vec<_> = causes.iter().map(|(name, _)| *name).collect();
+                format!("unable to open libEGL: tried {names:?}")
+            }
             OpenFailure::AppleTarget => {
                 "no usable GL adapter: libEGL is not opened on Apple targets".into()
             }
@@ -515,13 +519,35 @@ mod tests {
     }
 
     #[test]
+    fn the_reason_for_a_missing_library_has_no_loader_text() {
+        let failure = open_first::<(), _>(library_names(false), |name| {
+            Err(format!(
+                "/home/someone/lib/{name}: cannot open shared object file"
+            ))
+        })
+        .unwrap_err();
+        let ContractError::DeviceUnavailable(reason) = ContractError::from(failure) else {
+            panic!("not DeviceUnavailable");
+        };
+        for name in library_names(false) {
+            assert!(reason.contains(name), "{reason}");
+        }
+        assert!(
+            !reason.contains('/')
+                && !reason.contains("someone")
+                && !reason.contains("shared object"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn every_failure_is_device_unavailable_with_its_reason_and_cause() {
         let text = |failure: OpenFailure| match ContractError::from(failure) {
             ContractError::DeviceUnavailable(text) => text,
             other => panic!("{other:?}"),
         };
         let library = text(OpenFailure::Library(vec![("libEGL.so.1", "cause".into())]));
-        assert!(library.contains("libEGL.so.1") && library.contains("cause"));
+        assert!(library.contains("unable to open libEGL") && library.contains("libEGL.so.1"));
         assert!(text(OpenFailure::NoPlatformDisplay).contains("surfaceless"));
         for (route, name) in [
             (Route::Wayland, "Wayland"),
