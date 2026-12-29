@@ -10,6 +10,9 @@ use std::time::Duration;
 use std::time::Instant;
 
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx};
+use fandhe_silicon_core::execution::fold_device_poll;
+#[cfg(feature = "native-blocking-wait")]
+use fandhe_silicon_core::execution::wait_each;
 
 use super::super::encoder::{Command, Used, open_query};
 use super::super::fence::{self, Fence, WaitOutcome};
@@ -97,6 +100,8 @@ pub(super) struct Submissions {
     last: u64,
     /// 完了を確かめた最後の投入。これより後の投入が使う物は、GL から消さない。
     confirmed: u64,
+    /// sync を作り終えた最後の投入。`last` はこれより先に進むので、待てる投入はここまで。
+    signaled: u64,
     fence: Fence<Arc<SyncObject>>,
     /// 完了しても失敗と答える投入と、読んだエラーの名前。
     failed: BTreeMap<u64, String>,
@@ -232,6 +237,7 @@ impl GlDevice {
                 let sync = gl.create_sync().map(Arc::new);
                 sync.ok_or_else(|| self.lose_without_sync(&gl))
             })?;
+            submissions.signaled = number;
             completed
         };
         gl.flush();
@@ -396,6 +402,48 @@ impl GlDevice {
             Err(ContractError::Timeout) => CompletionStateEx::Pending,
             Err(_) => CompletionStateEx::Lost,
         }
+    }
+
+    /// `confirmed` より後で `signaled` までの投入の印を、番号の小さい順に写す。錠は写す間だけ持つ。
+    ///
+    /// 別のスレッドが送っている途中の投入は、待つ相手の sync がまだ無いので入れない。
+    /// 確かめより先に写すこと。後に写すと、その確かめで失敗が分かった投入が対象から外れる。
+    fn unconfirmed_tokens(&self) -> Vec<SubmitToken> {
+        let submissions = self.lock_submissions();
+        let generation = self.generation();
+        (submissions.confirmed..submissions.signaled)
+            .map(|before| SubmitToken::__backend_new(generation, before + 1, self.id))
+            .collect()
+    }
+
+    /// 公開の `poll_device` の本体。写した投入の `submission_state` を 1 つの値に集める。GPU の完了も順番も待たない。
+    ///
+    /// ロストなら `Lost`。通知先は、対象が無くてもここで呼ぶ。
+    pub(super) fn device_state(&self) -> CompletionStateEx {
+        let tokens = self.unconfirmed_tokens();
+        let states = tokens.into_iter().map(|token| self.submission_state(token));
+        let state = fold_device_poll(states);
+        self.drive_callbacks();
+        if self.check_not_lost().is_err() {
+            return CompletionStateEx::Lost;
+        }
+        state
+    }
+
+    /// 公開の `wait_device` の本体。写した投入を、番号の小さい順に公開の `wait_blocking` で待つ。
+    ///
+    /// 期限は呼び出し全体で 1 つ（`wait_each`）。対象が無いか、呼んだときにロストしていれば、待たずに通知先を呼んで
+    /// ロストを照らす。
+    #[cfg(feature = "native-blocking-wait")]
+    pub(super) fn wait_for_device(&self, timeout: Option<Duration>) -> Result<(), ContractError> {
+        let tokens = self.unconfirmed_tokens();
+        if tokens.is_empty() || self.check_not_lost().is_err() {
+            self.drive_callbacks();
+            return self.check_not_lost();
+        }
+        wait_each(&tokens, timeout, |token, remaining| {
+            self.wait_blocking(*token, remaining)
+        })
     }
 
     fn lock_callbacks(&self) -> MutexGuard<'_, Callbacks> {
@@ -1858,6 +1906,243 @@ mod tests {
         listen(&device, token, &heard, 2);
         let lost = [(1, CompletionState::Lost), (2, CompletionState::Lost)];
         assert_eq!(*heard.lock().unwrap(), lost);
+        fixture.assert_errors_read();
+    }
+
+    // CMD-175
+    #[test]
+    fn a_device_without_submissions_is_complete_without_calling_gl() {
+        let (fixture, device, _) = Fixture::open(Simulation::new(), &[]);
+        let (state, calls) = fixture.during(|| device.poll_device());
+        assert_eq!(state, CompletionStateEx::Complete);
+        assert_calls(&calls, &[]);
+    }
+
+    // CMD-175
+    #[test]
+    fn the_device_is_pending_while_any_submission_is() {
+        // 1 回目の確かめでは、1 つ目だけが終わっている。
+        let answers = [PENDING, DONE, PENDING, PENDING, DONE];
+        let simulation = Simulation::new().answering(GET_SYNC, &answers);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0; 4]);
+        submit(&device, &[&first]).unwrap();
+        submit(&device, &[&first]).unwrap();
+        assert_eq!(device.poll_device(), CompletionStateEx::Pending);
+        assert_eq!(device.confirmed_submission(), 1);
+        let (state, calls) = fixture.during(|| device.poll_device());
+        assert_eq!(state, CompletionStateEx::Complete);
+        assert_calls(&calls, &[MARK, STATUS_82, DELETE_SYNC_82, READ_ERROR]);
+        fixture.assert_errors_read();
+    }
+
+    // CMD-175
+    #[test]
+    fn a_failure_is_told_by_the_device_call_that_confirms_it_and_not_again() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0x0501, 0, 0]);
+        submit(&device, &[&first]).unwrap();
+        assert_eq!(device.poll_device(), CompletionStateEx::Pending);
+        assert_eq!(device.poll_device(), CompletionStateEx::RuntimeError);
+        let (state, calls) = fixture.during(|| device.poll_device());
+        assert_eq!(state, CompletionStateEx::Complete);
+        assert_calls(&calls, &[]);
+        #[cfg(feature = "native-blocking-wait")]
+        assert_eq!(device.wait_device(None), Ok(()));
+        fixture.assert_errors_read();
+    }
+
+    // CMD-175
+    #[test]
+    fn a_failure_of_a_finished_submission_is_told_by_the_first_device_call() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0x0501, 0, 0]);
+        submit(&device, &[&first]).unwrap();
+        assert_eq!(device.poll_device(), CompletionStateEx::RuntimeError);
+        fixture.assert_errors_read();
+    }
+
+    // CMD-175
+    #[test]
+    fn a_submission_without_its_sync_is_not_part_of_the_device_calls() {
+        let (fixture, device, _) = Fixture::open(Simulation::new(), &[]);
+        // 別のスレッドの投入が、番号を取って sync を作る前の状態。
+        let gl = device.enter().unwrap();
+        assert_eq!(device.start_submission(&gl, &[Vec::new()]), Ok(1));
+        drop(gl);
+        let (state, calls) = fixture.during(|| device.poll_device());
+        assert_eq!(state, CompletionStateEx::Complete);
+        assert_calls(&calls, &[]);
+        #[cfg(feature = "native-blocking-wait")]
+        {
+            let (result, calls) = fixture.during(|| device.wait_device(None));
+            assert_eq!(result, Ok(()));
+            assert_calls(&calls, &[]);
+        }
+        fixture.assert_errors_read();
+    }
+
+    // CMD-175
+    #[test]
+    fn the_device_state_does_not_wait_for_the_turn() {
+        let limit = Duration::from_secs(10);
+        let simulation = Simulation::new().answering(GET_SYNC, &[DONE]);
+        let (fixture, device, [first, _]) = Fixture::open_within(limit, simulation, &[0, 0]);
+        submit(&device, &[&first]).unwrap();
+        let held = fixture.part.context.enter().unwrap();
+        let start = std::time::Instant::now();
+        let (state, calls) = fixture.during(|| device.poll_device());
+        assert!(start.elapsed() < limit / 2);
+        assert_eq!(state, CompletionStateEx::Pending);
+        assert_calls(&calls, &[]);
+        drop(held);
+        assert_eq!(device.poll_device(), CompletionStateEx::Complete);
+        fixture.assert_errors_read();
+    }
+
+    // CMD-175
+    #[test]
+    fn a_lost_device_is_lost_to_the_device_calls_and_calls_the_callbacks() {
+        for submitted in [false, true] {
+            let simulation = Simulation::new().answering(GET_SYNC, &[PENDING]);
+            let errors: &[u64] = if submitted { &[0] } else { &[] };
+            let (fixture, device, [first, _]) = Fixture::open(simulation, errors);
+            let heard = Heard::default();
+            if submitted {
+                let token = submit(&device, &[&first]).unwrap();
+                listen(&device, token, &heard, 1);
+            }
+            device.lose();
+            let (state, calls) = fixture.during(|| device.poll_device());
+            assert_eq!(state, CompletionStateEx::Lost);
+            assert_calls(&calls, &[]);
+            let expected: &[(u32, CompletionState)] = if submitted {
+                &[(1, CompletionState::Lost)]
+            } else {
+                &[]
+            };
+            assert_eq!(*heard.lock().unwrap(), expected);
+            #[cfg(feature = "native-blocking-wait")]
+            {
+                let (result, calls) = fixture.during(|| device.wait_device(None));
+                assert_eq!(result, Err(lost(&device)));
+                assert_calls(&calls, &[]);
+            }
+        }
+    }
+
+    // CMD-175
+    #[test]
+    fn a_loss_found_by_a_device_call_is_reported_by_it() {
+        let simulation = Simulation::new().answering(GET_SYNC, &[DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0x0507, 0]);
+        submit(&device, &[&first]).unwrap();
+        assert_eq!(device.poll_device(), CompletionStateEx::Lost);
+        fixture.assert_errors_read();
+    }
+
+    /// `free` は通知先を呼ばないので、完了を確かめた後も通知先が残る。
+    fn confirmed_with_a_waiting_callback(heard: &Heard) -> (Fixture, GlDevice) {
+        let simulation = Simulation::new().answering(GET_SYNC, &[PENDING, DONE]);
+        let (fixture, device, [first, second]) = Fixture::open(simulation, &[0, 0]);
+        let token = submit(&device, &[&first]).unwrap();
+        listen(&device, token, heard, 1);
+        device.free(second);
+        assert_eq!(device.confirmed_submission(), 1);
+        assert_eq!(*heard.lock().unwrap(), []);
+        (fixture, device)
+    }
+
+    // CMD-175
+    #[test]
+    fn a_device_call_with_nothing_to_check_calls_the_callbacks_that_are_left() {
+        let heard = Heard::default();
+        let (_fixture, device) = confirmed_with_a_waiting_callback(&heard);
+        assert_eq!(device.poll_device(), CompletionStateEx::Complete);
+        assert_eq!(*heard.lock().unwrap(), [(1, CompletionState::Complete)]);
+    }
+
+    // CMD-175
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn a_device_wait_with_nothing_to_wait_for_calls_the_callbacks_that_are_left() {
+        let heard = Heard::default();
+        let (fixture, device) = confirmed_with_a_waiting_callback(&heard);
+        let (result, calls) = fixture.during(|| device.wait_device(Some(Duration::ZERO)));
+        assert_eq!(result, Ok(()));
+        assert_calls(&calls, &[]);
+        assert_eq!(*heard.lock().unwrap(), [(1, CompletionState::Complete)]);
+    }
+
+    /// `ClientWaitSync` を呼んだ回数。
+    #[cfg(feature = "native-blocking-wait")]
+    fn waits(calls: &[Logged]) -> usize {
+        calls.iter().filter(|logged| logged.call == WAIT).count()
+    }
+
+    // CMD-175
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn a_device_wait_names_the_first_failure_after_waiting_for_the_rest() {
+        // 2 つ目も失敗した投入のときは、番号の小さい方の名前を返す。
+        for second_errors in [&[0][..], &[0x0500, 0]] {
+            let simulation = Simulation::new()
+                .answering(WAIT, &[SATISFIED, SATISFIED])
+                .answering(GET_SYNC, &[PENDING, DONE, PENDING, DONE]);
+            let errors = [&[0x0501, 0], second_errors, &[0, 0]].concat();
+            let (fixture, device, [first, _]) = Fixture::open(simulation, &errors);
+            submit(&device, &[&first]).unwrap();
+            submit(&device, &[&first]).unwrap();
+            let expected = ContractError::BackendFailure {
+                op: "submit",
+                backend: BACKEND,
+                detail: "GL_INVALID_VALUE".to_owned(),
+            };
+            let (result, calls) = fixture.during(|| device.wait_device(None));
+            assert_eq!(result, Err(expected));
+            assert_eq!(waits(&calls), 2);
+            assert_eq!(device.confirmed_submission(), 2);
+            fixture.assert_errors_read();
+        }
+    }
+
+    // CMD-175
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn a_device_wait_that_runs_out_of_time_does_not_wait_for_the_rest() {
+        let simulation = Simulation::new()
+            .answering(WAIT, &[EXPIRED])
+            .answering(GET_SYNC, &[PENDING]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0, 0]);
+        submit(&device, &[&first]).unwrap();
+        submit(&device, &[&first]).unwrap();
+        let (result, calls) = fixture.during(|| device.wait_device(Some(Duration::ZERO)));
+        assert_eq!(result, Err(ContractError::Timeout));
+        assert_eq!(waits(&calls), 1);
+        assert_eq!(device.confirmed_submission(), 0);
+        fixture.assert_errors_read();
+    }
+
+    // CMD-175
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn a_device_wait_leaves_out_what_is_submitted_after_the_call() {
+        let simulation = Simulation::new()
+            .answering(WAIT, &[SATISFIED])
+            .answering(GET_SYNC, &[PENDING, DONE]);
+        let (fixture, device, [first, _]) = Fixture::open(simulation, &[0, 0, 0]);
+        let device = Arc::new(device);
+        let token = submit(&device, &[&first]).unwrap();
+        // 1 つ目の待ちの中で呼ぶ通知先が、次の投入をする。
+        let again = Arc::clone(&device);
+        let callback = move |_| {
+            submit(&again, &[]).unwrap();
+        };
+        device.queue().on_complete(token, Box::new(callback));
+        let (result, calls) = fixture.during(|| device.wait_device(None));
+        assert_eq!(result, Ok(()));
+        assert_eq!(waits(&calls), 1);
+        assert_eq!(device.lock_submissions().last, 2);
+        assert_eq!(device.confirmed_submission(), 1);
         fixture.assert_errors_read();
     }
 
