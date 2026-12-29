@@ -24,11 +24,20 @@
 | ---- | ---------------- |
 | `WGL_ARB_create_context_profile` と `wglCreateContextAttribsARB` が在れば版 3.3 の core の profile の context を作り直して最初の context を消し、current の間に読み込みを行ってから外す。`InstanceFlags::DEBUG` のときは debug の旗の属性を足す | `a_core_context_replaces_the_initial_one_and_is_released` |
 | 作り直すとき、`WGL_ARB_create_context_robustness` が在れば robust access の旗を足す。範囲外アクセスの守りとしては数えない | `robust_access_is_asked_for_only_when_the_extension_is_listed` |
-| robust access を求めた作成が失敗したら、無しで 1 回だけ作り直す | `a_context_refused_with_robust_access_is_created_without_it` |
+| robust access を求めた作成が失敗したら、無しで 1 回だけ作り直す。作り直しで外すのは robust access の旗だけで、版・profile・debug の旗は最初の作成と同じ。debug の旗が原因の失敗は作り直しても残り、作成の失敗になる | `a_context_refused_with_robust_access_is_created_without_it` |
 | どちらかが無ければ、最初の context を使う | `the_initial_context_is_kept_without_the_extension_or_the_function` |
 | 作成・読み込み・外しの失敗では、作った context を全部消す。失敗は段の名前を載せた `DeviceUnavailable` | `a_failure_while_settling_deletes_every_context`・`a_core_context_that_cannot_be_made_current_is_deleted_with_the_initial_one` |
 
 版を指定しないと既定は 1.0 で、3.2 より前の版を求めた作成では profile の指定が無視される（`WGL_ARB_create_context` の拡張の本文）。そのため版を指定する。3.3 で作れなければ失敗を返し、最初の context は使わない。
+
+順番に並べて使う値は `PooledContext`。current にするのは `make_current` が返す値の間だけ。
+
+| 事実 | 確かめ方（試験） |
+| ---- | ---------------- |
+| 返す値の間だけ current で、落とすと外す | `a_pooled_context_is_current_only_while_it_is_bound` |
+| このスレッドで別の context を current にしている間は、呼び出しをせずに断る | `a_second_context_is_not_made_current_over_the_first` |
+| このスレッドで context を current にしたままなら、context を作らずに失敗する | `no_context_is_created_while_one_is_bound_on_the_thread` |
+| current にできなければ値を返さず、外せなかった context は以後 current にしない | `a_context_that_is_not_made_current_or_released_is_reported` |
 
 ## ライブラリと非表示のウィンドウ
 
