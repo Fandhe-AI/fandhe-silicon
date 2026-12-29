@@ -32,7 +32,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `access_range_checks_the_usage_before_the_range` | 用途を範囲より先に照らし、確保長ちょうどまで通し、範囲の超過と `u64` のあふれを拒む |
-| `access_range_accepts_the_required_bit_and_rejects_every_other_single_bit` | 2 つの役割で、要る 1 ビットだけと 13 値の和の申告は `Ok((0, 16))`。空の申告と、要るビットを除く 12 値の 1 ビットだけの申告は、操作の名前で始まり `UPLOAD`・`DOWNLOAD` を含む用途の拒否 |
+| `access_range_accepts_the_required_bit_and_rejects_every_other_single_bit` | 2 つの役割で、要る 1 ビットだけと 14 値の和の申告は `Ok((0, 16))`。空の申告と、要るビットを除く 13 値の 1 ビットだけの申告は、操作の名前で始まり `UPLOAD`・`DOWNLOAD` を含む用途の拒否 |
 | `access_range_range_boundaries_with_a_sufficient_usage` | 用途が足りるとき、`(8, 8)`・`(0, 16)`・`(16, 0)` は `Ok` で `(8, 16)`・`(0, 16)`・`(16, 16)`。`(8, 9)`・`(17, 0)`・`(u64::MAX, 1)`・`(1, u64::MAX)`・`(u64::MAX - 7, 16)` は `InvalidArgument`。2 つの役割で同じ |
 | `access_range_reports_the_usage_rejection_before_the_range` | 用途が `STORAGE` だけで範囲も外れる `(17, 1)`・`(u64::MAX, 1)` は 2 つの役割とも用途の拒否。用途が足りれば同じ入力は `InvalidArgument` |
 | `access_range_decides_by_the_recorded_usage_only` | 同じ範囲 `(4, 8)` で、記録の用途だけを替えると、用途の拒否と `Ok((4, 12))` が替わる |

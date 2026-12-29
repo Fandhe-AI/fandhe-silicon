@@ -55,7 +55,7 @@ device に触らない試験:
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `access_range_accepts_the_required_bit_and_rejects_every_other_single_bit` | 2 つの役割それぞれで、要る 1 ビットだけと 13 値の和が通ること、空と要るビットを除く 12 値の 1 ビットだけが用途の拒否になること |
+| `access_range_accepts_the_required_bit_and_rejects_every_other_single_bit` | 2 つの役割それぞれで、要る 1 ビットだけと 14 値の和が通ること、空と要るビットを除く 13 値の 1 ビットだけが用途の拒否になること |
 | `access_range_range_boundaries_with_a_sufficient_usage` | 用途が足りるとき、終端ちょうど・長さ 0 の終端・終端の 1 つ先・`u64` があふれる入力の通る・拒むが 2 つの役割で同じになること |
 | `access_range_reports_the_usage_rejection_before_the_range` | 用途が足りず範囲も外れる入力が、2 つの役割とも操作の名前で始まる用途の拒否になること |
 | `access_range_decides_by_the_recorded_usage_only` | ほかの引数を変えず記録した用途だけを替えると、結果が拒否と通るで替わること |

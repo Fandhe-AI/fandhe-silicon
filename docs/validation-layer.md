@@ -59,10 +59,11 @@ private spec 側の記録に従う（ポインタのみ）。
 | `multi_draw_mesh_tasks_indirect_count` | `indirect`、`count_buffer` の順 | どちらも `INDIRECT` |
 | `copy_target_to_buffer` | `dst` | `UPLOAD` |
 | `export_memory` | `buffer` | `EXPORTABLE` |
+| `export_memory_dma_buf`（unix） | `buffer` | `EXPORTABLE_DMA_BUF` |
 
 - `import_memory` は中が `Ok` を返した時に、渡された用途を返ってきた handle の用途として覚える。`Err` のときは覚えない
 - 中の口が途中で無くなると、`Result` を返す操作は `Unsupported` を返し、範囲へ 1 回写す。`create_render_encoder`・`create_render_encoder_with_depth` は拒否つきの記録先（世代は中の世代、識別子と device の識別子は 0）を返し、`Unsupported` を範囲へ 1 回写す。`destroy_offscreen_target` は何もしない
-- 用途を照らす操作は、メモリ・キュー・問合せの組と合わせて全部で 26 になる（`download_blocking` は feature `native-blocking-wait`、`export_memory` は `ext-interop`、描画の 8 操作は `graphics` の裏）
+- 用途を照らす操作は、メモリ・キュー・問合せの組と合わせて全部で 26 になる（unix では 27。`download_blocking` は feature `native-blocking-wait`、`export_memory` は `ext-interop`、`export_memory_dma_buf` は `ext-interop` かつ unix、描画の 8 操作は `graphics` の裏）
 - 足した試験: `validation_layer_forward` の `interop_and_graphics_ports_that_disappear_return_unsupported`・`render_encoders_are_rejected_when_the_graphics_port_disappears`、`validation_layer_checks` の `render_and_interop_operations_*`・`a_rejected_call_leaves_the_recorders_usable`・`the_indirect_count_operation_checks_the_arguments_then_the_count_buffer`・`an_imported_buffer_*`・`every_checked_operation_is_listed_once`
 
 ## 層の有無とロストの順の試験
