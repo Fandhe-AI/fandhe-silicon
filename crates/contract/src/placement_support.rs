@@ -1,4 +1,5 @@
 //! 置き場つきの確保と、それに続く操作を扱わない背後実装の `Unsupported` の返しと、統合メモリの 5 つの鍵の値（TASK-1814 のポインタ）。
+//! ヒープの操作を扱わない返しと、ヒープの鍵の値も置く（TASK-1817 のポインタ）。
 //!
 //! `impl MemoryOps for ...` の中で呼ぶマクロを置く。下位の API を呼ばず、状態を変えない。
 //! device を失った後は、呼び出し側の `check_not_lost` の `DeviceLost` が先に返る。
@@ -7,7 +8,9 @@ use fandhe_silicon_core::capability::{
     CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
 };
 use fandhe_silicon_core::error::UnsupportedReason;
-use fandhe_silicon_core::memory::{MANAGED_MEMORY_KEYS, UNIFIED_MEMORY};
+use fandhe_silicon_core::memory::{
+    MANAGED_MEMORY_KEYS, MEMORY_HEAP, MEMORY_PLACEMENT, UNIFIED_MEMORY,
+};
 
 /// managed のメモリの 4 つの区分について、背後実装が分かっていること。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,16 +182,64 @@ macro_rules! refuse_managed_memory_ops {
     };
 }
 
+/// ヒープと大きさの問合せの操作を扱わず、`Result` を返す 6 つは `Unsupported` を返す。`release_heap` は何もしない。
+/// `$backend` は背後実装の種類。
+macro_rules! refuse_heap_ops {
+    ($backend:expr) => {
+        refuse_heap_ops!(@op $backend, create_heap, "create_heap",
+            (&fandhe_silicon_core::memory::HeapDescriptor),
+            fandhe_silicon_core::memory::HeapHandle);
+        refuse_heap_ops!(@op $backend, place_buffer, "place_buffer",
+            (&fandhe_silicon_core::memory::HeapHandle, u64, u64, fandhe_silicon_core::memory::BufferUsage),
+            fandhe_silicon_core::memory::BufferHandle);
+        refuse_heap_ops!(@op $backend, heap_max_available, "heap_max_available",
+            (&fandhe_silicon_core::memory::HeapHandle, u64),
+            u64);
+        refuse_heap_ops!(@op $backend, heap_purgeable_state, "heap_purgeable_state",
+            (&fandhe_silicon_core::memory::HeapHandle),
+            fandhe_silicon_core::memory::PurgeableState);
+        refuse_heap_ops!(@op $backend, buffer_requirements, "buffer_requirements",
+            (u64, fandhe_silicon_core::memory::BufferUsage),
+            fandhe_silicon_core::memory::BufferRequirements);
+        refuse_heap_ops!(@op $backend, dedicated_requirement, "dedicated_requirement",
+            (u64, fandhe_silicon_core::memory::BufferUsage),
+            fandhe_silicon_core::memory::DedicatedRequirement);
+
+        /// ヒープを作らないので、手放す物が無い。
+        fn release_heap(&self, _: fandhe_silicon_core::memory::HeapHandle) {}
+    };
+    (@op $backend:expr, $name:ident, $op:literal, ($($arg:ty),+), $ret:ty) => {
+        /// 扱わない。
+        fn $name(
+            &self,
+            $(_: $arg,)+
+        ) -> Result<$ret, fandhe_silicon_core::error::ContractError> {
+            self.check_not_lost()?;
+            Err(fandhe_silicon_core::error::ContractError::Unsupported {
+                op: $op,
+                backend: $backend,
+            })
+        }
+    };
+}
+
 /// 置き場を指定した確保の鍵の値。ほかの鍵は `None`。
 ///
 /// `available` は、背後実装が `allocate_placed` を実行するか。実行しなければ `NotSupported`。
-pub(crate) fn placement_query(
-    available: bool,
-    feature: fandhe_silicon_core::capability::FeatureId,
-) -> Option<fandhe_silicon_core::capability::CapabilityQuery> {
-    use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
-    use fandhe_silicon_core::error::UnsupportedReason;
-    (feature == fandhe_silicon_core::memory::MEMORY_PLACEMENT).then_some(if available {
+pub(crate) fn placement_query(available: bool, feature: FeatureId) -> Option<CapabilityQuery> {
+    (feature == MEMORY_PLACEMENT).then_some(port_query(available))
+}
+
+/// ヒープの鍵の値。ほかの鍵は `None`。
+///
+/// `available` は、背後実装がヒープの操作を実行するか。実行しなければ `NotSupported`。
+pub(crate) fn heap_query(available: bool, feature: FeatureId) -> Option<CapabilityQuery> {
+    (feature == MEMORY_HEAP).then_some(port_query(available))
+}
+
+/// 契約の操作を実行するかで決まる鍵の値。
+fn port_query(available: bool) -> CapabilityQuery {
+    if available {
         fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE
     } else {
         CapabilityQuery {
@@ -196,7 +247,7 @@ pub(crate) fn placement_query(
             unsupported_reason: Some(UnsupportedReason::NotSupported),
             evidence: None,
         }
-    })
+    }
 }
 
 /// 中身を移す・助言する・捨てる 4 つの操作が、どれも `expected` の作る値を返すことを照らす。
@@ -268,6 +319,49 @@ pub(crate) fn assert_placement_is_refused<D>(
     );
     assert_managed_memory_ops(memory, &buffer, unsupported);
     memory.free(buffer);
+}
+
+/// ヒープと大きさの問合せの操作が `Unsupported` を返し、能力の鍵の答えが非対応であることを照らす。
+#[cfg(test)]
+pub(crate) fn assert_heap_is_refused<D>(
+    memory: &D,
+    backend: fandhe_silicon_core::capability::BackendKind,
+) where
+    D: fandhe_silicon_core::memory::MemoryOps + fandhe_silicon_core::capability::Capabilities,
+{
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::memory::{BufferUsage, HeapDescriptor, HeapHandle};
+    assert_eq!(memory.query(MEMORY_HEAP), CapabilityLevel::Unsupported);
+    let answer = memory.query_ex(MEMORY_HEAP);
+    assert_eq!(answer.level, CapabilityLevel::Unsupported);
+    assert_eq!(
+        answer.unsupported_reason,
+        Some(UnsupportedReason::NotSupported)
+    );
+    let usage = BufferUsage::STORAGE;
+    let heap = HeapHandle::__backend_new(1, 1, 1);
+    let results = [
+        memory
+            .create_heap(&HeapDescriptor::new(4096, usage))
+            .map(drop),
+        memory.place_buffer(&heap, 0, 64, usage).map(drop),
+        memory.heap_max_available(&heap, 16).map(drop),
+        memory.heap_purgeable_state(&heap).map(drop),
+        memory.buffer_requirements(64, usage).map(drop),
+        memory.dedicated_requirement(64, usage).map(drop),
+    ];
+    let ops = [
+        "create_heap",
+        "place_buffer",
+        "heap_max_available",
+        "heap_purgeable_state",
+        "buffer_requirements",
+        "dedicated_requirement",
+    ];
+    for (result, op) in results.into_iter().zip(ops) {
+        assert_eq!(result, Err(ContractError::Unsupported { op, backend }));
+    }
+    memory.release_heap(heap);
 }
 
 #[cfg(test)]
@@ -363,10 +457,25 @@ mod managed_paradigm_tests {
 
 #[cfg(test)]
 mod placement_query_tests {
-    use super::placement_query;
+    use super::{heap_query, placement_query};
     use fandhe_silicon_core::capability::CapabilityLevel;
     use fandhe_silicon_core::error::UnsupportedReason;
-    use fandhe_silicon_core::memory::{MEMORY_PLACEMENT, UNIFIED_MEMORY};
+    use fandhe_silicon_core::memory::{MEMORY_HEAP, MEMORY_PLACEMENT, UNIFIED_MEMORY};
+
+    // TASK-1817 のポインタ。
+    #[test]
+    fn the_heap_key_follows_whether_the_operations_run() {
+        let off = heap_query(false, MEMORY_HEAP).expect("own key");
+        assert_eq!(off.level, CapabilityLevel::Unsupported);
+        assert_eq!(
+            off.unsupported_reason,
+            Some(UnsupportedReason::NotSupported)
+        );
+        let on = heap_query(true, MEMORY_HEAP).expect("own key");
+        assert_eq!(on.unsupported_reason, None);
+        assert_ne!(on.level, CapabilityLevel::Unsupported);
+        assert_eq!(heap_query(true, MEMORY_PLACEMENT), None);
+    }
 
     // TASK-1814 のポインタ。
     #[test]
@@ -389,8 +498,8 @@ mod lost_device_tests {
     use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::error::ContractError;
     use fandhe_silicon_core::memory::{
-        AllocationDescriptor, BufferHandle, BufferUsage, MemoryAdvice, MemoryLocation,
-        MemoryPlacement,
+        AllocationDescriptor, BufferHandle, BufferUsage, HeapDescriptor, HeapHandle, MemoryAdvice,
+        MemoryLocation, MemoryPlacement,
     };
 
     /// `check_not_lost` が決まった値を返す型。返しのマクロを、device の無い所で展開する。
@@ -408,6 +517,41 @@ mod lost_device_tests {
 
         refuse_placed_allocation!(BackendKind::Vulkan);
         refuse_managed_memory_ops!(BackendKind::Vulkan);
+        refuse_heap_ops!(BackendKind::Vulkan);
+    }
+
+    // TASK-1817 のポインタ。
+    #[test]
+    fn the_loss_is_returned_before_unsupported_for_the_heap_operations() {
+        let usage = BufferUsage::STORAGE;
+        let answers = |probe: Probe| {
+            let heap = HeapHandle::__backend_new(1, 1, 1);
+            let answers = [
+                probe.create_heap(&HeapDescriptor::new(4096, usage)).err(),
+                probe.place_buffer(&heap, 0, 64, usage).err(),
+                probe.heap_max_available(&heap, 16).err(),
+                probe.heap_purgeable_state(&heap).err(),
+                probe.buffer_requirements(64, usage).err(),
+                probe.dedicated_requirement(64, usage).err(),
+            ];
+            probe.release_heap(heap);
+            answers
+        };
+        for answer in answers(Probe { lost: true }) {
+            assert_eq!(answer, Some(ContractError::DeviceLost { generation: 3 }));
+        }
+        let ops = [
+            "create_heap",
+            "place_buffer",
+            "heap_max_available",
+            "heap_purgeable_state",
+            "buffer_requirements",
+            "dedicated_requirement",
+        ];
+        for (answer, op) in answers(Probe { lost: false }).into_iter().zip(ops) {
+            let backend = BackendKind::Vulkan;
+            assert_eq!(answer, Some(ContractError::Unsupported { op, backend }));
+        }
     }
 
     // TASK-1814 のポインタ。

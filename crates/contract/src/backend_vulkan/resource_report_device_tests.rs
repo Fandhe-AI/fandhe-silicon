@@ -222,3 +222,11 @@ fn the_unified_memory_keys_answer_what_is_known() {
         assert_eq!(device.query(key), CapabilityLevel::Unsupported);
     }
 }
+
+// TASK-1817 のポインタ。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn heap_operations_are_unsupported() {
+    let device = open();
+    crate::placement_support::assert_heap_is_refused(&device, BACKEND);
+}

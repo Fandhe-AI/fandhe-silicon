@@ -14,7 +14,9 @@ use fandhe_silicon_core::execution::{
     PipelineInput,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
-use fandhe_silicon_core::memory::{AllocationDescriptor, BufferUsage, MemoryPlacement};
+use fandhe_silicon_core::memory::{
+    AllocationDescriptor, BufferUsage, HeapDescriptor, MemoryPlacement,
+};
 use fandhe_silicon_core::pipeline_cache::PipelineCreationOptions;
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 use fandhe_silicon_core::scoped_device::{
@@ -45,6 +47,12 @@ const GATED_OPS: &[(&str, &str)] = &[
     ("residency_set_commit", "residency_set_commit"),
     ("set_residency_priority", "set_residency_priority"),
     ("set_residency_limit", "set_residency_limit"),
+    ("create_heap", "create_heap"),
+    ("place_buffer", "place_buffer"),
+    ("heap_max_available", "heap_max_available"),
+    ("heap_purgeable_state", "heap_purgeable_state"),
+    ("buffer_requirements", "buffer_requirements"),
+    ("dedicated_requirement", "dedicated_requirement"),
     // 表の行は、空でない集合の列を渡す。
     ("submit_with_residency_sets", "submit_with_residency_sets"),
     ("begin_capture", "begin_capture"),
@@ -243,6 +251,31 @@ fn strict_rejects_a_placed_allocation_of_any_placement_and_usage() {
                 "{placement:?} {usage:?}"
             );
         }
+    }
+    assert!(ops.borrow().is_empty());
+}
+
+/// ヒープの作成と配置は、用途に依らず中へ届かない（TASK-1817 のポインタ）。
+#[test]
+fn strict_rejects_a_heap_of_any_usage() {
+    let (device, ops) = flagged(STRICT);
+    let heap = scoped_device::heap_handle();
+    for usage in [
+        BufferUsage::STORAGE,
+        BufferUsage::EXPORTABLE,
+        BufferUsage::MAP_READ | BufferUsage::STORAGE,
+    ] {
+        let desc = HeapDescriptor::new(64, usage);
+        assert_eq!(
+            device.memory().create_heap(&desc).map(drop),
+            Err(unsupported("create_heap")),
+            "{usage:?}"
+        );
+        assert_eq!(
+            device.memory().place_buffer(&heap, 0, 8, usage).map(drop),
+            Err(unsupported("place_buffer")),
+            "{usage:?}"
+        );
     }
     assert!(ops.borrow().is_empty());
 }

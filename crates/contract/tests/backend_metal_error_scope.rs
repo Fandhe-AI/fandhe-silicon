@@ -213,6 +213,10 @@ impl MemoryOps for FailingAllocation {
 
     placement_ops_forward!(self, self.target().memory());
 
+    fn release_heap(&self, heap: fandhe_silicon_core::memory::HeapHandle) {
+        self.target().memory().release_heap(heap)
+    }
+
     map_ops_stub!();
 }
 

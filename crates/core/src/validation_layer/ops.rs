@@ -18,9 +18,10 @@ use crate::interop::{
 };
 use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport, ResidencyPriority,
-    ResidencySetHandle, UsageRole,
+    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
+    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
+    MemoryLocation, MemoryOps, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
+    UsageRole,
 };
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 
@@ -332,6 +333,50 @@ impl MemoryOps for ValidationLayer {
 
     fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
         self.call(|d| d.memory().take_memory_events())
+    }
+
+    fn create_heap(&self, desc: &HeapDescriptor) -> Result<HeapHandle, ContractError> {
+        self.call(|d| d.memory().create_heap(desc))
+    }
+
+    fn place_buffer(
+        &self,
+        heap: &HeapHandle,
+        offset: u64,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        let handle = self.call(|d| d.memory().place_buffer(heap, offset, byte_len, usage))?;
+        self.usages.borrow_mut().insert(Self::key(&handle), usage);
+        Ok(handle)
+    }
+
+    fn release_heap(&self, heap: HeapHandle) {
+        self.inner.memory().release_heap(heap)
+    }
+
+    fn heap_max_available(&self, heap: &HeapHandle, alignment: u64) -> Result<u64, ContractError> {
+        self.call(|d| d.memory().heap_max_available(heap, alignment))
+    }
+
+    fn heap_purgeable_state(&self, heap: &HeapHandle) -> Result<PurgeableState, ContractError> {
+        self.call(|d| d.memory().heap_purgeable_state(heap))
+    }
+
+    fn buffer_requirements(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferRequirements, ContractError> {
+        self.call(|d| d.memory().buffer_requirements(byte_len, usage))
+    }
+
+    fn dedicated_requirement(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<DedicatedRequirement, ContractError> {
+        self.call(|d| d.memory().dedicated_requirement(byte_len, usage))
     }
 }
 

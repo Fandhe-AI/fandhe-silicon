@@ -72,12 +72,12 @@ use crate::graphics::{
     Viewport, check_debug_label,
 };
 use crate::memory::{
-    __BackendMapLender, AllocationDescriptor, BufferHandle, BufferUsage, HeldMemory,
-    MEMORY_PLACEMENT, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
-    MemoryLocation, MemoryOps, MemoryPlacement, MemoryReport, ResidencyPriority,
-    ResidencySetHandle, UsageRole, check_memory_budget, check_memory_limit,
-    validate_allocation_size, validate_buffer_range, validate_map_alignment, validate_placement,
-    validate_usage_for_role,
+    __BackendMapLender, AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage,
+    DedicatedRequirement, HeapDescriptor, HeapHandle, HeldMemory, MEMORY_PLACEMENT, MapMode,
+    MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps,
+    MemoryPlacement, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
+    UsageRole, check_memory_budget, check_memory_limit, validate_allocation_size,
+    validate_buffer_range, validate_map_alignment, validate_placement, validate_usage_for_role,
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
@@ -862,6 +862,46 @@ impl MemoryOps for StubMemory {
     }
 
     fn release_residency_set(&self, _: ResidencySetHandle) {}
+
+    fn create_heap(&self, _: &HeapDescriptor) -> Result<HeapHandle, ContractError> {
+        Err(self.unsupported("create_heap"))
+    }
+
+    fn place_buffer(
+        &self,
+        _: &HeapHandle,
+        _: u64,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        Err(self.unsupported("place_buffer"))
+    }
+
+    fn release_heap(&self, _: HeapHandle) {}
+
+    fn heap_max_available(&self, _: &HeapHandle, _: u64) -> Result<u64, ContractError> {
+        Err(self.unsupported("heap_max_available"))
+    }
+
+    fn heap_purgeable_state(&self, _: &HeapHandle) -> Result<PurgeableState, ContractError> {
+        Err(self.unsupported("heap_purgeable_state"))
+    }
+
+    fn buffer_requirements(
+        &self,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<BufferRequirements, ContractError> {
+        Err(self.unsupported("buffer_requirements"))
+    }
+
+    fn dedicated_requirement(
+        &self,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<DedicatedRequirement, ContractError> {
+        Err(self.unsupported("dedicated_requirement"))
+    }
 
     fn set_residency_priority(
         &self,
