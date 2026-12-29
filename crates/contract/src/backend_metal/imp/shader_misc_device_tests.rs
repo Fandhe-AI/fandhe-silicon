@@ -101,7 +101,8 @@ fn tables(device: &MetalDevice) -> (usize, usize, u64) {
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn the_three_features_answer_as_the_table_says() {
-    // 期待は、背後実装の捕捉と定数を通さずに求める。
+    // GPU family は背後実装の捕捉を通さず device に直接問う。MSL の版は背後実装と同じ
+    // `msl_version_for_macos` で OS の版から引くので、その版の表の誤りはこの試験では分からない。
     let raw = MTLCreateSystemDefaultDevice().expect("default device");
     let apple7 = raw.supportsFamily(MTLGPUFamily::Apple7);
     let apple10 = raw.supportsFamily(MTLGPUFamily::Apple10);
