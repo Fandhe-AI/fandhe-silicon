@@ -57,6 +57,126 @@
 | `PIXELFORMATDESCRIPTOR` と `WNDCLASSEXW` の大きさと欄の位置は、`const` の表明で確かめる | `make gl-windows-clippy`（前者は `wgl/context.rs` にあり、どの target の試験のビルドでも評価する） |
 | `unsafe` の個数 | `backend_gl_unsafe_count`・`common_unsafe_count_samples` |
 
+## 完了の条件の確かめ（TASK-2601 の 8/8）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `5d119a34b24ae7fba4b551dca89cd4cb20b89a27`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 2/8 | #23438 | `0ca98cdf` |
+| 3/8 | #23442 | `c627c2ff` |
+| 4/8 | #23444 | `533382a3` |
+| 5/8 | #23445 | `9ad9cfa2` |
+
+1/8・6/8・7/8 の PR は無い。6/8 と 7/8 の試験は、2/8・3/8・5/8 に入れた。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
+| (2) | 試験 | 出力 (2) の 3 つの feature の組 | どれも 0 failed |
+| (3) | この頁の表の試験 | 表の試験の名前を、出力 (2) の 1 つ目の出力と照らす | 11 個がすべて出力にあり、ok。ファイルの名前で書いた個数の試験 2 本も、同じコマンドで流した |
+| (4) | 依存と CI の設定 | 4 つの squash の親との差と、時点のコミットの `make deps-check`（出力 (3)） | 差は無く、終了コード 0 |
+| (5) | unsafe | 4 つの squash の親との差の `unsafe` を含む行と、個数の表の `wgl/system.rs` の値（出力 (4)） | 足したのは 4/8 と 5/8。block は 0 から 16、16 から 30。fn は 0 から 15 で、5/8 では増えない |
+| (6) | 呼ぶ所と、利用者のビルドから届かないこと | 出力 (5) と、出力 (2) の `build_backends::tests::gl_is_never_enabled` | `wgl` の外で使う所は無い（`git grep` の終了コード 1）。試験は ok |
+| (7) | Windows の target | 時点のコミットの main の push の run の、型検査と clippy の段（出力 (6)） | どれも success。Windows の実物では流していない |
+| (8) | CI | 時点のコミットの main の push の run（出力 (6)） | success |
+
+出力 (1):
+
+```text
+$ for c in 0ca98cdf c627c2ff 533382a3 9ad9cfa2; do git merge-base --is-ancestor $c 5d119a34; echo "$c exit=$?"; done
+0ca98cdf exit=0
+c627c2ff exit=0
+533382a3 exit=0
+9ad9cfa2 exit=0
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples
+running 632 tests
+test result: ok. 632 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics,native-blocking-wait,sync-request,test-support --lib
+running 730 tests
+test result: ok. 730 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,api-validation --lib
+running 634 tests
+test result: ok. 634 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in 0ca98cdf c627c2ff 533382a3 9ad9cfa2; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== 0ca98cdf
+== c627c2ff
+== 533382a3
+== 9ad9cfa2
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in 0ca98cdf c627c2ff 533382a3 9ad9cfa2; do echo "$c +$(git diff -U0 $c^ $c -- crates | grep '^+' | grep -v -e '^+++ ' -e 'forbid(unsafe_code)' | grep -c unsafe) -$(git diff -U0 $c^ $c -- crates | grep '^-' | grep -v -e '^--- ' -e 'forbid(unsafe_code)' | grep -c unsafe)"; done
+0ca98cdf +0 -0
+c627c2ff +0 -0
+533382a3 +31 -0
+9ad9cfa2 +14 -0
+```
+
+```text
+$ git show 533382a3:crates/contract/tests/backend_gl_unsafe_count.rs | grep -A4 'backend_gl/wgl/system.rs"'
+        path: "src/backend_gl/wgl/system.rs",
+        source: include_str!("../src/backend_gl/wgl/system.rs"),
+        expected: UnsafeCounts {
+            block: 16,
+            func: 15,
+            ..UnsafeCounts::ZERO
+$ git show 9ad9cfa2:crates/contract/tests/backend_gl_unsafe_count.rs | grep -A4 'backend_gl/wgl/system.rs"'
+        path: "src/backend_gl/wgl/system.rs",
+        source: include_str!("../src/backend_gl/wgl/system.rs"),
+        expected: UnsafeCounts {
+            block: 30,
+            func: 15,
+            ..UnsafeCounts::ZERO
+```
+
+出力 (5):
+
+```text
+$ git grep -nE 'wgl::' 5d119a34 -- crates/contract/src ':!crates/contract/src/backend_gl/wgl.rs' ':!crates/contract/src/backend_gl/wgl'; echo "exit=$?"
+exit=1
+```
+
+出力 (6):
+
+```text
+$ gh run view 52471722044 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+5d119a34b24ae7fba4b551dca89cd4cb20b89a27
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+```
+
+```text
+$ gh run view 52471722044 --json jobs --jq '.jobs[]|select(.name|startswith("make verify (fmt"))|.steps[]|select(.name|test("gl-target-check|gl-windows-clippy"))|"\(.name): \(.conclusion)"'
+make gl-target-check: success
+make test-gl-target-check: success
+make gl-windows-clippy: success
+make test-gl-windows-clippy: success
+```
+
+試験は模擬の呼び出しだけを使う。Windows の実物と本物の GL の context での結果は、この頁に無い。
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
