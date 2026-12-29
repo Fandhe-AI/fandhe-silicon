@@ -323,6 +323,10 @@ pub(crate) fn assert_placement_is_refused<D>(
 
 /// ヒープと大きさの問合せの操作が `Unsupported` を返し、能力の鍵の答えが非対応であることを照らす。
 #[cfg(test)]
+#[cfg_attr(
+    not(any(feature = "backend-vulkan", feature = "backend-cuda")),
+    allow(dead_code)
+)]
 pub(crate) fn assert_heap_is_refused<D>(
     memory: &D,
     backend: fandhe_silicon_core::capability::BackendKind,

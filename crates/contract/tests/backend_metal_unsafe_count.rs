@@ -29,6 +29,16 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/heap.rs",
+        source: include_str!("../src/backend_metal/imp/heap.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/heap_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/heap_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/indirect_dispatch_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/indirect_dispatch_device_tests.rs"),
         expected: UnsafeCounts::ZERO,
@@ -93,6 +103,11 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_metal/imp/transient_heap_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/transient_heap_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/heap_places.rs",
+        source: include_str!("../src/backend_metal/heap_places.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

@@ -2,9 +2,11 @@
 //!
 //! 領域は位置を指定して置く形のヒープ 1 つで、どの場所が空きかは `TransientRegions` がバッファの表の錠の下で持つ。
 //! 表から外した一時資源は、使った投入が終わってから 0 で埋め、その後だけ次へ渡す。
+//! ヒープを作る部分・バッファを置く部分・場所を片づける部分は、明示のヒープ（`heap`）と共用する。
 
 use objc2_metal::{MTLHazardTrackingMode, MTLHeap, MTLHeapDescriptor, MTLHeapType};
 
+use crate::backend_metal::heap_places::retire_place;
 use crate::transient_region::needs_own_allocation;
 
 use super::*;
@@ -19,16 +21,19 @@ pub(super) const REGION_BYTES: u64 = 16 << 20;
 const OPTIONS: MTLResourceOptions = MTLResourceOptions::StorageModeShared;
 
 /// `length` バイトのバッファをヒープに置くのに要る（大きさ、整列）。
-fn placement(device: &ProtocolObject<dyn MTLDevice>, length: usize) -> Option<(u64, u64)> {
+pub(super) fn placement(
+    device: &ProtocolObject<dyn MTLDevice>,
+    length: usize,
+) -> Option<(u64, u64)> {
     let need = device.heapBufferSizeAndAlignWithLength_options(length, OPTIONS);
     Some((need.size.try_into().ok()?, need.align.try_into().ok()?))
 }
 
 /// `heap` の `offset` に `length` バイトのバッファを置く。範囲と整列が合わないか、Metal が作れなければ `None`。
 ///
-/// 重なる場所に置いたバッファどうしは同じメモリを指す。呼び出し元は 2 つで、`new_region` はまだ誰にも渡していない
-/// ヒープを、`allocate_transient_buffer` は表から取った生きている場所を渡す。
-fn place_buffer(
+/// 重なる場所に置いたバッファどうしは同じメモリを指す。呼び出し元は 3 つで、`new_zeroed_heap` はまだ誰にも渡していない
+/// ヒープを、`allocate_transient_buffer` と `place_heap_buffer` は表から取った生きている場所を渡す。
+pub(super) fn place_buffer(
     device: &ProtocolObject<dyn MTLDevice>,
     heap: &ProtocolObject<dyn MTLHeap>,
     offset: u64,
@@ -43,14 +48,19 @@ fn place_buffer(
     // SAFETY: `offset + 要る大きさ` がヒープの大きさを超えないことと、`offset` が要る整列の倍数であることを、
     // 同じ device に同じ長さと options で問い合わせた値で直前に確かめた。ヒープは同じ `OPTIONS` の storage で作った。
     // 位置を指定する形でないヒープでは Metal が `nil` を返し、`None` になる。
+    // 重なりはここでも Metal でも見ないので、呼び出し元が範囲の表で防ぐ。
     unsafe { heap.newBufferWithLength_options_offset(length, OPTIONS, offset) }
 }
 
-/// 全バイトが 0 の領域を 1 つ作る。作れないか、0 で埋められなければ `None`。錠を持たずに呼ぶ。
+/// 全バイトが 0 の、`byte_len` バイトのバッファを置けるヒープを 1 つ作る。作れないか、0 で埋められなければ `None`。
+/// 錠を持たずに呼ぶ。
 ///
 /// 背後実装は資源の間の順序を Metal の自動の追跡に任せているので、ヒープの既定の「追跡しない」を「追跡する」に替える。
-fn new_region(device: &ProtocolObject<dyn MTLDevice>) -> Option<Heap> {
-    let length = usize::try_from(REGION_BYTES).ok()?;
+pub(super) fn new_zeroed_heap(
+    device: &ProtocolObject<dyn MTLDevice>,
+    byte_len: u64,
+) -> Option<Heap> {
+    let length = usize::try_from(byte_len).ok()?;
     let (size, _) = placement(device, length)?;
     let descriptor = MTLHeapDescriptor::new();
     descriptor.setType(MTLHeapType::Placement);
@@ -122,7 +132,7 @@ impl MetalDevice {
                 REGION_BYTES,
                 byte_len,
             )?;
-            let heap = new_region(&self.device).ok_or_else(failed)?;
+            let heap = new_zeroed_heap(&self.device, REGION_BYTES).ok_or_else(failed)?;
             buffers = reservation.settle();
             let number = buffers.next_slot;
             buffers.next_slot = number.checked_add(1).ok_or_else(failed)?;
@@ -164,21 +174,30 @@ impl MetalDevice {
         ))
     }
 
-    /// 使った投入が終わった一時資源の場所を 0 で埋め、空きへ戻す。どの錠も持たない所から呼ぶ。
+    /// 使った投入が終わった一時資源と、明示のヒープに置いたバッファの場所を 0 で埋め、空きへ戻す。どの錠も持たない所から呼ぶ。
     ///
     /// 0 で埋められなかった場所は空きに戻さず、二度と渡さない。
     pub(super) fn retire_transient(&self, entry: BufferEntry) {
         let BufferEntry { buffer, origin, .. } = entry;
-        let BufferOrigin::Transient(range) = origin else {
-            return;
-        };
-        let range = self.lock_buffers().regions.begin_zeroing(range);
-        if zero_buffer(&buffer).is_err() {
-            return;
+        let zero = |buffer: &MetalBuffer| zero_buffer(buffer).is_ok();
+        match origin {
+            BufferOrigin::Transient(range) => {
+                let range = self.lock_buffers().regions.begin_zeroing(range);
+                retire_place(buffer, zero, |zeroed| {
+                    if zeroed {
+                        self.finish_transient(range);
+                    }
+                });
+            }
+            BufferOrigin::Placed(place) => {
+                let place = self.lock_buffers().heaps.begin_zeroing(place);
+                retire_place(buffer, zero, |zeroed| {
+                    let gone = self.lock_buffers().heaps.settle(place, zeroed);
+                    self.drop_gone_heap(gone);
+                });
+            }
+            BufferOrigin::Allocated | BufferOrigin::Imported => {}
         }
-        // この場所を指すバッファを手放してから、次へ渡せるようにする。
-        drop(buffer);
-        self.finish_transient(range);
     }
 
     /// 場所を空きへ戻し、余った領域があれば錠の外で手放す。
@@ -206,10 +225,11 @@ impl Buffers {
 }
 
 impl BufferEntry {
-    /// 載っているブロックの番号。一時資源は領域、ほかは自分の slot。
+    /// 載っているブロックの番号。一時資源は領域、明示のヒープに置いたバッファはヒープ、ほかは自分の slot。
     pub(super) fn block(&self) -> u64 {
         match &self.origin {
             BufferOrigin::Transient(range) => range.region(),
+            BufferOrigin::Placed(place) => place.heap(),
             BufferOrigin::Allocated | BufferOrigin::Imported => self.slot,
         }
     }

@@ -3,6 +3,7 @@
 //! 使用量の上限の長さを押さえるのが、下位の確保より前であることも照らす。device は開かないので、どの OS でも流れる。
 
 const SOURCE: &str = include_str!("../src/backend_metal.rs");
+const HEAP: &str = include_str!("../src/backend_metal/imp/heap.rs");
 const TRANSIENT: &str = include_str!("../src/backend_metal/imp/transient_heap.rs");
 
 /// `start` から後ろで、`check` が `create` より前にあることを確かめる。
@@ -32,7 +33,13 @@ fn every_resource_creation_is_checked_before_metal_is_called() {
             TRANSIENT,
             "fn allocate_transient_buffer(",
             "self.check_creation_threshold(byte_len)?;",
-            "new_region(&self.device)",
+            "new_zeroed_heap(&self.device, REGION_BYTES)",
+        ),
+        (
+            HEAP,
+            "fn create_explicit_heap(",
+            "self.check_creation_threshold(byte_len)?;",
+            "new_zeroed_heap(&self.device, byte_len)",
         ),
         (
             SOURCE,
@@ -55,10 +62,11 @@ fn every_resource_creation_is_checked_before_metal_is_called() {
     ] {
         checked_before(source, start, check, create);
     }
-    // 照らしを呼ぶのは、上の 6 か所だけ。
+    // 照らしを呼ぶのは、上の 7 か所だけ。
     let calls = "self.check_creation_threshold(";
     assert_eq!(SOURCE.matches(calls).count(), 5);
     assert_eq!(TRANSIENT.matches(calls).count(), 1);
+    assert_eq!(HEAP.matches(calls).count(), 1);
 }
 
 #[test]
@@ -68,7 +76,7 @@ fn the_limit_is_reserved_before_the_lower_allocation() {
         (
             TRANSIENT,
             "fn allocate_transient_buffer(",
-            "new_region(&self.device)",
+            "new_zeroed_heap(&self.device, REGION_BYTES)",
         ),
     ] {
         checked_before(source, start, "Reservation::hold(", lower);

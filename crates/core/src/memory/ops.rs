@@ -647,22 +647,31 @@ pub trait MemoryOps {
 
     /// 明示のヒープを `desc` の指定で作るよう求める口。
     ///
-    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
-    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    /// 契約の crate の Metal の背後実装は、ヒープを作る。大きさはヒープの全長で、使用量にはこの全長を数える。
+    /// 契約の crate のほかの背後実装と、この crate の試験用の device は、何も変えずに `Unsupported` を返す。
+    /// device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
     ///
     /// # Errors
     ///
     /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    /// Metal の背後実装は、大きさが 0 か `max_buffer_bytes` 超えなら `InvalidArgument`、export の用途を含めば
+    /// `Unsupported`、使用量の上限かリソースの作成の閾値を超えれば `AllocationFailed`。
     fn create_heap(&self, desc: &HeapDescriptor) -> Result<HeapHandle, ContractError>;
 
     /// `heap` の `offset` の位置に、`byte_len` バイトのバッファを `usage` の用途で置くよう求める口。
     ///
-    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
-    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    /// 契約の crate の Metal の背後実装は、バッファを置く。返すバッファは全バイトが 0 で、`size()` は `byte_len`。
+    /// ヒープの中で占める範囲は [`Self::buffer_requirements`] の大きさ。`free` か `destroy` で手放した場所は、
+    /// 使った投入が終わって 0 で埋めた後に空きへ戻る。使用量は配置では増えない。
+    /// 契約の crate のほかの背後実装と、この crate の試験用の device は、何も変えずに `Unsupported` を返す。
+    /// device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
     ///
     /// # Errors
     ///
     /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    /// Metal の背後実装は、別の device のヒープなら `DeviceMismatch`。この device に無いヒープ、長さが 0 か
+    /// `max_buffer_bytes` 超え、ヒープの用途に無い用途、整列に合わない位置、ヒープからはみ出す位置、空きでない
+    /// 範囲と重なる位置は `InvalidArgument`。どれも何も変えない。
     fn place_buffer(
         &self,
         heap: &HeapHandle,
@@ -673,17 +682,24 @@ pub trait MemoryOps {
 
     /// ヒープを手放す。ハンドルは値で受けて消費する。戻り値は無い。
     ///
-    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何もしない。
+    /// 契約の crate の Metal の背後実装では、置いたバッファはこの後も使え、ヒープはその場所が全部片づいた後に
+    /// 手放して使用量から外す。別の device のヒープと、device を失った後は何もせず、ヒープは device を落とすときに
+    /// 手放す。
+    ///
+    /// 契約の crate のほかの背後実装と、この crate の試験用の device は、何もしない。
     fn release_heap(&self, heap: HeapHandle);
 
     /// `heap` に `alignment` の整列で置ける、続いた空きの最大の大きさを問う口。
     ///
-    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
-    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    /// 契約の crate の Metal の背後実装は、値を返す。手放したがまだ空きに戻っていない場所は、空きに数えない。
+    /// 契約の crate のほかの背後実装と、この crate の試験用の device は、何も変えずに `Unsupported` を返す。
+    /// device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
     ///
     /// # Errors
     ///
     /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    /// Metal の背後実装は、別の device のヒープなら `DeviceMismatch`、この device に無いヒープと、0 か 2 の冪で
+    /// ない整列は `InvalidArgument`。
     fn heap_max_available(&self, heap: &HeapHandle, alignment: u64) -> Result<u64, ContractError>;
 
     /// `heap` の purgeable の状態を問う口。
@@ -698,12 +714,15 @@ pub trait MemoryOps {
 
     /// `byte_len` バイトで `usage` の用途のバッファに要る大きさと整列を問う口。
     ///
-    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
-    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    /// 契約の crate の Metal の背後実装は、確保せず状態も変えずに、`byte_len` 以上の大きさと 2 の冪の整列を返す。
+    /// 値は `usage` によらない。
+    /// 契約の crate のほかの背後実装と、この crate の試験用の device は、何も変えずに `Unsupported` を返す。
+    /// device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
     ///
     /// # Errors
     ///
     /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    /// Metal の背後実装は、長さが 0 か `max_buffer_bytes` 超えなら `InvalidArgument`。
     fn buffer_requirements(
         &self,
         byte_len: u64,

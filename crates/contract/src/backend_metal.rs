@@ -107,6 +107,10 @@
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod residency;
 
+// 明示のヒープの一覧と場所の表（TASK-1817 のポインタ）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod heap_places;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22793,15 +22797,17 @@ enum BufferOrigin {
     Imported,
     /// `allocate_transient` が領域の中に置いた。場所は、解放を受け付けた時点で解放待ちに進める。
     Transient(TransientRange),
+    /// `place_buffer` が明示のヒープに置いた。場所は `Transient` と同じく進める。
+    Placed(heap_places::HeapPlace),
 }
 
 /// 表から外したバッファの手放し方。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseTo {
-    /// 0 埋めして再利用の一覧へ回す（`free`。`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）。一時資源は、0 埋めして領域の空きへ戻す。
+    /// 0 埋めして再利用の一覧へ回す（`free`。`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）。一時資源と明示のヒープに置いたバッファは、0 埋めして場所を空きへ戻す。
     Pool,
-    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。一時資源は、`Pool` と同じく領域の空きへ戻す。
+    /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。一時資源と明示のヒープに置いたバッファは、`Pool` と同じく場所を空きへ戻す。
     Native,
 }
 
@@ -22815,7 +22821,7 @@ enum RetireDisposition {
     ZeroAndPool,
     /// ゼロ化せず、ネイティブの資源を手放す。
     DropNative,
-    /// ゼロ化して、領域の中の場所を空きへ戻す。領域のメモリは残るので、`destroy` でもゼロ化する。
+    /// ゼロ化して、ヒープの中の場所を空きへ戻す。ヒープのメモリは残るので、`destroy` でもゼロ化する。
     ZeroAndReturnPlace,
 }
 
@@ -22834,7 +22840,9 @@ fn retire_disposition(
         }
         (BufferOrigin::Allocated, ReleaseTo::Pool) => RetireDisposition::ZeroAndPool,
         (BufferOrigin::Allocated, ReleaseTo::Native) => RetireDisposition::DropNative,
-        (BufferOrigin::Transient(_), _) => RetireDisposition::ZeroAndReturnPlace,
+        (BufferOrigin::Transient(_) | BufferOrigin::Placed(_), _) => {
+            RetireDisposition::ZeroAndReturnPlace
+        }
     }
 }
 
@@ -23141,6 +23149,17 @@ mod native_buffer_tests {
                 "{to:?}"
             );
         }
+        // 明示のヒープに置いたバッファも同じ。
+        let mut heaps = super::heap_places::HeapList::new();
+        heaps.add(1, (), 128, 1, BufferUsage::STORAGE).expect("add");
+        for (offset, to) in [(0, To::Pool), (64, To::Native)] {
+            let (place, ()) = heaps.take_at(1, 1, offset, 64, 1).expect("free");
+            assert_eq!(
+                retire_disposition(&O::Placed(place), BufferClass::default(), to),
+                D::ZeroAndReturnPlace,
+                "{to:?}"
+            );
+        }
     }
 
     // TASK-1814 のポインタ。
@@ -23235,8 +23254,10 @@ mod native_buffer_tests {
 }
 #[cfg(target_os = "macos")]
 mod imp {
+    use super::heap_places;
     use super::multi_queue::{self, QueueId};
     use super::submission_state_of;
+    use fandhe_silicon_core::memory::{BufferRequirements, HeapDescriptor, HeapHandle};
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeSet, HashMap, HashSet};
     use std::ffi::c_void;
@@ -25638,7 +25659,7 @@ mod imp {
         /// 確保のときに受けた用途。読み書きの用途の検査はこの値で判定する。
         usage: BufferUsage,
         /// 確保のときに Metal の確保 API へ渡した長さ（`allocate`・`allocate_transient` が受けた `byte_len`）。
-        /// API は `newBufferWithLength_options` で、領域に置いた一時資源は `newBufferWithLength_options_offset`。
+        /// API は `newBufferWithLength_options` で、領域に置いた一時資源と明示のヒープに置いたバッファは `newBufferWithLength_options_offset`。
         /// 再利用の一覧は同じ長さの項目だけを返すので、再利用しても値は変わらない。
         /// 用途・範囲・コピーの照らしは `MTLBuffer::length()` を呼ばずにこの値を使う。
         /// 値は `MTLBuffer::length()` を超えない（取り込んだバッファは登録の前に等しいことを照らす）。`read_range` などの unsafe の範囲の根拠になる。
@@ -25661,16 +25682,18 @@ mod imp {
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
         /// 表から外したが、使った投入が終わっていないバッファの一覧。手放し方（`ReleaseTo`）と組で持ち、ゼロ化も再利用の一覧への回しもまだしていない。
         /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`Native` ならゼロ化せずネイティブの資源を手放す。
-        /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。device の Drop ではゼロ化せずに落とす。
+        /// 一時資源と明示のヒープに置いたバッファは、どちらでもゼロ化して場所を空きへ戻す。device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<(BufferEntry, ReleaseTo)>,
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
         /// （新しい錠は足さない）。
         resolves: ResolveLedger,
         /// `allocate` が Metal に作らせて、まだ手放していないバッファの台帳。鍵は `BufferEntry::slot`。
-        /// 取り込んだバッファは入れない。一時資源の領域は、領域ごとに払い出した slot を鍵にして 1 つずつ入れる。
+        /// 取り込んだバッファは入れない。一時資源の領域と明示のヒープは、それぞれに払い出した slot を鍵にして 1 つずつ入れる。
         blocks: BlockLedger,
         /// 一時資源を置く領域の一覧。空きに戻るのは、使った投入が終わって 0 で埋め終えた場所だけ。
         regions: TransientRegions<transient_heap::Heap>,
+        /// 明示のヒープの一覧。空きに戻る条件は `regions` と同じ。バッファを持つ欄より後ろに置き、後に落とす。
+        heaps: heap_places::HeapList<transient_heap::Heap>,
     }
 
     impl Buffers {
@@ -26662,6 +26685,8 @@ mod imp {
                     // 記録の時点に `validate_buffer_range` で、offset と `size` の終端が各バッファの長さ以下であることを確かめ、
                     // 投入の時点に識別子と世代で記録したバッファと同じバッファであることを確かめた（終端はあふれない）。
                     // `src` と `dst` は別のバッファであることを記録の時点に確かめた。offset と `size` は 4 の倍数であることを確かめた。
+                    // ヒープに置いたバッファ（一時資源と明示のヒープ）も、別のバッファどうしは場所が重ならない
+                    // （`TransientRegions` と `HeapList::take_at` が空きの場所だけを渡し、0 で埋め終えるまで空きに戻さない）。
                     // `src`・`dst` を使う投入が終わるまで CPU は読み書きせず、ゼロ化も再利用の一覧への回しもしない。この投入の通し番号を
                     // 確定の前に両方の `in_flight` へ足し、`upload`・`download_*` の `check_not_in_use` と、`free`・`release_finished` が、
                     // そのバッファを使った投入がすべて完了していることを、表の錠と投入の錠の中で同じ判定（`InFlightUses::in_use`）で確かめる。
@@ -27136,6 +27161,8 @@ mod imp {
             }
             if kept {
                 std::mem::forget(self.device.clone());
+                // 明示のヒープも残す。
+                buffers.heaps.forget_all();
                 // 一時資源の領域（ヒープ）も残す。
                 std::mem::forget(std::mem::replace(
                     &mut buffers.regions,
@@ -28237,6 +28264,7 @@ mod imp {
                     resolves: ResolveLedger::new(),
                     blocks: BlockLedger::default(),
                     regions: TransientRegions::new(transient_heap::REGION_BYTES),
+                    heaps: heap_places::HeapList::new(),
                 }),
                 sample_anchor: Mutex::new(None),
                 residency: Mutex::new(ResidencySets::new()),
@@ -28987,7 +29015,8 @@ mod imp {
                     // Metal はその長さ以上のバッファを返す。再利用は実際の長さを鍵にして同じ長さの項目だけを
                     // 返すので、`allocation_len` は `length()` を超えない。取り込んだバッファは、登録の前に
                     // `check_native_buffer` が shared であることと `length()` が `allocation_len` と等しいことを照らす。
-                    // 一時資源のバッファは、shared のヒープの中に `allocation_len` を渡して置いたもので、同じことが成り立つ。
+                    // 一時資源と、明示のヒープに置いたバッファは、shared のヒープの中に `allocation_len` を渡して置いたもので、
+                    // 同じことが成り立つ。
                     // よって `offset + len <= length()`。
                     // GPU の書き込みと重ならないことは、
                     // このバッファを使った投入がすべて完了していることを、表の錠と投入の錠の中で
@@ -29261,7 +29290,7 @@ mod imp {
             if let Some(q) = crate::placement_support::placement_query(true, feature) {
                 return q;
             }
-            if let Some(q) = crate::placement_support::heap_query(false, feature) {
+            if let Some(q) = crate::placement_support::heap_query(true, feature) {
                 return q;
             }
             if let Some(q) = crate::placement_support::unified_memory_query(
@@ -30738,8 +30767,10 @@ mod imp {
             // `upload` は `&mut BufferEntry` を表の錠の中で借り、表の錠と投入の錠の中で `check_not_in_use` が確かめてから書く。
             // ゼロ化は、`free` と `release_finished` が同じ判定（`InFlightUses::in_use`）で確かめてから、
             // 表から外して単独で所有した項目に対して行う。一時資源のバッファは、同じヒープのほかのバッファと場所が重ならない
-            // （空きの場所だけを `TransientRegions` が渡し、0 で埋め終えるまで空きに戻さない）。領域を作るときのゼロ化は、
-            // まだ誰にも渡していないヒープに置いたバッファに書く。投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
+            // （空きの場所だけを `TransientRegions` が渡し、0 で埋め終えるまで空きに戻さない）。明示のヒープに置いたバッファも
+            // 重ならない（呼び手が決めた位置は、`HeapList::take_at` が範囲の表の `allocate_at` で空きと照らした後にだけ使い、
+            // 0 で埋め終えるまで空きに戻さない）。ヒープを作るときのゼロ化は、まだ誰にも渡していないヒープに置いたバッファに書く。
+            // 投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
             // 分類（`settled_state`）の中で、解決の表の錠を握ったまま書く。その分類は、解決を含む投入の command buffer の完了に加えて、
             // 確定の時点で解決先か同じ標本の入れ物を使っていた先の投入（`resolve_dependency_sequences` が選び、項目の `deps` に持つ）が
             // 全部 GPU で終わるまで書かず `Pending` を返す。先に確定した別の投入の GPU の読み書きと、この書き込みは重ならない。
@@ -34542,7 +34573,7 @@ mod imp {
         /// 一覧が上限（件数・大きさの合計）に達していれば、ゼロ化せずに解放する。ゼロ化に失敗したバッファも
         /// 一覧に入れず解放する（以前の内容を次の `allocate` の利用者に見せない側に倒す）。
         /// 一覧に入ったバッファは `release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
-        /// 一時資源は再利用の一覧へ回さず、0 で埋めて領域の空きへ戻す（埋められなかった場所は二度と渡さない）。
+        /// 一時資源と明示のヒープに置いたバッファは再利用の一覧へ回さず、0 で埋めて場所を空きへ戻す（埋められなかった場所は二度と渡さない）。
         /// 別の device のハンドルは何もしない（同じ識別子を持つ自 device のバッファを巻き込まない）。
         /// 照合は device の今の世代ではなく、表の項目を払い出したときの世代と比べるので、ロストの後でもロスト前のハンドルで解放できる。
         /// そのバッファに `download_async` の読み戻しの待ちがあれば取り消し、待ちごとに callback を `free` の中で
@@ -34552,7 +34583,7 @@ mod imp {
         }
 
         /// 明示の破棄。表から外し、再利用の一覧へ回さず 0 埋めもせずにネイティブの資源を手放す。
-        /// 一時資源は領域のメモリが残るので、`free` と同じく 0 で埋めて領域の空きへ戻す。
+        /// 一時資源と明示のヒープに置いたバッファはヒープのメモリが残るので、`free` と同じく 0 で埋めて場所を空きへ戻す。
         ///
         /// 使った投入が終わっていなければ待たず拒まず、回収の点で手放す。
         /// 別の device・表に無い識別子・世代違いのハンドルは何もしない。読み戻しの待ちの扱いは `free` と同じ。
@@ -34604,7 +34635,46 @@ mod imp {
 
         refuse_managed_memory_ops!(BACKEND);
 
-        refuse_heap_ops!(BACKEND);
+        fn create_heap(&self, desc: &HeapDescriptor) -> Result<HeapHandle, ContractError> {
+            self.create_explicit_heap(desc)
+        }
+
+        fn place_buffer(
+            &self,
+            heap: &HeapHandle,
+            offset: u64,
+            byte_len: u64,
+            usage: BufferUsage,
+        ) -> Result<BufferHandle, ContractError> {
+            self.place_heap_buffer(heap, offset, byte_len, usage)
+        }
+
+        fn release_heap(&self, heap: HeapHandle) {
+            self.release_explicit_heap(heap);
+        }
+
+        fn heap_max_available(
+            &self,
+            heap: &HeapHandle,
+            alignment: u64,
+        ) -> Result<u64, ContractError> {
+            self.explicit_heap_max_available(heap, alignment)
+        }
+
+        fn buffer_requirements(
+            &self,
+            byte_len: u64,
+            _: BufferUsage,
+        ) -> Result<BufferRequirements, ContractError> {
+            self.heap_buffer_requirements(byte_len)
+        }
+
+        refuse_heap_ops!(@op BACKEND, heap_purgeable_state, "heap_purgeable_state",
+            (&HeapHandle),
+            fandhe_silicon_core::memory::PurgeableState);
+        refuse_heap_ops!(@op BACKEND, dedicated_requirement, "dedicated_requirement",
+            (u64, BufferUsage),
+            fandhe_silicon_core::memory::DedicatedRequirement);
 
         /// 空の常駐の集合を作る。
         ///
@@ -34628,7 +34698,7 @@ mod imp {
         }
 
         /// バッファを足す変更を保留する。照らす順は、ロスト・使えるか・集合・バッファ。
-        /// 領域に置いた一時資源は、合計に領域の全長で数える。
+        /// 領域に置いた一時資源と明示のヒープに置いたバッファは、合計に領域かヒープの全長で数える。
         fn residency_set_add(
             &self,
             set: &ResidencySetHandle,
@@ -34647,6 +34717,20 @@ mod imp {
                         transient_heap::REGION_BYTES,
                         &entry.buffer,
                     ),
+                    BufferOrigin::Placed(place) => {
+                        let heap_len = buffers.heaps.byte_len(place.heap()).ok_or_else(|| {
+                            ContractError::InvalidArgument(
+                                "the heap of the buffer is not in this device's table".into(),
+                            )
+                        })?;
+                        residency.add_in_region(
+                            id,
+                            entry.slot,
+                            place.heap(),
+                            heap_len,
+                            &entry.buffer,
+                        )
+                    }
                     BufferOrigin::Allocated | BufferOrigin::Imported => {
                         residency.add(id, entry.slot, entry.allocation_len, &entry.buffer)
                     }
@@ -34829,7 +34913,8 @@ mod imp {
                 self.lend_view("mapped_range", buffer, MapMode::Read, offset, len)?;
             // SAFETY: `lend_view` は shared の storage と照らした後で、`contents()` の中の `offset + len` が確保の
             // 大きさを超えない位置を返すので、`pointer` は null でなく、`count` バイトが 1 つの Metal のバッファの中にある。
-            // バイトは初期化済み（新しいバッファは Metal が 0 にし、再利用と一時資源の場所は 0 で埋めてから渡す）。
+            // バイトは初期化済み（新しいバッファは Metal が 0 にし、再利用と、ヒープの場所（一時資源と明示のヒープ）は
+            // 0 で埋めてから渡す）。ヒープに置いたバッファどうしは場所が重ならない。
             // 貸し出しの番号が戻るまで、(1) 書き込み用のビューは貸さず、(2) `upload`・`download_*`・投入は拒み、
             // (3) 対応付けは待つ投入が全部終わった後に完了するので GPU も書かず、(4) `free`・`destroy` は実体の
             // 手放し（0 埋めを含む）を回収の点へ遅らせる。番号はビューの `Drop` でしか戻らず、落とさないビューの
@@ -34853,7 +34938,8 @@ mod imp {
                 self.lend_view("mapped_range_mut", buffer, MapMode::Write, offset, len)?;
             // SAFETY: `lend_view` が返す `pointer` と `count` の根拠は `mapped_range` と同じ。排他は貸し出しの数えに置く。書き込み用の
             // ビューの番号が戻るまで、同じバッファのほかのビューは（写したハンドルからでも）貸さないので、この範囲を
-            // 指す Rust の参照は、この 1 つだけである。`upload`・`download_*`・投入・手放しの扱いは `mapped_range` と
+            // 指す Rust の参照は、この 1 つだけである。ヒープに置いたバッファどうしは場所が重ならないので、ほかのバッファの
+            // ビューもこの範囲を指さない。`upload`・`download_*`・投入・手放しの扱いは `mapped_range` と
             // 同じで、CPU の別の道も GPU も読み書きしない。要素は `MaybeUninit<u8>` で、初期化の状態に前提を置かない。
             let bytes: &'a mut [MaybeUninit<u8>] = unsafe {
                 core::slice::from_raw_parts_mut(pointer.cast::<MaybeUninit<u8>>(), count)
@@ -35152,10 +35238,16 @@ mod imp {
                 let Some(mut entry) = removed else {
                     return;
                 };
-                // 一時資源の場所は、ここから 0 で埋め終えるまで次へ渡らない。
-                if let BufferOrigin::Transient(range) = entry.origin {
-                    entry.origin = BufferOrigin::Transient(buffers.regions.release(range));
-                }
+                // ヒープの中の場所は、ここから 0 で埋め終えるまで次へ渡らない。
+                entry.origin = match entry.origin {
+                    BufferOrigin::Transient(range) => {
+                        BufferOrigin::Transient(buffers.regions.release(range))
+                    }
+                    BufferOrigin::Placed(place) => {
+                        BufferOrigin::Placed(buffers.heaps.release(place))
+                    }
+                    other @ (BufferOrigin::Allocated | BufferOrigin::Imported) => other,
+                };
                 // 取り込んだバッファは `allocate` が数えていないので、解放も数えない。
                 if !matches!(entry.origin, BufferOrigin::Imported) {
                     self.counts.record_freed();
@@ -35230,6 +35322,12 @@ mod imp {
     mod pipeline_validation;
 
     mod transient_heap;
+
+    // 明示のヒープ（TASK-1817 のポインタ）。
+    mod heap;
+
+    #[cfg(test)]
+    mod heap_device_tests;
 
     #[cfg(test)]
     mod transient_heap_device_tests;
