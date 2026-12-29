@@ -57,6 +57,14 @@ pub(super) fn class_name(address: usize) -> Vec<u16> {
         .collect()
 }
 
+/// `name` の最後が NUL でなければ失敗にする。OS に UTF-16 の文字列として渡す前に確かめる。
+pub(super) fn nul_terminated(name: &[u16]) -> Result<&[u16], String> {
+    match name.last() {
+        Some(0) => Ok(name),
+        _ => Err("window class name is not NUL-terminated".into()),
+    }
+}
+
 fn unavailable(step: &str, cause: String) -> ContractError {
     ContractError::DeviceUnavailable(format!("{step}: {cause}"))
 }
@@ -283,6 +291,14 @@ mod tests {
             };
             assert!(text.starts_with(step), "{text}");
             assert_eq!(names(&log), log_after);
+        }
+    }
+
+    #[test]
+    fn a_name_that_does_not_end_with_nul_is_refused() {
+        assert_eq!(nul_terminated(&[97, 0]), Ok(&[97, 0][..]));
+        for name in [&[][..], &[97], &[0, 97]] {
+            assert!(nul_terminated(name).is_err(), "{name:?}");
         }
     }
 

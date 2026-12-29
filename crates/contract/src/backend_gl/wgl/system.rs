@@ -4,14 +4,20 @@
 //! 引いた番地はプロセスの終わりまで使える。
 
 use std::ffi::c_void;
+use std::io;
+use std::num::NonZeroUsize;
+use std::ptr;
 use std::sync::OnceLock;
 
 use fandhe_silicon_core::error::ContractError;
 use libloading::Library;
 use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLibrary};
 
-use super::context::PixelFormatDescriptor;
+use super::context::{
+    ContextCalls, DESCRIPTOR_SIZE, InitialContext, PixelFormatDescriptor, create_initial_context,
+};
 use super::open_libraries;
+use super::window::{HiddenWindow, WindowCalls, WindowClass, class_name, nul_terminated};
 
 /// Win32 と WGL のハンドル。中身は OS のもので、ここでは読まない。
 pub(super) type Handle = *mut c_void;
@@ -171,5 +177,197 @@ fn load() -> Result<Functions, ContractError> {
         release_dc,
         default_window_procedure,
         get_module_handle,
+    })
+}
+
+/// `CS_OWNDC`。ウィンドウごとに device context を 1 つ持つ。
+const CLASS_STYLE_OWN_DC: u32 = 0x0020;
+
+/// OS の番地の値をハンドルに戻す。Rust の物は指さない。
+fn handle(value: NonZeroUsize) -> Handle {
+    ptr::without_provenance_mut(value.get())
+}
+
+/// 直前の呼び出しの OS のエラー。呼び出しが失敗した直後に読む。
+fn os_error() -> String {
+    io::Error::last_os_error().to_string()
+}
+
+fn non_null(value: Handle) -> Result<NonZeroUsize, String> {
+    NonZeroUsize::new(value.addr()).ok_or_else(os_error)
+}
+
+fn succeeded(result: i32) -> Result<(), String> {
+    match result {
+        0 => Err(os_error()),
+        _ => Ok(()),
+    }
+}
+
+fn format_index(result: i32) -> Result<NonZeroUsize, String> {
+    usize::try_from(result)
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .ok_or_else(os_error)
+}
+
+fn index_argument(index: NonZeroUsize) -> Result<i32, String> {
+    i32::try_from(index.get()).map_err(|error| error.to_string())
+}
+
+/// 読み込んだ番地で呼ぶ実装。渡すハンドルは、この実装の呼び出しが返した値だけ。
+#[derive(Clone, Copy)]
+pub(super) struct SystemCalls(&'static Functions);
+
+impl WindowCalls for SystemCalls {
+    fn register_class(&self, name: &[u16]) -> Result<(), String> {
+        let name = nul_terminated(name)?;
+        // SAFETY: 名前を渡さない呼び出しは、この実行ファイルのモジュールを返すだけ。
+        let instance = unsafe { (self.0.get_module_handle)(ptr::null()) };
+        let class = WindowClassEx {
+            // 大きさは上の表明で 80 か 48 なので、u32 に収まる。
+            size: size_of::<WindowClassEx>() as u32,
+            style: CLASS_STYLE_OWN_DC,
+            procedure: self.0.default_window_procedure,
+            class_extra: 0,
+            window_extra: 0,
+            instance,
+            icon: ptr::null_mut(),
+            cursor: ptr::null_mut(),
+            background: ptr::null_mut(),
+            menu_name: ptr::null(),
+            class_name: name.as_ptr(),
+            small_icon: ptr::null_mut(),
+        };
+        // SAFETY: `class` と `name`（上で NUL で終わると確かめた）は呼び出しの間生きていて、OS は写して持つ。ウィンドウの手続きは
+        // 閉じないライブラリの `DefWindowProcW`。
+        let atom = unsafe { (self.0.register_class)(&class) };
+        succeeded(i32::from(atom))
+    }
+
+    fn create_window(&self, class_name: &[u16]) -> Result<NonZeroUsize, String> {
+        let class_name = nul_terminated(class_name)?;
+        let title = [0_u16];
+        // SAFETY: 名前を渡さない呼び出しは、この実行ファイルのモジュールを返すだけ。
+        let instance = unsafe { (self.0.get_module_handle)(ptr::null()) };
+        // SAFETY: 2 つの文字列は NUL で終わり（`class_name` は上で確かめた）、呼び出しの間生きている。親と menu と追加の値は渡さない。
+        let window = unsafe {
+            (self.0.create_window)(
+                0,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                1,
+                1,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                instance,
+                ptr::null(),
+            )
+        };
+        non_null(window)
+    }
+
+    fn device_context(&self, window: NonZeroUsize) -> Result<NonZeroUsize, String> {
+        // SAFETY: `window` は `create_window` が返した値で、壊すまで生きている。
+        non_null(unsafe { (self.0.get_dc)(handle(window)) })
+    }
+
+    fn release_device_context(&self, window: NonZeroUsize, dc: NonZeroUsize) {
+        // SAFETY: どちらもこの実装が返した値で、取ったのと同じスレッドから 1 回だけ返す（`HiddenWindow`）。
+        unsafe { (self.0.release_dc)(handle(window), handle(dc)) };
+    }
+
+    fn destroy_window(&self, window: NonZeroUsize) {
+        // SAFETY: `window` はこの実装が作った値で、作ったスレッドから 1 回だけ壊す（`HiddenWindow`）。
+        unsafe { (self.0.destroy_window)(handle(window)) };
+    }
+}
+
+impl ContextCalls for SystemCalls {
+    fn choose_pixel_format(
+        &self,
+        dc: NonZeroUsize,
+        request: &PixelFormatDescriptor,
+    ) -> Result<NonZeroUsize, String> {
+        // SAFETY: `dc` は生きているウィンドウの device context。`request` は呼び出しの間生きている。
+        format_index(unsafe { (self.0.choose_pixel_format)(handle(dc), request) })
+    }
+
+    fn pixel_format(&self, dc: NonZeroUsize) -> Result<NonZeroUsize, String> {
+        // SAFETY: `dc` は生きているウィンドウの device context。
+        format_index(unsafe { (self.0.get_pixel_format)(handle(dc)) })
+    }
+
+    fn set_pixel_format(
+        &self,
+        dc: NonZeroUsize,
+        index: NonZeroUsize,
+        request: &PixelFormatDescriptor,
+    ) -> Result<(), String> {
+        let index = index_argument(index)?;
+        // SAFETY: `dc` は生きているウィンドウの device context。`request` は呼び出しの間生きている。
+        succeeded(unsafe { (self.0.set_pixel_format)(handle(dc), index, request) })
+    }
+
+    fn describe_pixel_format(
+        &self,
+        dc: NonZeroUsize,
+        index: NonZeroUsize,
+    ) -> Result<PixelFormatDescriptor, String> {
+        let index = index_argument(index)?;
+        let mut format = PixelFormatDescriptor::default();
+        // SAFETY: `format` は渡す大きさ（`DESCRIPTOR_SIZE`。型の大きさと同じ）の書き込める領域。
+        let result = unsafe {
+            (self.0.describe_pixel_format)(
+                handle(dc),
+                index,
+                u32::from(DESCRIPTOR_SIZE),
+                &mut format,
+            )
+        };
+        succeeded(result).map(|()| format)
+    }
+
+    fn create_context(&self, dc: NonZeroUsize) -> Result<NonZeroUsize, String> {
+        // SAFETY: `dc` は pixel format を設定した、生きている device context。
+        non_null(unsafe { (self.0.create_context)(handle(dc)) })
+    }
+
+    fn make_current(&self, dc: NonZeroUsize, context: NonZeroUsize) -> Result<(), String> {
+        // SAFETY: どちらも生きていて、この実装が返した値。
+        succeeded(unsafe { (self.0.make_current)(handle(dc), handle(context)) })
+    }
+
+    fn delete_context(&self, context: NonZeroUsize) -> Result<(), String> {
+        // SAFETY: `context` はこの実装が作った値で、1 回だけ消す。作ったスレッドから呼ぶ（`InitialContext` は
+        // ほかのスレッドへ渡せない）。
+        succeeded(unsafe { (self.0.delete_context)(handle(context)) })
+    }
+}
+
+/// 非表示のウィンドウと、その上の最初の context。
+///
+/// 欄の順に落ちるので、context を消してから、ウィンドウを壊す。
+pub(super) struct HiddenContext {
+    _context: InitialContext<SystemCalls>,
+    _window: HiddenWindow,
+}
+
+/// ウィンドウクラスの登録の印。番地はクラスの名前にも使う。
+static CLASS: WindowClass = WindowClass::new();
+
+/// ライブラリを開き、非表示のウィンドウに最初の context を作って、このスレッドで current にする。
+pub(super) fn open_hidden_context() -> Result<HiddenContext, ContractError> {
+    let calls = SystemCalls(functions()?);
+    let name = class_name(ptr::from_ref(&CLASS).addr());
+    let window = HiddenWindow::create(calls, &CLASS, name)?;
+    // `window` はこの後の失敗でも `context` より後に落ちるので、device context は先に無効にならない。
+    let context = create_initial_context(calls, window.device_context())?;
+    Ok(HiddenContext {
+        _context: context,
+        _window: window,
     })
 }

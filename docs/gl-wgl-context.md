@@ -27,6 +27,7 @@
 | ウィンドウクラスの登録はプロセスに 1 回で、失敗したときだけ次に登録し直す | `the_class_is_registered_once_and_again_only_after_a_failure` |
 | 登録・ウィンドウ・device context の失敗は、段の名前を載せた `DeviceUnavailable`。作ったウィンドウは壊す | `each_failure_is_reported_under_its_step_and_leaves_no_window` |
 | クラスの名前は番地を含み、NUL で終わる | `the_class_name_holds_the_address_and_ends_with_nul` |
+| NUL で終わらない名前は、OS に渡す前に失敗にする（`system` が使う照らし） | `a_name_that_does_not_end_with_nul_is_refused` |
 
 ## Win32 と WGL の宣言
 
@@ -35,6 +36,7 @@
 - ライブラリはリンクせず、`libloading` の `load_with_flags` に `LOAD_LIBRARY_SEARCH_SYSTEM32` を渡して開く。実行ファイルの横・`PATH`・作業ディレクトリからは探さないので、横に置いた別の実装の GL を使う形は取れない。
 - 同じ名前のモジュールがプロセスに読み込み済みなら、OS は探さずにそれを返す。
 - 番地が全部そろったら、ライブラリを閉じずに番地を控える。途中で失敗したら、開いたライブラリを閉じる。
+- `open_hidden_context` は、読み込み、ウィンドウ、context の順に組み立てる。組み立てた値は欄の順に、context を消してからウィンドウを壊す。
 
 | 事実 | 確かめ方 |
 | ---- | -------- |
