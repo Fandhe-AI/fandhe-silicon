@@ -1,6 +1,7 @@
 //! 非表示のウィンドウの device context に pixel format を設定し、最初の context を作って current にする流れ
 //! （TASK-2601 のポインタ）。
 //!
+//! 最初の context は、拡張が在れば core の profile の context に作り直し、current から外して返す（TASK-2602 のポインタ）。
 //! WGL と Win32 の関数は持たない。呼び出しは `ContextCalls` を通し、ハンドルは番地の整数として受け渡す。
 //! ロックは持たない（context を複数のスレッドで共有する形は、ここには無い）。
 
@@ -10,6 +11,26 @@ use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance_flags::InstanceFlags;
+
+/// `WGL_CONTEXT_MAJOR_VERSION_ARB`。
+const CONTEXT_MAJOR_VERSION_ARB: i32 = 0x2091;
+/// `WGL_CONTEXT_MINOR_VERSION_ARB`。
+const CONTEXT_MINOR_VERSION_ARB: i32 = 0x2092;
+/// `WGL_CONTEXT_FLAGS_ARB`。
+const CONTEXT_FLAGS_ARB: i32 = 0x2094;
+/// `WGL_CONTEXT_DEBUG_BIT_ARB`。
+const CONTEXT_DEBUG_BIT_ARB: i32 = 0x0001;
+/// `WGL_CONTEXT_ROBUST_ACCESS_BIT_ARB`。
+const CONTEXT_ROBUST_ACCESS_BIT_ARB: i32 = 0x0004;
+/// `WGL_CONTEXT_PROFILE_MASK_ARB`。
+const CONTEXT_PROFILE_MASK_ARB: i32 = 0x9126;
+/// `WGL_CONTEXT_CORE_PROFILE_BIT_ARB`。
+const CONTEXT_CORE_PROFILE_BIT_ARB: i32 = 0x0001;
+/// core の profile を指定できることを示す拡張の名前。
+const PROFILE_EXTENSION: &str = "WGL_ARB_create_context_profile";
+/// robust access を求められることを示す拡張の名前。
+const ROBUSTNESS_EXTENSION: &str = "WGL_ARB_create_context_robustness";
 
 const PFD_DOUBLEBUFFER: u32 = 0x0000_0001;
 const PFD_DRAW_TO_WINDOW: u32 = 0x0000_0004;
@@ -143,21 +164,28 @@ fn set_up_pixel_format(calls: &impl ContextCalls, dc: NonZeroUsize) -> Result<()
     Ok(())
 }
 
+/// 作った context 1 つ。落とすと消す。
+///
+/// 消すだけで、先に外さない。後から current にした別の context まで外れる。消す対象がこのスレッドで current なら
+/// `wglDeleteContext` が外してから消す（Microsoft の `wglDeleteContext` の頁）。
+pub(super) struct OwnedContext<C: ContextCalls> {
+    calls: C,
+    context: NonZeroUsize,
+}
+
+impl<C: ContextCalls> Drop for OwnedContext<C> {
+    fn drop(&mut self) {
+        // 返せる先が無いので、失敗は捨てる。
+        let _ = self.calls.delete_context(self.context);
+    }
+}
+
 /// 最初の context。作ったスレッドで持ち、落とすと消す。
 ///
 /// current はスレッドに属するので、この値はほかのスレッドへ渡せない。
 pub(super) struct InitialContext<C: ContextCalls> {
-    calls: C,
-    context: NonZeroUsize,
+    owned: OwnedContext<C>,
     _thread: PhantomData<*const ()>,
-}
-
-impl<C: ContextCalls> Drop for InitialContext<C> {
-    fn drop(&mut self) {
-        // 先に外さない。後から current にした別の context まで外れる。消す対象がこのスレッドで current なら
-        // `wglDeleteContext` が外してから消す（Microsoft の `wglDeleteContext` の頁）。返せる先が無いので、失敗は捨てる。
-        let _ = self.calls.delete_context(self.context);
-    }
 }
 
 /// `dc` に pixel format を設定し、context を作って、このスレッドで current にする。
@@ -171,18 +199,108 @@ pub(super) fn create_initial_context<C: ContextCalls>(
     let context = calls
         .create_context(dc)
         .map_err(|cause| unavailable("unable to create initial OpenGL context", cause))?;
-    if let Err(cause) = calls.make_current(dc, context) {
-        let _ = calls.delete_context(context);
-        return Err(unavailable(
-            "unable to set initial OpenGL context as current",
-            cause,
-        ));
-    }
+    let owned = OwnedContext { calls, context };
+    // 失敗したら `owned` が落ちて、context を消す。
+    owned
+        .calls
+        .make_current(dc, context)
+        .map_err(|cause| unavailable("unable to set initial OpenGL context as current", cause))?;
     Ok(InitialContext {
-        calls,
-        context,
+        owned,
         _thread: PhantomData,
     })
+}
+
+/// context が current の間に使う呼び出し。
+pub(super) trait ExtensionCalls: ContextCalls {
+    /// `dc` の WGL の拡張の名前を空白で区切った並び。読めなければ空。
+    fn extensions(&self, dc: NonZeroUsize) -> String;
+
+    /// `wglCreateContextAttribsARB` の番地を引けるか。
+    fn creates_with_attributes(&self) -> bool;
+
+    /// 属性の並び（名前と値の組の後に 0）で context を作る。ほかの context とは共有しない。
+    fn create_context_with_attributes(
+        &self,
+        dc: NonZeroUsize,
+        attributes: &[i32],
+    ) -> Result<NonZeroUsize, String>;
+
+    /// このスレッドの current の context を外す。
+    fn release_current(&self) -> Result<(), String>;
+}
+
+/// 版 3.3 と core の profile を指定する属性の並び。`InstanceFlags::DEBUG` のときは debug の context を、`robust` の
+/// ときは robust access を求める。
+///
+/// 版を指定しないと既定は 1.0 で、3.2 より前の版を求めた作成では profile の指定が無視される
+/// （`WGL_ARB_create_context` の拡張の本文）。
+fn core_attributes(flags: InstanceFlags, robust: bool) -> Vec<i32> {
+    let mut attributes = vec![
+        CONTEXT_MAJOR_VERSION_ARB,
+        3,
+        CONTEXT_MINOR_VERSION_ARB,
+        3,
+        CONTEXT_PROFILE_MASK_ARB,
+        CONTEXT_CORE_PROFILE_BIT_ARB,
+    ];
+    // 同じ名前を 2 回並べると後の値だけが使われるので、旗は 1 つの値にまとめる。
+    let mut bits = 0;
+    if flags.contains(InstanceFlags::DEBUG) {
+        bits |= CONTEXT_DEBUG_BIT_ARB;
+    }
+    if robust {
+        bits |= CONTEXT_ROBUST_ACCESS_BIT_ARB;
+    }
+    if bits != 0 {
+        attributes.extend([CONTEXT_FLAGS_ARB, bits]);
+    }
+    attributes.push(0);
+    attributes
+}
+
+/// 使う context を決め、current の間に `load` を呼び、current から外して返す。
+///
+/// 拡張と関数の番地の両方が在れば core の profile の context を作り直し、最初の context を消す。
+/// どれかが無ければ最初の context を使う。robust access は拡張が在れば求め、その作成が失敗すれば無しで 1 回だけ作り直す。
+/// 使えたかは返さず、範囲外アクセスの守りとしては数えない。返す context は、どのスレッドでも current でない。
+/// 呼ぶ側は、`initial` を作ったのと同じ `dc` を渡し、戻り値より長く生かす。
+pub(super) fn settle_context<C: ExtensionCalls + Clone, T>(
+    initial: InitialContext<C>,
+    dc: NonZeroUsize,
+    flags: InstanceFlags,
+    load: impl FnOnce() -> Result<T, ContractError>,
+) -> Result<(OwnedContext<C>, T), ContractError> {
+    let InitialContext { owned: first, .. } = initial;
+    let calls = first.calls.clone();
+    let listed = calls.extensions(dc);
+    let lists = |wanted| listed.split_ascii_whitespace().any(|name| name == wanted);
+    let profiles = lists(PROFILE_EXTENSION);
+    let robust = lists(ROBUSTNESS_EXTENSION);
+    let owned = if profiles && calls.creates_with_attributes() {
+        let create =
+            |robust| calls.create_context_with_attributes(dc, &core_attributes(flags, robust));
+        // 失敗の番号は拡張の版で定まらないので、どの失敗でも、robust access 無しでは作り直す。
+        let context = create(robust)
+            .or_else(|cause| if robust { create(false) } else { Err(cause) })
+            .map_err(|cause| unavailable("unable to create OpenGL context", cause))?;
+        let second = OwnedContext { calls, context };
+        second
+            .calls
+            .make_current(dc, context)
+            .map_err(|cause| unavailable("unable to set OpenGL context as current", cause))?;
+        drop(first);
+        second
+    } else {
+        first
+    };
+    // `load` と外しの失敗では、`owned` が落ちて、current のままの context も外して消す。
+    let loaded = load()?;
+    owned
+        .calls
+        .release_current()
+        .map_err(|cause| unavailable("unable to unset the current WGL context", cause))?;
+    Ok((owned, loaded))
 }
 
 #[cfg(test)]
@@ -199,29 +317,45 @@ mod tests {
     /// 失敗させる呼び出しの名前と、設定されている番号・読み取る記述を持つ模擬。
     struct Simulation {
         log: RefCell<Vec<&'static str>>,
-        fails: &'static str,
+        fails: Cell<&'static str>,
         current: Cell<Option<NonZeroUsize>>,
         described: PixelFormatDescriptor,
         /// 作った context の数と、このスレッドで current の context。
         created: Cell<usize>,
         bound: Cell<Option<NonZeroUsize>>,
+        /// WGL の拡張の並びと、属性を受ける関数が在るか。
+        extensions: &'static str,
+        with_attributes: bool,
+        /// 属性で作るときに受けた並び。
+        attributes: RefCell<Vec<i32>>,
     }
 
     impl Simulation {
         fn new(fails: &'static str) -> Rc<Self> {
+            Self::offering(fails, "WGL_ARB_create_context_profile", true)
+        }
+
+        fn offering(
+            fails: &'static str,
+            extensions: &'static str,
+            with_attributes: bool,
+        ) -> Rc<Self> {
             Rc::new(Self {
                 log: RefCell::default(),
-                fails,
+                fails: Cell::new(fails),
                 current: Cell::new(None),
                 described: requested_format(),
                 created: Cell::new(0),
                 bound: Cell::new(None),
+                extensions,
+                with_attributes,
+                attributes: RefCell::default(),
             })
         }
 
         fn call(&self, name: &'static str) -> Result<(), String> {
             self.log.borrow_mut().push(name);
-            match name == self.fails {
+            match name == self.fails.get() {
                 true => Err(format!("{name} failed")),
                 false => Ok(()),
             }
@@ -284,6 +418,235 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    impl ExtensionCalls for Rc<Simulation> {
+        fn extensions(&self, _: NonZeroUsize) -> String {
+            assert!(self.bound.get().is_some(), "no context is current");
+            self.extensions.into()
+        }
+
+        fn creates_with_attributes(&self) -> bool {
+            self.with_attributes
+        }
+
+        fn create_context_with_attributes(
+            &self,
+            _: NonZeroUsize,
+            attributes: &[i32],
+        ) -> Result<NonZeroUsize, String> {
+            self.call("attributes")?;
+            *self.attributes.borrow_mut() = attributes.to_vec();
+            // robust access の旗を受けない実装の模擬。
+            let robust = attributes
+                .windows(2)
+                .any(|pair| pair[0] == 0x2094 && pair[1] & 4 != 0);
+            if robust && self.fails.get() == "robust" {
+                return Err("robust failed".into());
+            }
+            let context = CONTEXT.saturating_add(self.created.get());
+            self.created.set(self.created.get() + 1);
+            Ok(context)
+        }
+
+        fn release_current(&self) -> Result<(), String> {
+            self.call("release")?;
+            self.bound.set(None);
+            Ok(())
+        }
+    }
+
+    /// 最初の context を作ってから、呼び出しの記録を空にする。
+    fn initial(simulation: &Rc<Simulation>) -> InitialContext<Rc<Simulation>> {
+        let context = create_initial_context(Rc::clone(simulation), DC).unwrap();
+        simulation.log.take();
+        context
+    }
+
+    fn settle(
+        simulation: &Rc<Simulation>,
+        flags: InstanceFlags,
+    ) -> Result<OwnedContext<Rc<Simulation>>, ContractError> {
+        settle_context(initial(simulation), DC, flags, || {
+            simulation
+                .call("load")
+                .map_err(ContractError::DeviceUnavailable)
+        })
+        .map(|(owned, ())| owned)
+    }
+
+    // GL-36
+    // GL-41
+    #[test]
+    fn a_core_context_replaces_the_initial_one_and_is_released() {
+        for (flags, attributes) in [
+            (
+                InstanceFlags::empty(),
+                vec![0x2091, 3, 0x2092, 3, 0x9126, 1, 0],
+            ),
+            (
+                InstanceFlags::DEBUG,
+                vec![0x2091, 3, 0x2092, 3, 0x9126, 1, 0x2094, 1, 0],
+            ),
+        ] {
+            let simulation = Simulation::new("");
+            let owned = settle(&simulation, flags).unwrap();
+            assert_eq!(*simulation.attributes.borrow(), attributes, "{flags:?}");
+            assert_eq!(
+                simulation.log.take(),
+                ["attributes", "current", "delete", "load", "release"]
+            );
+            assert_eq!(owned.context, CONTEXT.saturating_add(1));
+            assert_eq!(simulation.bound.get(), None);
+            drop(owned);
+            assert_eq!(simulation.log.take(), ["delete"]);
+        }
+    }
+
+    #[test]
+    fn robust_access_is_asked_for_only_when_the_extension_is_listed() {
+        const BOTH: &str = "WGL_ARB_create_context_profile WGL_ARB_create_context_robustness";
+        for (extensions, flags, attributes) in [
+            (
+                BOTH,
+                InstanceFlags::empty(),
+                vec![0x2091, 3, 0x2092, 3, 0x9126, 1, 0x2094, 4, 0],
+            ),
+            (
+                BOTH,
+                InstanceFlags::DEBUG,
+                vec![0x2091, 3, 0x2092, 3, 0x9126, 1, 0x2094, 5, 0],
+            ),
+            (
+                "WGL_ARB_create_context_profile WGL_ARB_create_context_robustness_x",
+                InstanceFlags::empty(),
+                vec![0x2091, 3, 0x2092, 3, 0x9126, 1, 0],
+            ),
+        ] {
+            let simulation = Simulation::offering("", extensions, true);
+            settle(&simulation, flags).unwrap();
+            assert_eq!(*simulation.attributes.borrow(), attributes, "{extensions}");
+        }
+    }
+
+    #[test]
+    fn a_context_refused_with_robust_access_is_created_without_it() {
+        const BOTH: &str = "WGL_ARB_create_context_profile WGL_ARB_create_context_robustness";
+        let simulation = Simulation::offering("robust", BOTH, true);
+        let owned = settle(&simulation, InstanceFlags::DEBUG).unwrap();
+        assert_eq!(
+            *simulation.attributes.borrow(),
+            [0x2091, 3, 0x2092, 3, 0x9126, 1, 0x2094, 1, 0]
+        );
+        assert_eq!(
+            simulation.log.take(),
+            [
+                "attributes",
+                "attributes",
+                "current",
+                "delete",
+                "load",
+                "release"
+            ]
+        );
+        drop(owned);
+
+        // 作り直しは 1 回だけで、それも失敗すれば最初の context を消して返す。
+        let simulation = Simulation::offering("", BOTH, true);
+        let initial = initial(&simulation);
+        simulation.fails.set("attributes");
+        let failure = settle_context(initial, DC, InstanceFlags::empty(), || Ok(()))
+            .map(drop)
+            .unwrap_err();
+        assert!(
+            failure
+                .to_string()
+                .contains("unable to create OpenGL context"),
+            "{failure}"
+        );
+        assert_eq!(
+            simulation.log.take(),
+            ["attributes", "attributes", "delete"]
+        );
+    }
+
+    // GL-37
+    #[test]
+    fn the_initial_context_is_kept_without_the_extension_or_the_function() {
+        for (extensions, with_attributes) in [
+            ("", true),
+            ("WGL_ARB_create_context_profile_x", true),
+            ("WGL_ARB_create_context_profile", false),
+        ] {
+            let simulation = Simulation::offering("", extensions, with_attributes);
+            let owned = settle(&simulation, InstanceFlags::DEBUG).unwrap();
+            assert_eq!(simulation.log.take(), ["load", "release"], "{extensions}");
+            assert_eq!(owned.context, CONTEXT);
+        }
+    }
+
+    // GL-36
+    // GL-41
+    #[test]
+    fn a_failure_while_settling_deletes_every_context() {
+        for (fails, step, calls) in [
+            (
+                "attributes",
+                "unable to create OpenGL context",
+                &["attributes", "delete"][..],
+            ),
+            (
+                "load",
+                "load failed",
+                &["attributes", "current", "delete", "load", "delete"],
+            ),
+            (
+                "release",
+                "unable to unset the current WGL context",
+                &[
+                    "attributes",
+                    "current",
+                    "delete",
+                    "load",
+                    "release",
+                    "delete",
+                ],
+            ),
+        ] {
+            let simulation = Simulation::new("");
+            let initial = initial(&simulation);
+            // 最初の context を作った後の呼び出しから失敗させる。
+            simulation.fails.set(fails);
+            let failure = settle_context(initial, DC, InstanceFlags::empty(), || {
+                simulation
+                    .call("load")
+                    .map_err(ContractError::DeviceUnavailable)
+            })
+            .map(drop)
+            .unwrap_err();
+            assert!(failure.to_string().contains(step), "{failure}");
+            assert_eq!(simulation.log.take(), calls, "{fails}");
+        }
+    }
+
+    // GL-36
+    #[test]
+    fn a_core_context_that_cannot_be_made_current_is_deleted_with_the_initial_one() {
+        let simulation = Simulation::new("");
+        let initial = initial(&simulation);
+        simulation.fails.set("current");
+        let failure = settle_context(initial, DC, InstanceFlags::empty(), || Ok(()))
+            .map(drop)
+            .unwrap_err();
+        let text = failure.to_string();
+        assert!(
+            text.contains("unable to set OpenGL context as current"),
+            "{text}"
+        );
+        assert_eq!(
+            simulation.log.take(),
+            ["attributes", "current", "delete", "delete"]
+        );
     }
 
     fn failure(simulation: &Rc<Simulation>) -> String {
