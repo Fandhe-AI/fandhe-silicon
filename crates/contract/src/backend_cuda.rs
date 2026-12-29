@@ -9782,6 +9782,7 @@ impl MemoryOps for CudaDevice {
     ///
     /// 確保の全体を 1 回で書いて成功し、書く前に最後に使った投入の失敗が分かっていれば、読み出しはその失敗を見なくなる
     /// （中身が全部決まるため）。一部だけ・長さ 0・失敗した `upload` は打ち消さず、分けて書いた分も足し合わせない。
+    /// 確保の全体を書くときだけ、書く前に完了を観測する。その観測で device の喪失が分かれば、書かずに `DeviceLost` を返す。
     fn upload(
         &self,
         dst: &BufferHandle,
@@ -16372,6 +16373,11 @@ mod readback_wait_device_tests {
             let z = words(&d, &[5, 6, 7, 8]);
             let mut fill = d.create_encoder();
             record_copy(&d, &mut fill, &p, &x, &z);
+            // `y` は `upload` せず、後の投入の成功だけで読めることを見る。書き込みの向きの対応付けにも使う。
+            let y = d
+                .allocate(16, usage() | BufferUsage::MAP_WRITE)
+                .expect("allocate");
+            record_copy(&d, &mut fill, &p, &y, &z);
             // 門で投入を止め、次の問合せ（回収のもの）に差し替えを当てる。
             assert_eq!(d.arm_gate(), Ok(()));
             let token = d.submit(fill, &[]).expect("submit");
@@ -16409,6 +16415,19 @@ mod readback_wait_device_tests {
                 mapped.lock().unwrap().pop(),
                 Some(Err(ContractError::BackendFailure { .. }))
             ));
+            let sink = Arc::clone(&mapped);
+            d.map_async(
+                &y,
+                MapMode::Write,
+                0,
+                16,
+                Box::new(move |r| sink.lock().unwrap().push(r)),
+            );
+            assert!(matches!(
+                mapped.lock().unwrap().pop(),
+                Some(Err(ContractError::BackendFailure { .. }))
+            ));
+            failed(d.download_blocking(&y, 0, 16), "download_blocking");
             d.upload(&x, 0, &bytes_of(&[1; 4])).expect("whole upload");
             assert_eq!(d.download_blocking(&x, 0, 16), Ok(bytes_of(&[1; 4])));
             let sink = Arc::clone(&got);
@@ -16427,9 +16446,11 @@ mod readback_wait_device_tests {
             d.unmap(&mut x).expect("unmap");
             let mut again = d.create_encoder();
             record_copy(&d, &mut again, &p, &x, &z);
+            record_copy(&d, &mut again, &p, &y, &z);
             let token = d.submit(again, &[]).expect("submit");
             assert_eq!(d.wait_blocking(token, None), Ok(()));
             assert_eq!(d.download_blocking(&x, 0, 16), Ok(bytes_of(&[5, 6, 7, 8])));
+            assert_eq!(d.download_blocking(&y, 0, 16), Ok(bytes_of(&[5, 6, 7, 8])));
             assert!(!d.is_lost());
         });
     }
