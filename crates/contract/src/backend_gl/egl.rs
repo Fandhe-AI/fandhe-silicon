@@ -898,12 +898,11 @@ pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPar
     // display の初期化のメッセージも受けるので、登録を先にする。
     let logs = Functions::loaded()
         .map_err(ContractError::from)
-        .and_then(|functions| enable_debug_output(functions, flags, &REGISTERED))
-        .map(|registered| registered.then_some(&MESSAGES));
+        .and_then(|functions| enable_debug_output(functions, flags, &REGISTERED, &MESSAGES));
     part_with_logs(logs, || open(None, flags), flags)
 }
 
-/// 登録の結果と display から部品を作る。`logs` は、受け取るなら置き場。
+/// 登録の結果と display から部品を作る。`logs` は、列挙へ渡すものがあるときの置き場。
 ///
 /// 登録が失敗なら display を得ずに、その理由を返す。置き場があれば、それを列挙へ渡す部品で包む。
 fn part_with_logs(
@@ -922,17 +921,19 @@ fn part_with_logs(
     })
 }
 
-/// 検証の旗があり、client の拡張に `EGL_KHR_debug` があれば、メッセージを受け取る関数を登録して真を返す。
+/// 検証の旗があり、client の拡張に `EGL_KHR_debug` があれば、メッセージを受け取る関数を登録して、列挙へ渡す置き場
+/// （`store`）を返す。旗か拡張が無ければ `None`。
 ///
 /// 登録はプロセスに 1 つで、このプロセスのほかの EGL の利用者が登録した関数は置き換わる。成功した後は呼び直さない。
-/// 登録の呼び出しが失敗したら、受け取らないまま進む。関数を引けないときは失敗。
+/// 登録の呼び出しが失敗したら、受け取らないまま進み、`store` に警告を 1 件ためて返す。関数を引けないときは失敗。
 fn enable_debug_output(
     functions: &Functions,
     flags: InstanceFlags,
     registered: &Mutex<bool>,
-) -> Result<bool, ContractError> {
+    store: &'static MessageStore,
+) -> Result<Option<&'static MessageStore>, ContractError> {
     if !flags.contains(InstanceFlags::VALIDATION) {
-        return Ok(false);
+        return Ok(None);
     }
     // 対応しない実装は拡張の並びに null を返す。
     let extensions = functions.string(None, EGL_EXTENSIONS).unwrap_or_default();
@@ -940,11 +941,11 @@ fn enable_debug_output(
         .split_ascii_whitespace()
         .any(|name| name == "EGL_KHR_debug")
     {
-        return Ok(false);
+        return Ok(None);
     }
     let mut registered = registered.lock().unwrap_or_else(PoisonError::into_inner);
     if *registered {
-        return Ok(true);
+        return Ok(Some(store));
     }
     // SAFETY: 名前は NUL 終端の定数。`eglGetProcAddress` は display が無くても呼べる。
     let address = unsafe { (functions.0.get_proc_address)(c"eglDebugMessageControlKHR".as_ptr()) };
@@ -964,8 +965,11 @@ fn enable_debug_output(
     if !*registered {
         // このスレッドの番号を読み捨てて、後の呼び出しの失敗の番号に混ぜない。
         functions.error();
+        store.warn(format!(
+            "eglDebugMessageControlKHR failed: {code:#06X}; EGL debug messages are not received"
+        ));
     }
-    Ok(*registered)
+    Ok(Some(store))
 }
 
 /// EGL がメッセージを渡す関数。呼んだスレッドにも、実装の内部のスレッドにも呼ばれうる。
@@ -1078,12 +1082,11 @@ mod tests {
 
     use fandhe_silicon_core::backend_set::BackendSet;
     use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::diagnostic_message::LogKind;
     use fandhe_silicon_core::instance::Instance;
     #[cfg(feature = "sync-request")]
     use fandhe_silicon_core::{
-        adapter::AdapterOptions,
-        diagnostic_message::{DiagnosticMessage, LogKind},
-        instance::SyncInstance,
+        adapter::AdapterOptions, diagnostic_message::DiagnosticMessage, instance::SyncInstance,
     };
 
     use super::super::context::EnterError;
@@ -2180,17 +2183,24 @@ mod tests {
         functions
     }
 
+    fn leaked_store() -> &'static MessageStore {
+        Box::leak(Box::new(MessageStore::new()))
+    }
+
     // GL-27
     #[test]
     fn debug_output_is_registered_once_with_all_four_types_enabled() {
         let (functions, registered) = (debugging(lookup_control), Mutex::new(false));
         EXTENSIONS.set(Some(c"EGL_EXT_client_extensions EGL_KHR_debug"));
         CONTROL_CODE.set(EGL_SUCCESS);
+        let store = leaked_store();
         for _ in 0..2 {
-            let enabled =
-                enable_debug_output(&functions, InstanceFlags::VALIDATION, &registered).unwrap();
-            assert!(enabled);
+            let logs =
+                enable_debug_output(&functions, InstanceFlags::VALIDATION, &registered, store)
+                    .unwrap();
+            assert!(logs.is_some());
         }
+        assert_eq!(store.take(), []);
         assert_eq!(
             CONTROLLED.take(),
             [vec![0x33B9, 1, 0x33BA, 1, 0x33BB, 1, 0x33BC, 1, 0x3038]]
@@ -2207,7 +2217,10 @@ mod tests {
             (InstanceFlags::VALIDATION, None),
         ] {
             EXTENSIONS.set(extensions);
-            assert!(!enable_debug_output(&functions, flags, &registered).unwrap());
+            let store = leaked_store();
+            let logs = enable_debug_output(&functions, flags, &registered, store).unwrap();
+            assert!(logs.is_none());
+            assert_eq!(store.take(), []);
         }
         assert!(CONTROLLED.take().is_empty());
     }
@@ -2220,7 +2233,9 @@ mod tests {
             &debugging(lookup_nothing),
             InstanceFlags::VALIDATION,
             &Mutex::new(false),
+            leaked_store(),
         )
+        .map(drop)
         .unwrap_err();
         assert!(
             failure
@@ -2236,10 +2251,20 @@ mod tests {
         EXTENSIONS.set(Some(c"EGL_KHR_debug"));
         CONTROL_CODE.set(EGL_BAD_ALLOC);
         ERROR.set(EGL_BAD_ALLOC);
+        let store = leaked_store();
         for _ in 0..2 {
-            let enabled =
-                enable_debug_output(&functions, InstanceFlags::VALIDATION, &registered).unwrap();
-            assert!(!enabled);
+            let logs =
+                enable_debug_output(&functions, InstanceFlags::VALIDATION, &registered, store)
+                    .unwrap();
+            assert!(logs.is_some());
+            assert_eq!(
+                store.take(),
+                [(
+                    LogKind::Warning,
+                    "eglDebugMessageControlKHR failed: 0x3003; EGL debug messages are not received"
+                        .to_owned()
+                )]
+            );
         }
         assert_eq!(CONTROLLED.take().len(), 2);
         assert_eq!(ERROR.get(), EGL_SUCCESS);
@@ -2323,18 +2348,18 @@ mod tests {
     // GL-27
     #[cfg(feature = "sync-request")]
     #[test]
-    fn a_part_hands_over_the_logs_only_when_the_function_is_registered() {
-        for registered in [true, false] {
-            let store: &'static MessageStore = Box::leak(Box::new(MessageStore::new()));
+    fn a_part_hands_over_the_logs_only_when_it_is_given_a_store() {
+        for given in [true, false] {
+            let store = leaked_store();
             store.push(0x3000, None, 0x33BB, None);
             let part = part_with_logs(
-                Ok(registered.then_some(store)),
+                Ok(given.then_some(store)),
                 || Ok(lasting_display()),
                 InstanceFlags::VALIDATION,
             )
             .map_err(drop)
             .unwrap();
-            assert_eq!(part.take_logs().len(), usize::from(registered));
+            assert_eq!(part.take_logs().len(), usize::from(given));
             assert_eq!(Arc::clone(&part).adapters().unwrap().adapters.len(), 1);
         }
     }
@@ -2347,9 +2372,10 @@ mod tests {
             &debugging(lookup_nothing),
             InstanceFlags::VALIDATION,
             &Mutex::new(false),
+            leaked_store(),
         );
         let reason = part_with_logs(
-            logs.map(|_| None),
+            logs,
             || panic!("the display is not opened"),
             InstanceFlags::VALIDATION,
         )
@@ -2363,7 +2389,7 @@ mod tests {
 
     #[test]
     fn a_display_failure_is_returned_as_it_is() {
-        let store: &'static MessageStore = Box::leak(Box::new(MessageStore::new()));
+        let store = leaked_store();
         let reason = part_with_logs(
             Ok(Some(store)),
             || Err(ContractError::DeviceUnavailable("no display".into())),

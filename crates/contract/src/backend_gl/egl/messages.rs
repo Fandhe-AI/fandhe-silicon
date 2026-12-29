@@ -90,12 +90,21 @@ impl MessageStore {
             text(command),
             text(message)
         );
+        self.keep(log_kind(message_type), body);
+    }
+
+    /// この crate の側の警告を 1 件ためる。件数の上限は、受けたメッセージと同じ。
+    pub(super) fn warn(&self, body: String) {
+        self.keep(LogKind::Warning, body);
+    }
+
+    fn keep(&self, kind: LogKind, body: String) {
         let mut stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if stored.messages.len() == MESSAGE_LIMIT {
             stored.messages.pop_front();
             stored.dropped = stored.dropped.saturating_add(1);
         }
-        stored.messages.push_back((log_kind(message_type), body));
+        stored.messages.push_back((kind, body));
     }
 
     /// ためたものを古い順に取り出して空にする。捨てたものがあれば、その数の 1 件を先頭に置く。
