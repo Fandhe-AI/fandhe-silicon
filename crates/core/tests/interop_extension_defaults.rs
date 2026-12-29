@@ -3,7 +3,7 @@
 //! `interop_types.rs` の既定値の確認を、上書きの有無で対にして補う。
 //! 試験用の型はこのファイルの中だけにあり、公開 API ではない。機材には触れず、実際の背後実装の返しは含まない。
 //! `RequiredOnly` は必須の 4 操作だけを実装した基盤の外の利用者の型（上書きなし）、
-//! `Overriding` は拡張の操作（6 つと、unix だけの 2 つ）を上書きして `Unsupported { op, backend }` を返す試験用の型。
+//! `Overriding` は拡張の操作（7 つと、unix だけの 3 つ）を上書きして `Unsupported { op, backend }` を返す試験用の型。
 
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
@@ -11,10 +11,12 @@ use fandhe_silicon_core::execution::{ImportedSemaphoreHandle, SubmitToken};
 use fandhe_silicon_core::interop::{
     DrmDeviceNumber, DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageFormat,
     ExternalImageHandle, ExternalImageLayout, ExternalImageTiling, ExternalInterop,
-    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle, IpcEventHandle,
 };
 #[cfg(unix)]
-use fandhe_silicon_core::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle};
+use fandhe_silicon_core::interop::{
+    ExternalDmaBufHandle, ExternalDrmImageHandle, ShareableMemoryHandle,
+};
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::texture_format::TextureFormat;
 
@@ -25,10 +27,13 @@ const EXPORT_TIMELINE: &str = "export_semaphore_timeline";
 const IMPORT_TIMELINE: &str = "import_semaphore_timeline";
 const FORMAT_MODIFIERS: &str = "drm_format_modifiers";
 const DRM_NODE: &str = "drm_node";
+const EXPORT_IPC_EVENT: &str = "export_ipc_event";
 #[cfg(unix)]
 const EXPORT_IMAGE_DRM: &str = "export_image_drm";
 #[cfg(unix)]
 const EXPORT_DMA_BUF: &str = "export_memory_dma_buf";
+#[cfg(unix)]
+const EXPORT_SHAREABLE: &str = "export_memory_shareable";
 
 /// 拡張の操作の名前を呼ぶ順に並べた期待値。
 const EXTENSION_OPS: &[&str] = &[
@@ -38,10 +43,13 @@ const EXTENSION_OPS: &[&str] = &[
     IMPORT_TIMELINE,
     FORMAT_MODIFIERS,
     DRM_NODE,
+    EXPORT_IPC_EVENT,
     #[cfg(unix)]
     EXPORT_IMAGE_DRM,
     #[cfg(unix)]
     EXPORT_DMA_BUF,
+    #[cfg(unix)]
+    EXPORT_SHAREABLE,
 ];
 
 /// 必須の 4 操作の穴埋め。呼ばれない。値に意味はない。
@@ -159,6 +167,13 @@ impl ExternalInterop for Overriding {
         })
     }
 
+    fn export_ipc_event(&self, _: &SubmitToken) -> Result<IpcEventHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: EXPORT_IPC_EVENT,
+            backend: self.backend,
+        })
+    }
+
     #[cfg(unix)]
     fn export_image_drm(
         &self,
@@ -178,6 +193,17 @@ impl ExternalInterop for Overriding {
     ) -> Result<ExternalDmaBufHandle, ContractError> {
         Err(ContractError::Unsupported {
             op: EXPORT_DMA_BUF,
+            backend: self.backend,
+        })
+    }
+
+    #[cfg(unix)]
+    fn export_memory_shareable(
+        &self,
+        _: &BufferHandle,
+    ) -> Result<ShareableMemoryHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: EXPORT_SHAREABLE,
             backend: self.backend,
         })
     }
@@ -213,6 +239,7 @@ fn call_extension_ops(interop: &dyn ExternalInterop) -> Vec<ContractError> {
             .drm_format_modifiers(TextureFormat::Rgba8Unorm)
             .unwrap_err(),
         interop.drm_node().unwrap_err(),
+        interop.export_ipc_event(&token()).unwrap_err(),
     ];
     #[cfg(unix)]
     errors.extend([
@@ -224,6 +251,15 @@ fn call_extension_ops(interop: &dyn ExternalInterop) -> Vec<ContractError> {
                 1,
                 16,
                 BufferUsage::EXPORTABLE_DMA_BUF,
+            ))
+            .unwrap_err(),
+        interop
+            .export_memory_shareable(&BufferHandle::__backend_new(
+                1,
+                1,
+                1,
+                16,
+                BufferUsage::EXPORTABLE,
             ))
             .unwrap_err(),
     ]);
@@ -345,6 +381,57 @@ fn export_operations_are_extension_defaults() {
             .unwrap_err(),
         ContractError::UnsupportedExtensionDefault {
             op: EXPORT_IMAGE_DRM
+        }
+    );
+}
+
+/// イベントとメモリの export は拡張の操作で、片方だけの上書きはもう片方に及ばない。
+#[cfg(unix)]
+#[test]
+fn process_exports_are_extension_defaults() {
+    struct OnlyIpcEvent;
+    impl ExternalInterop for OnlyIpcEvent {
+        required_ops!();
+
+        fn export_ipc_event(&self, _: &SubmitToken) -> Result<IpcEventHandle, ContractError> {
+            Ok(IpcEventHandle::__backend_new([5; 64], None))
+        }
+    }
+    struct OnlyShareable;
+    impl ExternalInterop for OnlyShareable {
+        required_ops!();
+
+        fn export_memory_shareable(
+            &self,
+            buffer: &BufferHandle,
+        ) -> Result<ShareableMemoryHandle, ContractError> {
+            let fd = std::fs::File::open("/dev/null").expect("open").into();
+            Ok(ShareableMemoryHandle::__backend_new(
+                fd,
+                buffer.size(),
+                4096,
+                None,
+            ))
+        }
+    }
+
+    let buffer = BufferHandle::__backend_new(1, 1, 1, 16, BufferUsage::EXPORTABLE);
+    let event = OnlyIpcEvent.export_ipc_event(&token()).expect("export");
+    assert_eq!(event.into_bytes(), [5; 64]);
+    assert_eq!(
+        OnlyIpcEvent.export_memory_shareable(&buffer).unwrap_err(),
+        ContractError::UnsupportedExtensionDefault {
+            op: EXPORT_SHAREABLE
+        }
+    );
+    let memory = OnlyShareable
+        .export_memory_shareable(&buffer)
+        .expect("export");
+    assert_eq!(memory.byte_len(), 16);
+    assert_eq!(
+        OnlyShareable.export_ipc_event(&token()).unwrap_err(),
+        ContractError::UnsupportedExtensionDefault {
+            op: EXPORT_IPC_EVENT
         }
     );
 }

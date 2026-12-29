@@ -83,8 +83,10 @@ const INTEROP_OPS: &[&str] = &[
     "import_semaphore_timeline",
     "drm_format_modifiers",
     "drm_node",
+    "export_ipc_event",
     "export_image_drm",
     "export_memory_dma_buf",
+    "export_memory_shareable",
 ];
 
 /// provider と同じ形に包んだ device へ旗を持たせる。
@@ -190,8 +192,8 @@ fn strict_rejects_only_the_listed_operations_before_the_inner_device() {
         }
     }
     assert_eq!(gated, GATED_OPS.len());
-    let expected = 10 * usize::from(cfg!(feature = "ext-interop"))
-        + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)));
+    let expected = 11 * usize::from(cfg!(feature = "ext-interop"))
+        + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)));
     assert_eq!(hidden, expected);
     for (name, call) in others() {
         ops.borrow_mut().clear();

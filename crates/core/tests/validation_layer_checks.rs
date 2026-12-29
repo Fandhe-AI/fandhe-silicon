@@ -737,6 +737,20 @@ fn usage_cases() -> Vec<UsageCase> {
                 .map(drop)
         },
     ));
+    // dma-buf の export の申告は `EXPORTABLE` を含まない。
+    #[cfg(all(feature = "ext-interop", unix))]
+    cases.push((
+        "export_memory_shareable",
+        BufferUsage::EXPORTABLE_DMA_BUF,
+        BufferUsage::EXPORTABLE,
+        "EXPORTABLE",
+        |l, _, b, _| {
+            l.external_interop()
+                .unwrap()
+                .export_memory_shareable(b)
+                .map(drop)
+        },
+    ));
     cases
 }
 
@@ -959,7 +973,7 @@ fn every_checked_operation_is_listed_once() {
     #[cfg(feature = "ext-interop")]
     expected.push("export_memory");
     #[cfg(all(feature = "ext-interop", unix))]
-    expected.push("export_memory_dma_buf");
+    expected.extend(["export_memory_dma_buf", "export_memory_shareable"]);
     #[cfg(feature = "graphics")]
     expected.extend([
         "draw",
@@ -981,13 +995,13 @@ fn every_checked_operation_is_listed_once() {
         feature = "graphics"
     ));
     if all_features {
-        assert_eq!(actual.len(), 26 + usize::from(cfg!(unix)));
+        assert_eq!(actual.len(), 26 + 2 * usize::from(cfg!(unix)));
     }
     assert_eq!(
         actual.len(),
         16 + usize::from(cfg!(feature = "native-blocking-wait"))
             + usize::from(cfg!(feature = "ext-interop"))
-            + usize::from(cfg!(all(feature = "ext-interop", unix)))
+            + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
             + 8 * usize::from(cfg!(feature = "graphics"))
     );
 }

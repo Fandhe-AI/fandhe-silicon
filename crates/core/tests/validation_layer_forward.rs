@@ -653,8 +653,8 @@ fn interop_and_graphics_ports_that_disappear_return_unsupported() {
     let (inner, ops, gets) = Counted::with_ports(None, Ports::FirstOnly);
     let device = ValidationLayer::new(Box::new(inner));
     let rows = interop_and_graphics_failable();
-    let expected_rows = 10 * usize::from(cfg!(feature = "ext-interop"))
-        + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
+    let expected_rows = 11 * usize::from(cfg!(feature = "ext-interop"))
+        + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 29 * usize::from(cfg!(feature = "graphics"));
     assert_eq!(rows.len(), expected_rows);
     for (name, call) in rows {
@@ -750,4 +750,16 @@ fn dma_buf_exports_reach_the_wrapped_device() {
         .allocate(8, BufferUsage::EXPORTABLE_DMA_BUF)
         .expect("allocate");
     scoped_device::check_dma_buf_exports(&layer, &buffer);
+}
+
+#[cfg(feature = "ext-interop")]
+#[test]
+fn process_exports_reach_the_wrapped_device() {
+    let (inner, _, _) = Counted::new(None);
+    let layer = ValidationLayer::new(Box::new(inner));
+    let buffer = layer
+        .memory()
+        .allocate(8, BufferUsage::EXPORTABLE)
+        .expect("allocate");
+    scoped_device::check_process_exports(&layer, &buffer);
 }
