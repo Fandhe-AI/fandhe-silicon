@@ -615,7 +615,9 @@ fn the_query_set_port_follows_the_inner_device() {
 /// 口が途中で無くなる試験で使う、描画と外部連携の `Result` を返す操作の表。ほかの口の操作は除く。
 #[cfg(any(feature = "ext-interop", feature = "graphics"))]
 fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
-    const OTHER_PORTS: [&str; 23] = [
+    const OTHER_PORTS: [&str; 25] = [
+        "create_pipeline_with_validation",
+        "create_pipeline_checked_with_validation",
         "create_pipeline",
         "compute_pipeline_extension_values",
         "create_pipeline_checked",
@@ -750,6 +752,34 @@ fn dma_buf_exports_reach_the_wrapped_device() {
         .allocate(8, BufferUsage::EXPORTABLE_DMA_BUF)
         .expect("allocate");
     scoped_device::check_dma_buf_exports(&layer, &buffer);
+}
+
+/// 層を通しても、検証の指定は中の口へそのまま届く。
+#[cfg(feature = "shader-validation")]
+#[test]
+fn an_enabled_shader_validation_reaches_the_inner_port() {
+    use fandhe_silicon_core::execution::{BindingLayout, PipelineInput, PipelineShaderValidation};
+
+    let (inner, ops, _) = Counted::new(None);
+    let device = ValidationLayer::new(Box::new(inner));
+    let compute = device.compute().unwrap();
+    let input = || PipelineInput::Msl {
+        source: "s",
+        entry_point: "main",
+    };
+    let layout = BindingLayout::new(vec![0]);
+    let enabled = PipelineShaderValidation::Enabled;
+    let made = compute.create_pipeline_with_validation(input(), &layout, enabled);
+    assert_eq!(made.unwrap().__backend_id(), 60);
+    let made = compute.create_pipeline_checked_with_validation(input(), &layout, &[], enabled);
+    assert_eq!(made.unwrap().__backend_id(), 61);
+    assert_eq!(
+        *ops.borrow(),
+        vec![
+            "create_pipeline_with_validation",
+            "create_pipeline_checked_with_validation"
+        ]
+    );
 }
 
 #[cfg(feature = "ext-interop")]

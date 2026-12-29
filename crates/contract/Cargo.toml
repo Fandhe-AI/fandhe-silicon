@@ -70,6 +70,8 @@ artifact-inspection = ["backend-metal", "fandhe-silicon-core/artifact-inspection
 pvrtc-probe = ["backend-metal", "objc2-metal?/MTLPixelFormat", "objc2-metal?/MTLTexture"]
 # core の同名 feature（検証の層。説明は docs/validation-layer.md）へ転送する。
 api-validation = ["fandhe-silicon-core/api-validation"]
+# core の同名 feature（パイプラインごとのシェーダーの検証の指定。診断専用）へ転送する。
+shader-validation = ["fandhe-silicon-core/shader-validation"]
 
 [[test]]
 name = "backend_cuda_capability"

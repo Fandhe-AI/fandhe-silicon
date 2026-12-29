@@ -29,6 +29,8 @@ use fandhe_silicon_core::cuda_tile::TileEntry;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::error_scope::ErrorRouter;
+#[cfg(feature = "shader-validation")]
+use fandhe_silicon_core::execution::PipelineShaderValidation;
 use fandhe_silicon_core::execution::{
     Binding, BindingLayout, CacheKey, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps,
     ComputePipelineOptions, ConstantBinding, DispatchOptions, DispatchTimestampWrites, GpuTiming,
@@ -1379,6 +1381,38 @@ impl ComputeOps for Counted {
         self.result(PipelineHandle::__backend_new(59, 11))
     }
 
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_with_validation(
+        &self,
+        _: PipelineInput<'_>,
+        layout: &BindingLayout,
+        validation: PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_with_validation");
+        self.args.borrow_mut().extend([
+            layout.slots.len() as u64,
+            u64::from(validation == PipelineShaderValidation::Enabled),
+        ]);
+        self.result(PipelineHandle::__backend_new(60, 11))
+    }
+
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_checked_with_validation(
+        &self,
+        _: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+        validation: PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_checked_with_validation");
+        self.args.borrow_mut().extend([
+            layout.slots.len() as u64,
+            declared.len() as u64,
+            u64::from(validation == PipelineShaderValidation::Enabled),
+        ]);
+        self.result(PipelineHandle::__backend_new(61, 11))
+    }
+
     fn pipeline_cache_key(&self, _: &PipelineInput<'_>, bounds_checked: bool) -> Option<CacheKey> {
         self.op("pipeline_cache_key");
         Some(cache_key(bounds_checked))
@@ -2523,6 +2557,25 @@ pub fn port_failable() -> Vec<Failable> {
         allow(unused_mut)
     )]
     let mut rows: Vec<Failable> = vec![
+        #[cfg(feature = "shader-validation")]
+        ("create_pipeline_with_validation", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_with_validation(input(), &layout(), Default::default())
+                .map(drop)
+        }),
+        #[cfg(feature = "shader-validation")]
+        ("create_pipeline_checked_with_validation", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_checked_with_validation(
+                    input(),
+                    &layout(),
+                    &[],
+                    Default::default(),
+                )
+                .map(drop)
+        }),
         ("create_pipeline", |d| {
             d.compute()
                 .unwrap()

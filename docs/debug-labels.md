@@ -37,10 +37,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `LABEL_DELIVERY` | `cap:LABEL_DELIVERY` | 記録先や資源に付けた名前が、GPU の側の道具から見えるか |
 | `CAPTURE_REGION` | `cap:CAPTURE_REGION` | queue の投入の区間を捕捉できるか |
 | `CAPTURE_DEVICE` | `cap:CAPTURE_DEVICE` | device 全体の投入を捕捉できるか |
-| `DEBUG_CAPABILITY_KEYS` | 上の 3 つをこの順に並べた一覧 | - |
+| `PIPELINE_SHADER_VALIDATION` | `cap:PIPELINE_SHADER_VALIDATION` | パイプラインにだけシェーダーの検証を効かせる指定を使えるか |
+| `DEBUG_CAPABILITY_KEYS` | 上の 4 つをこの順に並べた一覧 | - |
 
 - 鍵があることは、使えることを意味しない。行の無い表の答えは `UNLISTED_FEATURE_QUERY`
-- `STRICT_WEBGPU_COMPLIANCE` の旗があるとき、3 つとも非対応（理由 `NotSupported`）になる
+- `STRICT_WEBGPU_COMPLIANCE` の旗があるとき、4 つとも非対応（理由 `NotSupported`）になる
 
 ## Metal の動き
 

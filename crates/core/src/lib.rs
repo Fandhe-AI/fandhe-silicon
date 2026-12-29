@@ -66,6 +66,8 @@
 //!
 //! feature `wgsl` を有効にしたときだけ、WGSL のソース上の範囲の型と、offset から行・列を求める部品・診断の位置を作る部品（`wgsl` モジュール）が公開される。
 //!
+//! feature `shader-validation` を有効にしたときだけ、パイプラインごとの検証の指定の型（`execution::PipelineShaderValidation`）と、それを受ける `execution::ComputeOps` の 2 つの作成の口が公開される。
+//!
 //! feature `api-validation` を有効にしたときだけ、device を包む検証の層の型（`validation_layer` モジュール）が公開される。
 #![forbid(unsafe_code)]
 

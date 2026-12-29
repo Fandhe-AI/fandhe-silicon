@@ -211,6 +211,19 @@ mod metal_cache_scratch;
 ))]
 mod no_pipeline_cache;
 
+// パイプラインごとのシェーダーの検証を効かせられない背後実装が使う断り（TASK-1570 のポインタ）。
+#[cfg(all(
+    feature = "shader-validation",
+    any(
+        all(feature = "backend-metal", any(target_os = "macos", test)),
+        all(
+            any(feature = "backend-vulkan", feature = "backend-cuda"),
+            not(target_arch = "wasm32")
+        )
+    )
+))]
+mod no_pipeline_shader_validation;
+
 // フローの試験が device に届けた確保・dispatch の記録・投入を控えて期待と照らす試験用の部品（TASK-433 のポインタ）。
 #[cfg(all(
     test,
