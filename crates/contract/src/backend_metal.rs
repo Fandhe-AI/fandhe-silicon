@@ -25319,7 +25319,7 @@ mod imp {
     /// 読み戻しの結果を受ける callback。投入が終わった後の駆動の中で 1 回だけ呼ぶ。
     type ReadCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
 
-    /// 読み戻し（`download_async`・`download_blocking`）の待ちの間に、そのバッファを使う投入・記録・`upload` を拒むときの文言。
+    /// 読み戻し（`download_async`・`download_blocking`）の待ちの間に、そのバッファを使う投入・記録・`upload`・対応付けを拒むときの文言。
     const PENDING_READ: &str = "buffer has a read-back waiting for its submissions";
 
     /// `free` が読み戻しの待ちを取り消すときに callback へ渡す文言。
@@ -25382,7 +25382,7 @@ mod imp {
 
     /// `download_blocking` が待って読み終えるまで、そのバッファを読み戻しの待ちとして数える印。
     ///
-    /// 生きている間、そのバッファを使う記録・投入・`upload` は `PENDING_READ` で拒まれる。どの経路で戻っても落とすときに外れる。
+    /// 生きている間、そのバッファを使う記録・投入・`upload`・対応付けは `PENDING_READ` で拒まれる。どの経路で戻っても落とすときに外れる。
     #[cfg(feature = "native-blocking-wait")]
     struct HeldRead<'a> {
         device: &'a MetalDevice,
@@ -34835,6 +34835,9 @@ mod imp {
     // バッファの対応付けの、device の要る試験（TASK-323 のポインタ）。
     #[cfg(test)]
     mod buffer_map_device_tests;
+    // CPU の演算と GPU の処理の順の、device の要る試験（TASK-1814 のポインタ）。
+    #[cfg(all(test, feature = "cpu-ops"))]
+    mod cpu_gpu_order_device_tests;
     // グループの数をバッファから読む dispatch の、device の要る試験（TASK-777 のポインタ）。
     #[cfg(test)]
     mod indirect_dispatch_device_tests;
@@ -49452,7 +49455,7 @@ mod imp {
             );
         }
 
-        // ここから 5 本は TASK-1814 のポインタ。
+        // ここから 6 本は TASK-1814 のポインタ。
         /// `download_blocking` は、書き先を使う投入が終わるまで待ってから、書かれた内容を返す。使う投入の無いバッファは待たない。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -49528,6 +49531,42 @@ mod imp {
             assert_eq!(*seen.lock().expect("lock"), [Ok(ramp())]);
             assert_eq!(device.upload(&dst, 0, &[0; 4]), Ok(()));
             assert_eq!(copy(&other, &dst).1, Ok(()));
+        }
+
+        /// 待つ間の対応付けは、投入が終わった後も含めて `PENDING_READ` で拒まれ、戻った後は通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_mapping_is_refused_while_download_blocking_waits() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let mut dst = device
+                .allocate(LEN, rw() | BufferUsage::MAP_READ)
+                .expect("allocate");
+            device
+                .upload(&dst, 0, &[0xEE; LEN as usize])
+                .expect("upload");
+            arm(&device);
+            submit_copy(&device, &src, &dst);
+            let map = |device: &MetalDevice| {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                device.map_async(
+                    &dst,
+                    MapMode::Read,
+                    0,
+                    LEN,
+                    Box::new(move |result| sender.send(result).expect("send")),
+                );
+                receiver.try_recv().expect("called in the call")
+            };
+            let refused = Err(ContractError::InvalidArgument(PENDING_READ.into()));
+            let read = device.read_after_wait(&dst, 0, LEN, |device, groups| {
+                assert_eq!(map(device), refused);
+                device.wait_groups(groups);
+                assert_eq!(map(device), refused);
+            });
+            assert_eq!(read, Ok(ramp()));
+            assert_eq!(map(&device), Ok(()));
+            assert_eq!(device.unmap(&mut dst), Ok(()));
         }
 
         /// 引数の誤りと長さ 0 は、使った投入が終わるのを待たずに返る。
