@@ -1,5 +1,5 @@
 //! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。背後実装へは `__backend_translate_cuda_c` だけを渡す。
-//! 組み立ては MSL の出力（`msl`）と共通で、組み立てから分けた字句は `dialect` から引く。
+//! 組み立ては MSL の出力（`msl`）・GLSL の出力（`glsl`）と共通で、組み立てから分けた字句は `dialect` から引く。
 //!
 //! 出力は型の宣言、利用者の関数（参照先が先）、入口の順に並ぶ。
 //! 受ける文・式・型だけを通し、ほかは固定の英語の句で断る。
@@ -135,7 +135,7 @@ impl Output {
     }
 
     /// 型の宣言の行を足す。
-    fn type_line(&mut self, line: &str) -> Result<(), &'static str> {
+    pub(super) fn type_line(&mut self, line: &str) -> Result<(), &'static str> {
         self.fits(line.len())?;
         self.types.push_str(line);
         self.types.push('\n');
@@ -159,7 +159,7 @@ pub(super) struct StructEntry {
 }
 
 /// 出力の型 1 つの中身。
-enum Shape<'a> {
+pub(super) enum Shape<'a> {
     /// メンバー `m<位置>` の型の並び。
     Members(&'a [String]),
     /// 要素の型 `element` の `count` 個の配列 `e`。
@@ -260,6 +260,10 @@ fn numbered(name: &str, prefix: char) -> bool {
 
 /// 入口の名前として出す綴り。
 fn entry_name(dialect: Dialect, name: &str) -> &str {
+    // GLSL の入口は `main` に限る。
+    if dialect.is_glsl() {
+        return "main";
+    }
     let mut bytes = name.bytes();
     let shaped = bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -547,15 +551,18 @@ impl<'t> Translator<'t, '_> {
         let number = self.types.count;
         self.types.count = number.checked_add(1).ok_or(FAILED)?;
         let name = format!("T{number}");
-        let fields = match shape {
+        let fields = match &shape {
             Shape::Members(types) => (0u32..)
-                .zip(types)
+                .zip(types.iter())
                 .map(|(i, ty)| format!(" {ty} m{i};"))
                 .collect(),
             Shape::Elements { element, count } => format!(" {element} e[{count}];"),
         };
         self.out
             .type_line(&format!("struct {name} {{{fields} }};"))?;
+        if self.dialect.is_glsl() {
+            self.zero_function(&name, &shape)?;
+        }
         Ok(name)
     }
 
@@ -817,8 +824,11 @@ impl<'t> Translator<'t, '_> {
 
     /// 入口の宣言の行。CUDA C の仮引数はポインタ `b<番号>` の列と長さ `n<番号>` の列。
     fn signature(&mut self, name: &str, validated: &ValidatedCompute) -> Result<(), &'static str> {
-        if self.dialect == Dialect::Msl {
-            return self.msl_signature(name, validated);
+        match self.dialect {
+            Dialect::CudaC => {}
+            Dialect::Msl => return self.msl_signature(name, validated),
+            // バッファ・長さ・組み込み値は大域の名前なので、仮引数は無い。
+            Dialect::Glsl { .. } => return self.out.line(&format!("void {name}() {{")),
         }
         let buffers = validated.storage_buffers();
         let bytes = self.dialect.bytes().ok_or(FAILED)?;

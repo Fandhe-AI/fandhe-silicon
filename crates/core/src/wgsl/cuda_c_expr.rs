@@ -257,18 +257,26 @@ fn scalar_operation(
             format!("{b} == 0u")
         }
     };
+    // GLSL の `&`・`|` は整数だけ。
+    let logical = kind == Kind::Bool && dialect.is_glsl();
     let symbol = match operator {
         Op::Add => "+",
         Op::Subtract => "-",
         Op::Multiply => "*",
+        Op::And if logical => "&&",
+        Op::Or if logical => "||",
         Op::And => "&",
         Op::Or => "|",
         Op::Xor => "^",
-        Op::Divide if integer => return Ok(format!("{} ? {a} : {a} / {b}", undivided())),
+        Op::Divide if integer => {
+            let quotient = dialect.quotient(kind, a, b);
+            return Ok(format!("{} ? {a} : {quotient}", undivided()));
+        }
         Op::Divide if kind == Kind::F32 => "/",
         Op::Modulo if integer => {
             let zero = kind.zero(dialect);
-            return Ok(format!("{} ? {zero} : {a} % {b}", undivided()));
+            let remainder = dialect.remainder(kind, a, b);
+            return Ok(format!("{} ? {zero} : {remainder}", undivided()));
         }
         Op::ShiftLeft if signed => {
             let shifted = format!("({} << ({b} & 31u))", dialect.cast(Kind::U32, a));
@@ -418,7 +426,9 @@ fn builtin_leaf(
         ("cos", F32, [x]) => dialect.math("cos", x),
         ("tan", F32, [x]) => dialect.math("tan", x),
         ("tanh", F32, [x]) => dialect.math("tanh", x),
-        ("fma", F32, [x, y, z]) => dialect.math("fma", &format!("{x}, {y}, {z}")),
+        ("fma", F32, [x, y, z]) if dialect.has_fma() => {
+            dialect.math("fma", &format!("{x}, {y}, {z}"))
+        }
         ("mix", F32, [x, y, t]) => format!("{x} * ({one} - {t}) + {y} * {t}"),
         ("select", _, [otherwise, then, condition]) => {
             format!("{condition} ? {then} : {otherwise}")
@@ -517,7 +527,10 @@ impl Translator<'_, '_> {
         } else {
             Aggregate::Members
         };
-        Ok(self.dialect.composite(form, list))
+        match self.dialect.composite(form, list) {
+            Some(text) => Ok(text),
+            None => self.constructed(ty, list),
+        }
     }
 
     /// 式を書き、値の字句を返す。`target` は定数式の行き先の型。
@@ -583,6 +596,10 @@ impl Translator<'_, '_> {
             return Ok(Some(Value { text, ty }));
         }
         let spelled = self.type_name(&ty)?;
+        if self.dialect.is_glsl() {
+            let name = self.assigned_constant(&value, &ty, &spelled, expression.span)?;
+            return Ok(Some(Value { text: name, ty }));
+        }
         let literal = self.composite_literal(&value, expression.span)?;
         let name = self.temporary()?;
         let constant = self.dialect.constant();
@@ -614,8 +631,9 @@ impl Translator<'_, '_> {
         self.budget
             .tick(value.scalar_count(), span)
             .map_err(|_| super::cuda_c::TOO_MANY_STEPS)?;
-        let (members_open, members_close) = self.dialect.brackets(Aggregate::Members);
-        let (elements_open, elements_close) = self.dialect.brackets(Aggregate::Elements);
+        let brackets = |form| self.dialect.brackets(form).ok_or(FAILED);
+        let (members_open, members_close) = brackets(Aggregate::Members)?;
+        let (elements_open, elements_close) = brackets(Aggregate::Elements)?;
         let mut text = String::new();
         let mut stack = vec![Piece::Value(value)];
         while let Some(piece) = stack.pop() {
@@ -653,6 +671,69 @@ impl Translator<'_, '_> {
             self.out.fits(text.len())?;
         }
         Ok(text)
+    }
+
+    /// まとまりの定数を、宣言と葉ごとの代入で一時の変数に作る（GLSL）。
+    /// GLSL ES 3.10 に初期化の並びは無い。
+    fn assigned_constant(
+        &mut self,
+        value: &ConstValue,
+        ty: &Type,
+        spelled: &str,
+        span: Span,
+    ) -> Result<String, &'static str> {
+        let mut literals = self.scalar_literals(value, span)?.into_iter();
+        let name = self.temporary()?;
+        self.out.line(&format!("  {spelled} {name};"))?;
+        self.leaves(ty, 0, false, |t, path, _, _| {
+            let literal = literals.next().ok_or(FAILED)?;
+            t.out.line(&format!("  {name}{path} = {literal};"))
+        })?;
+        // 葉と定数のスカラーは 1 対 1。
+        if literals.next().is_some() {
+            return Err(FAILED);
+        }
+        Ok(name)
+    }
+
+    /// まとまりの定数のスカラーの字句を、葉の順に並べる。明示のスタックでたどる。
+    fn scalar_literals(&self, value: &ConstValue, span: Span) -> Result<Vec<String>, &'static str> {
+        self.budget
+            .tick(value.scalar_count(), span)
+            .map_err(|_| super::cuda_c::TOO_MANY_STEPS)?;
+        let mut literals = Vec::new();
+        let mut length = 0usize;
+        let mut stack = vec![Piece::Value(value)];
+        while let Some(piece) = stack.pop() {
+            let scalar = match piece {
+                Piece::Scalar(v) | Piece::Value(ConstValue::Scalar(v)) => v,
+                Piece::Value(ConstValue::Vector(items)) => {
+                    stack.extend(items.iter().rev().map(Piece::Scalar));
+                    continue;
+                }
+                Piece::Value(ConstValue::Matrix(columns)) => {
+                    let scalars = columns.iter().rev().flat_map(|c| c.iter().rev());
+                    stack.extend(scalars.map(Piece::Scalar));
+                    continue;
+                }
+                Piece::Value(ConstValue::Array { items, .. }) => {
+                    stack.extend(items.iter().rev().map(Piece::Value));
+                    continue;
+                }
+                Piece::Value(ConstValue::Struct { members, .. }) => {
+                    stack.extend(members.iter().rev().map(Piece::Value));
+                    continue;
+                }
+                Piece::Value(ConstValue::BuiltinResult { .. }) | Piece::Text(_) => {
+                    return Err(UNSUPPORTED_TYPE);
+                }
+            };
+            let literal = scalar_literal(self.dialect, scalar)?;
+            length = length.saturating_add(literal.len());
+            self.out.fits(length)?;
+            literals.push(literal);
+        }
+        Ok(literals)
     }
 
     /// 新しい一時の変数の名前。
@@ -935,7 +1016,7 @@ impl Translator<'_, '_> {
             .ok_or(UNSUPPORTED_EXPRESSION)
     }
 
-    /// 64 ビットの一時の変数へ受ける。
+    /// [`Dialect::wide`] の型の一時の変数へ受ける。
     fn wide(&mut self, text: &str) -> Result<String, &'static str> {
         let name = self.temporary()?;
         let (constant, wide) = (self.dialect.constant(), self.dialect.wide());
@@ -944,9 +1025,9 @@ impl Translator<'_, '_> {
         Ok(name)
     }
 
-    /// 添字の値を 64 ビットの字句にする。実行時の値は 1 回だけ評価して一時の変数に受ける。
+    /// 添字の値を [`Dialect::wide`] の型の字句にする。実行時の値は 1 回だけ評価して一時の変数に受ける。
     ///
-    /// `i32` は符号を保って広げるので、負の値は 2^63 以上になり、範囲の外になる。
+    /// `i32` の負の値は範囲の外になる（[`Dialect::widened`]）。
     fn wide_index(&mut self, index: &Expression) -> Result<String, &'static str> {
         if self.stage(index)? != Stage::Runtime {
             return Ok(format!(
