@@ -14,9 +14,9 @@ use super::ast::{
 use super::const_eval::{ConstValue, ScalarValue, size_len};
 use super::cuda_c::{
     FAILED, Translator, UNSUPPORTED_EXPRESSION, UNSUPPORTED_STATEMENT, UNSUPPORTED_TARGET,
-    UNSUPPORTED_TYPE, failed, layout_failed,
+    UNSUPPORTED_TYPE, failed, layout_failed, zero,
 };
-use super::dialect::Dialect;
+use super::dialect::{Aggregate, Dialect};
 use super::host_layout::HostLayout;
 use super::resolve::{Binding, LocalKind};
 use super::span::Span;
@@ -203,16 +203,16 @@ fn leaf_paths(ty: &Type) -> Vec<Vec<String>> {
 }
 
 /// 列ごとの葉の字句から、ベクトルか行列の初期化の字句を作る。スカラーはその字句のまま。
-fn assembled(ty: &Type, columns: &[Vec<String>]) -> String {
+fn assembled(dialect: Dialect, ty: &Type, columns: &[Vec<String>]) -> String {
     if matches!(ty, Type::Scalar(_)) {
         return columns.iter().flatten().map(String::as_str).collect();
     }
     let braced: Vec<String> = columns
         .iter()
-        .map(|c| format!("{{{}}}", c.join(", ")))
+        .map(|c| dialect.composite(Aggregate::Members, &c.join(", ")))
         .collect();
     match ty {
-        Type::Matrix { .. } => format!("{{{}}}", braced.join(", ")),
+        Type::Matrix { .. } => dialect.composite(Aggregate::Members, &braced.join(", ")),
         _ => braced.concat(),
     }
 }
@@ -591,6 +591,8 @@ impl Translator<'_, '_> {
         self.budget
             .tick(value.scalar_count(), span)
             .map_err(|_| super::cuda_c::TOO_MANY_STEPS)?;
+        let (members_open, members_close) = self.dialect.brackets(Aggregate::Members);
+        let (elements_open, elements_close) = self.dialect.brackets(Aggregate::Elements);
         let mut text = String::new();
         let mut stack = vec![Piece::Value(value)];
         while let Some(piece) = stack.pop() {
@@ -601,23 +603,27 @@ impl Translator<'_, '_> {
                     text.push_str(&scalar_literal(self.dialect, v)?)
                 }
                 Piece::Value(ConstValue::Vector(items)) => {
-                    push_list(&mut stack, "{", "}", items.iter().map(Piece::Scalar));
+                    let items = items.iter().map(Piece::Scalar);
+                    push_list(&mut stack, members_open, members_close, items);
                 }
                 Piece::Value(ConstValue::Matrix(columns)) => {
-                    stack.push(Piece::Text("}"));
+                    stack.push(Piece::Text(members_close));
                     for (index, column) in columns.iter().enumerate().rev() {
-                        push_list(&mut stack, "{", "}", column.iter().map(Piece::Scalar));
+                        let column = column.iter().map(Piece::Scalar);
+                        push_list(&mut stack, members_open, members_close, column);
                         if index > 0 {
                             stack.push(Piece::Text(", "));
                         }
                     }
-                    stack.push(Piece::Text("{"));
+                    stack.push(Piece::Text(members_open));
                 }
                 Piece::Value(ConstValue::Array { items, .. }) => {
-                    push_list(&mut stack, "{{", "}}", items.iter().map(Piece::Value));
+                    let items = items.iter().map(Piece::Value);
+                    push_list(&mut stack, elements_open, elements_close, items);
                 }
                 Piece::Value(ConstValue::Struct { members, .. }) => {
-                    push_list(&mut stack, "{", "}", members.iter().map(Piece::Value));
+                    let members = members.iter().map(Piece::Value);
+                    push_list(&mut stack, members_open, members_close, members);
                 }
                 Piece::Value(ConstValue::BuiltinResult { .. }) => return Err(UNSUPPORTED_TYPE),
             }
@@ -725,7 +731,10 @@ impl Translator<'_, '_> {
             [one] => self.bind(&Type::Scalar(scalar), one),
             _ => {
                 let ty = vector_of(parts.len(), scalar)?;
-                self.bind(&ty, &format!("{{{}}}", parts.join(", ")))
+                let text = self
+                    .dialect
+                    .composite(Aggregate::Members, &parts.join(", "));
+                self.bind(&ty, &text)
             }
         }
     }
@@ -1190,8 +1199,10 @@ impl Translator<'_, '_> {
             parts.push(format!("{}{}", base.text, step.suffix));
         }
         let ty = vector_of(picked.len(), scalar)?;
-        self.bind(&ty, &format!("{{{}}}", parts.join(", ")))
-            .map(Operand::Value)
+        let text = self
+            .dialect
+            .composite(Aggregate::Members, &parts.join(", "));
+        self.bind(&ty, &text).map(Operand::Value)
     }
 
     #[inline(never)]
@@ -1276,9 +1287,7 @@ impl Translator<'_, '_> {
         let spelled = self.type_name(&place.ty)?;
         let name = self.temporary()?;
         let initial = if guarded {
-            let zero =
-                Kind::of(&place.ty).map_or_else(|_| "{}".to_string(), |k| k.zero(self.dialect));
-            format!(" = {zero}")
+            format!(" = {}", zero(self.dialect, &place.ty))
         } else {
             String::new()
         };
@@ -1372,7 +1381,7 @@ impl Translator<'_, '_> {
                     self.step()?;
                     *path = apply(format!("{}{path}", current.text))?;
                 }
-                assembled(&current.ty, &columns)
+                assembled(self.dialect, &current.ty, &columns)
             };
             current = self.bind(&current.ty, &text)?;
         }
@@ -1519,7 +1528,7 @@ impl Translator<'_, '_> {
                 text
             };
         }
-        self.bind(result, &assembled(result, &columns))
+        self.bind(result, &assembled(self.dialect, result, &columns))
     }
 
     /// 行列の積。列優先の並びで、成分ごとの積和を書く。
@@ -1568,7 +1577,7 @@ impl Translator<'_, '_> {
         if matches!(result, Type::Vector { .. }) {
             built = vec![built.into_iter().flatten().collect()];
         }
-        self.bind(result, &assembled(result, &built))
+        self.bind(result, &assembled(self.dialect, result, &built))
     }
 
     /// 呼ぶ先が利用者の関数なら、その宣言の添字。
@@ -1685,7 +1694,7 @@ impl Translator<'_, '_> {
             *path = builtin_leaf(self.dialect, name, kind, &parts)?;
             self.out.fits(path.len())?;
         }
-        Ok(assembled(result, &columns))
+        Ok(assembled(self.dialect, result, &columns))
     }
 
     /// 内積。`i32` は `unsigned int` で掛けて足してから戻す。
@@ -1742,7 +1751,7 @@ impl Translator<'_, '_> {
             self.step()?;
             *path = reinterpreted(self.dialect, from, to, &side(value, path))?;
         }
-        Ok(assembled(result, &columns))
+        Ok(assembled(self.dialect, result, &columns))
     }
 
     /// 型を呼ぶ形。引数が仮引数の型を持てば並べて作り、持たなければ 1 つの値を変換する。
@@ -1779,7 +1788,7 @@ impl Translator<'_, '_> {
             self.step()?;
             *path = converted(self.dialect, from, to, &side(&value, path))?;
         }
-        self.bind(result, &assembled(result, &columns))
+        self.bind(result, &assembled(self.dialect, result, &columns))
     }
 
     /// 引数の並びから、ベクトル・行列・固定長の配列・構造体を作る。
@@ -1806,16 +1815,17 @@ impl Translator<'_, '_> {
                     _ => leaves.len().max(1),
                 };
                 let columns: Vec<Vec<String>> = leaves.chunks(height).map(<[_]>::to_vec).collect();
-                assembled(result, &columns)
+                assembled(self.dialect, result, &columns)
             }
             Type::Array { .. } | Type::Struct(_) => {
                 let parts: Vec<&str> = args.iter().map(|a| a.text.as_str()).collect();
                 let list = parts.join(", ");
-                if matches!(result, Type::Array { .. }) {
-                    format!("{{{{{list}}}}}")
+                let form = if matches!(result, Type::Array { .. }) {
+                    Aggregate::Elements
                 } else {
-                    format!("{{{list}}}")
-                }
+                    Aggregate::Members
+                };
+                self.dialect.composite(form, &list)
             }
             _ => return Err(UNSUPPORTED_EXPRESSION),
         };

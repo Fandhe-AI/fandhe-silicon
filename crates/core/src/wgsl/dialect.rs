@@ -5,6 +5,15 @@
 use super::cuda_c_expr::{Input, Kind};
 use super::msl::input_name;
 
+/// まとまりの値の初期化の形。
+#[derive(Clone, Copy)]
+pub(super) enum Aggregate {
+    /// メンバーの並び（構造体・ベクトル・行列）。
+    Members,
+    /// 配列の要素の並び。
+    Elements,
+}
+
 /// 出力の言語。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dialect {
@@ -54,6 +63,30 @@ impl Dialect {
     pub(super) fn int_literal(self, value: i32) -> String {
         let bits = u32::from_ne_bytes(value.to_ne_bytes());
         self.cast(Kind::I32, &format!("{bits}u"))
+    }
+
+    /// まとまりの初期化の開きと閉じの字句。
+    pub(super) fn brackets(self, form: Aggregate) -> (&'static str, &'static str) {
+        match form {
+            Aggregate::Members => ("{", "}"),
+            Aggregate::Elements => ("{{", "}}"),
+        }
+    }
+
+    /// `, ` で区切った字句 `list` から、まとまりの初期化の字句を作る。
+    pub(super) fn composite(self, form: Aggregate, list: &str) -> String {
+        let (open, close) = self.brackets(form);
+        format!("{open}{list}{close}")
+    }
+
+    /// 型の名前を書かずに置く、まとまりの 0 の字句。
+    pub(super) fn empty(self) -> &'static str {
+        "{}"
+    }
+
+    /// 型 `ty` の、まとまりの 0 の値の字句。代入の右辺に置ける。
+    pub(super) fn empty_value(self, ty: &str) -> String {
+        format!("{ty}{{}}")
     }
 
     /// `unsigned int` の字句 `x` のビットの並びを `float` にする字句。

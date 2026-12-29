@@ -849,7 +849,7 @@ impl<'t> Translator<'t, '_> {
                 let text = match &d.initializer {
                     Some(initializer) => self.value(initializer, &ty)?.text,
                     // 代入では、まとまりの 0 に型の名前が要る。
-                    None if hoisted && Kind::of(&ty).is_err() => format!("{spelled}{{}}"),
+                    None if hoisted && Kind::of(&ty).is_err() => self.dialect.empty_value(&spelled),
                     None => zero(self.dialect, &ty),
                 };
                 if hoisted {
@@ -1125,9 +1125,9 @@ fn fields(ty: &str, count: usize) -> String {
 }
 
 /// 初期値の無い `var` の字句。
-fn zero(dialect: Dialect, ty: &Type) -> String {
+pub(super) fn zero(dialect: Dialect, ty: &Type) -> String {
     match Kind::of(ty) {
         Ok(kind) => kind.zero(dialect),
-        Err(_) => "{}".to_string(),
+        Err(_) => dialect.empty().to_string(),
     }
 }
