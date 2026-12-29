@@ -190,9 +190,9 @@ mod tests {
         calls
             .iter()
             .filter_map(|logged| match logged.call {
-                Call::Gl(call @ (GlCall::BindBuffer | GlCall::MemoryBarrier)) => {
-                    Some(format!("{}({})", call.function(), logged.args))
-                }
+                Call::Gl(
+                    call @ (GlCall::BindBuffer | GlCall::BindTexture | GlCall::MemoryBarrier),
+                ) => Some(format!("{}({})", call.function(), logged.args)),
                 _ => None,
             })
             .collect()
