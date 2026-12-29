@@ -147,10 +147,10 @@ mod tests {
                 .answering(Call::Gl(GlCall::GenBuffers), &[22])
                 .answering(Call::Gl(GlCall::GenBuffers), buffers)
                 .answering(Call::Gl(GlCall::GenFramebuffers), &[33, 44])
-                .answering(Call::Gl(GlCall::FenceSync), &[81, 82, 83, 84])
-                .answering(Call::Gl(GlCall::GetSynciv), &[0x9119; 16])
-                .answering(Call::Gl(GlCall::ClientWaitSync), &[0x911C; 16])
-                .answering(Call::Gl(GlCall::GetError), &[0; 64]);
+                .answering(Call::Gl(GlCall::FenceSync), &[81; 16])
+                .answering(Call::Gl(GlCall::GetSynciv), &[0x9119; 64])
+                .answering(Call::Gl(GlCall::ClientWaitSync), &[0x911C; 64])
+                .answering(Call::Gl(GlCall::GetError), &[0; 256]);
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
             let part = Arc::new(GlPart {
@@ -314,5 +314,195 @@ mod tests {
         let desc =
             TextureDescriptor::new(TextureDimension::D2, size, TextureFormat::R32Uint, usage);
         device.create_texture(&desc).unwrap()
+    }
+
+    const STORAGE: BufferUses = BufferUses::STORAGE_READ_WRITE;
+
+    fn buffer_calls(
+        fixture: &Fixture,
+        device: &GlDevice,
+        transitions: &[(&BufferHandle, BufferUses, BufferUses)],
+    ) -> Vec<String> {
+        fixture.barrier_calls(device, |encoder| {
+            device
+                .record_buffer_transitions(encoder, transitions)
+                .unwrap();
+        })
+    }
+
+    // GL-278
+    #[test]
+    fn each_destination_binds_its_target_around_the_barrier() {
+        let rows: [(BufferUses, &str, Option<&str>); 10] = [
+            (BufferUses::VERTEX, "0x0001", Some("0x8892")),
+            (BufferUses::INDEX, "0x0002", Some("0x8893")),
+            (BufferUses::UNIFORM, "0x0004", None),
+            (BufferUses::INDIRECT, "0x0040", Some("0x8F3F")),
+            (BufferUses::COPY_SRC, "0x0280", Some("0x88EC")),
+            (BufferUses::COPY_DST, "0x0280", Some("0x88EB")),
+            (BufferUses::MAP_READ, "0x0200", None),
+            (BufferUses::MAP_WRITE, "0x0200", None),
+            (BufferUses::STORAGE_READ_ONLY, "0x2000", None),
+            (BufferUses::STORAGE_READ_WRITE, "0x2000", None),
+        ];
+        let (fixture, device) = Fixture::open(DESKTOP, &[61]);
+        let buffer = device.allocate(16, UPLOAD).unwrap();
+        for (to, bits, target) in rows {
+            let barrier = format!("glMemoryBarrier({bits})");
+            let expected = match target {
+                Some(target) => vec![
+                    format!("glBindBuffer({target} 61)"),
+                    barrier,
+                    format!("glBindBuffer({target} 0)"),
+                ],
+                None => vec![barrier],
+            };
+            let calls = buffer_calls(&fixture, &device, &[(&buffer, STORAGE, to)]);
+            assert_eq!(calls, expected, "{to:?}");
+        }
+    }
+
+    // GL-278
+    #[test]
+    fn several_destination_usages_are_one_barrier_with_every_target() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[61]);
+        let buffer = device.allocate(16, UPLOAD).unwrap();
+        let to = BufferUses::VERTEX | BufferUses::INDIRECT | BufferUses::UNIFORM;
+        let calls = buffer_calls(&fixture, &device, &[(&buffer, STORAGE, to)]);
+        assert_eq!(
+            calls,
+            [
+                "glBindBuffer(0x8892 61)",
+                "glBindBuffer(0x8F3F 61)",
+                "glMemoryBarrier(0x0045)",
+                "glBindBuffer(0x8892 0)",
+                "glBindBuffer(0x8F3F 0)",
+            ]
+        );
+    }
+
+    // GL-189・GL-277
+    #[test]
+    fn a_buffer_transition_from_anything_but_a_storage_write_sends_nothing() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[61, 62]);
+        let first = device.allocate(16, UPLOAD).unwrap();
+        let second = device.allocate(16, UPLOAD).unwrap();
+        let from = [
+            BufferUses::MAP_WRITE,
+            BufferUses::COPY_DST,
+            BufferUses::INCLUSIVE,
+        ];
+        for from in from {
+            let calls = buffer_calls(&fixture, &device, &[(&first, from, BufferUses::UNIFORM)]);
+            assert_eq!(calls, [""; 0], "{from:?}");
+        }
+        // 1 回の記録の中でも、要る遷移だけを送る。
+        let transitions = [
+            (&first, BufferUses::COPY_DST, BufferUses::UNIFORM),
+            (&second, STORAGE, BufferUses::UNIFORM),
+        ];
+        let calls = buffer_calls(&fixture, &device, &transitions);
+        assert_eq!(calls, ["glMemoryBarrier(0x0004)"]);
+    }
+
+    // GL-277
+    #[test]
+    fn a_context_without_memory_barriers_records_nothing() {
+        let core = ContextProfile::Core;
+        for (context, sent) in [
+            (ContextVersion::Es((3, 0)), false),
+            (ContextVersion::Desktop((4, 1), core), false),
+            (ContextVersion::Es((3, 1)), true),
+            (ContextVersion::Desktop((4, 2), core), true),
+        ] {
+            let (fixture, device) = Fixture::open(context, &[61]);
+            let buffer = device.allocate(16, UPLOAD).unwrap();
+            let transitions = [(&buffer, STORAGE, BufferUses::UNIFORM)];
+            let calls = buffer_calls(&fixture, &device, &transitions);
+            assert_eq!(calls.len(), usize::from(sent), "{context:?}");
+        }
+    }
+
+    // GL-277
+    #[test]
+    fn a_refused_buffer_records_nothing() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[61, 62]);
+        let (_second, other) = Fixture::open(DESKTOP, &[61]);
+        let buffer = device.allocate(16, UPLOAD).unwrap();
+        let freed = device.allocate(16, UPLOAD).unwrap();
+        let foreign = other.allocate(16, UPLOAD).unwrap();
+        let (id, generation) = (freed.__backend_id(), freed.__backend_generation());
+        let stale = BufferHandle::__backend_new(generation, id, device.id, 16, UPLOAD);
+        device.free(freed);
+        let calls = fixture.barrier_calls(&device, |encoder| {
+            let valid = (&buffer, STORAGE, BufferUses::UNIFORM);
+            let result = device.record_buffer_transitions(
+                encoder,
+                &[valid, (&foreign, STORAGE, BufferUses::UNIFORM)],
+            );
+            assert_eq!(result, Err(ContractError::DeviceMismatch));
+            let result = device.record_buffer_transitions(
+                encoder,
+                &[valid, (&stale, STORAGE, BufferUses::UNIFORM)],
+            );
+            assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        });
+        assert_eq!(calls, [""; 0]);
+    }
+
+    // GL-278
+    #[test]
+    fn a_buffer_freed_after_the_record_fails_the_submission() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[61]);
+        let buffer = device.allocate(16, UPLOAD).unwrap();
+        let mut encoder = device.create_encoder();
+        device
+            .record_buffer_transitions(&mut encoder, &[(&buffer, STORAGE, BufferUses::UNIFORM)])
+            .unwrap();
+        device.free(buffer);
+        let (result, calls) = fixture
+            .source
+            .simulation
+            .during(|| device.submit_recorded(vec![encoder], &[], &[]));
+        assert!(
+            matches!(result, Err(ContractError::InvalidArgument(_))),
+            "{result:?}"
+        );
+        assert_eq!(barriers(&calls), [""; 0]);
+    }
+
+    // GL-278
+    #[test]
+    fn a_buffer_without_a_gl_object_gets_the_barrier_without_a_binding() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[]);
+        let buffer = device
+            .allocate(16, BufferUsage::MAP_WRITE | UPLOAD)
+            .unwrap();
+        let calls = buffer_calls(&fixture, &device, &[(&buffer, STORAGE, BufferUses::VERTEX)]);
+        assert_eq!(calls, ["glMemoryBarrier(0x0001)"]);
+    }
+
+    // GL-277
+    #[test]
+    fn a_closed_record_or_a_lost_device_refuses_a_buffer_transition() {
+        let (fixture, device) = Fixture::open(DESKTOP, &[61]);
+        let buffer = device.allocate(16, UPLOAD).unwrap();
+        let mut closed = device.create_encoder();
+        device.encoders.close(closed.__backend_id());
+        let mut open = device.create_encoder();
+        let id = open.__backend_id();
+        let transitions = [(&buffer, STORAGE, BufferUses::UNIFORM)];
+        let ((), calls) = fixture.source.simulation.during(|| {
+            let result = device.record_buffer_transitions(&mut closed, &transitions);
+            assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+            device.lose();
+            // ロストは、記録先より先に照らす。
+            for encoder in [&mut closed, &mut open] {
+                let result = device.record_buffer_transitions(encoder, &transitions);
+                assert!(matches!(result, Err(ContractError::DeviceLost { .. })));
+            }
+        });
+        assert_eq!(barriers(&calls), [""; 0]);
+        assert_eq!(device.encoders.finish(&[id]), Ok(vec![vec![]]));
     }
 }
