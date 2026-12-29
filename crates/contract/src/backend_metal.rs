@@ -156,6 +156,7 @@ use fandhe_silicon_core::graphics::{
     validate_copy_target_to_buffer,
 };
 use fandhe_silicon_core::hash::{sha256_bytes, sha256_u64};
+use fandhe_silicon_core::instance::MemoryBudgetThresholds;
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
     __BackendMapLender, AllocationDescriptor, BufferUsage, HeapKinds, HeapReport, MapMode,
@@ -3513,6 +3514,41 @@ const POOL_MAX_BYTES: u64 = 64 * 1024 * 1024;
 struct PooledSlot<G> {
     slot: u64,
     buffer: G,
+}
+
+/// 使用量と増える量の和が、予算の `percent` % 以上かを返す。和と積は `u128` で計算し、桁あふれしない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn budget_threshold_reached(usage: u64, added: u64, budget: u64, percent: u8) -> bool {
+    (u128::from(usage) + u128::from(added)) * 100 >= u128::from(budget) * u128::from(percent)
+}
+
+/// 資源の作成の閾値の照らし。使用量と要求の大きさの和が予算の `percent` % 以上なら `AllocationFailed`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_creation_budget(
+    percent: u8,
+    budget: u64,
+    usage: u64,
+    requested_bytes: u64,
+) -> Result<(), ContractError> {
+    if budget_threshold_reached(usage, requested_bytes, budget, percent) {
+        return Err(ContractError::AllocationFailed { requested_bytes });
+    }
+    Ok(())
+}
+
+/// 閾値を指定した device の要求の照らし。予算の 0 は読めなかった値で、閾値があれば `Unsupported`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_thresholds_readable(
+    thresholds: MemoryBudgetThresholds,
+    budget: u64,
+) -> Result<(), ContractError> {
+    if thresholds != MemoryBudgetThresholds::default() && budget == 0 {
+        return Err(ContractError::Unsupported {
+            op: "request",
+            backend: BackendKind::Metal,
+        });
+    }
+    Ok(())
 }
 
 /// Metal の heap 1 つの報告を、下位から読んだ値で組み立てる。
@@ -22828,6 +22864,7 @@ mod imp {
         CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
         RenderEncoder, ScissorRect, Viewport,
     };
+    use fandhe_silicon_core::instance::MemoryBudgetThresholds;
     #[cfg(feature = "native-blocking-wait")]
     use fandhe_silicon_core::native_kernel::{
         NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
@@ -23042,7 +23079,7 @@ mod imp {
     /// 最初に当たったものを返し、そのあいだは Metal の呼び出しをしない。
     #[cfg(any(test, feature = "fault-injection"))]
     fn request_with(req: DeviceRequest, faults: Faults) -> Result<Box<dyn Device>, ContractError> {
-        request_inner(req, faults, false)
+        request_inner(req, faults, false, MemoryBudgetThresholds::default())
     }
 
     /// 本体が返す device。共有の device は `Rc` で包んだ形で返る。
@@ -23052,13 +23089,14 @@ mod imp {
         Shared(Rc<MetalDevice>),
     }
 
-    /// `request_with` の本体。`use_table` が真のときだけ、`Shared` で共有の表を読み書きする。
+    /// `request_with` の本体。`use_table` が真で閾値の指定が無いときだけ、`Shared` で共有の表を読み書きする。
     fn request_inner(
         req: DeviceRequest,
         faults: Faults,
         use_table: bool,
+        thresholds: MemoryBudgetThresholds,
     ) -> Result<Box<dyn Device>, ContractError> {
-        request_build(req, faults, use_table).map(|built| match built {
+        request_build(req, faults, use_table, thresholds).map(|built| match built {
             Built::Fresh(d) => d as Box<dyn Device>,
             Built::Shared(inner) => Box::new(SharedMetalDevice { inner }),
         })
@@ -23067,7 +23105,7 @@ mod imp {
     /// `request_with` と同じ本体で、`Shared` でない device を具体型で返す。試験が数の欄を読むために使う。
     #[cfg(test)]
     fn request_concrete(req: DeviceRequest, faults: Faults) -> Result<MetalDevice, ContractError> {
-        match request_build(req, faults, false)? {
+        match request_build(req, faults, false, MemoryBudgetThresholds::default())? {
             Built::Fresh(d) => Ok(*d),
             Built::Shared(_) => Err(ContractError::InvalidCombination(
                 "request_concrete does not serve Shared".into(),
@@ -23079,6 +23117,7 @@ mod imp {
         req: DeviceRequest,
         faults: Faults,
         use_table: bool,
+        thresholds: MemoryBudgetThresholds,
     ) -> Result<Built, ContractError> {
         if req.backend != BACKEND {
             return Err(ContractError::InvalidCombination(format!(
@@ -23131,6 +23170,8 @@ mod imp {
 
         let shared = matches!(req.ownership, DeviceOwnership::Shared);
         let slot = shared_slot(req.profile);
+        // 共有の表は閾値を持たないので、閾値を指定した要求は表の device を受け取らず、表にも置かない。
+        let use_table = use_table && thresholds == MemoryBudgetThresholds::default();
         if shared && use_table {
             // 借用は弱い参照の複製だけの間で、upgrade と破棄は借用の外で行う。
             let weak = slot.and_then(|i| SHARED_DEVICES.with(|t| t.borrow()[i].clone()));
@@ -23159,6 +23200,8 @@ mod imp {
                 })?
             }
         };
+
+        super::check_thresholds_readable(thresholds, device.recommendedMaxWorkingSetSize())?;
 
         let queue_injected = if faults.command_queue_none {
             " (injected)"
@@ -23193,6 +23236,7 @@ mod imp {
 
         let mut created = MetalDevice::new(id, generation, adapter_name, limits, device, queue);
         created.ownership = req.ownership;
+        created.thresholds = thresholds;
         created.workgroup_size = Some(workgroup_size);
         if let Some(ceiling) = faults.apple_family_no_above {
             created.capabilities = Some(capture_with_no_above(&created.device, Some(ceiling)));
@@ -23655,8 +23699,13 @@ mod imp {
         /// 別の背後実装へは切り替えない。返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
         fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
             note_request_call();
-            request_inner(req, Faults::default(), true)
-                .map(fandhe_silicon_core::scoped_device::__backend_scoped)
+            request_inner(
+                req,
+                Faults::default(),
+                true,
+                MemoryBudgetThresholds::default(),
+            )
+            .map(fandhe_silicon_core::scoped_device::__backend_scoped)
         }
     }
 
@@ -25162,6 +25211,8 @@ mod imp {
         errors: fandhe_silicon_core::error_scope::ErrorRouter,
         /// 作るときに指定された所有形態。
         ownership: DeviceOwnership,
+        /// 作るときに指定されたメモリの予算の閾値。既定はどちらも無し。
+        thresholds: MemoryBudgetThresholds,
         /// `MTLDevice::name` の文字列。
         adapter_name: String,
         /// 作るときに計算した上限の表。
@@ -27466,6 +27517,7 @@ mod imp {
                 validation: ValidationReporter::new(),
                 errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
                 ownership: DeviceOwnership::ProductIndependent,
+                thresholds: MemoryBudgetThresholds::default(),
                 adapter_name,
                 limits,
                 capabilities: Some(capture_capabilities(&device)),
@@ -30661,6 +30713,7 @@ mod imp {
                 }
             };
             let contents = super::TargetContents::new(format, width, height)?;
+            self.check_creation_threshold(target.requested_bytes())?;
             let id = create_target(
                 target.requested_bytes(),
                 || self.new_target_texture(target),
@@ -32051,6 +32104,7 @@ mod imp {
                     op: "create_query_set",
                     backend: BACKEND,
                 })?;
+            self.check_creation_threshold(u64::from(count).saturating_mul(super::QUERY_SIZE))?;
             let descriptor = MTLCounterSampleBufferDescriptor::new();
             descriptor.setCounterSet(Some(set));
             descriptor.setStorageMode(MTLStorageMode::Shared);
@@ -32291,6 +32345,7 @@ mod imp {
                 return Err(unsupported());
             }
             let pixel_format = metal_texture_format(desc.format).ok_or_else(unsupported)?;
+            self.check_creation_threshold(plan.requested_bytes)?;
             let failed = || ContractError::AllocationFailed {
                 requested_bytes: plan.requested_bytes,
             };
@@ -32949,6 +33004,7 @@ mod imp {
             let generation = self.drive_and_generation();
             self.check_not_lost()?;
             validate_allocation_request(byte_len, self.limits.max_buffer_bytes)?;
+            self.check_creation_threshold(byte_len)?;
             self.check_allocation_limit(byte_len, BufferClass::default())?;
             self.release_finished();
             self.issue_buffer(byte_len, usage, BufferClass::default(), generation)
@@ -33170,6 +33226,7 @@ mod imp {
             self.check_not_lost()?;
             validate_allocation_request(desc.byte_len(), self.limits.max_buffer_bytes)?;
             let class = BufferClass::of(desc, self.unified_memory())?;
+            self.check_creation_threshold(desc.byte_len())?;
             self.check_allocation_limit(desc.byte_len(), class)?;
             if desc.within_budget() {
                 self.check_allocation_budget(desc.byte_len(), class)?;
@@ -33514,6 +33571,26 @@ mod imp {
             }
             let label = self.open.take_label(&ids);
             self.commit_records(generation, records, label.as_deref(), &sets)
+        }
+
+        /// 閾値の照らしに使う予算。`recommendedMaxWorkingSetSize` のこの時点の値。
+        fn threshold_budget(&self) -> u64 {
+            self.device.recommendedMaxWorkingSetSize()
+        }
+
+        /// 資源を作る前の閾値（`for_resource_creation`）の照らし。指定が無ければ下位の値を読まない。
+        ///
+        /// 使用量は `currentAllocatedSize`。大きさは、呼び出し側が `AllocationFailed` に載せる値で、
+        /// 再利用の一覧や一時資源の領域に空きがあっても同じに数える。錠を持たずに呼ぶ。
+        fn check_creation_threshold(&self, requested_bytes: u64) -> Result<(), ContractError> {
+            let Some(percent) = self.thresholds.for_resource_creation else {
+                return Ok(());
+            };
+            let budget = self.threshold_budget();
+            let usage = self.device.currentAllocatedSize() as u64;
+            // 値を読んでからロストを照らし、読む間に失った device の値で判定しない。
+            self.check_not_lost()?;
+            super::check_creation_budget(percent, budget, usage, requested_bytes)
         }
 
         /// 置き場の有無によらない、使用量の上限（`set_memory_limit`）の照らし。`allocate` と `allocate_placed` が、
@@ -56079,6 +56156,60 @@ mod precheck_tests {
         assert_eq!(pool.entries, 0);
         assert_eq!(pool.bytes, 0);
         assert!(pool.take(16).is_none());
+    }
+
+    #[test]
+    fn the_budget_threshold_is_reached_at_the_exact_share() {
+        assert!(!budget_threshold_reached(49, 0, 100, 50));
+        assert!(budget_threshold_reached(50, 0, 100, 50));
+        assert!(!budget_threshold_reached(40, 9, 100, 50));
+        assert!(budget_threshold_reached(40, 10, 100, 50));
+        // 割り切れない予算でも、切り捨てずに比べる（199 の 50 % は 99.5）。
+        assert!(!budget_threshold_reached(99, 0, 199, 50));
+        assert!(budget_threshold_reached(100, 0, 199, 50));
+        // 0 % はいつも届き、100 を超える値は予算を超える使用まで通す。
+        assert!(budget_threshold_reached(0, 0, 100, 0));
+        assert!(!budget_threshold_reached(254, 0, 100, 255));
+        assert!(budget_threshold_reached(255, 0, 100, 255));
+    }
+
+    #[test]
+    fn the_budget_threshold_does_not_wrap_at_the_largest_values() {
+        assert!(budget_threshold_reached(u64::MAX, u64::MAX, u64::MAX, 100));
+        assert!(!budget_threshold_reached(u64::MAX, 0, u64::MAX, 101));
+        assert!(budget_threshold_reached(u64::MAX, u64::MAX, u64::MAX, 200));
+        assert!(!budget_threshold_reached(u64::MAX, u64::MAX, u64::MAX, 201));
+    }
+
+    #[test]
+    fn a_creation_over_the_threshold_reports_the_requested_bytes() {
+        assert_eq!(check_creation_budget(80, 100, 70, 9), Ok(()));
+        assert_eq!(
+            check_creation_budget(80, 100, 70, 10),
+            Err(ContractError::AllocationFailed {
+                requested_bytes: 10
+            })
+        );
+    }
+
+    #[test]
+    fn thresholds_need_a_readable_budget() {
+        let none = MemoryBudgetThresholds::default();
+        assert_eq!(check_thresholds_readable(none, 0), Ok(()));
+        let mut creation = none;
+        creation.for_resource_creation = Some(100);
+        let mut loss = none;
+        loss.for_device_loss = Some(100);
+        for thresholds in [creation, loss] {
+            assert_eq!(check_thresholds_readable(thresholds, 1), Ok(()));
+            assert_eq!(
+                check_thresholds_readable(thresholds, 0),
+                Err(ContractError::Unsupported {
+                    op: "request",
+                    backend: BackendKind::Metal,
+                })
+            );
+        }
     }
 
     /// 0 を読めなかった値として扱うのは物理メモリと予算だけ。失った後は、読めた値だけが分からなくなる。

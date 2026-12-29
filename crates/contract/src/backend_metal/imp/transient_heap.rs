@@ -87,6 +87,7 @@ impl MetalDevice {
         let generation = self.drive_and_generation();
         self.check_not_lost()?;
         validate_allocation_request(byte_len, self.limits.max_buffer_bytes)?;
+        self.check_creation_threshold(byte_len)?;
         let failed = || ContractError::AllocationFailed {
             requested_bytes: byte_len,
         };
