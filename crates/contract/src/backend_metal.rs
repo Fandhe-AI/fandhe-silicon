@@ -33,9 +33,12 @@
 //! `GpuOnly` の置き場のバッファだけは、ハンドルを払い出す前に、専用のコマンドバッファの blit encoder で 0 にして完了を待つ
 //! （`fill_zero_on_gpu`）。この時点でバッファは表に無く、ほかの投入からも CPU からも使われない。
 //! ロストは、feature `fault-injection` の模擬（`FaultHooks::simulate_device_lost`）と、どのビルドにもある実際のロストの
-//! 検出（TASK-192 のポインタ）の 2 つの経路で起きる。検出は、`Error` で終わったコマンドバッファのエラーの値が
+//! 検出（TASK-192 のポインタ）と、喪失の閾値への到達（TASK-1397 のポインタ）の 3 つの経路で起きる。
+//! 検出は、`Error` で終わったコマンドバッファのエラーの値が
 //! `DEVICE_LOSS_CODES` の 4 つのどれかのときに、理由 `DeviceLostReason::Unknown` でロストへ移す。
 //! ほかの値と値の無い失敗は、ロストへ移さない（今までどおりの失敗）。
+//! 喪失の閾値（`MemoryBudgetThresholds` の `for_device_loss`）を持つ device は、ロストを照らす所で使用量が予算の
+//! その割合以上なら、同じ理由 `DeviceLostReason::Unknown` でロストへ移す。公開の `request` は、閾値の指定の無い device を作る。
 //! 通知先の登録（`DeviceLostNotify`）は feature `fault-injection` の下だけにある。
 //! 模擬のロスト済みの device では、`allocate`・`upload`・`download_*`・`dispatch_ex`・`dispatch_indirect_ex`・`dispatch_checked`・コピー・クリア・
 //! `submit`・`submit_many`・`wait_blocking` は、ほかの照らしより前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、
