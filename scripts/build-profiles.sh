@@ -76,6 +76,7 @@ NATIVE_SETS=(
   "contract-core,cpu-isa,cpu-ops,backend-metal,graphics,native-handles"           # spec TASK-198（Metal の組に graphics と native-handles を足した組）
   "backend-metal,native-handles"                                                   # spec TASK-198（graphics を付けない形の native-handles。テクスチャの行が作られない形の試験を流す）
   "api-validation"                                                                 # spec TASK-1563（検証の層の feature だけを足した組）
+  "shader-validation"                                                              # spec TASK-1570（パイプラインの検証の指定の feature だけを足した組）
 )
 
 # wasm32 の組

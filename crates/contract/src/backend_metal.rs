@@ -134,7 +134,9 @@ use fandhe_silicon_core::compute_extension::{
     SHADER_CLOCK_SUBGROUP, SUBGROUP_SIZE_CONTROL, SyncCombination, SyncOperation, WORK_GRAPHS,
     WORKGROUP_CLUSTER,
 };
-use fandhe_silicon_core::debug_capability_key::{CAPTURE_DEVICE, CAPTURE_REGION, LABEL_DELIVERY};
+use fandhe_silicon_core::debug_capability_key::{
+    CAPTURE_DEVICE, CAPTURE_REGION, LABEL_DELIVERY, PIPELINE_SHADER_VALIDATION,
+};
 use fandhe_silicon_core::device::Profile;
 use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
@@ -10966,11 +10968,15 @@ fn metal_residency_limit_of(
 /// デバッグ向けの操作の鍵の値（TASK-1918 のポインタ）。ほかの鍵は `None`。
 /// 名前は記録先と問合せの組に付けられるので、`CUSTOM_PORT_AVAILABLE` と同じ値を返す。捕捉の値にも、名前を渡さない印にもよらない。
 /// 投入の捕捉の 2 つは、操作が `capture_unsupported` を返すので非対応。
+/// パイプラインの検証の指定は、作成の口が `Enabled` を断るので非対応。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_debug_query(feature: FeatureId) -> Option<CapabilityQuery> {
     if feature == LABEL_DELIVERY {
         Some(CUSTOM_PORT_AVAILABLE)
-    } else if feature == CAPTURE_REGION || feature == CAPTURE_DEVICE {
+    } else if feature == CAPTURE_REGION
+        || feature == CAPTURE_DEVICE
+        || feature == PIPELINE_SHADER_VALIDATION
+    {
         Some(CapabilityQuery {
             level: CapabilityLevel::Unsupported,
             unsupported_reason: Some(UnsupportedReason::NotSupported),
@@ -31230,6 +31236,41 @@ mod imp {
                 op: "create_pipeline_with_group_memory",
                 backend: BACKEND,
             })
+        }
+
+        /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+        #[cfg(feature = "shader-validation")]
+        fn create_pipeline_with_validation(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            validation: fandhe_silicon_core::execution::PipelineShaderValidation,
+        ) -> Result<PipelineHandle, ContractError> {
+            crate::no_pipeline_shader_validation::refuse_shader_validation(
+                BACKEND,
+                "create_pipeline_with_validation",
+                validation,
+                || self.check_not_lost(),
+            )?;
+            self.create_pipeline(input, layout)
+        }
+
+        /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+        #[cfg(feature = "shader-validation")]
+        fn create_pipeline_checked_with_validation(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            declared: &[OperandSpec<'_>],
+            validation: fandhe_silicon_core::execution::PipelineShaderValidation,
+        ) -> Result<PipelineHandle, ContractError> {
+            crate::no_pipeline_shader_validation::refuse_shader_validation(
+                BACKEND,
+                "create_pipeline_checked_with_validation",
+                validation,
+                || self.check_not_lost(),
+            )?;
+            self.create_pipeline_checked(input, layout, declared)
         }
     }
 
@@ -57045,7 +57086,7 @@ mod precheck_tests {
             msl_version: None,
         };
         for captured in [None, Some(&snapshot)] {
-            for feature in [CAPTURE_REGION, CAPTURE_DEVICE] {
+            for feature in [CAPTURE_REGION, CAPTURE_DEVICE, PIPELINE_SHADER_VALIDATION] {
                 assert_eq!(
                     metal_capability_with_ledger(captured, None, feature),
                     CapabilityQuery {

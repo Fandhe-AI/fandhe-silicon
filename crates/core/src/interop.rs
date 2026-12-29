@@ -21,6 +21,11 @@ pub use drm::{DrmDeviceNumber, DrmFormatModifier, DrmNode};
 #[cfg(unix)]
 pub use drm::{DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle};
 
+mod ipc;
+pub use ipc::IpcEventHandle;
+#[cfg(unix)]
+pub use ipc::ShareableMemoryHandle;
+
 mod same_gpu;
 pub use same_gpu::{
     check_same_physical_gpu, import_image_checked, import_memory_checked, import_semaphore_checked,
@@ -452,6 +457,14 @@ pub trait ExternalInterop {
         Err(ContractError::UnsupportedExtensionDefault { op: "drm_node" })
     }
 
+    /// 投入のトークンに対応するイベントを、別のプロセスへ渡すハンドルにする。
+    /// 既定は `UnsupportedExtensionDefault { op: "export_ipc_event" }`。
+    fn export_ipc_event(&self, _token: &SubmitToken) -> Result<IpcEventHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "export_ipc_event",
+        })
+    }
+
     /// `desc` の画像を、`candidates`（DRM の format modifier の値）のどれかの並べ方で作り、共有ハンドルにする。
     /// 既定は `UnsupportedExtensionDefault { op: "export_image_drm" }`。
     #[cfg(unix)]
@@ -474,6 +487,18 @@ pub trait ExternalInterop {
     ) -> Result<ExternalDmaBufHandle, ContractError> {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "export_memory_dma_buf",
+        })
+    }
+
+    /// `EXPORTABLE` を申告して確保したバッファを、別のプロセスと共有できるハンドルにする。
+    /// 既定は `UnsupportedExtensionDefault { op: "export_memory_shareable" }`。
+    #[cfg(unix)]
+    fn export_memory_shareable(
+        &self,
+        _buffer: &BufferHandle,
+    ) -> Result<ShareableMemoryHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "export_memory_shareable",
         })
     }
 }

@@ -27,6 +27,7 @@ use crate::instance::part::BackendPart;
 use super::adapter::GlPart;
 use super::context::{Held, MarkSource, SharedContext};
 use super::gl::{self, Current, HoldsCurrent};
+use super::message_store::MessageStore;
 use super::version::enable_framebuffer_srgb;
 
 use self::creation::{
@@ -34,7 +35,7 @@ use self::creation::{
     needs_pbuffer,
 };
 use self::display::{DisplayCalls, OpenFailure, Route, WindowSystem, open_display, open_library};
-use self::messages::{COMMAND_BYTES, CONTROL_ATTRIBUTES, LoggedPart, MessageStore, TEXT_BYTES};
+use self::messages::{COMMAND_BYTES, CONTROL_ATTRIBUTES, LoggedPart, TEXT_BYTES};
 use self::setup::{
     DisplayUses, Setup, SetupCalls, SetupFailure, SrgbFramebuffer, TierRules, set_up,
 };

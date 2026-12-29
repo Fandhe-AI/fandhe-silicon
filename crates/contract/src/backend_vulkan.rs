@@ -924,6 +924,7 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
 /// WebGPU の 2 つの口の鍵（`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`）は鍵の一覧の外にあり、
 /// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// 束縛の組・束縛の組の配置・パイプラインの配置の custom の 3 つの鍵も同じく、固定の `NATIVE_PORT_NO_API` を返す（TASK-440）。
+/// パイプラインの検証の指定の鍵は、固定の `Unsupported`（`NotSupported`）を返す。
 fn vulkan_capability_of(
     snapshot: Option<&CapabilitySnapshot>,
     feature: FeatureId,
@@ -936,6 +937,14 @@ fn vulkan_capability_of(
         || feature == fandhe_silicon_core::capability::API_PIPELINE_LAYOUT_AS_CUSTOM
     {
         return fandhe_silicon_core::capability::NATIVE_PORT_NO_API;
+    }
+    // 表に行を置くと、捕捉が無いときの段階が変わるので、引く前に答える。
+    if feature == fandhe_silicon_core::debug_capability_key::PIPELINE_SHADER_VALIDATION {
+        return CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: None,
+        };
     }
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE
         || feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_SAMPLER
@@ -8150,6 +8159,25 @@ mod tests {
             assert!(
                 find_row(&format_query::TEXTURE_FORMAT_TABLE, key).is_none(),
                 "{key:?}"
+            );
+        }
+    }
+
+    // TASK-1570 のポインタ。
+    #[test]
+    fn the_shader_validation_key_is_unsupported_outside_every_table() {
+        let key = fandhe_silicon_core::debug_capability_key::PIPELINE_SHADER_VALIDATION;
+        assert!(find_row(&VULKAN_FEATURE_TABLE, key).is_none());
+        assert!(find_row(&VULKAN_SURFACE_TABLE, key).is_none());
+        for (i, s) in webgpu_port_captures().iter().enumerate() {
+            assert_eq!(
+                vulkan_capability_of(s.as_ref(), key),
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NotSupported),
+                    evidence: None,
+                },
+                "#{i}"
             );
         }
     }

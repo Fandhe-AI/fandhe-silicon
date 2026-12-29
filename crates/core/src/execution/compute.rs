@@ -13,6 +13,8 @@ use crate::capability_requirement::{Requirement, merge_requirements};
 use crate::compile_diagnostic::CompileDiagnostic;
 use crate::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use crate::error::ContractError;
+#[cfg(feature = "shader-validation")]
+use crate::execution::PipelineShaderValidation;
 use crate::execution::{
     CacheKey, ComputePipelineOptions, OperandSpec, PipelineInput, validate_declared_operands,
 };
@@ -635,6 +637,57 @@ pub trait ComputeOps {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "create_pipeline_checked_with_options",
         })
+    }
+
+    /// シェーダーの検証の指定を添えてパイプラインを作る。ほかの引数は `create_pipeline` と同じ。
+    ///
+    /// 既定の本体は、`Default` なら `create_pipeline(input, layout)` を 1 回呼び、結果を値のまま返す。
+    /// ほかの指定では、引数を読まず、作成の口も呼ばない。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体は、`Default` 以外で
+    /// `UnsupportedExtensionDefault { op: "create_pipeline_with_validation" }`。
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_with_validation(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        validation: PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        match validation {
+            PipelineShaderValidation::Default => self.create_pipeline(input, layout),
+            PipelineShaderValidation::Enabled => Err(ContractError::UnsupportedExtensionDefault {
+                op: "create_pipeline_with_validation",
+            }),
+        }
+    }
+
+    /// 検証の指定を添えた `create_pipeline_checked`。ほかの引数は `create_pipeline_checked` と同じ。
+    ///
+    /// 既定の本体は、`Default` なら `create_pipeline_checked(input, layout, declared)` を 1 回呼び、結果を値のまま返す。
+    /// ほかの指定では、引数を読まず、宣言も照らさない。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体は、`Default` 以外で
+    /// `UnsupportedExtensionDefault { op: "create_pipeline_checked_with_validation" }`。
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_checked_with_validation(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+        validation: PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        match validation {
+            PipelineShaderValidation::Default => {
+                self.create_pipeline_checked(input, layout, declared)
+            }
+            PipelineShaderValidation::Enabled => Err(ContractError::UnsupportedExtensionDefault {
+                op: "create_pipeline_checked_with_validation",
+            }),
+        }
     }
 
     /// 成果物のキャッシュキーを返す。

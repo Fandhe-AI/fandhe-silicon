@@ -83,8 +83,10 @@ const INTEROP_OPS: &[&str] = &[
     "import_semaphore_timeline",
     "drm_format_modifiers",
     "drm_node",
+    "export_ipc_event",
     "export_image_drm",
     "export_memory_dma_buf",
+    "export_memory_shareable",
 ];
 
 /// provider と同じ形に包んだ device へ旗を持たせる。
@@ -190,8 +192,8 @@ fn strict_rejects_only_the_listed_operations_before_the_inner_device() {
         }
     }
     assert_eq!(gated, GATED_OPS.len());
-    let expected = 10 * usize::from(cfg!(feature = "ext-interop"))
-        + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)));
+    let expected = 11 * usize::from(cfg!(feature = "ext-interop"))
+        + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)));
     assert_eq!(hidden, expected);
     for (name, call) in others() {
         ops.borrow_mut().clear();
@@ -401,6 +403,48 @@ fn strict_accepts_only_wgsl_in_every_compute_pipeline_operation() {
         let expected = wgsl(&input);
         assert!(expected || key.is_none(), "{:?}", input.kind());
         assert_eq!(ops.borrow().len(), usize::from(expected));
+    }
+}
+
+/// 検証の指定を添える作成は、`Default` なら WGSL だけ中へ届き、`Enabled` は WGSL でも届かない。
+/// 旗が無ければ `Enabled` も届く。
+#[cfg(feature = "shader-validation")]
+#[test]
+fn strict_gates_the_enabled_shader_validation() {
+    use fandhe_silicon_core::execution::PipelineShaderValidation::{Default, Enabled};
+
+    let layout = BindingLayout::new(vec![0]);
+    for (flags, strict) in [(STRICT, true), (InstanceFlags::empty(), false)] {
+        let (device, ops) = flagged(flags);
+        let compute = device.compute().unwrap();
+        for (validation, checked) in [Default, Enabled]
+            .into_iter()
+            .flat_map(|v| [(v, false), (v, true)])
+        {
+            let name = if checked {
+                "create_pipeline_checked_with_validation"
+            } else {
+                "create_pipeline_with_validation"
+            };
+            for input in inputs() {
+                let kind = input.kind();
+                let passes = !strict || (validation == Default && wgsl(&input));
+                ops.borrow_mut().clear();
+                let result = if checked {
+                    compute.create_pipeline_checked_with_validation(input, &layout, &[], validation)
+                } else {
+                    compute.create_pipeline_with_validation(input, &layout, validation)
+                }
+                .map(drop);
+                if passes {
+                    assert_eq!(result, Ok(()), "{name} {kind:?}");
+                    assert_eq!(*ops.borrow(), vec![name], "{kind:?}");
+                } else {
+                    assert_eq!(result, Err(unsupported(name)), "{name} {kind:?}");
+                    assert!(ops.borrow().is_empty(), "{name} {kind:?}");
+                }
+            }
+        }
     }
 }
 

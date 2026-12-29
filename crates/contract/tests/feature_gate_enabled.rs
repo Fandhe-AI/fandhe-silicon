@@ -1,6 +1,7 @@
 //! `native-blocking-wait` を有効にした構成で core の 2 アイテムが見えること、
 //! `ext-interop` を有効にした構成で core の `ExternalInterop` が見えることの確認。
 //! `api-validation` を有効にした構成で core の `ValidationLayer` が見えること、
+//! `shader-validation` を有効にした構成で core の指定の型と 2 つの作成の口が見えること、
 //! `cpu-ops` を有効にした構成で契約の crate の `cpu_ops` の型が見えることも確かめる。
 //! 無効側は `src/cfg_gate_doctest.rs` の doctest（`compile_fail`）が受け持つ。
 //! spec との対応: TASK-233 の 2/4・3/4・5/7・6/7、TASK-2457、BUILD-11〜13（ポインタ表記）。
@@ -38,6 +39,30 @@ fn api_validation_gate_is_visible() {
     fn probe(_: &dyn Device) {}
     let _: fn(&dyn Device) = probe;
     let _: fn(Box<dyn Device>) -> ValidationLayer = ValidationLayer::new;
+}
+
+#[cfg(feature = "shader-validation")]
+#[test]
+fn shader_validation_gate_is_visible() {
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::execution::{
+        BindingLayout, ComputeOps, OperandSpec, PipelineHandle, PipelineInput,
+        PipelineShaderValidation,
+    };
+    fn probe(
+        ops: &dyn ComputeOps,
+        input: PipelineInput<'_>,
+        checked: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+    ) -> [Result<PipelineHandle, ContractError>; 2] {
+        let enabled = PipelineShaderValidation::Enabled;
+        [
+            ops.create_pipeline_with_validation(input, layout, enabled),
+            ops.create_pipeline_checked_with_validation(checked, layout, declared, enabled),
+        ]
+    }
+    let _ = probe;
 }
 
 #[cfg(feature = "cpu-ops")]
