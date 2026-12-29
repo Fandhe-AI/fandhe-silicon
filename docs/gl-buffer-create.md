@@ -107,6 +107,108 @@ private spec 側の記録に従う（ポインタのみ）。
 
 試験は模擬の口だけを使う。本物の GL の context での結果は、この頁に無い。
 
+## 完了の条件の確かめ（TASK-2647 の 6/6）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `efa656bc661d8f6a52e10ab48bb9f94bb29377bd`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 2/6 | #23358 | `f0d86c25` |
+| 3/6 | #23385 | `efa656bc` |
+
+1/6・4/6・5/6 の PR は無い。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
+| (2) | 試験 | 出力 (2) の 3 つの feature の組 | どれも 0 failed |
+| (3) | CPU 側のメモリと読み戻しの試験 | この頁の「CPU 側のメモリと読み戻し」の試験の名前を、出力 (2) の 1 つ目の出力と照らす | 16 個がすべて出力にあり、ok |
+| (4) | 依存と CI の設定 | 2 つの squash の親との差と、時点のコミットの `make deps-check` | 差は無く、終了コード 0 |
+| (5) | unsafe | 2 つの squash の親との差の `unsafe` を含む行と、個数の表の `gl.rs` の値 | 足したのは 3/6 の 9 行だけ。block は 53 から 58、fn は 49 から 53 |
+| (6) | 呼ぶ所と、利用者のビルドから届かないこと | 出力 (5) と、出力 (2) の `build_backends::tests::gl_is_never_enabled` | 試験の外で呼ぶのは、束縛の組の `require_gl_buffer` だけ。`read_back` を呼ぶのは試験だけ。試験は ok |
+| (7) | CI | 時点のコミットの main の push の run（出力 (6)） | success |
+
+出力 (1):
+
+```text
+$ for c in f0d86c25 efa656bc; do git merge-base --is-ancestor $c efa656bc; echo "$c exit=$?"; done
+f0d86c25 exit=0
+efa656bc exit=0
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples
+running 483 tests
+test result: ok. 483 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics,native-blocking-wait,sync-request,test-support --lib
+running 574 tests
+test result: ok. 574 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,api-validation --lib
+running 485 tests
+test result: ok. 485 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in f0d86c25 efa656bc; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== f0d86c25
+== efa656bc
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in f0d86c25 efa656bc; do echo "$c +$(git diff -U0 $c^ $c -- crates | grep '^+' | grep -v -e '^+++ ' -e 'forbid(unsafe_code)' | grep -c unsafe) -$(git diff -U0 $c^ $c -- crates | grep '^-' | grep -v -e '^--- ' -e 'forbid(unsafe_code)' | grep -c unsafe)"; done
+f0d86c25 +0 -0
+efa656bc +9 -0
+$ git show efa656bc^:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 53,
+            func: 49,
+$ git show efa656bc:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 58,
+            func: 53,
+```
+
+出力 (5)（2 つ目は、`readback.rs` の試験より前の行で呼ぶ所の数）:
+
+```text
+$ git grep -nE '\.(read_back|require_gl_buffer)\(' efa656bc -- crates/contract/src/backend_gl ':!crates/contract/src/backend_gl/device/readback.rs'
+efa656bc:crates/contract/src/backend_gl/device/bind_groups.rs:112:                        self.require_gl_buffer(buffer.buffer, "create_bind_group")?;
+$ git show efa656bc:crates/contract/src/backend_gl/device/readback.rs | awk '/^#\[cfg\(test\)\]/{exit} {print}' | grep -cE '\.(read_back|require_gl_buffer)\('
+0
+```
+
+出力 (6):
+
+```text
+$ gh run view 52330799944 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+efa656bc661d8f6a52e10ab48bb9f94bb29377bd
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+```
+
+試験は模擬の口だけを使う。本物の GL の context での結果は、この頁に無い。
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
