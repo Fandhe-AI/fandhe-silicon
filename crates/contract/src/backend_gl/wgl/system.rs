@@ -1,29 +1,43 @@
-//! WGL と Win32 の関数の宣言と、番地の読み込み（TASK-2601 のポインタ）。Windows の target だけでコンパイルする。
+//! WGL と Win32 の関数の宣言と、番地の読み込み（TASK-2601・TASK-2602 のポインタ）。Windows の target だけでコンパイルする。
 //!
 //! ライブラリはリンクせず、System32 だけを探して実行時に開く。番地が全部そろったライブラリは閉じないので、
 //! 引いた番地はプロセスの終わりまで使える。
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 use std::io;
+use std::mem::transmute_copy;
 use std::num::NonZeroUsize;
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance::InstanceDescriptor;
+use fandhe_silicon_core::instance_flags::InstanceFlags;
 use libloading::Library;
 use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLibrary};
 
+use super::super::adapter::GlPart;
+use super::super::context::{Held, MarkSource, SharedContext};
+use super::super::gl::{self, Current, load::is_function_address};
 use super::context::{
-    ContextCalls, DESCRIPTOR_SIZE, InitialContext, PixelFormatDescriptor, create_initial_context,
+    ContextCalls, DESCRIPTOR_SIZE, ExtensionCalls, PixelFormatDescriptor, PooledContext,
+    create_initial_context, make_current, settle_context,
 };
 use super::open_libraries;
 use super::window::{HiddenWindow, WindowCalls, WindowClass, class_name, nul_terminated};
+use crate::instance::part::BackendPart;
 
 /// Win32 と WGL のハンドル。中身は OS のもので、ここでは読まない。
 pub(super) type Handle = *mut c_void;
 
 /// ウィンドウの手続き。
 type WindowProcedure = unsafe extern "system" fn(Handle, u32, usize, isize) -> isize;
+
+/// `wglGetExtensionsStringARB`。
+type GetExtensionsString = unsafe extern "system" fn(dc: Handle) -> *const c_char;
+/// `wglCreateContextAttribsARB`。
+type CreateContextAttribs =
+    unsafe extern "system" fn(dc: Handle, share: Handle, attributes: *const i32) -> Handle;
 
 /// Win32 の `WNDCLASSEXW`。欄の順と型は Win32 の宣言のとおり。
 #[repr(C)]
@@ -91,6 +105,12 @@ pub(super) struct Functions {
     pub(super) release_dc: unsafe extern "system" fn(window: Handle, dc: Handle) -> i32,
     pub(super) default_window_procedure: WindowProcedure,
     pub(super) get_module_handle: unsafe extern "system" fn(name: *const u16) -> Handle,
+    pub(super) wgl_get_proc_address:
+        unsafe extern "system" fn(name: *const c_char) -> *const c_void,
+    pub(super) get_proc_address:
+        unsafe extern "system" fn(module: Handle, name: *const c_char) -> *const c_void,
+    /// `load` で開いた `opengl32.dll` のハンドルの値。閉じないので、プロセスの終わりまで使える。
+    opengl32: NonZeroUsize,
 }
 
 /// `library` の `name` の番地を、関数ポインタの型 `T` にする。
@@ -158,10 +178,18 @@ fn load() -> Result<Functions, ContractError> {
     let default_window_procedure = unsafe { symbol(&user, "DefWindowProcW") }?;
     // SAFETY: `GetModuleHandleW` は `LPCWSTR` を受けて `HMODULE` を返す。欄の型はこの宣言のとおり。
     let get_module_handle = unsafe { symbol(&kernel, "GetModuleHandleW") }?;
+    // SAFETY: `wglGetProcAddress` は `LPCSTR` を受けて `PROC`（関数の番地）を返す。欄の型は番地の大きさで受ける。
+    let wgl_get_proc_address = unsafe { symbol(&gl, "wglGetProcAddress") }?;
+    // SAFETY: `GetProcAddress` は `HMODULE` と `LPCSTR` を受けて `FARPROC`（関数の番地）を返す。欄の型は番地の大きさで受ける。
+    let get_proc_address = unsafe { symbol(&kernel, "GetProcAddress") }?;
     // 途中で失敗したときは、番地がどこにも出ていないので、上の 4 つは閉じる。そろったら、番地が使えるように閉じない。
-    [gl, gdi, user, kernel]
-        .into_iter()
-        .for_each(std::mem::forget);
+    // `opengl32.dll` は、GL の関数を引くためにハンドルの値を控える。`into_raw` は閉じない。読み込めたライブラリの
+    // ハンドルは 0 でないので、下の失敗の枝へは来ない。
+    let opengl32 = NonZeroUsize::new(WindowsLibrary::from(gl).into_raw().cast_unsigned())
+        .ok_or_else(|| {
+            ContractError::DeviceUnavailable("unable to load the OpenGL library".into())
+        })?;
+    [gdi, user, kernel].into_iter().for_each(std::mem::forget);
     Ok(Functions {
         create_context,
         make_current,
@@ -177,6 +205,9 @@ fn load() -> Result<Functions, ContractError> {
         release_dc,
         default_window_procedure,
         get_module_handle,
+        wgl_get_proc_address,
+        get_proc_address,
+        opengl32,
     })
 }
 
@@ -342,32 +373,163 @@ impl ContextCalls for SystemCalls {
     }
 
     fn delete_context(&self, context: NonZeroUsize) -> Result<(), String> {
-        // SAFETY: `context` はこの実装が作った値で、1 回だけ消す。作ったスレッドから呼ぶ（`InitialContext` は
-        // ほかのスレッドへ渡せない）。
+        // SAFETY: `context` はこの実装が作った値で、1 回だけ消す（`OwnedContext`）。ほかのスレッドで current の context を
+        // 渡した場合は、失敗が返る（Microsoft の `wglDeleteContext` の頁）。
         succeeded(unsafe { (self.0.delete_context)(handle(context)) })
     }
 }
 
-/// 非表示のウィンドウと、その上の最初の context。
+impl SystemCalls {
+    /// `wglGetProcAddress` の番地。このスレッドで context が current の間だけ引ける。引けなければ `None`。
+    fn extension_address(&self, name: &CStr) -> Option<*const c_void> {
+        // SAFETY: `name` は NUL で終わり、呼び出しの間生きている。番地を返すだけで、呼ばない。
+        let address = unsafe { (self.0.wgl_get_proc_address)(name.as_ptr()) };
+        is_function_address(address).then_some(address)
+    }
+
+    /// `name` の拡張の関数。このスレッドで context が current の間だけ引け、その context で呼ぶ。
+    ///
+    /// # Safety
+    ///
+    /// `F` は、`name` の関数の宣言と同じ署名の関数ポインタであること。
+    unsafe fn extension<F: Copy>(&self, name: &CStr) -> Option<F> {
+        const { assert!(size_of::<F>() == size_of::<*const c_void>()) };
+        let address = self.extension_address(name)?;
+        // SAFETY: 番地は失敗の値でなく、`F` は呼ぶ側が保証する署名の関数ポインタで、大きさは番地と同じ。
+        Some(unsafe { transmute_copy::<*const c_void, F>(&address) })
+    }
+
+    /// GL の関数の番地。`wglGetProcAddress` が返さない関数（1.1 までの関数）は、`opengl32.dll` から引く
+    /// （`wgpu-hal` 30.0.1 の `src/gles/wgl.rs` の `load_gl_func` と同じ順）。引けなければ null。
+    fn gl_address(&self, name: &CStr) -> *const c_void {
+        self.extension_address(name).unwrap_or_else(|| {
+            // SAFETY: ハンドルは `load` で開いて閉じないモジュールのもので、`name` は NUL で終わる。
+            unsafe { (self.0.get_proc_address)(handle(self.0.opengl32), name.as_ptr()) }
+        })
+    }
+
+    /// current の context の GL の関数の表を読み込む。
+    ///
+    /// # Safety
+    ///
+    /// このスレッドで context が current で、返す表はその context の印にだけ使うこと。
+    unsafe fn load_table(&self) -> Result<gl::Functions, ContractError> {
+        let mut address = |name: &CStr| self.gl_address(name);
+        // SAFETY: context が current であることは呼ぶ側の約束。番地は、閉じない `opengl32.dll` と、context の実装のもの。
+        unsafe { gl::load::load(&mut address) }.map_err(|error| {
+            ContractError::DeviceUnavailable(format!(
+                "unable to create OpenGL context: {}",
+                error.cause()
+            ))
+        })
+    }
+}
+
+impl ExtensionCalls for SystemCalls {
+    fn extensions(&self, dc: NonZeroUsize) -> String {
+        // SAFETY: `GetExtensionsString` は、拡張の宣言 `const char *wglGetExtensionsStringARB(HDC)` と同じ署名。
+        let Some(read) =
+            (unsafe { self.extension::<GetExtensionsString>(c"wglGetExtensionsStringARB") })
+        else {
+            return String::new();
+        };
+        // SAFETY: context は current で、`dc` は生きているウィンドウの device context。
+        let names = unsafe { read(handle(dc)) };
+        if names.is_null() {
+            return String::new();
+        }
+        // SAFETY: null でない戻り値は、NUL で終わる文字列。呼び出しの直後に写す。
+        unsafe { CStr::from_ptr(names) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn creates_with_attributes(&self) -> bool {
+        self.extension_address(c"wglCreateContextAttribsARB")
+            .is_some()
+    }
+
+    fn create_context_with_attributes(
+        &self,
+        dc: NonZeroUsize,
+        attributes: &[i32],
+    ) -> Result<NonZeroUsize, String> {
+        // 呼び先は終わりの 0 まで読むので、組の後に 0 がある形だけを渡す。
+        if attributes.len() % 2 != 1 || attributes.last() != Some(&0) {
+            return Err("context attributes are not zero-terminated pairs".into());
+        }
+        // SAFETY: `CreateContextAttribs` は、拡張の宣言
+        // `HGLRC wglCreateContextAttribsARB(HDC, HGLRC, const int *)` と同じ署名。
+        let create =
+            unsafe { self.extension::<CreateContextAttribs>(c"wglCreateContextAttribsARB") }
+                .ok_or("wglCreateContextAttribsARB is not available")?;
+        // SAFETY: context は current で、`dc` は pixel format を設定した device context。属性の並びは上で確かめた形で、
+        // 呼び出しの間生きている。共有する context は渡さない。
+        non_null(unsafe { create(handle(dc), ptr::null_mut(), attributes.as_ptr()) })
+    }
+
+    fn release_current(&self) -> Result<(), String> {
+        // SAFETY: device context も context も渡さず、このスレッドの current を外す。
+        succeeded(unsafe { (self.0.make_current)(ptr::null_mut(), ptr::null_mut()) })
+    }
+}
+
+/// 非表示のウィンドウの context と、その GL の関数の表。
 ///
-/// 欄の順に落ちるので、context を消してから、ウィンドウを壊す。
-pub(super) struct HiddenContext {
-    _context: InitialContext<SystemCalls>,
+/// 欄の順に落ちるので、context を消してから、ウィンドウを壊す。鍵は `Sync` を得るためのもので、順番（`Held`）を
+/// 取った側だけが取るので待たない。
+struct WglSource {
+    context: Mutex<PooledContext<SystemCalls>>,
+    functions: gl::Functions,
     _window: HiddenWindow,
+}
+
+impl MarkSource for WglSource {
+    fn mark(&self, _turn: &Held<'_>) -> Result<Current<'_>, String> {
+        let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
+        let binding = make_current(context)
+            .map_err(|cause| format!("failed to make the GL context current: {cause}"))?;
+        // SAFETY: `functions` はこの context で読み込んだ表で、ほかの context には使わない。`binding` が在る間、context は
+        // このスレッドで current で、順番があるのでほかのスレッドは current にしない。`binding` が在る間の同じスレッドの
+        // 部品の作成は、context を作る前に断る（`create_initial_context`・`settle_context`）ので、置き換わらない。
+        Ok(unsafe { Current::new(&self.functions, Box::new(binding)) })
+    }
 }
 
 /// ウィンドウクラスの登録の印。番地はクラスの名前にも使う。
 static CLASS: WindowClass = WindowClass::new();
 
-/// ライブラリを開き、非表示のウィンドウに最初の context を作って、このスレッドで current にする。
-pub(super) fn open_hidden_context() -> Result<HiddenContext, ContractError> {
+/// 非表示のウィンドウに context を作り、GL の関数の表を読み込んで、順番に並べて使う値にする。
+fn open_shared_context(flags: InstanceFlags) -> Result<SharedContext, ContractError> {
     let calls = SystemCalls(functions()?);
     let name = class_name(ptr::from_ref(&CLASS).addr());
+    // `window` は最初に作るので、この後の失敗では context より後に落ちる。
     let window = HiddenWindow::create(calls, &CLASS, name)?;
-    // `window` はこの後の失敗でも `context` より後に落ちるので、device context は先に無効にならない。
-    let context = create_initial_context(calls, window.device_context())?;
-    Ok(HiddenContext {
-        _context: context,
+    let dc = window.device_context();
+    let initial = create_initial_context(calls, dc)?;
+    // SAFETY: `settle_context` は、使う context が current の間に読み込みを呼ぶ。表はその context の値と組にする。
+    let load = || unsafe { calls.load_table() };
+    let (owned, functions) = settle_context(initial, dc, flags, load)?;
+    Ok(SharedContext::new(Arc::new(WglSource {
+        context: Mutex::new(PooledContext::new(owned, dc)),
+        functions,
         _window: window,
-    })
+    })))
+}
+
+/// GL の部品を作る。束ねた instance が部品を作る口（`PartCtor`）の形。
+///
+/// 失敗は理由の文だけを返し、束ねた instance が GL を外して理由を残す。
+///
+/// 製品の口へつなぐ前に、次の扱いを決める。
+///
+/// - 作成は、呼んだスレッドの current の context を置き換えて、戻さない。前に current だった context は外れる。
+///   GL の操作も、呼んだスレッドの current の context を置き換える。終わった後は current の context が無い。
+pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
+    match open_shared_context(descriptor.flags) {
+        Ok(context) => Ok(Arc::new(GlPart { context })),
+        // 種類は束ねた側が付けるので、文だけを返す。
+        Err(ContractError::DeviceUnavailable(reason)) => Err(reason),
+        Err(other) => Err(other.to_string()),
+    }
 }
