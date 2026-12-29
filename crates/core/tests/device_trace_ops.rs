@@ -610,6 +610,33 @@ fn options_are_written_only_when_they_are_given() {
     );
 }
 
+#[cfg(feature = "shader-validation")]
+#[test]
+fn creations_with_a_shader_validation_are_written_without_the_source() {
+    use fandhe_silicon_core::execution::PipelineShaderValidation::{Default, Enabled};
+
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let compute = device.compute().unwrap();
+    let input = || PipelineInput::Msl {
+        source: "secret",
+        entry_point: "secret",
+    };
+    let layout = BindingLayout::new(vec![4]);
+    drop(compute.create_pipeline_with_validation(input(), &layout, Default));
+    drop(compute.create_pipeline_checked_with_validation(input(), &layout, &[], Enabled));
+    assert_eq!(
+        recording.take(),
+        [
+            "compute.create_pipeline_with_validation ok slots=1 shader_validation=0 id=60",
+            concat!(
+                "compute.create_pipeline_checked_with_validation ok slots=1 declared=0 ",
+                "shader_validation=1 id=61"
+            ),
+        ]
+    );
+}
+
 #[test]
 fn a_failed_download_is_written_with_the_value_the_callback_receives() {
     let error = ContractError::InvalidArgument("secret".to_string());

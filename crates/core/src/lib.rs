@@ -39,6 +39,7 @@
 //! サンプラーの記述子の欄の値の型（`sampler` モジュール）も feature の条件なしで公開される。サンプラーの記述子と、サンプラーを指す handle も同じモジュールにある。サンプラーの比較関数の値の型も同じモジュールにある。サンプラーの記述子の検査と、検査を通った値の型も同じモジュールにある。
 //! テクスチャまわりの拡張の能力の鍵の定数と一覧（`texture_extension_key` モジュール）も feature の条件なしで公開される。
 //! 能力の拡張の鍵の定数と一覧（`capability_extension_key` モジュール）も feature の条件なしで公開される。
+//! 外部と共有する同期の種類の能力の鍵の定数と一覧（`external_sync_key` モジュール）も feature の条件なしで公開される。
 //! 表を返す能力の問合せの型（`capability_entries` モジュール）も feature の条件なしで公開される。
 //! CUDA Tile の成果物の入口の種類と、入口の有無の問合せの行の型（`cuda_tile` モジュール）も feature の条件なしで公開される。
 //! 問合せの組の型・操作の集まりの trait・解決先の完了を確かめた状態の台帳（`query_set` モジュール）も feature の条件なしで公開される。
@@ -65,6 +66,8 @@
 //! 描画パスの問合せの添字と組の種類を照らす純粋関数と、記録先が使った問合せの数えの口と、遮蔽の問合せの結果の offset を数える純粋関数も `graphics` モジュールにある。
 //!
 //! feature `wgsl` を有効にしたときだけ、WGSL のソース上の範囲の型と、offset から行・列を求める部品・診断の位置を作る部品（`wgsl` モジュール）が公開される。
+//!
+//! feature `shader-validation` を有効にしたときだけ、パイプラインごとの検証の指定の型（`execution::PipelineShaderValidation`）と、それを受ける `execution::ComputeOps` の 2 つの作成の口が公開される。
 //!
 //! feature `api-validation` を有効にしたときだけ、device を包む検証の層の型（`validation_layer` モジュール）が公開される。
 #![forbid(unsafe_code)]
@@ -195,6 +198,7 @@ pub mod capability_extension_key;
 pub mod capture;
 pub mod cuda_tile;
 pub mod debug_capability_key;
+pub mod external_sync_key;
 pub mod pipeline_input_kind;
 pub mod texture_extension_key;
 

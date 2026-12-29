@@ -9,7 +9,7 @@
 | ---- | ---- | -------- |
 | feature | `backend-gl = ["contract-core", "sync-request", "dep:libloading"]`。`default` に入っていない | `grep -n '^backend-gl\|^default' crates/contract/Cargo.toml` |
 | モジュール | `lib.rs` の `pub mod backend_gl`。feature `backend-gl` を有効にし、かつ wasm32 でないときだけ在る。宣言に `#[allow(unsafe_code)]` が付く | `grep -n -B 3 'pub mod backend_gl' crates/contract/src/lib.rs` |
-| 子 | `egl`（中に `display`・`setup`）・`wgl`・`adapter`・`bind_group`・`binding`・`buffer`・`clear`・`context`・`debug`・`device`（中に `bind_groups`・`query_sets`・`readback`・`samplers`・`submission`・`textures`・`transfers`・`transitions`）・`encoder`・`fence`・`format`・`gl`（中に `load`）・`info`・`mapping`・`pipeline_input`・`query`・`sampler`・`texture`・`transition`・`version` の 22 個と、試験のビルドにだけ在る `checks`・`simulation`・`values` の 3 つ。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/{device,egl,gl}/*.rs` |
+| 子 | `egl`（中に `creation`・`display`・`messages`・`setup`）・`wgl`（中に `context`・`system`・`window`）・`adapter`・`bind_group`・`binding`・`buffer`・`clear`・`context`・`debug`・`device`（中に `bind_groups`・`map_copy`・`map_ops`・`query_sets`・`readback`・`samplers`・`submission`・`texture_copies`・`textures`・`transfers`・`transitions`・`views`）・`encoder`・`fence`・`format`・`gl`（中に `load`）・`info`・`map_views`・`mapping`・`message_store`・`pipeline_input`・`query`・`sampler`・`texture`・`transition`・`version` と、試験のビルドにだけ在る `checks`・`simulation`・`values`。どれも private で、公開の項目を持たない | `cat crates/contract/src/backend_gl.rs crates/contract/src/backend_gl/*.rs crates/contract/src/backend_gl/{device,egl,gl,wgl}/*.rs` |
 | 外部の依存 | `libloading` の 1 件。呼ぶのは `egl` と、Windows だけの `wgl` の `system` | `grep -n '^backend-gl\|^libloading' crates/contract/Cargo.toml` |
 
 ## target ごとの子
@@ -21,6 +21,7 @@
 | `egl` | `not(target_os = "windows")` | 無い | 在る | 無い（親のモジュールが無い） |
 | `wgl` | `any(target_os = "windows", test)` | 在る | 試験のビルドにだけ在る | 無い（同上） |
 | `adapter` | なし | 在る | 在る | 無い（同上） |
+| `bind_group` | なし | 在る | 在る | 無い（同上） |
 | `binding` | なし | 在る | 在る | 無い（同上） |
 | `buffer` | なし | 在る | 在る | 無い（同上） |
 | `clear` | なし | 在る | 在る | 無い（同上） |
@@ -32,11 +33,14 @@
 | `format` | なし | 在る | 在る | 無い（同上） |
 | `gl` | なし | 在る | 在る | 無い（同上） |
 | `info` | なし | 在る | 在る | 無い（同上） |
+| `map_views` | なし | 在る | 在る | 無い（同上） |
 | `mapping` | なし | 在る | 在る | 無い（同上） |
+| `message_store` | なし | 在る | 在る | 無い（同上） |
 | `pipeline_input` | なし | 在る | 在る | 無い（同上） |
 | `query` | なし | 在る | 在る | 無い（同上） |
 | `sampler` | なし | 在る | 在る | 無い（同上） |
 | `texture` | なし | 在る | 在る | 無い（同上） |
+| `transition` | なし | 在る | 在る | 無い（同上） |
 | `version` | なし | 在る | 在る | 無い（同上） |
 | `checks`・`simulation`・`values` | `test` | 試験のビルドにだけ在る | 試験のビルドにだけ在る | 無い（同上） |
 

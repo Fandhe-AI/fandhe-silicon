@@ -134,7 +134,9 @@ use fandhe_silicon_core::compute_extension::{
     SHADER_CLOCK_SUBGROUP, SUBGROUP_SIZE_CONTROL, SyncCombination, SyncOperation, WORK_GRAPHS,
     WORKGROUP_CLUSTER,
 };
-use fandhe_silicon_core::debug_capability_key::{CAPTURE_DEVICE, CAPTURE_REGION, LABEL_DELIVERY};
+use fandhe_silicon_core::debug_capability_key::{
+    CAPTURE_DEVICE, CAPTURE_REGION, LABEL_DELIVERY, PIPELINE_SHADER_VALIDATION,
+};
 use fandhe_silicon_core::device::Profile;
 use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
@@ -10966,11 +10968,15 @@ fn metal_residency_limit_of(
 /// デバッグ向けの操作の鍵の値（TASK-1918 のポインタ）。ほかの鍵は `None`。
 /// 名前は記録先と問合せの組に付けられるので、`CUSTOM_PORT_AVAILABLE` と同じ値を返す。捕捉の値にも、名前を渡さない印にもよらない。
 /// 投入の捕捉の 2 つは、操作が `capture_unsupported` を返すので非対応。
+/// パイプラインの検証の指定は、作成の口が `Enabled` を断るので非対応。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_debug_query(feature: FeatureId) -> Option<CapabilityQuery> {
     if feature == LABEL_DELIVERY {
         Some(CUSTOM_PORT_AVAILABLE)
-    } else if feature == CAPTURE_REGION || feature == CAPTURE_DEVICE {
+    } else if feature == CAPTURE_REGION
+        || feature == CAPTURE_DEVICE
+        || feature == PIPELINE_SHADER_VALIDATION
+    {
         Some(CapabilityQuery {
             level: CapabilityLevel::Unsupported,
             unsupported_reason: Some(UnsupportedReason::NotSupported),
@@ -25313,7 +25319,7 @@ mod imp {
     /// 読み戻しの結果を受ける callback。投入が終わった後の駆動の中で 1 回だけ呼ぶ。
     type ReadCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
 
-    /// 読み戻し（`download_async`・`download_blocking`）の待ちの間に、そのバッファを使う投入・記録・`upload` を拒むときの文言。
+    /// 読み戻し（`download_async`・`download_blocking`）の待ちの間に、そのバッファを使う投入・記録・`upload`・対応付けを拒むときの文言。
     const PENDING_READ: &str = "buffer has a read-back waiting for its submissions";
 
     /// `free` が読み戻しの待ちを取り消すときに callback へ渡す文言。
@@ -25376,7 +25382,7 @@ mod imp {
 
     /// `download_blocking` が待って読み終えるまで、そのバッファを読み戻しの待ちとして数える印。
     ///
-    /// 生きている間、そのバッファを使う記録・投入・`upload` は `PENDING_READ` で拒まれる。どの経路で戻っても落とすときに外れる。
+    /// 生きている間、そのバッファを使う記録・投入・`upload`・対応付けは `PENDING_READ` で拒まれる。どの経路で戻っても落とすときに外れる。
     #[cfg(feature = "native-blocking-wait")]
     struct HeldRead<'a> {
         device: &'a MetalDevice,
@@ -31231,6 +31237,41 @@ mod imp {
                 backend: BACKEND,
             })
         }
+
+        /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+        #[cfg(feature = "shader-validation")]
+        fn create_pipeline_with_validation(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            validation: fandhe_silicon_core::execution::PipelineShaderValidation,
+        ) -> Result<PipelineHandle, ContractError> {
+            crate::no_pipeline_shader_validation::refuse_shader_validation(
+                BACKEND,
+                "create_pipeline_with_validation",
+                validation,
+                || self.check_not_lost(),
+            )?;
+            self.create_pipeline(input, layout)
+        }
+
+        /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+        #[cfg(feature = "shader-validation")]
+        fn create_pipeline_checked_with_validation(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            declared: &[OperandSpec<'_>],
+            validation: fandhe_silicon_core::execution::PipelineShaderValidation,
+        ) -> Result<PipelineHandle, ContractError> {
+            crate::no_pipeline_shader_validation::refuse_shader_validation(
+                BACKEND,
+                "create_pipeline_checked_with_validation",
+                validation,
+                || self.check_not_lost(),
+            )?;
+            self.create_pipeline_checked(input, layout, declared)
+        }
     }
 
     #[cfg(feature = "artifact-inspection")]
@@ -34794,6 +34835,9 @@ mod imp {
     // バッファの対応付けの、device の要る試験（TASK-323 のポインタ）。
     #[cfg(test)]
     mod buffer_map_device_tests;
+    // CPU の演算と GPU の処理の順の、device の要る試験（TASK-1814 のポインタ）。
+    #[cfg(all(test, feature = "cpu-ops"))]
+    mod cpu_gpu_order_device_tests;
     // グループの数をバッファから読む dispatch の、device の要る試験（TASK-777 のポインタ）。
     #[cfg(test)]
     mod indirect_dispatch_device_tests;
@@ -34810,6 +34854,15 @@ mod imp {
     // シェーダーのログの、device の要る試験（TASK-1567 のポインタ）。
     #[cfg(test)]
     mod shader_log_device_tests;
+
+    // シェーダーの諸機能の、device の要る試験（TASK-1166 のポインタ）。
+    #[cfg(all(
+        test,
+        feature = "graphics",
+        feature = "native-blocking-wait",
+        feature = "test-support"
+    ))]
+    mod shader_misc_device_tests;
 
     mod transient_heap;
 
@@ -49402,7 +49455,7 @@ mod imp {
             );
         }
 
-        // ここから 5 本は TASK-1814 のポインタ。
+        // ここから 6 本は TASK-1814 のポインタ。
         /// `download_blocking` は、書き先を使う投入が終わるまで待ってから、書かれた内容を返す。使う投入の無いバッファは待たない。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -49478,6 +49531,42 @@ mod imp {
             assert_eq!(*seen.lock().expect("lock"), [Ok(ramp())]);
             assert_eq!(device.upload(&dst, 0, &[0; 4]), Ok(()));
             assert_eq!(copy(&other, &dst).1, Ok(()));
+        }
+
+        /// 待つ間の対応付けは、投入が終わった後も含めて `PENDING_READ` で拒まれ、戻った後は通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_mapping_is_refused_while_download_blocking_waits() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let mut dst = device
+                .allocate(LEN, rw() | BufferUsage::MAP_READ)
+                .expect("allocate");
+            device
+                .upload(&dst, 0, &[0xEE; LEN as usize])
+                .expect("upload");
+            arm(&device);
+            submit_copy(&device, &src, &dst);
+            let map = |device: &MetalDevice| {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                device.map_async(
+                    &dst,
+                    MapMode::Read,
+                    0,
+                    LEN,
+                    Box::new(move |result| sender.send(result).expect("send")),
+                );
+                receiver.try_recv().expect("called in the call")
+            };
+            let refused = Err(ContractError::InvalidArgument(PENDING_READ.into()));
+            let read = device.read_after_wait(&dst, 0, LEN, |device, groups| {
+                assert_eq!(map(device), refused);
+                device.wait_groups(groups);
+                assert_eq!(map(device), refused);
+            });
+            assert_eq!(read, Ok(ramp()));
+            assert_eq!(map(&device), Ok(()));
+            assert_eq!(device.unmap(&mut dst), Ok(()));
         }
 
         /// 引数の誤りと長さ 0 は、使った投入が終わるのを待たずに返る。
@@ -57036,7 +57125,7 @@ mod precheck_tests {
             msl_version: None,
         };
         for captured in [None, Some(&snapshot)] {
-            for feature in [CAPTURE_REGION, CAPTURE_DEVICE] {
+            for feature in [CAPTURE_REGION, CAPTURE_DEVICE, PIPELINE_SHADER_VALIDATION] {
                 assert_eq!(
                     metal_capability_with_ledger(captured, None, feature),
                     CapabilityQuery {

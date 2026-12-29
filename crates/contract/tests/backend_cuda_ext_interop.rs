@@ -115,6 +115,28 @@ fn dma_buf_exports_are_unsupported() {
     );
 }
 
+/// イベントとメモリの export は、呼んだ操作の名前つきの `Unsupported` を返す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn process_exports_are_unsupported() {
+    let device = new_device();
+    let interop = device.external_interop().expect("external_interop");
+    assert_eq!(
+        interop
+            .export_ipc_event(&SubmitToken::__backend_new(1, 1, 1))
+            .unwrap_err(),
+        unsupported("export_ipc_event")
+    );
+    #[cfg(unix)]
+    {
+        let buffer = BufferHandle::__backend_new(1, 1, 1, 16, BufferUsage::EXPORTABLE);
+        assert_eq!(
+            interop.export_memory_shareable(&buffer).unwrap_err(),
+            unsupported("export_memory_shareable")
+        );
+    }
+}
+
 /// `export_semaphore_timeline` は trait の既定の本体の `UnsupportedExtensionDefault`。
 /// unix のビルドでは、fd の無い timeline のハンドルを渡した `import_semaphore_timeline` は `InvalidArgument`。
 #[test]

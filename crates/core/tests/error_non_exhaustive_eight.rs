@@ -138,12 +138,20 @@ fn eight_types_accept_wildcard_match() {
         UnsupportedReason::ProvidedBySameGpu {
             backend: BackendKind::Vulkan,
         },
+        UnsupportedReason::RequiresBackend {
+            backend: BackendKind::Gl,
+        },
+        UnsupportedReason::ProvidedByAlternative {
+            feature: FeatureId("cap:ALTERNATIVE"),
+        },
     ] {
         match v {
             UnsupportedReason::NoApi
             | UnsupportedReason::NotSupported
             | UnsupportedReason::UnknownFeature
-            | UnsupportedReason::ProvidedBySameGpu { .. } => matched += 1,
+            | UnsupportedReason::ProvidedBySameGpu { .. }
+            | UnsupportedReason::RequiresBackend { .. }
+            | UnsupportedReason::ProvidedByAlternative { .. } => matched += 1,
             _ => unreachable!("a value listed above fell into the wildcard"),
         }
     }
@@ -202,6 +210,6 @@ fn eight_types_accept_wildcard_match() {
         }
     }
 
-    // 18 + 4 + 5 + 2 + 4 + 2 + 8 + 6
-    assert_eq!(matched, 49);
+    // 18 + 4 + 5 + 2 + 6 + 2 + 8 + 6
+    assert_eq!(matched, 51);
 }

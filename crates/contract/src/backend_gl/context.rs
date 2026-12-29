@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::diagnostic_message::LogKind;
+
+use super::debug::Registration;
 use super::gl::Current;
 
 /// 順番を待つ時間の上限。WGL の context は 1 秒、EGL の context は 6 秒。
@@ -48,6 +52,11 @@ pub(super) trait MarkSource: Send + Sync {
     ///
     /// 失敗は理由の文字列で、端末やドライバーを特定できる値を載せない。
     fn mark(&self, turn: &Held<'_>) -> Result<Current<'_>, String>;
+
+    /// 印を落とすときに、context を current から外せなかったことがあるか。あれば、以後の `mark` は失敗する。
+    ///
+    /// 印を持つスレッドからは呼ばない（印は、実装の錠を持ちうる）。
+    fn release_failed(&self) -> bool;
 }
 
 /// context 1 つと、それを使う順番。1 つの context には、この値を 1 つだけ作る。
@@ -64,6 +73,8 @@ pub(super) struct SharedContext {
     opened: AtomicBool,
     kept_errors: Mutex<Vec<u32>>,
     external: bool,
+    /// debug のメッセージの受け取りの登録。登録した context だけが持つ。
+    debug: Option<Registration>,
 }
 
 impl SharedContext {
@@ -80,16 +91,35 @@ impl SharedContext {
             opened: AtomicBool::new(false),
             kept_errors: Mutex::default(),
             external: false,
+            debug: None,
         }
+    }
+
+    /// この context に登録した受け取りを控える。落とすときに解除する。
+    pub(super) fn set_debug_registration(&mut self, registration: Registration) {
+        self.debug = Some(registration);
+    }
+
+    /// 控えている登録。
+    #[cfg(test)]
+    pub(super) fn debug_registration(&self) -> Option<&Registration> {
+        self.debug.as_ref()
+    }
+
+    /// この context の debug のメッセージを取り出して空にする。登録が無ければ空。
+    #[cfg(feature = "sync-request")]
+    pub(super) fn take_debug_messages(&self) -> Vec<(LogKind, String)> {
+        self.debug
+            .as_ref()
+            .map(Registration::take)
+            .unwrap_or_default()
     }
 
     /// 利用者が作った context の値にする。
     #[cfg(test)]
-    pub(super) fn made_by_user(self) -> Self {
-        Self {
-            external: true,
-            ..self
-        }
+    pub(super) fn made_by_user(mut self) -> Self {
+        self.external = true;
+        self
     }
 
     /// 利用者が作った context か。
@@ -99,20 +129,27 @@ impl SharedContext {
 
     /// 待つ時間の上限を替える。
     #[cfg(test)]
-    pub(super) fn with_limit(self, limit: Duration) -> Self {
-        Self { limit, ..self }
+    pub(super) fn with_limit(mut self, limit: Duration) -> Self {
+        self.limit = limit;
+        self
     }
 
     /// 先を譲る時間の上限を替える。
     #[cfg(test)]
-    pub(super) fn with_give_way(self, give_way: Duration) -> Self {
-        Self { give_way, ..self }
+    pub(super) fn with_give_way(mut self, give_way: Duration) -> Self {
+        self.give_way = give_way;
+        self
     }
 
     /// 先を譲る口を呼ばれた回数。
     #[cfg(test)]
     pub(super) fn gave_way(&self) -> usize {
         self.gave_way.load(Ordering::Relaxed)
+    }
+
+    /// context を current から外せなかったことがあるか。順番を持たないスレッドが呼ぶ。
+    pub(super) fn release_failed(&self) -> bool {
+        self.source.release_failed()
     }
 
     /// `try_enter` と同じで、失敗の理由を文字列で返す。
@@ -197,6 +234,23 @@ impl SharedContext {
         self.kept_errors
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for SharedContext {
+    /// debug の受け取りを登録した context だけ、解除を試みる。
+    ///
+    /// 先に登録表から外すので、解除の成否に依らず、この後に届くメッセージは捨てる。順番を待たず、context を current に
+    /// できなければ解除を飛ばす。current にしたときは、呼んだスレッドの current の context を置き換えて戻さない。
+    fn drop(&mut self) {
+        let Some(registration) = self.debug.take() else {
+            return;
+        };
+        drop(registration);
+        if let Ok(gl) = self.try_enter_now() {
+            // 登録できた context は、解除の関数を持つ。
+            let _ = gl.set_debug_callback(None);
+        }
     }
 }
 
@@ -488,6 +542,10 @@ mod tests {
     fn a_turn_that_never_comes_and_a_missing_mark_are_told_apart() {
         struct Broken;
         impl MarkSource for Broken {
+            fn release_failed(&self) -> bool {
+                false
+            }
+
             fn mark(&self, _: &Held<'_>) -> Result<Current<'_>, String> {
                 Err("no mark".to_owned())
             }
@@ -571,6 +629,10 @@ mod tests {
     fn a_failed_mark_and_a_panic_release_the_turn() {
         struct Broken;
         impl MarkSource for Broken {
+            fn release_failed(&self) -> bool {
+                false
+            }
+
             fn mark(&self, _: &Held<'_>) -> Result<Current<'_>, String> {
                 Err("no mark".to_owned())
             }
@@ -608,6 +670,10 @@ mod tests {
             held: Mutex<Vec<bool>>,
         }
         impl MarkSource for Watched {
+            fn release_failed(&self) -> bool {
+                false
+            }
+
             fn mark(&self, _: &Held<'_>) -> Result<Current<'_>, String> {
                 let watch = Box::new(Watch(self));
                 Ok(Current::simulated(&self.simulation, &SAMPLE.gl, watch))

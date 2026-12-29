@@ -31,6 +31,8 @@ use fandhe_silicon_core::cuda_tile::TileEntry;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::error_scope::ErrorRouter;
+#[cfg(feature = "shader-validation")]
+use fandhe_silicon_core::execution::PipelineShaderValidation;
 use fandhe_silicon_core::execution::{
     Binding, BindingLayout, CacheKey, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps,
     ComputePipelineOptions, ConstantBinding, DispatchOptions, DispatchTimestampWrites, GpuTiming,
@@ -47,10 +49,12 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::interop::{
     DrmDeviceNumber, DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageFormat,
     ExternalImageHandle, ExternalImageLayout, ExternalImageTiling, ExternalInterop,
-    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle, IpcEventHandle,
 };
 #[cfg(all(feature = "ext-interop", unix))]
-use fandhe_silicon_core::interop::{DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle};
+use fandhe_silicon_core::interop::{
+    DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle, ShareableMemoryHandle,
+};
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
@@ -1386,6 +1390,38 @@ impl ComputeOps for Counted {
         self.result(PipelineHandle::__backend_new(59, 11))
     }
 
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_with_validation(
+        &self,
+        _: PipelineInput<'_>,
+        layout: &BindingLayout,
+        validation: PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_with_validation");
+        self.args.borrow_mut().extend([
+            layout.slots.len() as u64,
+            u64::from(validation == PipelineShaderValidation::Enabled),
+        ]);
+        self.result(PipelineHandle::__backend_new(60, 11))
+    }
+
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_checked_with_validation(
+        &self,
+        _: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+        validation: PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_checked_with_validation");
+        self.args.borrow_mut().extend([
+            layout.slots.len() as u64,
+            declared.len() as u64,
+            u64::from(validation == PipelineShaderValidation::Enabled),
+        ]);
+        self.result(PipelineHandle::__backend_new(61, 11))
+    }
+
     fn pipeline_cache_key(&self, _: &PipelineInput<'_>, bounds_checked: bool) -> Option<CacheKey> {
         self.op("pipeline_cache_key");
         Some(cache_key(bounds_checked))
@@ -1711,6 +1747,14 @@ impl ExternalInterop for Counted {
         ))
     }
 
+    // 引数が届いたことを見分けられるよう、通し番号を先頭の 8 バイトに写す。
+    fn export_ipc_event(&self, token: &SubmitToken) -> Result<IpcEventHandle, ContractError> {
+        self.op("export_ipc_event");
+        let mut bytes = [0u8; 64];
+        bytes[..8].copy_from_slice(&token.sequence.to_le_bytes());
+        self.result(IpcEventHandle::__backend_new(bytes, None))
+    }
+
     // 引数が届いたことを見分けられるよう、候補と記述子の値を戻り値に写す。
     #[cfg(unix)]
     fn export_image_drm(
@@ -1741,6 +1785,20 @@ impl ExternalInterop for Counted {
             null_fd(),
             buffer.size(),
             buffer.__backend_id(),
+        ))
+    }
+
+    #[cfg(unix)]
+    fn export_memory_shareable(
+        &self,
+        buffer: &BufferHandle,
+    ) -> Result<ShareableMemoryHandle, ContractError> {
+        self.op("export_memory_shareable");
+        self.result(ShareableMemoryHandle::__backend_new(
+            null_fd(),
+            buffer.size(),
+            buffer.__backend_id(),
+            None,
         ))
     }
 }
@@ -2508,6 +2566,28 @@ pub fn check_dma_buf_exports(device: &dyn Device, buffer: &BufferHandle) {
     );
 }
 
+/// イベントとメモリの export の引数と戻り値が、包みを通っても変わらないこと。`buffer` は unix でだけ使う。
+#[cfg(feature = "ext-interop")]
+pub fn check_process_exports(device: &dyn Device, buffer: &BufferHandle) {
+    let interop = device.external_interop().unwrap();
+    let event = interop
+        .export_ipc_event(&SubmitToken::__backend_new(1, 0x0102, 1))
+        .unwrap();
+    let mut expected = [0u8; 64];
+    expected[..2].copy_from_slice(&[2, 1]);
+    assert_eq!(event.into_bytes(), expected);
+    #[cfg(unix)]
+    {
+        let memory = interop.export_memory_shareable(buffer).unwrap();
+        assert_eq!(
+            (memory.byte_len(), memory.allocation_size()),
+            (buffer.size(), buffer.__backend_id())
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = buffer;
+}
+
 /// 任意の口が要る `Result` を返す操作の表。
 pub fn port_failable() -> Vec<Failable> {
     #[cfg_attr(
@@ -2519,6 +2599,25 @@ pub fn port_failable() -> Vec<Failable> {
         allow(unused_mut)
     )]
     let mut rows: Vec<Failable> = vec![
+        #[cfg(feature = "shader-validation")]
+        ("create_pipeline_with_validation", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_with_validation(input(), &layout(), Default::default())
+                .map(drop)
+        }),
+        #[cfg(feature = "shader-validation")]
+        ("create_pipeline_checked_with_validation", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_checked_with_validation(
+                    input(),
+                    &layout(),
+                    &[],
+                    Default::default(),
+                )
+                .map(drop)
+        }),
         ("create_pipeline", |d| {
             d.compute()
                 .unwrap()
@@ -2681,7 +2780,7 @@ pub fn port_failable() -> Vec<Failable> {
         }),
     ];
     #[cfg(feature = "ext-interop")]
-    rows.extend::<[Failable; 10]>([
+    rows.extend::<[Failable; 11]>([
         ("export_memory", |d| {
             d.external_interop()
                 .unwrap()
@@ -2743,9 +2842,15 @@ pub fn port_failable() -> Vec<Failable> {
         ("drm_node", |d| {
             d.external_interop().unwrap().drm_node().map(drop)
         }),
+        ("export_ipc_event", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_ipc_event(&token())
+                .map(drop)
+        }),
     ]);
     #[cfg(all(feature = "ext-interop", unix))]
-    rows.extend::<[Failable; 2]>([
+    rows.extend::<[Failable; 3]>([
         ("export_image_drm", |d| {
             d.external_interop()
                 .unwrap()
@@ -2756,6 +2861,12 @@ pub fn port_failable() -> Vec<Failable> {
             d.external_interop()
                 .unwrap()
                 .export_memory_dma_buf(&buffer())
+                .map(drop)
+        }),
+        ("export_memory_shareable", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_memory_shareable(&buffer())
                 .map(drop)
         }),
     ]);

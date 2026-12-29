@@ -6,7 +6,7 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 ## adapter の列挙
 
 `crates/contract/src/backend_gl/adapter.rs` にある（TASK-2596 のポインタ）。`#![forbid(unsafe_code)]` で、公開の項目を持たない。
-部品 `GlPart` は、context 1 つとその順番（`SharedContext`。[gl-device](gl-device.md)）を持つ。context を current にする口（`MarkSource`）は、EGL の `EglSource`（[gl-egl-context](gl-egl-context.md)）と、試験の型（`simulation.rs` の `SimulatedMarks` と、`context.rs` の試験の中の型）が実装する。
+部品 `GlPart` は、context 1 つとその順番（`SharedContext`。[gl-device](gl-device.md)）を持つ。context を current にする口（`MarkSource`）は、EGL の `EglSource`（[gl-egl-context](gl-egl-context.md)）、WGL の `WglSource`（`wgl/system.rs`。Windows だけ）と、試験の型（`simulation.rs` の `SimulatedMarks` と、`context.rs` の試験の中の型）が実装する。
 
 | 項目 | 事実 | 試験（`backend_gl::adapter` の下） |
 | ---- | ---- | ---- |

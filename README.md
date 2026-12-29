@@ -53,7 +53,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-metal`・`backend-cuda` はこの feature を有効にする |
 | `native-handles` | | Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の行の値を選ぶ（既定では無効・空の feature） |
 | `sync-request` | | `core` の同名 feature へ転送し、`core` の同期の `request` の口（`device::DeviceProvider`）と、instance・adapter のその場で返す口（`instance::SyncInstance`・`SyncAdapter`・`AdapterList`）を載せる（既定では無効）。`contract-core` も有効なら、`contract` の、記述子と要求から device を作る関数（`instance::request_with`）も載せる。`backend-*` が有効にする |
-| `test-support`・`fault-injection`・`artifact-inspection`・`api-validation` | | テスト・診断専用（本番ビルドに含めない）。`api-validation` は `core` の同名 feature（device を包む検証の層）へ転送する。`test-support` は `core` の同名 feature（検証用の道具）へ、`fault-injection` は `core` の同名 feature（故障の差し込み口）へ転送する。`artifact-inspection` は `core` の同名 feature（成果物の検査の口）へも転送する。`artifact-inspection` は `backend-metal`（したがって `contract-core`）も有効にするため、`--no-default-features` でこの feature だけを選んでも Metal の背後実装と共通契約の入口が含まれる |
+| `test-support`・`fault-injection`・`artifact-inspection`・`api-validation`・`shader-validation` | | テスト・診断専用（本番ビルドに含めない）。`api-validation` は `core` の同名 feature（device を包む検証の層）へ転送する。`shader-validation` は `core` の同名 feature（パイプラインごとのシェーダーの検証の指定）へ転送する。`test-support` は `core` の同名 feature（検証用の道具）へ、`fault-injection` は `core` の同名 feature（故障の差し込み口）へ転送する。`artifact-inspection` は `core` の同名 feature（成果物の検査の口）へも転送する。`artifact-inspection` は `backend-metal`（したがって `contract-core`）も有効にするため、`--no-default-features` でこの feature だけを選んでも Metal の背後実装と共通契約の入口が含まれる |
 
 wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `deny.toml` で依存グラフへの混入を禁止しています。
 
@@ -252,6 +252,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/query-check.md` | 問合せの結果の配置と問合せの組・解決先の検査（TASK-1877）の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・段の表 |
 | `docs/query-set-types.md` | 問合せの組の型・操作の口・確かめた解決先の台帳（TASK-609）の所在・型の動き・台帳・試験用の device の動き・試験 |
 | `docs/ray-tracing-types.md` | 加速構造の型（TASK-684）の所在・型の動き・試験・確かめ方・完了の条件の確かめ（8/8） |
+| `docs/ray-tracing-stub.md` | 加速構造の作成と非対応の返しを模擬するスタブ（TASK-685）の所在・動き・試験・確かめ方 |
 | `docs/native-kernel-port.md` | N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答え（TASK-933）の所在・型の動き・試験・確かめ方・出力の見方 |
 | `docs/bundled-kernel-review.md` | 同梱のカーネルを足す・変えるときにレビューで照らす点（TASK-2968）の対象・範囲・終わること・束縛・要る機能・照らした結果の書き方・確かめ方 |
 | `docs/metal-native-kernels.md` | Metal の N・G のカーネル 8 入口と投入（TASK-933）の所在・束縛・動き・確かめ方・出力の形の試験（4/5）・完了の条件の確かめ（5/5）・照らした結果（8 入口） |
@@ -424,6 +425,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-vulkan-only-feature-query.md` | Metal の背後実装の Vulkan 専用の 4 機能の問合せの値（TASK-1226）の所在と、本リポの現状の事実・Vulkan 専用の 4 機能の行（2/4）・device の要る試験（3/4）・今の値の補い（base ac9dec9b）・完了の条件の確かめ（4/4）・今の値の補い（base f43f41b6）・今の値の補い（base c11c5493） |
 | `docs/metal-raster-feature-query.md` | Metal の背後実装のポリゴンの点の塗り・保守的ラスタライズの問合せの値の試験（TASK-1190）の所在と、本リポの現状の事実・2 機能の行（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段 |
 | `docs/metal-polygon-line-query.md` | Metal の背後実装のポリゴンの線描きの問合せの値（TASK-1189）の所在と、本リポの現状の事実・行（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段 |
+| `docs/metal-shader-misc-feature-query.md` | Metal の背後実装の早い深度の試験・重心座標・頂点ごとの値の 3 機能の問合せの値（TASK-1166）の所在と、本リポの現状の事実・行（2/8〜4/8）・試験・段 |
 | `docs/metal-texture-atomic.md` | Metal の背後実装のテクスチャの atomic の能力の行と作成（TASK-1951）の所在と、本リポの現状の事実 |
 | `docs/metal-poll-lost.md` | Metal の背後実装の模擬のロストの後の `poll`・`poll_ex` の試験（TASK-593）の所在と、本リポの現状の事実・模擬のロストの後の `poll`・`poll_ex` の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/metal-capability-insufficient.md` | Metal の背後実装の能力不足の模擬と能力の要求の照らし（TASK-176）の所在と、本リポの現状の事実・能力不足の模擬の device の要る試験（1/6）・compute のパイプラインの生成（2/6）・dispatch の当て直し（3/6）・描画のパイプラインの生成（4/6）・公開の口からの実の不足（5/6）・完了の条件の確かめ（6/6） |

@@ -130,13 +130,24 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ロスト・ハンドル・用途・範囲の誤り | 待たずにそのエラー |
 | 長さ 0 | 待たずに空 |
 | そのバッファを使った投入が残っている | 全部終わるまで待って読む。期限は無く、待つ間は device の錠を持たない |
-| 待って読み終えるまでの、そのバッファを使う記録・投入・`upload` | `InvalidArgument`。ほかの読み戻しと、ほかのバッファの操作は拒まない |
+| 待って読み終えるまでの、そのバッファを使う記録・投入・`upload`・対応付け | `InvalidArgument`。ほかの読み戻しと、ほかのバッファの操作は拒まない |
 | 待った投入が失敗 | 内容を渡さず `BackendFailure`（`op` は `download_blocking`） |
 | バッファを最後に使った投入が、呼ぶ前に失敗して終わっていた | 同じ `BackendFailure`。後の投入がそのバッファを使っているか、確保の全体を書く `upload` が成功した後は見ない。長さ 0 は見ない |
 | 待つ間に device を失った | 内容を渡さず `DeviceLost` |
 | 終わったと確かめられない投入が残る | 内容を渡さず `BackendFailure` |
 
 完了の callback と `download_async` の配達は、この中では行わず、次の駆動で行う。`upload` は、使った投入が残っていれば `InvalidArgument` を返す。
+
+## Metal で CPU の演算と GPU の処理が同じバッファを順に使う順
+
+CPU の演算と GPU の処理が同じバッファを順に使うときは、次の順に呼ぶ。
+
+1. 対応付け（`map_async`）。そのバッファを使う先の投入が終わってから届き、届く前のビューは `InvalidArgument`
+2. CPU の演算
+3. 解除（`unmap`）
+4. 投入
+
+解除の前は、そのバッファを使う記録と投入が `InvalidArgument` になり、拒んだ仕事は動かない。
 
 ## 試験
 
@@ -168,6 +179,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `crates/contract/src/backend_metal/imp/placement_device_tests.rs` | Metal の確保（device が要るので `#[ignore]`） |
 | `backend_metal.rs` の `blocking_read_result_reads_only_after_every_submission_succeeded` | 待った後の判定（device に触らない） |
 | `backend_metal.rs` の `gate_device_tests` の `download_blocking_*` 4 本と `uses_of_the_buffer_are_refused_only_while_download_blocking_waits` | 待ち・待つ間の拒否・検査の順・失敗・ロスト（device が要るので `#[ignore]`） |
+| `crates/contract/src/backend_metal/imp/cpu_gpu_order_device_tests.rs` | `Unified` のバッファを CPU の演算と dispatch が順に使う値と、解除の前の投入・記録の拒否（feature `cpu-ops` が要る。device が要るので `#[ignore]`） |
+| `backend_metal.rs` の `gate_device_tests` の `a_mapping_is_refused_while_download_blocking_waits` | `download_blocking` が待つ間の対応付けの拒否（device が要るので `#[ignore]`） |
+| `crates/contract/tests/backend_metal_multi_queue.rs` の `host_access_waits_for_a_submission_of_another_queue` | 足した queue の投入の間の `upload` の拒否と、読み戻し・対応付けの待ち（device が要るので `#[ignore]`） |
 | `crates/core/tests/strict_gate.rs` | 旗の有無での鍵の答え |
 
 ## 確かめ方
@@ -177,5 +191,7 @@ cargo test -p fandhe-silicon-core --test memory_placement
 cargo test -p fandhe-silicon-core --features api-validation,test-support --test placed_allocation_stub
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib placement_support
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib -- --ignored placement_device_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib -- --ignored cpu_gpu_order_device_tests a_mapping_is_refused_while_download_blocking_waits
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --test backend_metal_multi_queue -- --ignored
 cargo test -p fandhe-silicon-core --all-features --test strict_gate
 ```

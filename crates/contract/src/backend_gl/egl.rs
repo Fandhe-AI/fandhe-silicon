@@ -26,7 +26,9 @@ use crate::instance::part::BackendPart;
 
 use super::adapter::GlPart;
 use super::context::{Held, MarkSource, SharedContext};
+use super::debug;
 use super::gl::{self, Current, HoldsCurrent};
+use super::message_store::MessageStore;
 use super::version::enable_framebuffer_srgb;
 
 use self::creation::{
@@ -34,7 +36,7 @@ use self::creation::{
     needs_pbuffer,
 };
 use self::display::{DisplayCalls, OpenFailure, Route, WindowSystem, open_display, open_library};
-use self::messages::{COMMAND_BYTES, CONTROL_ATTRIBUTES, LoggedPart, MessageStore, TEXT_BYTES};
+use self::messages::{COMMAND_BYTES, CONTROL_ATTRIBUTES, LoggedPart, TEXT_BYTES};
 use self::setup::{
     DisplayUses, Setup, SetupCalls, SetupFailure, SrgbFramebuffer, TierRules, set_up,
 };
@@ -125,8 +127,8 @@ type DebugProc = unsafe extern "system" fn(
 type DebugMessageControl =
     unsafe extern "system" fn(callback: Option<DebugProc>, attributes: *const isize) -> i32;
 
-/// `EGL_KHR_debug` で受けたメッセージの置き場。受け取る関数は値を運べないので、プロセスで 1 つ。
-static MESSAGES: MessageStore = MessageStore::new();
+/// `EGL_KHR_debug` で受けたメッセージと、破棄と終了の失敗の置き場。受け取る関数は値を運べないので、プロセスで 1 つ。
+static MESSAGES: MessageStore = MessageStore::new("EGL");
 
 thread_local! {
     /// このスレッドで、このモジュールが context を current にしたままか。
@@ -466,6 +468,8 @@ struct Initialized<'f, 'w> {
     functions: &'f Functions,
     uses: &'f DisplayUses,
     display: Display<'w>,
+    /// 破棄と終了の失敗を積む置き場。列挙が取り出さない（検証の旗が無い）なら `None`。
+    report: Option<&'static MessageStore>,
 }
 
 impl<'f, 'w> Initialized<'f, 'w> {
@@ -492,8 +496,19 @@ impl<'f, 'w> Initialized<'f, 'w> {
             functions,
             uses,
             display,
+            report: None,
         };
         Ok((initialized, version))
+    }
+
+    /// 失敗した破棄か終了の呼び出しの番号を読み、置き場があれば警告を 1 件積む。
+    ///
+    /// 破棄は失敗を返さない。番号は置き場が無くても読み、次の呼び出しの失敗の番号に混ぜない。
+    fn report_failure(&self, call: &str) {
+        let code = self.functions.error();
+        if let Some(store) = self.report {
+            store.warn(format!("{call} failed: {code:#06X}"));
+        }
     }
 }
 
@@ -504,8 +519,7 @@ impl Drop for Initialized<'_, '_> {
             // この crate の中に、同じ display の初期化した値はもう無い。
             let done = unsafe { (self.functions.0.terminate)(self.display.raw.as_ptr()) };
             if done == 0 {
-                // 破棄は失敗を返さない。番号を読み捨て、次の呼び出しの失敗の番号に混ぜない。
-                self.functions.error();
+                self.report_failure("eglTerminate");
             }
         });
     }
@@ -580,7 +594,7 @@ impl Drop for EglContext<'_, '_> {
                 (functions.0.destroy_surface)(initialized.display.raw.as_ptr(), surface.as_ptr())
             };
             if done == 0 {
-                functions.error();
+                initialized.report_failure("eglDestroySurface");
             }
         }
         // SAFETY: context はこの display で作り、破棄はここだけ。`display` の欄はこの後に落ちるので、まだ初期化されている。
@@ -591,8 +605,7 @@ impl Drop for EglContext<'_, '_> {
             )
         };
         if done == 0 {
-            // 破棄は失敗を返さない。番号を読み捨て、次の呼び出しの失敗の番号に混ぜない。
-            functions.error();
+            initialized.report_failure("eglDestroyContext");
         }
     }
 }
@@ -695,6 +708,16 @@ impl EglContext<'_, '_> {
     }
 }
 
+/// context を current から外せなかったときの、作成の失敗の原因。
+const RELEASE_FAILURE: &str = "eglMakeCurrent failed to release the context";
+
+/// context を使える形にできなかった失敗。
+fn unusable(cause: String) -> ContractError {
+    ContractError::DeviceUnavailable(format!(
+        "unable to create OpenGL or GLES 3.x context: {cause}"
+    ))
+}
+
 impl EglContext<'static, 'static> {
     /// GL の関数の表を読み込み、順番に並べて使う値にする。
     ///
@@ -703,11 +726,6 @@ impl EglContext<'static, 'static> {
     /// sRGB の描画先を持つ display のデスクトップの GL は、もう一度 current にして `FRAMEBUFFER_SRGB` を有効にする。
     /// GLES には無い切り替えなので呼ばない。
     pub(super) fn into_shared(self) -> Result<SharedContext, ContractError> {
-        let unusable = |cause: String| {
-            ContractError::DeviceUnavailable(format!(
-                "unable to create OpenGL or GLES 3.x context: {cause}"
-            ))
-        };
         let binding = make_current(&self)
             .map_err(|failure| unusable(format!("eglMakeCurrent failed: {failure}")))?;
         let get_proc_address = self.display.initialized.functions.0.get_proc_address;
@@ -722,9 +740,7 @@ impl EglContext<'static, 'static> {
         drop(binding);
         let functions = functions.map_err(|error| unusable(error.cause()))?;
         if self.broken.get() {
-            return Err(unusable(
-                "eglMakeCurrent failed to release the context".into(),
-            ));
+            return Err(unusable(RELEASE_FAILURE.into()));
         }
         let srgb = self.display.setup.srgb != SrgbFramebuffer::Unavailable
             && self.created.api == ClientApi::Desktop;
@@ -732,21 +748,15 @@ impl EglContext<'static, 'static> {
             context: Mutex::new(self),
             functions,
         });
-        let shared = SharedContext::new(source.clone());
+        let shared = SharedContext::new(source);
         if srgb {
             // 読み込みの印は `unsafe` を足さずには作れないので、順番を取り直して current にする。有効にした状態は context に残る。
             let entered = shared.enter().map_err(unusable)?;
             enable_framebuffer_srgb(&entered);
             drop(entered);
             // 外せなければ、読み込みの後と同じく作成を失敗にする。
-            let context = source
-                .context
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if context.broken.get() {
-                return Err(unusable(
-                    "eglMakeCurrent failed to release the context".into(),
-                ));
+            if shared.release_failed() {
+                return Err(unusable(RELEASE_FAILURE.into()));
             }
         }
         Ok(shared)
@@ -774,13 +784,19 @@ impl<'f, 'w, C> HoldsCurrent for Binding<'f, 'w, C> where C: Deref<Target = EglC
 
 /// 基盤が作った EGL の context と、その GL の関数の表。`into_shared` だけが作り、`SharedContext` 1 つに渡す。
 ///
-/// 鍵は `Sync` を得るためのもので、順番（`Held`）を取った側だけが取るので待たない。
+/// 鍵は `Sync` を得るためのもの。取るのは、順番（`Held`）を取った側と、作成の途中でほかの持ち主がいない
+/// `release_failed` だけなので、待たない。
 struct EglSource {
     context: Mutex<EglContext<'static, 'static>>,
     functions: gl::Functions,
 }
 
 impl MarkSource for EglSource {
+    fn release_failed(&self) -> bool {
+        let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
+        context.broken.get()
+    }
+
     fn mark(&self, _turn: &Held<'_>) -> Result<Current<'_>, String> {
         let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
         let binding = make_current(context)
@@ -901,16 +917,20 @@ impl<'f, 'w> EglDisplay<'f, 'w> {
 /// 失敗は理由の文だけを返し、束ねた instance が GL を外して理由を残す。
 ///
 /// 検証の旗のときのメッセージの受け取りは、置き場も登録もプロセスで 1 つ。どの instance の列挙も置き場の全部を
-/// 取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。登録は、このプロセスのほかの EGL の
+/// 取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。検証の旗で作った部品の、context と
+/// surface の破棄と `eglTerminate` の失敗も同じ置き場に積むので、後の列挙に出る。登録は、このプロセスのほかの EGL の
 /// 利用者の登録を置き換える。ほかの利用者が後で登録し直すと受け取りは止まり、この crate は気付かない。
 /// 同じプロセスのほかの EGL の利用者の呼び出しのメッセージも受ける。
 ///
-/// 製品の口へつなぐ前に、次の 3 つの扱いを決める。
+/// 製品の口へつなぐ前に、次の 4 つの扱いを決める。
 ///
 /// - 作成は、呼んだスレッドの current の context と、選んだ client API を置き換えて、戻さない。
 /// - ここで得る display はプロセスの中で共有されうるが、`DisplayUses` はこの crate の分しか数えない。
 ///   最後の部品を落とすと、ほかの利用者がいても `eglTerminate` を呼ぶ。
-/// - メッセージを受け取る関数の登録は解除しないので、この crate を含むライブラリは途中で外せない。
+/// - メッセージを受け取る関数の登録は解除しないので、この crate を含むライブラリは途中で外せない。GL の受け取りの登録も、
+///   context を落とすときに解除できないことがあるので同じ。
+/// - 検証の旗で GL の受け取りを登録した部品は、最後の持ち主が落ちるときに解除のために context を current にする。落とした
+///   スレッドの current の context と client API を置き換えて、戻さない。
 pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
     /// このプロセスで、受け取る関数の登録が成功したか。
     static REGISTERED: Mutex<bool> = Mutex::new(false);
@@ -941,8 +961,8 @@ fn part_with_logs(
     })
 }
 
-/// 検証の旗があり、client の拡張に `EGL_KHR_debug` があれば、メッセージを受け取る関数を登録して、列挙へ渡す置き場
-/// （`store`）を返す。旗か拡張が無ければ `None`。
+/// 検証の旗があれば、列挙へ渡す置き場（`store`）を返す。旗が無ければ `None`。client の拡張に `EGL_KHR_debug` があれば、
+/// メッセージを受け取る関数も登録する。拡張が無くても置き場を渡すのは、破棄と終了の失敗が積まれるため。
 ///
 /// 登録はプロセスに 1 つで、このプロセスのほかの EGL の利用者が登録した関数は置き換わる。成功した後は呼び直さない。
 /// 登録の呼び出しが失敗したら、受け取らないまま進み、`store` に警告を 1 件ためて返す。関数を引けないときは失敗。
@@ -961,7 +981,7 @@ fn enable_debug_output(
         .split_ascii_whitespace()
         .any(|name| name == "EGL_KHR_debug")
     {
-        return Ok(None);
+        return Ok(Some(store));
     }
     let mut registered = registered.lock().unwrap_or_else(PoisonError::into_inner);
     if *registered {
@@ -1039,12 +1059,17 @@ unsafe fn copy_bounded(text: *const c_char, limit: usize) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// 得た display か、得るまでの失敗から、GL の部品を作る。
+/// 得た display か、得るまでの失敗から、GL の部品を作る。検証の旗があれば、context の debug のメッセージの受け取りも登録する。
 fn part_from(
     display: Result<EglDisplay<'static, 'static>, ContractError>,
     flags: InstanceFlags,
 ) -> Result<Arc<dyn BackendPart>, String> {
-    let context = display.and_then(|display| display.into_context(flags)?.into_shared());
+    let context = display.and_then(|display| {
+        let mut context = display.into_context(flags)?.into_shared()?;
+        debug::receive_messages(&mut context, flags)
+            .map_err(|_| unusable(RELEASE_FAILURE.into()))?;
+        Ok(context)
+    });
     match context {
         Ok(context) => Ok(Arc::new(GlPart { context })),
         // 種類は束ねた側が付けるので、文だけを返す。
@@ -1063,18 +1088,26 @@ pub(super) fn open(
     let functions = Functions::loaded()?;
     let (route, display) = open_with(functions, native, flags)?;
     let rules = TierRules::new(cfg!(target_os = "android"), cfg!(target_env = "ohos"));
-    Ok(prepare(functions, &USES, route, display, rules)?)
+    Ok(prepare(
+        functions, &USES, route, display, rules, flags, &MESSAGES,
+    )?)
 }
 
 /// `display` を初期化して config を選ぶ。失敗したら、初期化を取り消してから返す。
+///
+/// 検証の旗があれば、破棄と終了の失敗を `store` に積む。旗が無ければ、列挙が取り出さないので積まない。
 fn prepare<'f, 'w>(
     functions: &'f Functions,
     uses: &'f DisplayUses,
     route: Route,
     display: Display<'w>,
     rules: TierRules,
+    flags: InstanceFlags,
+    store: &'static MessageStore,
 ) -> Result<EglDisplay<'f, 'w>, SetupFailure> {
-    let (initialized, version) = Initialized::new(functions, uses, display)?;
+    let (mut initialized, version) = Initialized::new(functions, uses, display)?;
+    // 後の段の失敗で終了するときの失敗も積むので、初期化の直後に渡す。
+    initialized.report = flags.contains(InstanceFlags::VALIDATION).then_some(store);
     let setup = set_up(&initialized, version, rules)?;
     Ok(EglDisplay {
         initialized,
@@ -1114,6 +1147,8 @@ mod tests {
     };
 
     use super::super::context::EnterError;
+    use super::super::debug::is_registered;
+    use super::super::gl::{DebugProc, call_debug_callback, debug_message_callback};
     use super::*;
     use crate::instance::BundledInstance;
     use crate::instance::part::{AdapterPart, PartContext, PartCtor, PartList};
@@ -1161,10 +1196,14 @@ mod tests {
         static BIND_FAILS: Cell<bool> = const { Cell::new(false) };
         static RELEASE_FAILS: Cell<bool> = const { Cell::new(false) };
         static SURFACE_DESTROY_FAILS: Cell<bool> = const { Cell::new(false) };
+        static TERMINATE_FAILS: Cell<bool> = const { Cell::new(false) };
         static GL_VERSION_TEXT: Cell<&'static CStr> = const { Cell::new(c"3.3") };
         static ENABLED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         static ENABLE_BREAKS_RELEASE: Cell<bool> = const { Cell::new(false) };
         static CURRENT_FAILS_AFTER_RELEASE: Cell<bool> = const { Cell::new(false) };
+        static DEBUG_CALLBACKS: RefCell<Vec<(Option<DebugProc>, usize)>> =
+            const { RefCell::new(Vec::new()) };
+        static DEBUG_CALLBACK_BREAKS_RELEASE: Cell<bool> = const { Cell::new(false) };
     }
 
     /// `DONE` を返す。失敗なら `EGL_BAD_ALLOC` を立てる。
@@ -1200,6 +1239,10 @@ mod tests {
     extern "system" fn terminate_of(display: *mut c_void) -> u32 {
         assert_eq!(display, DISPLAY.as_ptr());
         LIFE.with_borrow_mut(|life| life.push("terminate"));
+        if TERMINATE_FAILS.get() {
+            ERROR.set(EGL_BAD_ALLOC);
+            return 0;
+        }
         done()
     }
 
@@ -1422,6 +1465,17 @@ mod tests {
         }
     }
 
+    /// `glDebugMessageCallback` の模擬。受けた関数と利用者データを記録する。
+    extern "system" fn debug_callback_of(callback: Option<DebugProc>, user: *const c_void) {
+        DEBUG_CALLBACKS.with_borrow_mut(|calls| calls.push((callback, user.addr())));
+        if callback.is_none() {
+            LIFE.with_borrow_mut(|life| life.push("unregister"));
+        }
+        if DEBUG_CALLBACK_BREAKS_RELEASE.get() {
+            RELEASE_FAILS.set(true);
+        }
+    }
+
     extern "system" fn gl_stringi_of(_: u32, _: u32) -> *const u8 {
         ptr::null()
     }
@@ -1449,6 +1503,7 @@ mod tests {
             b"glGetStringi" => gl_stringi_of as *const c_void,
             b"glGetIntegerv" => gl_integer_of as *const c_void,
             b"glEnable" => enable_of as *const c_void,
+            b"glDebugMessageCallback" => debug_callback_of as *const c_void,
             b"eglDebugMessageControlKHR" => control_of as *const c_void,
             _ => ptr::without_provenance(0x1000),
         }
@@ -1611,7 +1666,16 @@ mod tests {
             raw: Handle(DISPLAY),
             _connection: PhantomData,
         };
-        prepare(functions, uses, Route::Default, display, DESKTOP)
+        let (flags, store) = (InstanceFlags::empty(), leaked_store());
+        prepare(
+            functions,
+            uses,
+            Route::Default,
+            display,
+            DESKTOP,
+            flags,
+            store,
+        )
     }
 
     #[test]
@@ -1812,6 +1876,93 @@ mod tests {
         };
         // 長さは偶数で、末尾は `EGL_NONE`。
         let _ = driver.create_context(&[0x3098, EGL_CONFIG_NONE]);
+    }
+
+    // GL-31
+    #[test]
+    fn the_context_is_released_before_the_surface_the_context_and_the_display_are_destroyed() {
+        GL_VERSION_TEXT.set(c"4.3");
+        SURFACE.set(SURFACE_AT.as_ptr());
+        let functions = Box::leak(Box::new(functions(None)));
+        let uses = Box::leak(Box::new(DisplayUses::new()));
+        let display = ready(functions, uses, NEEDS_SURFACE);
+        let part = part_from(Ok(display), InstanceFlags::VALIDATION)
+            .map_err(drop)
+            .unwrap();
+        LIFE.take();
+        drop(part);
+        assert_eq!(
+            LIFE.take(),
+            [
+                "current",
+                "unregister",
+                "release",
+                "destroy surface",
+                "destroy",
+                "terminate"
+            ]
+        );
+    }
+
+    // GL-31
+    #[test]
+    fn a_failed_destruction_or_termination_is_warned_and_the_rest_still_runs() {
+        for (fails, call) in [
+            (&SURFACE_DESTROY_FAILS, "eglDestroySurface"),
+            (&DESTROY_FAILS, "eglDestroyContext"),
+            (&TERMINATE_FAILS, "eglTerminate"),
+        ] {
+            let (functions, uses) = (functions(None), DisplayUses::new());
+            let store = leaked_store();
+            SURFACE.set(SURFACE_AT.as_ptr());
+            let mut display = ready(&functions, &uses, NEEDS_SURFACE);
+            display.initialized.report = Some(store);
+            let context = display.into_context(InstanceFlags::empty()).unwrap();
+            LIFE.take();
+            fails.set(true);
+            drop(context);
+            fails.set(false);
+            assert_eq!(LIFE.take(), ["destroy surface", "destroy", "terminate"]);
+            assert_eq!(
+                store.take(),
+                [(LogKind::Warning, format!("{call} failed: 0x3003"))]
+            );
+            assert_eq!(ERROR.get(), EGL_SUCCESS, "{call}");
+        }
+    }
+
+    // GL-31
+    #[test]
+    fn a_failed_termination_is_warned_only_with_the_validation_flag_even_without_a_context() {
+        for (flags, warned) in [
+            (InstanceFlags::empty(), false),
+            (InstanceFlags::DEBUG, false),
+            (InstanceFlags::VALIDATION, true),
+        ] {
+            let (functions, uses) = (functions(None), DisplayUses::new());
+            let store = leaked_store();
+            let display = Display {
+                raw: Handle(DISPLAY),
+                _connection: PhantomData,
+            };
+            // config が選べないので、初期化した display をその場で終了する。
+            CHOSEN.set((ptr::null_mut(), 0));
+            TERMINATE_FAILS.set(true);
+            let prepared = prepare(
+                &functions,
+                &uses,
+                Route::Default,
+                display,
+                DESKTOP,
+                flags,
+                store,
+            );
+            assert!(prepared.is_err());
+            let warning = (LogKind::Warning, "eglTerminate failed: 0x3003".to_owned());
+            let expected: Vec<_> = warned.then_some(warning).into_iter().collect();
+            assert_eq!(store.take(), expected, "{flags:?}");
+            assert_eq!(ERROR.get(), EGL_SUCCESS, "{flags:?}");
+        }
     }
 
     /// pbuffer が要る display の拡張。
@@ -2182,6 +2333,86 @@ mod tests {
         ready(functions, uses, LOOKUP)
     }
 
+    // GL-29
+    #[cfg(feature = "sync-request")]
+    #[test]
+    fn a_gl_debug_message_reaches_the_enumeration_once_through_the_egl_part() {
+        GL_VERSION_TEXT.set(c"4.3");
+        let store = leaked_store();
+        let part = part_with_logs(
+            Ok(Some(store)),
+            || Ok(lasting_display()),
+            InstanceFlags::VALIDATION,
+        )
+        .map_err(drop)
+        .unwrap();
+        assert_eq!(ENABLED.take(), [0x92E0]);
+        let registered = DEBUG_CALLBACKS.take();
+        let [(Some(callback), id)] = registered[..] else {
+            panic!("{}", registered.len());
+        };
+        assert!(id != 0);
+        assert_eq!(callback as usize, debug_message_callback() as usize);
+
+        let held = Arc::clone(&part);
+        let ctor = move |_: &InstanceDescriptor| Ok(Arc::clone(&held));
+        let mut descriptor = InstanceDescriptor::default();
+        descriptor.backends = BackendSet::GL;
+        let parts = [(BackendKind::Gl, &ctor as &PartCtor)];
+        let instance = BundledInstance::from_parts(&descriptor, BackendSet::GL, &parts).unwrap();
+        store.warn("egl side".to_owned());
+        call_debug_callback(0x9146, 3, Some(b"bad"), id);
+        let messages = instance.enumerate_adapters().unwrap().messages;
+        let expected = [
+            (LogKind::Warning, "egl side"),
+            (LogKind::Error, "GL debug message: bad"),
+        ]
+        .map(|(kind, body)| DiagnosticMessage::from_log(BackendKind::Gl, kind, body));
+        assert_eq!(messages, expected);
+        assert!(instance.enumerate_adapters().unwrap().messages.is_empty());
+
+        // 部品の最後の持ち主が落ちるときに、同じ context で解除する。
+        DEBUG_CALLBACKS.take();
+        drop(instance);
+        drop(ctor);
+        drop(part);
+        let released = DEBUG_CALLBACKS.take();
+        assert!(matches!(released[..], [(None, 0)]), "{}", released.len());
+    }
+
+    #[test]
+    fn a_context_that_is_not_released_after_registering_the_debug_callback_gives_no_part() {
+        GL_VERSION_TEXT.set(c"4.3");
+        DEBUG_CALLBACK_BREAKS_RELEASE.set(true);
+        let display = lasting_display();
+        LIFE.take();
+        let failure = part_from(Ok(display), InstanceFlags::VALIDATION)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            failure,
+            "unable to create OpenGL or GLES 3.x context: eglMakeCurrent failed to release the context"
+        );
+        // 読み込みと登録で 2 回 current にする。その後は解除のために入り直さず、context と display を手放す。
+        assert_eq!(
+            LIFE.take(),
+            [
+                "create",
+                "current",
+                "release",
+                "current",
+                "release",
+                "destroy",
+                "terminate"
+            ]
+        );
+        let registered = DEBUG_CALLBACKS.take();
+        let [(Some(_), id)] = registered[..] else {
+            panic!("{}", registered.len());
+        };
+        assert!(!is_registered(id));
+    }
+
     #[test]
     fn a_display_becomes_a_part_that_lists_one_adapter() {
         let part = part_from(Ok(lasting_display()), InstanceFlags::empty())
@@ -2359,7 +2590,7 @@ mod tests {
     }
 
     fn leaked_store() -> &'static MessageStore {
-        Box::leak(Box::new(MessageStore::new()))
+        Box::leak(Box::new(MessageStore::new("EGL")))
     }
 
     // GL-27
@@ -2388,13 +2619,15 @@ mod tests {
         let functions = debugging(lookup_nothing);
         for (flags, extensions) in [
             (InstanceFlags::DEBUG, Some(c"EGL_KHR_debug")),
+            (InstanceFlags::empty(), None),
             (InstanceFlags::VALIDATION, Some(c"EGL_KHR_debug_x")),
             (InstanceFlags::VALIDATION, None),
         ] {
             EXTENSIONS.set(extensions);
             let store = leaked_store();
             let logs = enable_debug_output(&functions, flags, &registered, store).unwrap();
-            assert!(logs.is_none());
+            // 拡張が無くても、検証の旗があれば置き場は渡す。
+            assert_eq!(logs.is_some(), flags.contains(InstanceFlags::VALIDATION));
             assert_eq!(store.take(), []);
         }
         assert!(CONTROLLED.take().is_empty());

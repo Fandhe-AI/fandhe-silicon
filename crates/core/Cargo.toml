@@ -32,6 +32,8 @@ artifact-inspection = []
 wgsl = []
 # device を包む検証の層（`validation_layer` module）を載せる。既定にも本番の組にも入れない（説明は docs/validation-layer.md）。
 api-validation = []
+# パイプラインごとのシェーダーの検証の指定の型と作成の口を載せる（診断専用）。既定にも本番の組にも入れない。契約の crate の同名の feature から転送される。
+shader-validation = []
 
 [[test]]
 name = "feature_level_support"
@@ -107,6 +109,10 @@ required-features = ["fault-injection"]
 
 [[test]]
 name = "fault_parts_composition"
+required-features = ["fault-injection"]
+
+[[test]]
+name = "ray_tracing_stub"
 required-features = ["fault-injection"]
 
 [[test]]
@@ -783,3 +789,7 @@ required-features = ["test-support"]
 [[test]]
 name = "instance_traits"
 required-features = ["test-support"]
+
+[[test]]
+name = "pipeline_shader_validation"
+required-features = ["shader-validation"]

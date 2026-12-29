@@ -6,9 +6,11 @@
 //! `ContractError::UnsupportedExtensionDefault` を返す。
 //! 使い分け: (A) 試験側の部品は `decorator`（内側を包む）と `stub`（背後実装を持たない見本）、
 //! (B) 背後実装が実装するのは `FaultHooks`。
+//! 加速構造の作成と非対応の返しの模擬は `ray_tracing`。
 //! 型・メソッド・種類の名前は仮。spec との対応は TASK-271（ポインタ表記）。
 
 pub mod decorator;
+pub mod ray_tracing;
 pub mod stub;
 
 use crate::error::{ContractError, DeviceLostReason};

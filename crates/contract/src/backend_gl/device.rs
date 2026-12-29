@@ -310,6 +310,8 @@ impl LiveBuffer {
     fn note_use(&mut self, number: u64, confirmed: u64) {
         self.uses.retain(|&used| used > confirmed);
         if self.last_use != number {
+            // 番号は順番を取った側が投入の順に増やすので、`uses` は昇順のまま。
+            debug_assert!(self.uses.last().is_none_or(|&used| used < number));
             self.uses.push(number);
             self.last_use = number;
         }

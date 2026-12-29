@@ -15,7 +15,7 @@ use fandhe_silicon_core::execution::{
     BindingLayout, CommandEncoder, CommandQueue, PipelineInput, QueueDescriptor, SubmitToken,
 };
 use fandhe_silicon_core::fault::{HookFault, inject};
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -131,6 +131,51 @@ fn an_added_queue_waits_for_the_default_queue_and_the_reverse() {
         let queue = added(&*device);
         ordered_across(device.queue(), &*queue, &*device);
         ordered_across(&*queue, device.queue(), &*device);
+    });
+}
+
+/// 足した queue の投入が終わるまで、ホストからの `upload`・読み戻し・対応付けは拒まれるか待つ（TASK-1814 のポインタ）。
+#[test]
+#[ignore = "requires a Metal device"]
+fn host_access_waits_for_a_submission_of_another_queue() {
+    within(|| {
+        let device = new_device();
+        let queue = added(&*device);
+        let usage = BufferUsage::STORAGE
+            | BufferUsage::UPLOAD
+            | BufferUsage::DOWNLOAD
+            | BufferUsage::MAP_READ;
+        let mut dst = device.memory().allocate(LEN, usage).expect("allocate");
+        let (first, second) = (buffer(&*device, 7), buffer(&*device, 9));
+        arm_gate(&*device);
+        queue
+            .submit(copy(&*device, &*queue, &first, &dst), &[])
+            .expect("first");
+        invalid(device.memory().upload(&dst, 0, &[0; 4]));
+        assert_eq!(read(&*device, &dst), [7; LEN as usize]);
+        arm_gate(&*device);
+        let token = queue
+            .submit(copy(&*device, &*queue, &second, &dst), &[])
+            .expect("second");
+        let (sender, mapped) = mpsc::channel();
+        device.memory().map_async(
+            &dst,
+            MapMode::Read,
+            0,
+            LEN,
+            Box::new(move |result| sender.send(result).expect("send")),
+        );
+        assert!(mapped.try_recv().is_err());
+        while device.queue().poll(token) == CompletionState::Pending {
+            std::thread::yield_now();
+        }
+        assert_eq!(device.queue().poll(token), CompletionState::Complete);
+        assert_eq!(mapped.try_recv(), Ok(Ok(())));
+        assert_eq!(
+            &device.memory().mapped_range(&dst, 0, LEN).expect("view")[..],
+            &[9; LEN as usize]
+        );
+        assert_eq!(device.memory().unmap(&mut dst), Ok(()));
     });
 }
 

@@ -211,6 +211,7 @@ fn unsupported_reason_stays_non_exhaustive() {
             UnsupportedReason::UnknownFeature => "UnknownFeature",
             UnsupportedReason::ProvidedBySameGpu { .. } => "ProvidedBySameGpu",
             UnsupportedReason::RequiresBackend { .. } => "RequiresBackend",
+            UnsupportedReason::ProvidedByAlternative { .. } => "ProvidedByAlternative",
             _ => "other",
         }
     }
@@ -224,6 +225,9 @@ fn unsupported_reason_stays_non_exhaustive() {
         UnsupportedReason::RequiresBackend {
             backend: BackendKind::Gl,
         },
+        UnsupportedReason::ProvidedByAlternative {
+            feature: FeatureId("cap:ALTERNATIVE"),
+        },
     ]
     .into_iter()
     .map(label)
@@ -235,7 +239,8 @@ fn unsupported_reason_stays_non_exhaustive() {
             "NotSupported",
             "UnknownFeature",
             "ProvidedBySameGpu",
-            "RequiresBackend"
+            "RequiresBackend",
+            "ProvidedByAlternative"
         ]
     );
 }

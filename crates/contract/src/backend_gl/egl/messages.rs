@@ -1,21 +1,17 @@
-//! `EGL_KHR_debug` で受けたメッセージの置き場と、それを列挙へ渡す部品（TASK-2599 のポインタ）。
+//! `EGL_KHR_debug` で受けたメッセージを文にする口と、置き場を列挙へ渡す部品（TASK-2599 のポインタ）。
 //!
 //! EGL の関数もネイティブのポインタも持たない。受け取る関数は、呼び手の値を運ぶ引数を持たず、どのスレッドからも呼ばれうるので、
-//! 置き場はプロセスで 1 つの `static` にし、中の鍵で順に並べる。鍵を持つ間は EGL を呼ばない。
+//! 置き場はプロセスで 1 つの `static` にする。置き場の型は `backend_gl/message_store.rs` にある。
 
 #![forbid(unsafe_code)]
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use fandhe_silicon_core::diagnostic_message::{
-    LogKind, MESSAGE_BODY_LIMIT, MESSAGE_RETENTION_LIMIT,
-};
+use fandhe_silicon_core::diagnostic_message::{LogKind, MESSAGE_BODY_LIMIT};
 
+use crate::backend_gl::message_store::MessageStore;
 use crate::instance::part::{BackendPart, PartList};
 
-/// ためる件数の上限。超えたら古いものから捨てる。診断の口が持つ件数の上限と同じにする。
-pub(super) const MESSAGE_LIMIT: usize = MESSAGE_RETENTION_LIMIT;
 /// 1 件から写す `command` のバイト数の上限。
 pub(super) const COMMAND_BYTES: usize = 128;
 /// 1 件から写す `message` のバイト数の上限。本文の上限と同じにして、長い文は本文の側で「切った」と分かるようにする。
@@ -52,25 +48,7 @@ fn log_kind(message_type: i32) -> LogKind {
     }
 }
 
-/// 受けたメッセージの置き場。
-#[derive(Debug)]
-pub(super) struct MessageStore(Mutex<Stored>);
-
-#[derive(Debug)]
-struct Stored {
-    messages: VecDeque<(LogKind, String)>,
-    /// 前に受け取ってから、上限で捨てた数。
-    dropped: usize,
-}
-
 impl MessageStore {
-    pub(super) const fn new() -> Self {
-        Self(Mutex::new(Stored {
-            messages: VecDeque::new(),
-            dropped: 0,
-        }))
-    }
-
     /// 1 件ためる。`command` と `message` は、EGL が null を渡したら `None`。
     pub(super) fn push(
         &self,
@@ -92,32 +70,6 @@ impl MessageStore {
         );
         self.keep(log_kind(message_type), body);
     }
-
-    /// この crate の側の警告を 1 件ためる。件数の上限は、受けたメッセージと同じ。
-    pub(super) fn warn(&self, body: String) {
-        self.keep(LogKind::Warning, body);
-    }
-
-    fn keep(&self, kind: LogKind, body: String) {
-        let mut stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if stored.messages.len() == MESSAGE_LIMIT {
-            stored.messages.pop_front();
-            stored.dropped = stored.dropped.saturating_add(1);
-        }
-        stored.messages.push_back((kind, body));
-    }
-
-    /// ためたものを古い順に取り出して空にする。捨てたものがあれば、その数の 1 件を先頭に置く。
-    #[cfg(any(feature = "sync-request", test))]
-    pub(super) fn take(&self) -> Vec<(LogKind, String)> {
-        let mut stored = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let dropped = std::mem::take(&mut stored.dropped);
-        let note = (dropped > 0).then(|| {
-            let body = format!("{dropped} older EGL debug messages were dropped");
-            (LogKind::Warning, body)
-        });
-        note.into_iter().chain(stored.messages.drain(..)).collect()
-    }
 }
 
 /// 置き場のメッセージを列挙へ渡す部品。adapter は中の部品のものをそのまま返す。
@@ -133,18 +85,21 @@ impl BackendPart for LoggedPart {
 
     #[cfg(feature = "sync-request")]
     fn take_logs(&self) -> Vec<(LogKind, String)> {
-        self.store.take()
+        let mut logs = self.store.take();
+        logs.extend(self.inner.take_logs());
+        logs
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend_gl::message_store::MESSAGE_LIMIT;
 
     // GL-27
     #[test]
     fn the_message_type_decides_the_log_kind() {
-        let store = MessageStore::new();
+        let store = MessageStore::new("EGL");
         for message_type in [0x33B9, 0x33BA, 0x33BB, 0x33BC, 0] {
             store.push(0x3000, Some(b"eglSwapBuffers"), message_type, Some(b"text"));
         }
@@ -163,7 +118,7 @@ mod tests {
 
     #[test]
     fn a_missing_text_is_told_and_taking_empties_the_store() {
-        let store = MessageStore::new();
+        let store = MessageStore::new("EGL");
         store.push(0x300C, None, 0x33BA, None);
         assert_eq!(
             store.take(),
@@ -177,7 +132,7 @@ mod tests {
 
     #[test]
     fn the_oldest_messages_are_dropped_and_counted() {
-        let store = MessageStore::new();
+        let store = MessageStore::new("EGL");
         for number in 0..MESSAGE_LIMIT + 2 {
             let text = number.to_string();
             store.push(0x3000, None, 0x33BB, Some(text.as_bytes()));

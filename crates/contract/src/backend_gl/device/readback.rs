@@ -80,6 +80,8 @@ impl GlDevice {
         };
 
         // 順番を持つ前に、区切って待つ。`glGetBufferSubData` と対応付けは、GPU の終わりを中で待つため。
+        // `uses` は番号の昇順（`LiveBuffer::note_use` が保つ）で、`last_use` は最後に待つ。古い投入から順に待つので、
+        // 複数の投入が失敗していれば、一番古い失敗を返す。
         for number in earlier
             .into_iter()
             .chain((last_use > 0).then_some(last_use))

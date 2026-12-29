@@ -501,10 +501,15 @@ const CUDA_EXTRA: [ExpectedFile; 19] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 14] = [
+const METAL_EXTRA: [ExpectedFile; 16] = [
     ExpectedFile {
         path: "src/backend_metal/imp/buffer_map_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/buffer_map_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/cpu_gpu_order_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/cpu_gpu_order_device_tests.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
@@ -546,6 +551,11 @@ const METAL_EXTRA: [ExpectedFile; 14] = [
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/shader_misc_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/shader_misc_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/transient_heap.rs",
         source: include_str!("../src/backend_metal/imp/transient_heap.rs"),
         expected: UnsafeCounts {
@@ -581,7 +591,7 @@ const METAL_EXTRA: [ExpectedFile; 14] = [
 ];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 46] = [
+const GL_EXTRA: [ExpectedFile; 47] = [
     ExpectedFile {
         path: "src/backend_gl/egl/creation.rs",
         source: include_str!("../src/backend_gl/egl/creation.rs"),
@@ -744,8 +754,8 @@ const GL_EXTRA: [ExpectedFile; 46] = [
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 74,
-            func: 65,
+            block: 77,
+            func: 68,
             ..UnsafeCounts::ZERO
         },
     },
@@ -766,6 +776,11 @@ const GL_EXTRA: [ExpectedFile; 46] = [
     ExpectedFile {
         path: "src/backend_gl/mapping.rs",
         source: include_str!("../src/backend_gl/mapping.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/message_store.rs",
+        source: include_str!("../src/backend_gl/message_store.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

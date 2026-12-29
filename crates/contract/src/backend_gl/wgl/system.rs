@@ -16,7 +16,6 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 use libloading::Library;
 use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLibrary};
 
-use super::super::adapter::GlPart;
 use super::super::context::{Held, MarkSource, SharedContext};
 use super::super::gl::{self, Current, HoldsCurrent, load::is_function_address};
 use super::super::version::enable_framebuffer_srgb;
@@ -477,8 +476,8 @@ impl ExtensionCalls for SystemCalls {
 
 /// 非表示のウィンドウの context と、その GL の関数の表。
 ///
-/// 欄の順に落ちるので、context を消してから、ウィンドウを壊す。鍵は `Sync` を得るためのもので、順番（`Held`）を
-/// 取った側だけが取るので待たない。
+/// 欄の順に落ちるので、context を消してから、ウィンドウを壊す。鍵は `Sync` を得るためのもの。取るのは、
+/// 順番（`Held`）を取った側と、`release_failed` だけ。`release_failed` は作成の途中に呼ぶもので、待たない。
 struct WglSource {
     context: Mutex<PooledContext<SystemCalls>>,
     functions: gl::Functions,
@@ -486,6 +485,11 @@ struct WglSource {
 }
 
 impl MarkSource for WglSource {
+    fn release_failed(&self) -> bool {
+        let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
+        context.is_broken()
+    }
+
     fn mark(&self, _turn: &Held<'_>) -> Result<Current<'_>, String> {
         let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
         let binding = make_current(context)
@@ -540,11 +544,8 @@ fn open_shared_context(flags: InstanceFlags) -> Result<SharedContext, ContractEr
 ///
 /// - 作成は、呼んだスレッドの current の context を置き換えて、戻さない。前に current だった context は外れる。
 ///   GL の操作も、呼んだスレッドの current の context を置き換える。終わった後は current の context が無い。
+///   検証の旗で受け取りを登録した部品は、最後の持ち主が落ちるときにも、解除のために context を current にする。
+/// - 受け取りは解除できないことがあるので、この crate を含むライブラリは途中で外せない。
 pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
-    match open_shared_context(descriptor.flags) {
-        Ok(context) => Ok(Arc::new(GlPart { context })),
-        // 種類は束ねた側が付けるので、文だけを返す。
-        Err(ContractError::DeviceUnavailable(reason)) => Err(reason),
-        Err(other) => Err(other.to_string()),
-    }
+    super::part_of(open_shared_context(descriptor.flags), descriptor.flags)
 }

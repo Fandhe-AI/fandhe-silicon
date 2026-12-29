@@ -57,7 +57,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `scoped_device_forward`・`validation_layer_forward` の `every_declared_method_is_forwarded` | 包む型が転送すること |
 | `scoped_device_strict` の `strict_rejects_only_the_listed_operations_before_the_inner_device` | 旗があるときに中を呼ばずに拒むこと |
 | `device_trace_ops` の `a_capture_is_written_without_its_destination` | 記録の行の全文 |
-| `backend_metal` の `captures_are_unsupported_with_a_reason_for_every_capture` | Metal の 2 つの鍵の答えと、2 つの操作が使う補助関数 `capture_unsupported` の値（device に触らない） |
+| `backend_metal` の `captures_are_unsupported_with_a_reason_for_every_capture` | Metal の 2 つの鍵と `PIPELINE_SHADER_VALIDATION` の答えと、2 つの操作が使う補助関数 `capture_unsupported` の値（device に触らない） |
 | `crates/contract/tests/backend_metal_no_recording.rs` | Metal の捕捉の API の語がソースに無いこと |
 | `label_device_tests` の `both_captures_are_unsupported` | 2 つの操作の値（Metal の device が要る。`#[ignore]`） |
 

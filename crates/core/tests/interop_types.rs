@@ -9,7 +9,7 @@ use fandhe_silicon_core::execution::{ImportedSemaphoreHandle, SubmitToken};
 use fandhe_silicon_core::interop::{
     DrmDeviceNumber, DrmFormatModifier, DrmNode, ExportedImageHandle, ExternalImageDescriptor,
     ExternalImageFormat, ExternalImageHandle, ExternalImageLayout, ExternalImageTiling,
-    ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
+    ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, IpcEventHandle, PhysicalGpuId,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 
@@ -137,6 +137,31 @@ fn memory_handle_carries_source_gpu() {
 }
 
 #[test]
+fn ipc_event_handle_gives_its_bytes_once() {
+    let bytes: [u8; 64] = std::array::from_fn(|i| i as u8);
+    let id = PhysicalGpuId {
+        device_uuid: [1; 16],
+        driver_uuid: None,
+    };
+    let handle = IpcEventHandle::__backend_new(bytes, Some(id));
+    assert_eq!(handle.__backend_source_gpu(), Some(&id));
+    assert_eq!(handle.into_bytes(), bytes);
+    let none = IpcEventHandle::__backend_new(bytes, None);
+    assert_eq!(none.__backend_source_gpu(), None);
+}
+
+#[test]
+fn ipc_event_handle_debug_omits_the_bytes() {
+    let id = PhysicalGpuId {
+        device_uuid: [1; 16],
+        driver_uuid: None,
+    };
+    let shown = format!("{:?}", IpcEventHandle::__backend_new([0xAB; 64], Some(id)));
+    assert!(shown.contains("source_gpu"));
+    assert!(!shown.contains("171"), "{shown}");
+}
+
+#[test]
 fn drm_format_modifier_keeps_both_fields() {
     let value = DrmFormatModifier::new(0x0100_0000_0000_0001, 3);
     assert_eq!(
@@ -162,7 +187,7 @@ fn drm_node_keeps_both_sides_apart() {
 mod fd_ownership {
     use super::*;
     use fandhe_silicon_core::interop::{
-        DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle,
+        DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle, ShareableMemoryHandle,
     };
     use std::io::{Read, Write};
     use std::os::fd::{AsRawFd, OwnedFd};
@@ -225,6 +250,24 @@ mod fd_ownership {
     }
 
     #[test]
+    fn shareable_memory_handle_closes_its_fd_once_when_dropped() {
+        assert_drop_closes_writer(|fd| ShareableMemoryHandle::__backend_new(fd, 16, 4096, None));
+    }
+
+    #[test]
+    fn shareable_memory_handle_keeps_its_fields_apart() {
+        let id = PhysicalGpuId {
+            device_uuid: [3; 16],
+            driver_uuid: Some([4; 16]),
+        };
+        let handle = ShareableMemoryHandle::__backend_new(some_fd(), 16, 4096, Some(id));
+        assert_eq!((handle.byte_len(), handle.allocation_size()), (16, 4096));
+        assert_eq!(handle.__backend_source_gpu(), Some(&id));
+        let none = ShareableMemoryHandle::__backend_new(some_fd(), 16, 4096, None);
+        assert_eq!(none.__backend_source_gpu(), None);
+    }
+
+    #[test]
     fn into_fd_moves_the_fd_out() {
         assert_fd_moved_out(
             |fd| ExternalDmaBufHandle::__backend_new(fd, 16, 4096),
@@ -233,6 +276,10 @@ mod fd_ownership {
         assert_fd_moved_out(
             |fd| ExternalDrmImageHandle::__backend_new(fd, 0, Vec::new()),
             ExternalDrmImageHandle::into_fd,
+        );
+        assert_fd_moved_out(
+            |fd| ShareableMemoryHandle::__backend_new(fd, 16, 4096, None),
+            ShareableMemoryHandle::into_fd,
         );
     }
 

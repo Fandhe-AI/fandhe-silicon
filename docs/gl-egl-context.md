@@ -24,7 +24,10 @@
 | `InstanceFlags::DEBUG` のとき、EGL 1.5 以上か `EGL_KHR_create_context` があれば debug の context を求める | `a_debug_context_is_asked_for_in_the_way_the_display_offers` |
 | どちらの API でも作れなければ、両方の `eglGetError` の番号を載せた `DeviceUnavailable` | `when_neither_api_gives_a_context_both_errors_are_reported` |
 | 選んだ config の上に、ほかの context と共有しない context を作り、落とすと context を破棄してから display を手放す | `a_context_is_created_on_the_chosen_config_and_destroyed_before_the_display`・`gles_is_bound_when_the_display_has_no_desktop_gl` |
-| 作れなければ display を手放す。破棄の失敗の番号は読み捨てる | `a_display_without_a_context_is_terminated_and_nothing_is_destroyed`・`a_failed_destruction_leaves_no_error_behind` |
+| 作れなければ display を手放す。破棄の失敗の番号は、後の呼び出しの失敗に混ぜない | `a_display_without_a_context_is_terminated_and_nothing_is_destroyed`・`a_failed_destruction_leaves_no_error_behind` |
+| context を落とすときの順は、surface の破棄・context の破棄・`eglTerminate`。GL の debug の受け取りを登録した context では、その前に、current にする・受け取りの解除・current から外す | `the_context_is_released_before_the_surface_the_context_and_the_display_are_destroyed` |
+| surface・context の破棄と `eglTerminate` の失敗は返さず、番号を読んで、残りの破棄と終了を続ける | `a_failed_destruction_or_termination_is_warned_and_the_rest_still_runs` |
+| 検証の旗があれば、その失敗を番号つきの警告として EGL の置き場に積む。旗が無ければ積まない | `a_failed_destruction_or_termination_is_warned_and_the_rest_still_runs`・`a_failed_termination_is_warned_only_with_the_validation_flag_even_without_a_context` |
 | EGL が 1.5 未満で `EGL_KHR_surfaceless_context` が無ければ、1×1 の pbuffer の surface を作って current にする。作れなければ context を破棄して `DeviceUnavailable` | `a_pbuffer_is_needed_only_without_a_way_to_go_surfaceless`・`a_display_without_surfaceless_contexts_gets_a_pbuffer`・`a_pbuffer_that_is_not_created_destroys_the_context` |
 | 順番を取った側だけが context を current にし、落とすと外す。current にできなければ印を渡さない | `a_mark_makes_the_context_current_and_releases_it_when_dropped`・`a_context_that_cannot_be_made_current_gives_no_mark`・`threads_take_turns_making_the_context_current` |
 | このスレッドで context を current にしている間は、別の context を current にしない | `a_second_context_is_not_made_current_over_the_first` |
@@ -45,7 +48,7 @@
 | 文は NUL か上限（`command` は 128、`message` は 4096 バイト）までを写し、null は `<none>` | `a_text_is_copied_up_to_its_end_or_the_limit`・`a_missing_text_is_told_and_taking_empties_the_store` |
 | ためるのは 64 件までで、超えた分は古い順に捨て、捨てた数を 1 件で伝える | `the_oldest_messages_are_dropped_and_counted` |
 | 写す長さの上限は、`command` と `message` のそれぞれの定数 | `a_received_message_reaches_the_enumeration_once_with_its_kind` |
-| 部品が置き場を列挙へ渡すのは、置き場を受け取ったときだけ。置き場を受け取るのは、受け取る関数を登録したときと、登録の呼び出しが失敗したとき | `a_part_hands_over_the_logs_only_when_it_is_given_a_store`・`a_refused_registration_is_tried_again_and_leaves_no_error_behind` |
+| 部品が置き場を列挙へ渡すのは、置き場を受け取ったときだけ。置き場を受け取るのは検証の旗があるときで、`EGL_KHR_debug` が無くても受け取る | `a_part_hands_over_the_logs_only_when_it_is_given_a_store`・`debug_output_is_not_registered_without_the_flag_or_the_extension` |
 | `eglDebugMessageControlKHR` を引けないときは display を得ず、部品を作らない（登録の呼び出しの失敗では部品を作る）。display の失敗の理由はそのまま返す | `a_failed_registration_opens_no_display_and_gives_its_reason`・`a_display_failure_is_returned_as_it_is` |
 | ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る。`request_adapter` は取り出さない | `a_received_message_reaches_the_enumeration_once_with_its_kind` |
 | display から作った部品は adapter を 1 件列挙し、adapter が在る間は context を壊さない | `a_display_becomes_a_part_that_lists_one_adapter` |
@@ -57,6 +60,9 @@
 登録は、このプロセスのほかの EGL の利用者の登録を置き換える。ほかの利用者が後で登録し直すと受け取りは止まり、この crate は気付かない。登録は解除しない。
 同じプロセスのほかの EGL の利用者の呼び出しのメッセージも受ける。
 受け取る関数の登録はプロセスが終わるまで残るので、この crate を含むライブラリを途中で外さないことを前提にする。
+破棄と `eglTerminate` は instance の列挙より後に走ることがあるので、その警告は後の検証の旗の instance の列挙に出る。
+`eglTerminate` は最後の利用者が落ちるときに呼ぶので、その失敗を積むのは、最後に落ちた部品が検証の旗で作られたときだけ。
+EGL のメッセージの受け取りも登録してあれば、1 つの失敗について、EGL が渡すメッセージとこの警告の両方が載ることがある。
 
 ## 完了の条件の確かめ（TASK-2599 の 8/8）
 
@@ -177,3 +183,23 @@ make verify + build-profiles (macos-latest): success
 
 - [gl-egl-setup](gl-egl-setup.md)
 - [gl-backend-skeleton](gl-backend-skeleton.md)
+
+## GL の debug のメッセージ（TASK-2600 のポインタ）
+
+context の側のメッセージで、上の EGL のメッセージとは別の置き場にためる。登録の関数は `debug.rs` の `receive_messages`、受け取り関数と `glDebugMessageCallback` の呼び出しは `gl.rs` にある。EGL と WGL の部品を作る道が、context を作った直後に呼ぶ（WGL の側は [gl-wgl-context](gl-wgl-context.md)）。試験は模擬の呼び出しと模擬の関数ポインタで流し、本物の GL の context では流していない。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| `InstanceFlags::VALIDATION` があり、context が debug の関数を持つとき（デスクトップの GL 4.3・GLES 3.2 以上か `GL_KHR_debug`）だけ、受け取る関数を登録して `GL_DEBUG_OUTPUT` を有効にする。旗が無ければ current にしない | `the_callback_is_registered_only_with_the_flag_and_the_functions` |
+| 利用者が作った context には登録しない | `a_context_made_by_the_user_is_left_alone` |
+| current にできないときは登録せず、部品の作成は失敗にしない | `a_context_that_cannot_be_made_current_registers_nothing` |
+| 登録の後に current を外せないときは、番号を表から外し、部品を作らずに `DeviceUnavailable` | `a_context_that_is_not_released_after_registering_the_debug_callback_gives_no_part` |
+| GL に渡すのは番号で、番号は使い回さない。番号が尽きたら有効にしない | `ids_are_not_reused_after_a_registration_is_dropped`・`nothing_is_enabled_when_the_ids_run_out` |
+| メッセージは番号の context の置き場にだけ積む。表に無い番号と、context を落とした後に届いたものは捨てる | `a_message_goes_only_to_the_context_of_its_id_until_it_is_dropped` |
+| 受け取り関数は別のスレッドから呼べる。`message` が null か長さが負なら読まず、長さは診断の本文の上限で切る。中の panic は外へ出さない | `the_debug_callback_is_safe_to_call_from_another_thread`・`the_debug_callback_reads_only_a_present_message_of_a_length_that_is_not_negative`・`the_debug_callback_cuts_a_message_at_the_body_limit`・`a_panic_in_the_delivery_does_not_leave_the_debug_callback` |
+| 重大度の `HIGH`・`MEDIUM`・`LOW`・`NOTIFICATION` は `Error`・`Warning`・`Info`・`Verbose`、ほかは `Warning`。本文は `GL debug message: ` と受けた文 | `the_severity_decides_the_log_kind`・`a_missing_text_and_bad_utf8_are_kept_as_messages` |
+| 置き場の件数の上限は EGL の置き場と同じで、捨てた数の 1 件は `GL` の名で出る | `dropped_messages_are_counted_under_the_gl_name` |
+| ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る | `a_gl_debug_message_reaches_the_enumeration_once_through_the_egl_part` |
+| context を落とすとき、先に番号を表から外し、順番を待たずに current にできれば受け取りを解除する。できなければ解除を飛ばす | `dropping_the_context_releases_the_registration_when_it_can_be_made_current`・`an_id_is_removed_even_when_the_context_cannot_be_made_current_to_release_it`・`a_context_without_a_registration_is_not_made_current_when_dropped` |
+
+同期の出力（`GL_DEBUG_OUTPUT_SYNCHRONOUS`）は有効にしないので、メッセージは生んだ呼び出しの後に届くことがある。debug でない context では、何も届かないことがある。関数が無い・current にできない・番号が尽きたのどれかで登録しなかったときは、その理由を `messages` に載せない。
