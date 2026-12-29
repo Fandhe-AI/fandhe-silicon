@@ -17,9 +17,23 @@ fn same_numbers() -> Vec<(u32, u32)> {
     (0..100).map(|n| (n, n)).collect()
 }
 
-fn desktop(source: &str, entry: &str) -> String {
+/// 版 `version` への変換。番号の表は [`same_numbers`]。
+fn translated(source: &str, entry: &str, version: u16, es: bool) -> String {
     let v = validated(source, entry);
-    __backend_translate_glsl(&v, 430, false, &[]).unwrap().0
+    __backend_translate_glsl(&v, version, es, &same_numbers())
+        .unwrap()
+        .0
+}
+
+fn desktop(source: &str, entry: &str) -> String {
+    translated(source, entry, 430, false)
+}
+
+/// `void main() {` より後の行。前後の空白は除く。
+fn main_lines(source: &str) -> Vec<&str> {
+    let mut lines = source.lines().map(str::trim);
+    assert!(lines.any(|l| l == "void main() {"), "{source}");
+    lines.collect()
 }
 
 /// 入口 `e` の本体 `body` と、番号 0 から順のバッファ `b<番号>x`。
@@ -39,7 +53,9 @@ fn is_index(text: &str) -> bool {
 }
 
 /// 行が使う実行時の位置。`branch` は、行が成分を選んで書く `if` の条件。
-fn used_indices(line: &str, branch: bool) -> Vec<&str> {
+///
+/// バッファの語の番号と `.e[…]` が知らない形なら `Err`。
+fn used_indices(line: &str, branch: bool) -> Result<Vec<&str>, String> {
     let mut used = Vec::new();
     // バッファの語の番号 `b<番号>[<位置>u + <添字> * <間隔>u]` の添字。
     for part in line.split('b').skip(1) {
@@ -48,22 +64,37 @@ fn used_indices(line: &str, branch: bool) -> Vec<&str> {
             && let Some(inside) = rest.strip_prefix('[')
             && let Some((inside, _)) = inside.split_once(']')
         {
-            let terms = inside.split(" + ").skip(1);
-            used.extend(terms.filter_map(|t| t.split_once(" * ").map(|(i, _)| i)));
+            for term in inside.split(" + ").skip(1) {
+                match term.split_once(" * ") {
+                    Some((index, _)) if is_index(index) => used.push(index),
+                    _ => return Err(format!("unknown term {term}: {line}")),
+                }
+            }
         }
     }
     for part in line.split(".e[").skip(1) {
-        used.extend(part.split(']').next());
+        let index = part.split(']').next().unwrap_or_default();
+        let constant = !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit());
+        // `i` は型の 0 の関数の繰り返しの変数だけ。
+        if is_index(index) {
+            used.push(index);
+        } else if !(constant || index == "i" && line.starts_with("r.e[i] = ")) {
+            return Err(format!("unknown element {index}: {line}"));
+        }
     }
     // 3 項の鎖と、分けた書き込みの条件。
     let pieces: Vec<&str> = line.split(" == ").collect();
     for pair in pieces.windows(2) {
-        if branch || (pair[1].starts_with("0u ? ") && pair[1].contains(".m0 : ")) {
+        // 入れ子の鎖の外側の添字は、後ろの片が内側の鎖の開きと添字だけになる。
+        let chain = pair[1].strip_prefix("0u ? ").is_some_and(|rest| {
+            rest.contains(".m0 : ") || rest.strip_prefix('(').is_some_and(is_index)
+        });
+        if branch || chain {
             used.extend(pair[0].rsplit(['(', ' ']).next());
         }
     }
     used.retain(|t| is_index(t));
-    used
+    Ok(used)
 }
 
 /// 実行時の位置を使う行が、全部その添字を個数に照らす `if` の中にあることを見て、数を返す。
@@ -83,7 +114,7 @@ fn guarded(source: &str) -> Result<usize, String> {
             && lines
                 .get(at + 1)
                 .is_some_and(|next| next.contains(".m") && next.contains(" = "));
-        for index in used_indices(line, branch) {
+        for index in used_indices(line, branch)? {
             accesses += 1;
             let needle = format!("{index} < ");
             if !conditions
@@ -147,16 +178,22 @@ fn every_run_time_index_is_guarded() {
         let body = format!("var i: u32; var j: i32; var k: u32; {body}");
         inputs.push(with_buffers(nested, &["S"], &body));
     }
-    let mut sources: Vec<(&str, &str)> = inputs.iter().map(|s| (s.as_str(), "e")).collect();
+    let mut sources: Vec<(&str, &str, Option<usize>)> =
+        inputs.iter().map(|s| (s.as_str(), "e", None)).collect();
     sources.extend([
-        (MATRIX_PRODUCT, "matrix_product"),
-        (ELEMENTWISE, "elementwise"),
-        (TOP_K, "top_k"),
+        (MATRIX_PRODUCT, "matrix_product", Some(3)),
+        (ELEMENTWISE, "elementwise", Some(3)),
+        (TOP_K, "top_k", Some(12)),
     ]);
-    for (source, entry) in sources {
-        let out = desktop(source, entry);
-        let count = guarded(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
-        assert!(count > 0, "{source}\n{out}");
+    for (source, entry, expected) in sources {
+        for (version, es) in [(430, false), (320, true)] {
+            let out = translated(source, entry, version, es);
+            let count = guarded(&out).unwrap_or_else(|e| panic!("{e}\n{out}"));
+            match expected {
+                Some(expected) => assert_eq!(count, expected, "{out}"),
+                None => assert!(count > 0, "{source}\n{out}"),
+            }
+        }
     }
 }
 
@@ -177,6 +214,10 @@ fn the_guard_check_rejects_a_missing_condition() {
             .unwrap();
         let broken = out.replacen(condition, "  if (true) {", 1);
         assert!(guarded(&broken).is_err(), "{broken}");
+    }
+    // 知らない形の位置は、数から落とさずに拒む。
+    for line in ["b0[0u + k * 1u] = 1u;", "v0.e[k] = 1u;"] {
+        assert!(guarded(line).is_err(), "{line}");
     }
 }
 
@@ -397,4 +438,460 @@ fn a_loop_counts_with_two_words() {
             "t0 = t0 - 1u;",
         ],
     );
+}
+
+/// 続く添字の条件の片方を外した出力は、読みでも書きでも検査が拒む。
+#[test]
+fn the_guard_check_rejects_one_of_two_successive_conditions() {
+    let body = "var k: u32; var j: u32; var m: mat2x2f; m[k][j] = 1.0; f = m[k][j];";
+    let out = desktop(&module(body), "e");
+    assert!(guarded(&out).unwrap() > 0, "{out}");
+    let joined: Vec<&str> = out
+        .lines()
+        .filter(|l| l.starts_with("  if (t") && l.contains(" < 2u && "))
+        .collect();
+    assert_eq!(joined.len(), 2, "{out}");
+    for line in joined {
+        let condition = line.strip_prefix("  if (").unwrap();
+        for kept in condition.strip_suffix(") {").unwrap().split(" && ") {
+            let broken = out.replacen(line, &format!("  if ({kept}) {{"), 1);
+            assert!(guarded(&broken).is_err(), "{broken}");
+        }
+    }
+}
+
+#[test]
+fn run_time_accesses_in_control_flow_are_guarded() {
+    for (statements, accesses) in [
+        (
+            "if b0x[k] == 0u { } else if b0x[k] == 1u { b0x[k] = 1u; }",
+            3,
+        ),
+        ("if true { b0x[k] = 1u; } else { b0x[k] = 2u; }", 2),
+        (
+            "switch b0x[k] { case 1u: { b0x[k] = 1u; } default: { } }",
+            2,
+        ),
+        ("while b0x[k] < 4u { b0x[k] += 1u; }", 3),
+        ("for (var i = 0u; i < 4u; b0x[i]++) { }", 2),
+        (
+            "loop { continuing { b0x[k] = 1u; break if b0x[k] == 1u; } }",
+            2,
+        ),
+    ] {
+        let body = format!("var k: u32; {statements}");
+        let out = desktop(&with_buffers("", &["array<u32>"], &body), "e");
+        assert_eq!(guarded(&out), Ok(accesses), "{out}");
+    }
+}
+
+/// `source` の `main` に `block` が続けて現れる。
+fn assert_block(source: &str, block: &[&str]) {
+    assert!(
+        main_lines(source).windows(block.len()).any(|w| w == block),
+        "{block:?}\n{source}"
+    );
+}
+
+#[test]
+fn an_access_to_a_buffer_is_inside_its_condition() {
+    let fixed = |body: &str| {
+        let body = format!("var k: u32; {body}");
+        desktop(&with_buffers("", &["array<u32, 4>"], &body), "e")
+    };
+    assert_block(
+        &fixed("_ = b0x[k];"),
+        &[
+            "uint t2 = 0u;",
+            "if (t1 < 4u) {",
+            "t2 = b0[0u + t1 * 1u];",
+            "}",
+        ],
+    );
+    assert_block(
+        &fixed("b0x[k] = 7u;"),
+        &["if (t1 < 4u) {", "b0[0u + t1 * 1u] = 7u;", "}"],
+    );
+
+    // 位置が 0 でない、末尾の実行時の長さの配列。
+    let head = "struct S { a: vec4u, r: array<vec2u> }";
+    let out = desktop(&with_buffers(head, &["S"], "b0x.r[1].y = 5u;"), "e");
+    assert_block(
+        &out,
+        &[
+            "uint t0 = n0 < 16u ? 0u : (n0 - 16u) / 8u;",
+            "if (1u < t0) {",
+            "b0[5u + 1u * 2u] = 5u;",
+            "}",
+        ],
+    );
+}
+
+/// まとまりの読みは、0 の値で始めた変数に、条件の中でだけ葉を入れる。
+#[test]
+fn a_composite_read_starts_from_zero() {
+    let head = "struct P { a: u32, b: vec2f }";
+    let body = "var k: u32; let p = b0x[k]; _ = p;";
+    let out = desktop(&with_buffers(head, &["array<P>"], body), "e");
+    let lines = main_lines(&out);
+    let at = lines.iter().position(|l| l.starts_with("if (")).unwrap();
+    let (name, zero) = lines[at - 1]
+        .split_once(' ')
+        .and_then(|(_, l)| l.strip_suffix("();")?.split_once(" = "))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(zero.starts_with('z'), "{out}");
+    let leaves = [
+        format!("{name}.m0 = b0[0u + t1 * 4u];"),
+        format!("{name}.m1.m0 = uintBitsToFloat(b0[2u + t1 * 4u]);"),
+        format!("{name}.m1.m1 = uintBitsToFloat(b0[3u + t1 * 4u]);"),
+        "}".to_string(),
+    ];
+    assert_eq!(lines[at + 1..at + 5], leaves, "{out}");
+    let reads = lines.iter().filter(|l| l.contains("b0[")).count();
+    assert_eq!(reads, 3, "{out}");
+}
+
+#[test]
+fn a_named_place_is_checked_against_its_own_count() {
+    for (ty, count, value) in [
+        ("array<u32, 2>", 2, "1u"),
+        ("vec3u", 3, "1u"),
+        ("mat2x2f", 2, "vec2f(1.0)"),
+    ] {
+        for body in ["_ = a[k];".to_string(), format!("a[k] = {value};")] {
+            let write = !body.starts_with('_');
+            let body = format!("var a: {ty}; var k: u32; {body}");
+            let out = desktop(&with_buffers("", &[], &body), "e");
+            let lines = main_lines(&out);
+            let index = lines
+                .iter()
+                .find_map(|l| {
+                    l.strip_prefix("if (")?
+                        .strip_suffix(&format!(" < {count}u) {{"))
+                })
+                .unwrap_or_else(|| panic!("{out}"));
+            if ty.starts_with("array") {
+                assert!(out.contains(&format!(".e[{index}]")), "{out}");
+                continue;
+            }
+            // 分けた書きは成分ごとの条件と代入の組を、鎖は 1 行に全部の成分を持つ。
+            let chain = lines
+                .iter()
+                .find(|l| l.contains(&format!("({index} == 0u ? ")));
+            for n in 0..count {
+                let member = if write {
+                    let condition = format!("if ({index} == {n}u) {{");
+                    let target = format!(".m{n} = ");
+                    lines
+                        .windows(2)
+                        .any(|w| w[0].ends_with(&condition) && w[1].contains(&target))
+                } else {
+                    chain.is_some_and(|l| l.contains(&format!(".m{n}")))
+                };
+                assert!(member, "{n}\n{out}");
+            }
+        }
+    }
+}
+
+#[test]
+fn successive_indices_share_one_condition() {
+    let head = "struct I { m: array<mat2x2f, 2> }\nstruct S { items: array<I> }";
+    let body = "var i: u32; var j: u32; var k: u32; _ = b0x.items[i].m[j][k];";
+    let out = desktop(&with_buffers(head, &["S"], body), "e");
+    let conditions: Vec<&str> = main_lines(&out)
+        .into_iter()
+        .filter(|l| l.starts_with("if ("))
+        .collect();
+    assert_eq!(
+        conditions,
+        ["if (t1 < t2 && t4 < 2u && t6 < 2u) {"],
+        "{out}"
+    );
+}
+
+#[test]
+fn indices_and_right_sides_are_evaluated_once_outside_the_condition() {
+    let source = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
+        fn f() -> u32 { return 0u; }\nfn g() -> u32 { return 1u; }\n\
+        @compute @workgroup_size(1) fn e() { STATEMENT }";
+    for (statement, calls, conditions) in [
+        ("a[f()] = g();", vec![" = f1();", " = f2();"], 1),
+        ("a[f()] += g();", vec![" = f1();", " = f2();"], 2),
+        ("a[f()]++;", vec![" = f1();"], 2),
+    ] {
+        let out = desktop(&source.replace("STATEMENT", statement), "e");
+        let lines = main_lines(&out);
+        let ifs: Vec<usize> = (0..lines.len())
+            .filter(|&n| lines[n].starts_with("if ("))
+            .collect();
+        assert_eq!(ifs.len(), conditions, "{out}");
+        for call in &calls {
+            let at: Vec<usize> = (0..lines.len())
+                .filter(|&n| lines[n].ends_with(call))
+                .collect();
+            assert_eq!(at.len(), 1, "{statement} {call}\n{out}");
+            // 複合の代入の右辺は、左辺の読み出しの後、書き込みの条件の前に出る。
+            assert!(at[0] < ifs[ifs.len() - 1], "{statement}\n{out}");
+            assert!(*call == " = f2();" || at[0] < ifs[0], "{statement}\n{out}");
+        }
+    }
+}
+
+#[test]
+fn run_time_indices_of_values_and_built_ins() {
+    for source in [
+        "@compute @workgroup_size(1) fn e() { var k: u32; let a = array(1u, 2u); _ = a[k]; }",
+        "const table = array(1u, 2u);\n\
+        @compute @workgroup_size(1) fn e() { var k: u32; _ = table[k]; }",
+        "fn h() -> array<u32, 2> { return array(1u, 2u); }\n\
+        @compute @workgroup_size(1) fn e() { var k: u32; _ = h()[k]; }",
+        "@compute @workgroup_size(1) fn e(@builtin(global_invocation_id) id: vec3u) {\n\
+        var k: u32; _ = id[k]; }",
+    ] {
+        let out = desktop(source, "e");
+        assert!(guarded(&out).unwrap() > 0, "{out}");
+    }
+}
+
+#[test]
+fn a_signed_index_is_widened_before_the_comparison_and_the_word_number() {
+    let body = "var k: i32; b0x[k] = 1u;";
+    let out = desktop(&with_buffers("", &["array<u32>"], body), "e");
+    let index = main_lines(&out)
+        .into_iter()
+        .find_map(|l| l.strip_prefix("if (")?.split_once(" < ").map(|p| p.0))
+        .unwrap_or_else(|| panic!("{out}"));
+    let declared = format!("uint {index} = ");
+    assert!(
+        main_lines(&out)
+            .iter()
+            .any(|l| l.starts_with(&declared) && l.contains(" < 0 ? 4294967295u : uint(")),
+        "{out}"
+    );
+    let access = format!("b0[0u + {index} * 1u] = ");
+    assert!(out.contains(&access), "{out}");
+}
+
+/// 出力の行 `b<番号>[<位置>u + <添字> * <間隔>u …]` と、それを囲む `if` の個数から、長さ `length` で
+/// 触る最後のバイトの次の位置を求める。どの添字も条件を満たさなければ `None`。読めない形は panic する。
+fn farthest(source: &str, length: u32) -> Option<u64> {
+    let number = |text: &str| -> u32 { text.strip_suffix('u').unwrap().parse().unwrap() };
+    let lines = main_lines(source);
+    // 一時の変数の個数。`n<番号> < S ? 0u : (n<番号> - S) / D` の形。
+    let counted = |name: &str| -> u32 {
+        let head = format!("uint {name} = n");
+        let value = lines
+            .iter()
+            .find_map(|l| l.strip_prefix(&head))
+            .unwrap_or_else(|| panic!("no count {name}\n{source}"));
+        let (start, rest) = value
+            .split_once(" < ")
+            .unwrap()
+            .1
+            .split_once(" ? 0u : ")
+            .unwrap();
+        let (subtracted, divisor) = rest.split_once(") / ").unwrap();
+        assert!(subtracted.ends_with(&format!(" - {start}")), "{value}");
+        let divisor = number(divisor.strip_suffix(';').unwrap());
+        length
+            .checked_sub(number(start))
+            .map_or(0, |rest| rest / divisor)
+    };
+    let mut conditions: Vec<&str> = Vec::new();
+    let mut end = None;
+    let mut accesses = 0;
+    for line in &lines {
+        if line.starts_with('}') {
+            conditions.pop();
+        }
+        for part in line.split('b').skip(1) {
+            let rest = part.trim_start_matches(|c: char| c.is_ascii_digit());
+            if rest.len() == part.len() || !rest.starts_with('[') {
+                continue;
+            }
+            accesses += 1;
+            let inside = rest[1..].split_once(']').unwrap().0;
+            let mut terms = inside.split(" + ");
+            let mut word = number(terms.next().unwrap());
+            let mut reached = true;
+            for term in terms {
+                let (index, stride) = term.split_once(" * ").unwrap();
+                let needle = format!("{index} < ");
+                let bound = conditions
+                    .iter()
+                    .flat_map(|c| c.split(" && "))
+                    .find_map(|c| c.strip_prefix(&needle))
+                    .unwrap_or_else(|| panic!("no bound {index}\n{source}"));
+                let count = if bound.starts_with('t') {
+                    counted(bound)
+                } else {
+                    number(bound)
+                };
+                let largest = if index.starts_with('t') {
+                    count.checked_sub(1)
+                } else {
+                    Some(number(index)).filter(|&i| i < count)
+                };
+                match largest {
+                    Some(i) => {
+                        word = i
+                            .checked_mul(number(stride))
+                            .and_then(|offset| word.checked_add(offset))
+                            .expect("word number wraps");
+                    }
+                    None => reached = false,
+                }
+            }
+            if reached {
+                end = end.max(Some((u64::from(word) + 1) * 4));
+            }
+        }
+        if line.ends_with('{') {
+            let condition = line
+                .strip_prefix("if (")
+                .and_then(|l| l.strip_suffix(") {"));
+            conditions.push(condition.unwrap_or(""));
+        }
+    }
+    assert!(accesses > 0, "{source}");
+    end
+}
+
+/// 長さと、触る最後の位置の次。
+type Edges = &'static [(u32, Option<u64>)];
+
+#[test]
+fn run_time_lengths_stay_inside_the_bound_range() {
+    let tail = "struct S { a: vec4u, r: array<vec2u> }";
+    let nested = "struct I { m: array<mat2x2f, 2> }\nstruct S { items: array<I> }";
+    let rows: [(&str, &str, &str, Edges); 5] = [
+        (
+            "",
+            "array<u32>",
+            "var k: u32; b0x[k] = 1u;",
+            &[
+                (0, None),
+                (3, None),
+                (4, Some(4)),
+                (7, Some(4)),
+                (8, Some(8)),
+                (u32::MAX, Some(4_294_967_292)),
+            ],
+        ),
+        (
+            "",
+            "array<u32>",
+            "b0x[2] = 1u;",
+            &[(11, None), (12, Some(12))],
+        ),
+        (
+            tail,
+            "S",
+            "var k: i32; b0x.r[k].y = 1u;",
+            &[
+                (0, None),
+                (15, None),
+                (16, None),
+                (23, None),
+                (24, Some(24)),
+                (31, Some(24)),
+                (32, Some(32)),
+                (0x7fff_ffff, Some(2_147_483_640)),
+            ],
+        ),
+        (
+            "",
+            "array<vec3u>",
+            "var k: u32; b0x[k][k] = 1u;",
+            &[(12, None), (15, None), (16, Some(12)), (32, Some(28))],
+        ),
+        (
+            nested,
+            "S",
+            "var i: u32; var j: i32; var k: u32; _ = b0x.items[i].m[j][k];",
+            &[(31, None), (32, Some(32)), (63, Some(32)), (64, Some(64))],
+        ),
+    ];
+    for (head, ty, body, edges) in rows {
+        let out = desktop(&with_buffers(head, &[ty], body), "e");
+        for &(length, expected) in edges {
+            let end = farthest(&out, length);
+            assert_eq!(end, expected, "{length}\n{out}");
+            assert!(end.is_none_or(|end| end <= u64::from(length)), "{out}");
+        }
+    }
+}
+
+#[test]
+fn fixed_places_stay_inside_the_minimum_size() {
+    for (ty, body, expected) in [
+        ("array<u32, 4>", "var k: u32; b0x[k] = 1u;", 16),
+        ("vec3u", "var k: u32; b0x[k] = 1u;", 12),
+        ("mat2x3f", "var k: u32; b0x[k] = vec3f();", 28),
+        (
+            "array<mat2x2f, 2>",
+            "var j: u32; var k: u32; _ = b0x[j][k];",
+            32,
+        ),
+    ] {
+        let v = validated(&with_buffers("", &[ty], body), "e");
+        let (out, table) = __backend_translate_glsl(&v, 430, false, &[]).unwrap();
+        let end = farthest(&out, 0);
+        assert_eq!(end, Some(expected), "{out}");
+        assert!(expected <= table[0].3, "{ty}: {table:?}");
+    }
+}
+
+/// 出力の比較と、負の値の置き換え先から、境目の添字が範囲の中かを見る。
+#[test]
+fn edge_values_of_an_index_compare_as_expected() {
+    let body = "var k: i32; b0x[k] = 1u;";
+    let out = desktop(&with_buffers("", &["array<u32, 4>"], body), "e");
+    let lines = main_lines(&out);
+    let count: u32 = lines
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("if (t")?
+                .split_once(" < ")?
+                .1
+                .strip_suffix("u) {")
+        })
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{out}"));
+    let replaced: u32 = lines
+        .iter()
+        .find_map(|l| l.split_once(" < 0 ? ")?.1.split_once("u : uint("))
+        .and_then(|p| p.0.parse().ok())
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(count, 4);
+    // 符号なしの添字はそのまま、負の値は置き換え先の値で比べる。
+    for (value, inside) in [
+        (0, true),
+        (count - 1, true),
+        (count, false),
+        (u32::MAX, false),
+    ] {
+        assert_eq!(value < count, inside, "{value}");
+    }
+    for value in [-1, i32::MIN] {
+        let widened = u32::try_from(value).unwrap_or(replaced);
+        // 個数が最大でも範囲の外になる値。
+        assert_eq!(widened, u32::MAX, "{value}");
+    }
+}
+
+/// 個数か間隔を書き換えた出力は、境目の計算が範囲の外になる。
+#[test]
+fn the_edge_check_sees_a_wrong_count() {
+    let body = "var k: u32; b0x[k] = 1u;";
+    let out = desktop(&with_buffers("", &["array<u32, 4>"], body), "e");
+    let broken = out.replacen("if (t1 < 4u) {", "if (t1 < 5u) {", 1);
+    assert_ne!(broken, out);
+    assert!(farthest(&broken, 16) > Some(16), "{broken}");
+
+    let out = desktop(&with_buffers("", &["array<u32>"], body), "e");
+    let broken = out.replacen(") / 4u;", ") / 2u;", 1);
+    assert_ne!(broken, out);
+    assert!(farthest(&broken, 16) > Some(16), "{broken}");
 }
