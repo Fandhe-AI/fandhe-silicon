@@ -193,6 +193,11 @@ impl Device for CountingDevice {
         self.inner.textures()
     }
 
+    fn bindings(&self) -> Option<&dyn fandhe_silicon_core::binding::BindingOps> {
+        self.bump();
+        self.inner.bindings()
+    }
+
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         self.bump();
         self.inner.query_sets()

@@ -38,6 +38,14 @@ name = "feature_level_support"
 required-features = ["test-support"]
 
 [[test]]
+name = "binding_device_default"
+required-features = ["test-support"]
+
+[[test]]
+name = "stub_device_bindings"
+required-features = ["test-support"]
+
+[[test]]
 name = "fault_hooks_types"
 required-features = ["fault-injection"]
 

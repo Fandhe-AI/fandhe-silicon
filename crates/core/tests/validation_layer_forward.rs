@@ -155,6 +155,7 @@ fn optional_ports_follow_the_inner_device() {
     let device = ValidationLayer::new(Box::new(inner));
     assert!(device.compute().is_some());
     assert!(device.textures().is_some());
+    assert!(device.bindings().is_some());
     assert!(device.query_sets().is_some());
     assert!(device.pipeline_caches().is_some());
     assert!(device.diagnostic_messages().is_some());
@@ -170,6 +171,7 @@ fn optional_ports_follow_the_inner_device() {
     let device = ValidationLayer::new(Box::new(inner));
     assert!(device.compute().is_none());
     assert!(device.textures().is_none());
+    assert!(device.bindings().is_none());
     assert!(device.query_sets().is_none());
     assert!(device.pipeline_caches().is_none());
     assert!(device.diagnostic_messages().is_none());
@@ -615,7 +617,7 @@ fn the_query_set_port_follows_the_inner_device() {
 /// 口が途中で無くなる試験で使う、描画と外部連携の `Result` を返す操作の表。ほかの口の操作は除く。
 #[cfg(any(feature = "ext-interop", feature = "graphics"))]
 fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
-    const OTHER_PORTS: [&str; 23] = [
+    const OTHER_PORTS: [&str; 26] = [
         "create_pipeline",
         "compute_pipeline_extension_values",
         "create_pipeline_checked",
@@ -635,6 +637,9 @@ fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
         "create_texture",
         "create_sampler",
         "create_query_set",
+        "create_bind_group_layout",
+        "create_pipeline_layout",
+        "create_bind_group",
         "QuerySetOps::write_timestamp",
         "resolve_query_set",
         "timestamp_period",

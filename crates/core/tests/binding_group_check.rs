@@ -6,7 +6,7 @@ use fandhe_silicon_core::binding::{
     BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingDeclaration,
     BindingResource, BindingType, BufferBinding, BufferBindingLimits, BufferBindingType,
     ResolvedBufferBinding, STORAGE_BINDING_SIZE_ALIGNMENT, SamplerBindingType, ShaderStageSet,
-    TextureSampleType, validate_bind_group_buffers,
+    TextureSampleType, validate_bind_group_buffers, validate_bind_group_entries,
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
@@ -315,4 +315,104 @@ fn the_length_comes_from_the_caller() {
         Err(ContractError::DeviceMismatch),
     );
     assert_eq!(mismatch, Err(ContractError::DeviceMismatch));
+}
+
+#[test]
+fn an_item_with_two_faults_is_refused_with_the_first_one() {
+    // 整列と 4 の倍数の両方に外れると、整列の文を返す。
+    assert_refused(
+        check_one(&STORAGE, 64, 2, 6, &LIMITS),
+        "binding 0 has an offset 2 that is not a multiple of 4",
+    );
+    // 上限と 4 の倍数の両方に外れると、上限の文を返す。
+    assert_refused(
+        check_one(&STORAGE, 64, 0, 18, &LIMITS),
+        "binding 0 has a size 18 that exceeds the limit 16",
+    );
+}
+
+/// 番号 0 の宣言 1 つと項目 1 つを、上限を受けない関数で照らす。`size` の 0 は `None`。
+fn check_one_without_limits(ty: &BindingType, byte_len: u64, offset: u64, size: u64) -> Checked {
+    let buffer = handle(1, u64::MAX);
+    validate_bind_group_entries(
+        &layout(&[declare(0, ty.clone())]),
+        &[entry(0, &buffer, offset, size)],
+        |_| Ok(byte_len),
+    )
+}
+
+#[test]
+fn offset_alignment_and_size_limits_are_not_checked_without_limits() {
+    for (ty, offset, size) in [
+        (UNIFORM, 4, 4),
+        (STORAGE, 6, 4),
+        (UNIFORM, 0, 13),
+        (READ_ONLY, 0, 20),
+    ] {
+        assert!(check_one(&ty, 64, offset, size, &LIMITS).is_err());
+        assert_eq!(
+            check_one_without_limits(&ty, 64, offset, size),
+            Ok(vec![resolved(0, offset, size)])
+        );
+    }
+}
+
+#[test]
+fn the_other_faults_are_refused_with_the_same_text_without_limits() {
+    let buffer = handle(1, 16);
+    let check = |declared: &[BindingDeclaration], given: &[u32]| {
+        let given: Vec<_> = given.iter().map(|&n| entry(n, &buffer, 0, 4)).collect();
+        let layout = layout(declared);
+        let without = validate_bind_group_entries(&layout, &given, |_| Ok(16));
+        let with = validate_bind_group_buffers(&layout, &given, |_| Ok(16), &LIMITS);
+        assert!(without.is_err());
+        assert_eq!(without, with);
+    };
+    let two = [declare(2, STORAGE), declare(7, STORAGE)];
+    check(&two, &[2]);
+    check(&two[..1], &[2, 7]);
+    check(&two, &[2, 7, 2]);
+    check(&[declare(2, STORAGE), declare(2, STORAGE)], &[2]);
+    check(
+        &[declare(
+            2,
+            BindingType::sampler(SamplerBindingType::Filtering),
+        )],
+        &[2],
+    );
+    let count = NonZeroU32::MIN;
+    let array = BindingDeclaration::array(2, ShaderStageSet::COMPUTE, STORAGE, count);
+    check(&[array], &[2]);
+    for (offset, size) in [(12, 8), (20, 4), (16, 0), (4, u64::MAX), (0, 6)] {
+        let without = check_one_without_limits(&STORAGE, 16, offset, size);
+        assert!(without.is_err());
+        assert_eq!(without, check_one(&STORAGE, 16, offset, size, &LIMITS));
+    }
+}
+
+#[test]
+fn small_values_match_an_independent_calculation_without_limits() {
+    for (ty, multiple) in [(UNIFORM, 1), (STORAGE, 4), (READ_ONLY, 4)] {
+        for byte_len in 0..=24_u64 {
+            for offset in 0..=26_u64 {
+                for size in 0..=26_u64 {
+                    let actual = if size == 0 {
+                        byte_len.saturating_sub(offset)
+                    } else {
+                        size
+                    };
+                    let fits = actual > 0 && offset + actual <= byte_len && actual % multiple == 0;
+                    let result = check_one_without_limits(&ty, byte_len, offset, size);
+                    if fits {
+                        assert_eq!(result, Ok(vec![resolved(0, offset, actual)]));
+                    } else {
+                        assert!(
+                            matches!(result, Err(ContractError::InvalidArgument(_))),
+                            "{ty:?} {byte_len} {offset} {size}: {result:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

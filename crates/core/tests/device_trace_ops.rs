@@ -7,6 +7,9 @@ mod scoped_device;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use fandhe_silicon_core::binding::{
+    BindGroupDescriptor, BindGroupLayoutDescriptor, PipelineLayoutDescriptor,
+};
 use fandhe_silicon_core::capture::CaptureDestination;
 use fandhe_silicon_core::device::{Device, as_custom};
 use fandhe_silicon_core::device_descriptor::Trace;
@@ -163,6 +166,31 @@ fn an_encoder_label_is_written_without_its_text() {
         .set_encoder_label(&mut encoder, "secret pass")
         .unwrap();
     assert_eq!(recording.take(), ["queue.set_encoder_label ok encoder=42"]);
+}
+
+#[test]
+fn binding_labels_are_not_written() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let bindings = device.bindings().unwrap();
+    let mut desc = BindGroupLayoutDescriptor::new(&[]);
+    desc.label = Some("secret layout");
+    let layout = bindings.create_bind_group_layout(&desc).unwrap();
+    let groups = [Some(&layout)];
+    let mut desc = PipelineLayoutDescriptor::new(&groups, 0);
+    desc.label = Some("secret pipeline layout");
+    bindings.create_pipeline_layout(&desc).unwrap();
+    let mut desc = BindGroupDescriptor::new(&layout, &[]);
+    desc.label = Some("secret group");
+    bindings.create_bind_group(&desc).unwrap();
+    assert_eq!(
+        recording.take(),
+        [
+            "bindings.create_bind_group_layout ok entries=0",
+            "bindings.create_pipeline_layout ok layouts=1 immediate_size=0",
+            "bindings.create_bind_group ok entries=0",
+        ]
+    );
 }
 
 #[test]

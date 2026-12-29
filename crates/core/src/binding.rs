@@ -1,7 +1,8 @@
 //! 束縛の宣言・束縛の組・束縛の組の配置・パイプラインの配置の型。
 //!
 //! 3 段で受け渡す束縛の型を置く。値は純粋なデータで、背後実装の物を持たない。
-//! 値を作る操作・下位の API へ渡す口はこのモジュールに無い。宣言・組・配置を照らす純粋関数は、結果を返すだけで物を作らない。
+//! device から組と 2 つの配置を作る操作の口は `BindingOps`。下位の API へ渡す口はこのモジュールに無い。
+//! 宣言・組・配置を照らす純粋関数は、結果を返すだけで物を作らない。
 //! 背後実装（下-1）だけが使う `__backend_new` は検査をせず、渡された値をそのまま写す。
 //! 対応づけ: TASK-419（ポインタのみ）。
 
@@ -11,6 +12,9 @@ use core::ops::{BitOr, BitOrAssign};
 use crate::memory::BufferHandle;
 use crate::texture::{StorageTextureAccess, TextureViewDimension};
 use crate::texture_format::TextureFormat;
+
+mod ops;
+pub use ops::BindingOps;
 
 mod visibility_check;
 pub use visibility_check::{
@@ -39,7 +43,7 @@ pub use type_check::{
 mod bind_group_check;
 pub use bind_group_check::{
     BufferBindingLimits, ResolvedBufferBinding, STORAGE_BINDING_SIZE_ALIGNMENT,
-    validate_bind_group_buffers,
+    validate_bind_group_buffers, validate_bind_group_entries,
 };
 
 mod layout_limits_check;
@@ -488,12 +492,18 @@ impl BitOrAssign for BindGroupLayoutFlags {
 /// ```
 ///
 /// ```compile_fail,E0639
-/// use fandhe_silicon_core::binding::BindGroupLayoutDescriptor;
-/// let _ = BindGroupLayoutDescriptor { entries: &[] };
+/// use fandhe_silicon_core::binding::{BindGroupLayoutDescriptor, BindGroupLayoutFlags};
+/// let _ = BindGroupLayoutDescriptor {
+///     label: None,
+///     entries: &[],
+///     flags: BindGroupLayoutFlags::NONE,
+/// };
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BindGroupLayoutDescriptor<'a> {
+    /// 作る配置の名前。`None` は名前なし。配置の値は名前を持たない。
+    pub label: Option<&'a str>,
     /// 宣言の並び。
     pub entries: &'a [BindingDeclaration],
     /// 配置の旗。
@@ -501,9 +511,10 @@ pub struct BindGroupLayoutDescriptor<'a> {
 }
 
 impl<'a> BindGroupLayoutDescriptor<'a> {
-    /// 宣言の並びから、旗が `NONE` の記述子を作る。
+    /// 宣言の並びから、名前が無く旗が `NONE` の記述子を作る。
     pub fn new(entries: &'a [BindingDeclaration]) -> Self {
         Self {
+            label: None,
             entries,
             flags: BindGroupLayoutFlags::NONE,
         }
@@ -585,11 +596,17 @@ impl BindGroupLayout {
 ///
 /// ```compile_fail,E0639
 /// use fandhe_silicon_core::binding::PipelineLayoutDescriptor;
-/// let _ = PipelineLayoutDescriptor { bind_group_layouts: &[], immediate_size: 0 };
+/// let _ = PipelineLayoutDescriptor {
+///     label: None,
+///     bind_group_layouts: &[],
+///     immediate_size: 0,
+/// };
 /// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct PipelineLayoutDescriptor<'a> {
+    /// 作る配置の名前。`None` は名前なし。配置の値は名前を持たない。
+    pub label: Option<&'a str>,
     /// グループ番号ごとの束縛の組の配置。`None` は空き。
     pub bind_group_layouts: &'a [Option<&'a BindGroupLayout>],
     /// immediate データの大きさ（バイト）。
@@ -597,9 +614,10 @@ pub struct PipelineLayoutDescriptor<'a> {
 }
 
 impl<'a> PipelineLayoutDescriptor<'a> {
-    /// 配置の並びと immediate データの大きさから記述子を作る。
+    /// 配置の並びと immediate データの大きさから、名前の無い記述子を作る。
     pub fn new(bind_group_layouts: &'a [Option<&'a BindGroupLayout>], immediate_size: u32) -> Self {
         Self {
+            label: None,
             bind_group_layouts,
             immediate_size,
         }
@@ -733,6 +751,50 @@ impl<'a> BindGroupEntry<'a> {
     /// 番号と資源から項目を作る。検査はしない。
     pub fn new(binding: u32, resource: BindingResource<'a>) -> Self {
         Self { binding, resource }
+    }
+}
+
+/// 束縛の組を作る操作に渡す記述子。配置と項目の並びを借りる。
+///
+/// 配置・項目の並び・資源は同じ寿命 `'a` で借りる。この記述子から作った組を使う間は、項目の並びも生きている必要がある。
+///
+/// ```
+/// use fandhe_silicon_core::binding::*;
+/// let layout = BindGroupLayout::__backend_new(7, &BindGroupLayoutDescriptor::new(&[]));
+/// let d = BindGroupDescriptor::new(&layout, &[]);
+/// assert!(d.label.is_none());
+/// ```
+///
+/// 構造体式は拒まれる。
+///
+/// ```compile_fail,E0639
+/// use fandhe_silicon_core::binding::*;
+/// let layout = BindGroupLayout::__backend_new(7, &BindGroupLayoutDescriptor::new(&[]));
+/// let _ = BindGroupDescriptor {
+///     label: None,
+///     layout: &layout,
+///     entries: &[],
+/// };
+/// ```
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct BindGroupDescriptor<'a> {
+    /// 作る組の名前。`None` は名前なし。組の値は名前を持たない。
+    pub label: Option<&'a str>,
+    /// 組の配置。
+    pub layout: &'a BindGroupLayout,
+    /// 項目の並び。
+    pub entries: &'a [BindGroupEntry<'a>],
+}
+
+impl<'a> BindGroupDescriptor<'a> {
+    /// 配置と項目の並びから、名前の無い記述子を作る。検査はしない。
+    pub fn new(layout: &'a BindGroupLayout, entries: &'a [BindGroupEntry<'a>]) -> Self {
+        Self {
+            label: None,
+            layout,
+            entries,
+        }
     }
 }
 

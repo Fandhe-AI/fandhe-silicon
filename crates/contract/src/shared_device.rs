@@ -242,6 +242,10 @@ impl<D: Device> Device for SharedDevice<D> {
         self.inner.textures()
     }
 
+    fn bindings(&self) -> Option<&dyn fandhe_silicon_core::binding::BindingOps> {
+        self.inner.bindings()
+    }
+
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         self.inner.query_sets()
     }

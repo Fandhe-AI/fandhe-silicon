@@ -324,6 +324,10 @@ impl Device for ValidationLayer {
         self.inner.textures()
     }
 
+    fn bindings(&self) -> Option<&dyn crate::binding::BindingOps> {
+        self.inner.bindings()
+    }
+
     fn query_sets(&self) -> Option<&dyn crate::query_set::QuerySetOps> {
         self.inner
             .query_sets()

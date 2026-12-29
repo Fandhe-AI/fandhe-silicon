@@ -2079,6 +2079,12 @@ impl Device for ScopedDevice {
             .map(|_| self as &dyn crate::pipeline_cache::PipelineCacheOps)
     }
 
+    fn bindings(&self) -> Option<&dyn crate::binding::BindingOps> {
+        self.inner
+            .bindings()
+            .map(|_| self as &dyn crate::binding::BindingOps)
+    }
+
     fn diagnostic_messages(
         &self,
     ) -> Option<&dyn crate::diagnostic_message::DiagnosticMessageNotify> {

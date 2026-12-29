@@ -14,6 +14,7 @@
 | 名前 | 内容 |
 | ---- | ---- |
 | `validate_bind_group_buffers` | 束縛の組の項目を、配置・バッファの長さ・上限に照らし、項目の順に、解決した範囲を返す |
+| `validate_bind_group_entries` | 上限を受けない版。`offset` の整列と大きさの上限を照らさず、ほかは上の関数と同じ（TASK-152） |
 | `BufferBindingLimits` | 照らす device の値の 4 欄（uniform・storage の `offset` の整列と、大きさの上限） |
 | `ResolvedBufferBinding` | 通った項目の束縛の番号・開始位置・大きさ |
 | `STORAGE_BINDING_SIZE_ALIGNMENT` | storage バッファの束縛の大きさの整列（4） |
@@ -38,6 +39,10 @@
 | `offsets_and_sizes_follow_the_limits_of_the_kind` | 種類ごとの整列と上限、整列が 0 のとき |
 | `small_values_match_an_independent_calculation` | 長さ 0〜24・`offset` 0〜26・大きさ 0〜26 の全部の組 |
 | `the_length_comes_from_the_caller` | ハンドルの `size` でなく渡した長さを使う。長さの関数の `Err` はそのまま返る |
+| `an_item_with_two_faults_is_refused_with_the_first_one` | 整列か上限と、4 の倍数の両方に外れる項目が返す文 |
+| `offset_alignment_and_size_limits_are_not_checked_without_limits` | 整列・上限だけに外れる項目は、上限を受けない版では通る |
+| `the_other_faults_are_refused_with_the_same_text_without_limits` | 上限を受けない版は、ほかの外れを同じ文で拒む |
+| `small_values_match_an_independent_calculation_without_limits` | 上限を受けない版の、小さい値の全部の組 |
 
 ## 確かめ方
 

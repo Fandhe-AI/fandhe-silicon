@@ -30,7 +30,7 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    101 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    104 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 11 * usize::from(cfg!(feature = "ext-interop"))
         + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 32 * usize::from(cfg!(feature = "graphics"))
@@ -38,7 +38,7 @@ fn all_ops() -> usize {
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    70 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    73 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 11 * usize::from(cfg!(feature = "ext-interop"))
         + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 29 * usize::from(cfg!(feature = "graphics"))
@@ -96,6 +96,7 @@ fn every_declared_method_is_forwarded() {
             ops_src,
         ),
         ("TextureOps", include_str!("../src/texture/ops.rs"), ops_src),
+        ("BindingOps", include_str!("../src/binding/ops.rs"), ops_src),
         ("QuerySetOps", include_str!("../src/query_set.rs"), ops_src),
         (
             "PipelineCacheOps",
@@ -651,6 +652,7 @@ fn optional_ports_follow_the_inner_device() {
     let device = __backend_scoped(Box::new(inner));
     assert!(device.compute().is_some());
     assert!(device.textures().is_some());
+    assert!(device.bindings().is_some());
     assert!(device.query_sets().is_some());
     assert!(device.pipeline_caches().is_some());
     assert!(device.diagnostic_messages().is_some());
@@ -666,6 +668,7 @@ fn optional_ports_follow_the_inner_device() {
     let device = __backend_scoped(Box::new(inner));
     assert!(device.compute().is_none());
     assert!(device.textures().is_none());
+    assert!(device.bindings().is_none());
     assert!(device.query_sets().is_none());
     assert!(device.pipeline_caches().is_none());
     assert!(device.diagnostic_messages().is_none());
@@ -897,6 +900,8 @@ fn port_values(
         62
     );
 
+    port_binding_values(device, buffer, args);
+
     let queries = device.query_sets().unwrap();
     let set = queries
         .create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 4))
@@ -944,6 +949,59 @@ fn port_values(
             .unwrap();
         assert_eq!(*args.borrow(), vec![31, 32]);
     }
+}
+
+/// 束縛の 3 操作に渡した記述子の値が、変わらず中へ届くこと。
+fn port_binding_values(
+    device: &dyn Device,
+    buffer: &fandhe_silicon_core::memory::BufferHandle,
+    args: &std::rc::Rc<std::cell::RefCell<Vec<u64>>>,
+) {
+    use fandhe_silicon_core::binding::{
+        BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutFlags,
+        BindingDeclaration, BindingResource, BindingType, BufferBinding, BufferBindingType,
+        PipelineLayoutDescriptor, ShaderStageSet,
+    };
+    let bindings = device.bindings().unwrap();
+    args.borrow_mut().clear();
+
+    let declarations = [BindingDeclaration::new(
+        5,
+        ShaderStageSet::COMPUTE,
+        BindingType::buffer(BufferBindingType::Uniform),
+    )];
+    let mut desc = BindGroupLayoutDescriptor::new(&declarations)
+        .with_flags(BindGroupLayoutFlags::NON_UNIFORM_INDEXING);
+    desc.label = Some("a");
+    let layout = bindings.create_bind_group_layout(&desc).unwrap();
+    assert_eq!(layout.__backend_device_id(), 11);
+    assert_eq!(layout.entries(), declarations);
+    assert_eq!(layout.flags(), BindGroupLayoutFlags::NON_UNIFORM_INDEXING);
+
+    let groups = [None, Some(&layout)];
+    let mut desc = PipelineLayoutDescriptor::new(&groups, 8);
+    desc.label = Some("bb");
+    let pipeline_layout = bindings.create_pipeline_layout(&desc).unwrap();
+    assert_eq!(
+        pipeline_layout.bind_group_layouts(),
+        [None, Some(layout.clone())]
+    );
+    assert_eq!(pipeline_layout.immediate_size(), 8);
+
+    let resource = BindingResource::Buffer(BufferBinding::new(buffer, 4, None));
+    let entries = [BindGroupEntry::new(5, resource)];
+    let mut desc = BindGroupDescriptor::new(&layout, &entries);
+    desc.label = Some("ccc");
+    let group = bindings.create_bind_group(&desc).unwrap();
+    assert!(std::ptr::eq(group.layout(), &layout));
+    assert_eq!(group.entries().len(), 1);
+    assert_eq!(group.entries()[0].binding, 5);
+    let BindingResource::Buffer(bound) = &group.entries()[0].resource else {
+        panic!("a buffer binding");
+    };
+    assert!(std::ptr::eq(bound.buffer, buffer));
+    assert_eq!((bound.offset, bound.size), (4, None));
+    assert_eq!(*args.borrow(), [1, 2, 3]);
 }
 
 #[cfg(feature = "ext-interop")]

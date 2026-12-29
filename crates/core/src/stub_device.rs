@@ -9,6 +9,8 @@
 //! `Device::textures()` も要求のプロファイルで答えが変わる。`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す
 //! （所有形態によらない。TASK-150 のポインタ）。
 //!
+//! `Device::bindings()` は `CpuOnly` が `None`、`ComputeOnly`・`Graphics` が `Some` を返す。3 操作は照らさずに値を作る（TASK-152 のポインタ）。
+//!
 //! `Device::query_sets()` はどのプロファイルでも `Some` を返す。作れるのは `Timestamp` の組だけで、周期は固定の `1.0`。
 //! 解決を含む投入は、`poll`・`wait_blocking` が完了を返すまで解決先を確かめていない状態にし、その間の解決の投入の再度の使用と
 //! ホストの読み書きは `InvalidArgument` で拒む（dispatch の束縛やコピーが使うバッファは台帳に照らさない）（TASK-609 のポインタ）。
@@ -36,8 +38,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use crate::allocator_report::{
     AllocationReport, AllocatorReport, InternalCounters, MemoryBlockReport, ResourceKind,
 };
-#[cfg(feature = "graphics")]
-use crate::binding::BindGroup;
+use crate::binding::{
+    BindGroup, BindGroupDescriptor, BindGroupLayout, BindGroupLayoutDescriptor, BindingOps,
+    PipelineLayout, PipelineLayoutDescriptor,
+};
 use crate::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
     API_INSTANCE_AS_CUSTOM, API_INSTANCE_FROM_CORE, API_INSTANCE_FROM_CUSTOM,
@@ -1370,6 +1374,36 @@ fn checked_requirements(requirements: &[Requirement]) -> Result<Vec<Requirement>
     Ok(merged)
 }
 
+/// 束縛の値を作る `BindingOps`。`StubDevice` が持つ。
+///
+/// 記述子は照らさず、値の device の識別子は device の `generation()` と同じ値。
+struct StubBindings {
+    id: u64,
+}
+
+impl BindingOps for StubBindings {
+    fn create_bind_group_layout(
+        &self,
+        desc: &BindGroupLayoutDescriptor<'_>,
+    ) -> Result<BindGroupLayout, ContractError> {
+        Ok(BindGroupLayout::__backend_new(self.id, desc))
+    }
+
+    fn create_pipeline_layout(
+        &self,
+        desc: &PipelineLayoutDescriptor<'_>,
+    ) -> Result<PipelineLayout, ContractError> {
+        Ok(PipelineLayout::__backend_new(self.id, desc))
+    }
+
+    fn create_bind_group<'a>(
+        &self,
+        desc: &BindGroupDescriptor<'a>,
+    ) -> Result<BindGroup<'a>, ContractError> {
+        Ok(BindGroup::__backend_new(self.id, desc.layout, desc.entries))
+    }
+}
+
 /// テクスチャの handle を払い出す `TextureOps`。`StubDevice` が持つ。
 ///
 /// 記述子は検査せず、handle の device の識別子と世代は device の `generation()` と同じ値で、
@@ -2375,6 +2409,9 @@ impl NativeKernelOps for StubNativeKernels {
 /// `Some` の `destroy_texture` は作ったテクスチャを表から除き、別 device・作っていないテクスチャの破棄と `destroy_view` は何もしない。
 /// `Some` の `create_sampler` は記述子を検査せず `Ok(SamplerHandle)` を返し、handle の device の識別子は `generation()` と等しい。
 ///
+/// `bindings()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
+/// `Some` の 3 操作は記述子を照らさず `Ok` を返し、値の device の識別子は `generation()` と等しい。
+///
 /// feature `graphics` のビルドでは `graphics()` も `profile` で変わり、`CpuOnly`・`ComputeOnly` は `None`、`Graphics` は `Some` を返す。
 /// `Some` の描画パイプライン・描画先の生成は、入力の `WgslWithOptions` の選択のほかは入力を検査せず `Ok` を返し、印の device の識別子は `generation()` と等しい。
 /// `render_pipeline_binding_layout` は作ったときの配置の写しを返し、描画パイプラインでない印（compute のパイプラインを含む）は `InvalidArgument` で拒む。
@@ -2398,6 +2435,7 @@ pub struct StubDevice {
     queue: StubQueue,
     compute: StubCompute,
     textures: StubTextures,
+    bindings: StubBindings,
     query_sets: StubQuerySets,
     errors: crate::error_scope::ErrorRouter,
     #[cfg(feature = "native-blocking-wait")]
@@ -2435,6 +2473,7 @@ impl StubDevice {
             queue,
             compute,
             textures: StubTextures::new(req.backend, id),
+            bindings: StubBindings { id },
             query_sets,
             errors: crate::error_scope::ErrorRouter::new(),
             #[cfg(feature = "native-blocking-wait")]
@@ -2634,6 +2673,13 @@ impl Device for StubDevice {
         match self.profile {
             Profile::CpuOnly => None,
             Profile::ComputeOnly | Profile::Graphics => Some(&self.textures),
+        }
+    }
+
+    fn bindings(&self) -> Option<&dyn BindingOps> {
+        match self.profile {
+            Profile::CpuOnly => None,
+            Profile::ComputeOnly | Profile::Graphics => Some(&self.bindings),
         }
     }
 
