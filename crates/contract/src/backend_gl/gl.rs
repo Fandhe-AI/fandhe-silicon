@@ -5,6 +5,8 @@
 
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+pub(super) mod load;
+
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
