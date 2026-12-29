@@ -1219,7 +1219,7 @@ fn memory_type_for(
 /// 申告の用途から `vkCreateBuffer` に渡す旗を作る。1.0 core の旗だけを使う。
 ///
 /// `TRANSFER_SRC`・`TRANSFER_DST` は常に付ける。`STORAGE`・`UNIFORM`・`VERTEX`・`INDEX`・`INDIRECT` はそれぞれの
-/// バッファの旗に写し、ほかの用途（`UPLOAD`・`DOWNLOAD`・`MAP_*`・`QUERY_RESOLVE`・`EXPORTABLE`・`BLAS_INPUT`・`TLAS_INPUT`）は旗を足さない。
+/// バッファの旗に写し、ほかの用途（`UPLOAD`・`DOWNLOAD`・`MAP_*`・`QUERY_RESOLVE`・`EXPORTABLE`・`BLAS_INPUT`・`TLAS_INPUT`・`EXPORTABLE_DMA_BUF`）は旗を足さない。
 fn buffer_usage_flags(usage: BufferUsage) -> vk::BufferUsageFlags {
     const MAPPING: [(BufferUsage, vk::BufferUsageFlags); 5] = [
         (BufferUsage::STORAGE, vk::BufferUsageFlags::STORAGE_BUFFER),
@@ -8540,6 +8540,10 @@ mod tests {
             (BufferUsage::QUERY_RESOLVE, vk::BufferUsageFlags::empty()),
             (BufferUsage::BLAS_INPUT, vk::BufferUsageFlags::empty()),
             (BufferUsage::TLAS_INPUT, vk::BufferUsageFlags::empty()),
+            (
+                BufferUsage::EXPORTABLE_DMA_BUF,
+                vk::BufferUsageFlags::empty(),
+            ),
         ];
         assert_eq!(
             buffer_usage_flags(BufferUsage::empty()).as_raw(),
@@ -8552,7 +8556,7 @@ mod tests {
                 "{usage:?}"
             );
         }
-        for bits in 0..(1_u32 << 13) {
+        for bits in 0..(1_u32 << 14) {
             let usage = singles
                 .iter()
                 .enumerate()
@@ -8611,8 +8615,8 @@ mod tests {
         ));
     }
 
-    /// 共通の型の用途の 13 値。1 ビットずつ試すための一覧。
-    const ALL_USAGES: [BufferUsage; 13] = [
+    /// 共通の型の用途の 14 値。1 ビットずつ試すための一覧。
+    const ALL_USAGES: [BufferUsage; 14] = [
         BufferUsage::STORAGE,
         BufferUsage::UPLOAD,
         BufferUsage::DOWNLOAD,
@@ -8626,6 +8630,7 @@ mod tests {
         BufferUsage::QUERY_RESOLVE,
         BufferUsage::BLAS_INPUT,
         BufferUsage::TLAS_INPUT,
+        BufferUsage::EXPORTABLE_DMA_BUF,
     ];
 
     /// `access_range` を呼ぶ操作の組。操作の名前・役割・要る用途・文字列に含まれる用途の名前。
@@ -8665,11 +8670,11 @@ mod tests {
         }
     }
 
-    /// 要る 1 ビットだけと 13 値の和で通り、空と、要るビットを除く 12 値の 1 ビットだけは用途の拒否になる。
+    /// 要る 1 ビットだけと 14 値の和で通り、空と、要るビットを除く 13 値の 1 ビットだけは用途の拒否になる。
     #[test]
     fn access_range_accepts_the_required_bit_and_rejects_every_other_single_bit() {
         let all = all_usages_union();
-        assert_eq!(all.bits().count_ones(), 13);
+        assert_eq!(all.bits().count_ones(), 14);
         for (op, role, required, name) in ACCESS_OPS {
             assert_eq!(access_range(op, role, required, 16, 0, 16), Ok((0, 16)));
             assert_eq!(access_range(op, role, all, 16, 0, 16), Ok((0, 16)));
@@ -8683,7 +8688,7 @@ mod tests {
                 assert_usage_rejection(access_range(op, role, single, 16, 0, 16), op, name);
                 rejected += 1;
             }
-            assert_eq!(rejected, 12);
+            assert_eq!(rejected, 13);
         }
     }
 

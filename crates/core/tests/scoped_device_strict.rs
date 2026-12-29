@@ -269,7 +269,10 @@ fn without_the_strict_flag_nothing_changes() {
                 .create_pipeline(input, &BindingLayout::new(vec![0]));
             assert!(made.is_ok(), "{flags:?}");
         }
-        let all = BufferUsage::EXPORTABLE | BufferUsage::BLAS_INPUT | BufferUsage::TLAS_INPUT;
+        let all = BufferUsage::EXPORTABLE
+            | BufferUsage::EXPORTABLE_DMA_BUF
+            | BufferUsage::BLAS_INPUT
+            | BufferUsage::TLAS_INPUT;
         assert!(device.memory().allocate(8, all).is_ok(), "{flags:?}");
         assert!(
             device
@@ -465,7 +468,7 @@ fn strict_lists_only_the_wgsl_kinds_as_accepted() {
 
 // DEV-234
 #[test]
-fn strict_rejects_the_three_usages_webgpu_does_not_have() {
+fn strict_rejects_the_four_usages_webgpu_does_not_have() {
     let rows = [
         (BufferUsage::STORAGE, true),
         (BufferUsage::UPLOAD, true),
@@ -480,6 +483,7 @@ fn strict_rejects_the_three_usages_webgpu_does_not_have() {
         (BufferUsage::QUERY_RESOLVE, true),
         (BufferUsage::BLAS_INPUT, false),
         (BufferUsage::TLAS_INPUT, false),
+        (BufferUsage::EXPORTABLE_DMA_BUF, false),
     ];
     let (device, ops) = flagged(STRICT);
     for (usage, accepted) in rows {
@@ -533,6 +537,7 @@ fn strict_accepts_only_the_four_mapping_usages_webgpu_has() {
         BufferUsage::QUERY_RESOLVE,
         BufferUsage::BLAS_INPUT,
         BufferUsage::TLAS_INPUT,
+        BufferUsage::EXPORTABLE_DMA_BUF,
     ];
     let (strict, ops) = flagged(STRICT);
     let (plain, _) = flagged(InstanceFlags::empty());
@@ -570,7 +575,7 @@ fn strict_accepts_only_the_four_mapping_usages_webgpu_has() {
             assert!(ops.borrow().is_empty(), "{usage:?}");
         }
     }
-    assert_eq!((passed, refused), (4, 3 * (1 << 11) - 4));
+    assert_eq!((passed, refused), (4, 3 * (1 << 12) - 4));
 }
 
 // DEV-234
