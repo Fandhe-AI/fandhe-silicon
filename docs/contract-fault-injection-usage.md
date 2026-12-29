@@ -23,6 +23,7 @@
 | 内側の投入の回数を数える | (A) `submit_with` と `submit_call_count()` | `fault_decorator_submit_count.rs` |
 | 上限を差し替える | (A) `with_limits_override` と `limits_with` | `fault_decorator_limits.rs` |
 | 背後実装なしで模擬のロスト・コールバックの計数・門の状態を扱う | (A) `stub::FaultStub` | `fault_stub_lost.rs` |
+| 背後実装なしで加速構造の作成と非対応の返しを模擬する | (A) `ray_tracing::StubRayTracing` | `ray_tracing_stub.rs` |
 | 背後実装自身をロストさせる・門で止める・実行時エラーにする | (B) `FaultHooks` の口を `inject(Option<&dyn FaultHooks>, HookFault)` で呼ぶ | `fault_hooks_inject.rs`・`fault_parts_composition.rs` |
 
 ### (A) デコレータの使い方
