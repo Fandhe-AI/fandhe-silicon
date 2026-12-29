@@ -178,12 +178,12 @@ pub(in super::super) unsafe fn load(
     let tex_storage_2d = when(has.texture_storage(), c"glTexStorage2D");
     let tex_storage_3d = when(has.texture_storage(), c"glTexStorage3D");
     let tex_storage_2d_multisample = when(has.multisample_storage(), c"glTexStorage2DMultisample");
+    let memory_barrier = when(has.context.has_memory_barriers(), c"glMemoryBarrier");
     // デスクトップの下限の版が必ず持ち、GLES には無い関数。
     let get_buffer_sub_data = when(!has.is_es(), c"glGetBufferSubData");
     let tex_image_2d_multisample = when(!has.is_es(), c"glTexImage2DMultisample");
     let query_counter = when(!has.is_es(), c"glQueryCounter");
     let get_query_object_ui64v = when(!has.is_es(), c"glGetQueryObjectui64v");
-    let memory_barrier = when(has.context.has_memory_barriers(), c"glMemoryBarrier");
     // SAFETY: 欄の型は、引く名前の GL の関数の宣言と同じ署名（`FunctionPointers` の欄の名前と型が対応する）。
     let pointers = unsafe {
         FunctionPointers {
