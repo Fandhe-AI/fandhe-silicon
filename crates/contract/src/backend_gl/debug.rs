@@ -39,7 +39,7 @@ thread_local! {
 }
 
 /// 番号がプロセスの表に在るか。
-#[cfg(all(test, not(target_os = "windows")))]
+#[cfg(test)]
 pub(super) fn is_registered(id: usize) -> bool {
     lock(&REGISTRY).stores.contains_key(&id)
 }

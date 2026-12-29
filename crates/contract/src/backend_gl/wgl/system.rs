@@ -16,7 +16,6 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 use libloading::Library;
 use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLibrary};
 
-use super::super::adapter::GlPart;
 use super::super::context::{Held, MarkSource, SharedContext};
 use super::super::gl::{self, Current, HoldsCurrent, load::is_function_address};
 use super::super::version::enable_framebuffer_srgb;
@@ -545,11 +544,8 @@ fn open_shared_context(flags: InstanceFlags) -> Result<SharedContext, ContractEr
 ///
 /// - 作成は、呼んだスレッドの current の context を置き換えて、戻さない。前に current だった context は外れる。
 ///   GL の操作も、呼んだスレッドの current の context を置き換える。終わった後は current の context が無い。
+///   検証の旗で受け取りを登録した部品は、最後の持ち主が落ちるときにも、解除のために context を current にする。
+/// - 受け取りは解除できないことがあるので、この crate を含むライブラリは途中で外せない。
 pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
-    match open_shared_context(descriptor.flags) {
-        Ok(context) => Ok(Arc::new(GlPart { context })),
-        // 種類は束ねた側が付けるので、文だけを返す。
-        Err(ContractError::DeviceUnavailable(reason)) => Err(reason),
-        Err(other) => Err(other.to_string()),
-    }
+    super::part_of(open_shared_context(descriptor.flags), descriptor.flags)
 }
