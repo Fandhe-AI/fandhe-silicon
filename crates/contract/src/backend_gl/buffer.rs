@@ -27,6 +27,8 @@ pub(super) enum Target {
     ElementArray = 0x8893,
     /// `GL_COPY_READ_BUFFER`。用途からは選ばない。0 で埋めたバッファの中身を入れるときと、写しの元にするときに使う。
     CopyRead = 0x8F36,
+    /// `GL_COPY_WRITE_BUFFER`。用途からは選ばない。同じ target のバッファどうしの写しの先にする。
+    CopyWrite = 0x8F37,
 }
 
 /// `glBufferData` に渡す使い方の値。

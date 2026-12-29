@@ -2894,6 +2894,10 @@ type ReadbackCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
 
 /// 配達を待つ読み戻し 1 件。登録の時点のバッファの識別子・世代と device の世代、待つ投入の通し番号を持つ。
 struct ReadbackWait {
+    /// 失敗の値に載せる、登録した操作の名前。
+    op: &'static str,
+    /// 配達の時点で照らし直す用途の役割。
+    role: UsageRole,
     /// 読み戻すバッファの識別子。
     buffer_id: u64,
     /// 登録の時点のバッファの世代。
@@ -3105,6 +3109,8 @@ type EnqueuedTransfer = (SettledOnDrop<PinnedRead>, CudaEvent);
 
 /// 配達へ取り出した読み戻しの callback の共有の置き場。配達する側と `free` のどちらか早い方が取り出し、1 回だけ呼ぶ。
 struct DeliveringRead {
+    /// 失敗の値に載せる、登録した操作の名前。
+    op: &'static str,
     /// 読み戻すバッファの識別子。
     buffer_id: u64,
     /// 登録の時点のバッファの世代。
@@ -3120,6 +3126,8 @@ struct DeliveringRead {
 /// 完了は `event` の問合せで確かめ、待たない。バッファの印は完了の値を決めるまで残し、残りの欄を落とした後に外す
 /// （`deliver_parts`）。フィールドは、固定領域の `Drop`（転送の終わりを確かめてから解放する）が領域の写しの解放より先になる順に並べる。
 struct InFlightRead {
+    /// 失敗の値に載せる、登録した操作の名前。
+    op: &'static str,
     /// 転送の書き込み先と、転送に使った stream。
     pinned: SettledOnDrop<PinnedRead>,
     /// 転送の後の記録に成功した完了の印。転送の終わりは、この印で確かめる。
@@ -3141,6 +3149,7 @@ impl InFlightRead {
     /// 結果の領域は常に落とす（転送が触らない）。`settled` のときだけ `unmark(buffer_id)` を呼ぶ。
     fn deliver_parts(self, settled: bool, unmark: impl FnOnce(u64)) -> ReadbackCallback {
         let InFlightRead {
+            op: _,
             pinned,
             event,
             buffer_id,
@@ -6477,6 +6486,7 @@ impl CudaDevice {
                 None
             };
             let ReadbackWait {
+                op,
                 buffer_id,
                 out,
                 callback,
@@ -6499,7 +6509,7 @@ impl CudaDevice {
                             transfers_ok = false;
                             discard_panic(payload);
                             Err(ContractError::BackendFailure {
-                                op: "download_async",
+                                op,
                                 backend: BACKEND,
                                 detail: "the read-back transfer panicked".into(),
                             })
@@ -6509,7 +6519,7 @@ impl CudaDevice {
                 (ReadbackJudgement::Ready, Some(Ok(None))) => Ok(out),
                 (ReadbackJudgement::Ready, Some(Err(e))) => Err(e),
                 (ReadbackJudgement::Failed, _) => Err(ContractError::BackendFailure {
-                    op: "download_async",
+                    op,
                     backend: BACKEND,
                     detail: "the submission the read-back waited for failed".into(),
                 }),
@@ -6531,17 +6541,18 @@ impl CudaDevice {
         let ready = self
             .detach_waits(waits)
             .into_iter()
-            .map(|(callback, _)| (callback, Err(ContractError::DeviceLost { generation })))
+            .map(|(callback, _, _)| (callback, Err(ContractError::DeviceLost { generation })))
             .collect();
         run_readbacks(ready)
     }
 
-    /// 取り出した読み戻しの結果の領域を落とし、印を外して、callback と登録の時点の device の世代を返す。錠を持たずに呼ぶ。
-    fn detach_waits(&self, waits: Vec<ReadbackWait>) -> Vec<(ReadbackCallback, u64)> {
+    /// 取り出した読み戻しの結果の領域を落とし、印を外して、callback・登録の時点の device の世代・操作の名前を返す。錠を持たずに呼ぶ。
+    fn detach_waits(&self, waits: Vec<ReadbackWait>) -> Vec<(ReadbackCallback, u64, &'static str)> {
         waits
             .into_iter()
             .map(|wait| {
                 let ReadbackWait {
+                    op,
                     buffer_id,
                     device_generation,
                     out,
@@ -6550,16 +6561,19 @@ impl CudaDevice {
                 } = wait;
                 drop(out);
                 drop(ReadbackMark::adopt(&self.readback, buffer_id));
-                (callback, device_generation)
+                (callback, device_generation, op)
             })
             .collect()
     }
 
-    /// 転送中の読み戻しのうち `buffer_id` のものの callback だけを取り出し、転送を積んだ時点の世代と組にして返す。
+    /// 転送中の読み戻しのうち `buffer_id` のものの callback だけを取り出し、転送を積んだ時点の世代・操作の名前と組にして返す。
     ///
     /// 取り出した後の項目は callback が空の関数に替わり、転送の終わりの確認・領域と印の片付けは今までの経路が行う。
     /// 入れ物の錠だけを短く取る。
-    fn take_in_flight_callbacks(&self, buffer_id: u64) -> Vec<(ReadbackCallback, u64)> {
+    fn take_in_flight_callbacks(
+        &self,
+        buffer_id: u64,
+    ) -> Vec<(ReadbackCallback, u64, &'static str)> {
         let mut guard = self
             .in_flight
             .lock()
@@ -6569,7 +6583,7 @@ impl CudaDevice {
             .filter(|item| item.buffer_id == buffer_id)
             .map(|item| {
                 let callback = std::mem::replace(&mut item.callback, Box::new(|_| {}));
-                (callback, item.judged)
+                (callback, item.judged, item.op)
             })
             .collect()
     }
@@ -8263,6 +8277,7 @@ impl CudaDevice {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(DeliveringRead {
+                op: wait.op,
                 buffer_id: wait.buffer_id,
                 buffer_generation: wait.buffer_generation,
                 device_generation: wait.device_generation,
@@ -8270,12 +8285,12 @@ impl CudaDevice {
             });
     }
 
-    /// 配達へ取り出した読み戻しのうち、識別子と世代が一致するものの callback を取り出し、登録の時点の世代と組にして返す。
+    /// 配達へ取り出した読み戻しのうち、識別子と世代が一致するものの callback を取り出し、登録の時点の世代・操作の名前と組にして返す。
     fn take_delivering_callbacks(
         &self,
         buffer_id: u64,
         buffer_generation: u64,
-    ) -> Vec<(ReadbackCallback, u64)> {
+    ) -> Vec<(ReadbackCallback, u64, &'static str)> {
         let guard = self
             .delivering
             .lock()
@@ -8291,7 +8306,7 @@ impl CudaDevice {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take()?;
-                Some((callback, item.device_generation))
+                Some((callback, item.device_generation, item.op))
             })
             .collect()
     }
@@ -8320,7 +8335,9 @@ impl CudaDevice {
             } else {
                 source
             };
-            let ReadbackWait { out, callback, .. } = wait;
+            let ReadbackWait {
+                op, out, callback, ..
+            } = wait;
             let current = self.current_generation();
             let value = if current > judged {
                 Err(ContractError::DeviceLost {
@@ -8332,7 +8349,7 @@ impl CudaDevice {
                         Ok(Some((slice, start, end))) => {
                             // 転送を積むだけで待たない。印は転送の完了を配達するまで残す。
                             match self
-                                .start_transfer(slice, start, end, out, callback, mark, current)
+                                .start_transfer(op, slice, start, end, out, callback, mark, current)
                             {
                                 Ok(()) => continue,
                                 Err((e, returned)) => {
@@ -8345,7 +8362,7 @@ impl CudaDevice {
                         Err(e) => Err(e),
                     },
                     ReadbackJudgement::Failed => Err(ContractError::BackendFailure {
-                        op: "download_async",
+                        op,
                         backend: BACKEND,
                         detail: "the submission the read-back waited for failed".into(),
                     }),
@@ -8448,19 +8465,13 @@ impl CudaDevice {
     fn begin_read(
         &self,
         op: &'static str,
+        role: UsageRole,
         buffers: &Buffers,
         src: &BufferHandle,
         offset: u64,
         len: u64,
     ) -> Result<ReadStart, ContractError> {
-        let (start, end) = self.range(
-            op,
-            UsageRole::ReadbackSource,
-            &buffers.map,
-            src,
-            offset,
-            len,
-        )?;
+        let (start, end) = self.range(op, role, &buffers.map, src, offset, len)?;
         buffers.resolves.check_host_access(src.__backend_id())?;
         // 確保できなければ abort せず `AllocationFailed` で返す。
         let mut out: Vec<u8> = Vec::new();
@@ -8647,6 +8658,7 @@ impl CudaDevice {
     #[allow(clippy::too_many_arguments)]
     fn start_transfer(
         &self,
+        op: &'static str,
         slice: Arc<BufferMemory>,
         start: usize,
         end: usize,
@@ -8663,6 +8675,7 @@ impl CudaDevice {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(InFlightRead {
+                        op,
                         pinned,
                         event,
                         buffer_id,
@@ -8714,7 +8727,7 @@ impl CudaDevice {
                                 })
                                 .err(),
                             Err(_) => Some(ContractError::BackendFailure {
-                                op: "download_async",
+                                op: item.op,
                                 backend: BACKEND,
                                 detail: "the read-back synchronize panicked".into(),
                             }),
@@ -8733,10 +8746,7 @@ impl CudaDevice {
                                     Some(self.collect_transfer(&item.pinned, out))
                                 } else {
                                     // `free` が表から外した後は、読まずに拒否の値を渡す。
-                                    Some(Err(ContractError::InvalidArgument(
-                                        "download_async: buffer was freed while a read-back was waiting"
-                                            .into(),
-                                    )))
+                                    Some(Err(freed_while_waiting(item.op)))
                                 }
                             }
                             // 転送の失敗がロストを起こしていれば、ロストの値を渡す。
@@ -8746,7 +8756,7 @@ impl CudaDevice {
                                 }))
                             }
                             GroupState::Failed => Some(Err(ContractError::BackendFailure {
-                                op: "download_async",
+                                op: item.op,
                                 backend: BACKEND,
                                 detail: "the read-back transfer failed".into(),
                             })),
@@ -8759,7 +8769,7 @@ impl CudaDevice {
                 Err(payload) => {
                     discard_panic(payload);
                     Some(Err(ContractError::BackendFailure {
-                        op: "download_async",
+                        op: item.op,
                         backend: BACKEND,
                         detail: "deciding the read-back result panicked".into(),
                     }))
@@ -8786,9 +8796,7 @@ impl CudaDevice {
                             generation: current,
                         }
                     } else {
-                        ContractError::InvalidArgument(
-                            "download_async: buffer was freed while a read-back was waiting".into(),
-                        )
+                        freed_while_waiting(item.op)
                     };
                     ready.push((callback, Err(value)));
                 }
@@ -8839,7 +8847,8 @@ impl CudaDevice {
             let (buffers, subs) = self.lock_observed();
             // 観測の中で sticky error を受けてロストへ移った場合は、検査に入らずロストの値を返す。
             self.check_not_lost()?;
-            let started = self.begin_read(op, &buffers, src, offset, len)?;
+            let started =
+                self.begin_read(op, UsageRole::ReadbackSource, &buffers, src, offset, len)?;
             let mark = ReadbackMark::new(&self.readback, src.__backend_id());
             let target = async_wait_target(len, subs.newest_pending(), |sequence| {
                 subs.state_of(sequence, |e| self.classify_event(e))
@@ -8894,16 +8903,32 @@ impl CudaDevice {
         result
     }
 
-    /// `download_async` の呼び出しの時点の検査。待つ投入が無ければ読む元と印を `Now` で返し（呼ぶ側が `finish_read` で読み終える）、待つなら登録して `Registered` を返す。
+    /// 呼び出しの中で決まった読み出しの結果を callback に渡す。錠を持たずに呼ぶ。
+    fn deliver_settled(&self, settled: Option<(ReadbackCallback, Result<Vec<u8>, ContractError>)>) {
+        // ロストの通知と古い世代の完了の callback が panic しても、コールバックに結果を渡してから最初の panic を再送出する。
+        let lost_panic = self.deliver_lost();
+        let own_panic = settled.and_then(|(callback, result)| {
+            catch_unwind(AssertUnwindSafe(|| callback(result))).err()
+        });
+        if let Some(payload) = first_panic_of(lost_panic, own_panic) {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    /// 待たない読み出しの、呼び出しの時点の検査。待つ投入が無ければ読む元・印・callback を `Now` で返し（呼ぶ側が `finish_read` で読み終える）、待つなら登録して `Registered` を返す。
     ///
     /// 検査・待つ投入の判定・登録は、バッファの表 → 投入済みの表の錠の中で 1 回に行う。登録するときは印を 1 つ足す。
     /// 待つ投入が無い・完了・失敗で終端のとき、または範囲が空のときは、登録せずにその場で読む（TASK-344）。
+    ///
+    /// `admit` は、全部の検査を通った後に錠の中で 1 回だけ呼び、読み出しの callback を受け取る。失敗なら登録しない。
     fn begin_async_read(
         &self,
+        op: &'static str,
+        role: UsageRole,
         src: &BufferHandle,
         offset: u64,
         len: u64,
-        callback: &mut Option<ReadbackCallback>,
+        admit: impl FnOnce(&Arc<BufferMemory>) -> Result<ReadbackCallback, ContractError>,
     ) -> Result<AsyncStart<'_>, ContractError> {
         // 世代はロストの照らしの前に読み、照らしが通れば登録にその値を使う。
         let generation = self.current_generation();
@@ -8911,40 +8936,46 @@ impl CudaDevice {
         let (buffers, mut subs) = self.lock_observed();
         // 観測の中で sticky error を受けてロストへ移った場合は、検査に入らずロストの値を返す。
         self.check_not_lost()?;
-        let started = self.begin_read("download_async", &buffers, src, offset, len)?;
+        let started = self.begin_read(op, role, &buffers, src, offset, len)?;
         let id = src.__backend_id();
-        let last = buffers.map.get(&id).and_then(|entry| entry.uses.newest());
-        let target = async_wait_target(len, last, |sequence| {
+        // 世代は `begin_read` で照らし済み。ここで照らし直すと、並行したロストが `DeviceLost` でなく拒否の値になる。
+        let entry = buffers
+            .map
+            .get(&id)
+            .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
+        let target = async_wait_target(len, entry.uses.newest(), |sequence| {
             subs.state_of(sequence, |e| self.classify_event(e))
         });
         // 待つ投入の判定の中でロストへ移った場合も、登録せずにロストの値を返す。
         self.check_not_lost()?;
-        match (target, callback.take()) {
-            (Some(wait_sequence), Some(callback)) => {
-                let ReadStart { out, slice, .. } = started;
-                drop(slice);
-                self.readback
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .enter(id);
-                subs.register_readback(ReadbackWait {
-                    buffer_id: id,
-                    buffer_generation: src.__backend_generation(),
-                    device_generation: generation,
-                    src_offset: offset,
-                    byte_len: len,
-                    wait_sequence,
-                    out,
-                    callback,
-                });
-                Ok(AsyncStart::Registered)
-            }
-            (_, taken) => {
-                *callback = taken;
-                let mark = ReadbackMark::new(&self.readback, id);
-                Ok(AsyncStart::Now { started, mark })
-            }
-        }
+        let callback = admit(&entry.slice)?;
+        let Some(wait_sequence) = target else {
+            let mark = ReadbackMark::new(&self.readback, id);
+            return Ok(AsyncStart::Now {
+                started,
+                mark,
+                callback,
+            });
+        };
+        let ReadStart { out, slice, .. } = started;
+        drop(slice);
+        self.readback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .enter(id);
+        subs.register_readback(ReadbackWait {
+            op,
+            role,
+            buffer_id: id,
+            buffer_generation: src.__backend_generation(),
+            device_generation: generation,
+            src_offset: offset,
+            byte_len: len,
+            wait_sequence,
+            out,
+            callback,
+        });
+        Ok(AsyncStart::Registered)
     }
 }
 
@@ -8956,6 +8987,7 @@ enum AsyncStart<'a> {
     Now {
         started: ReadStart,
         mark: ReadbackMark<'a>,
+        callback: ReadbackCallback,
     },
 }
 
@@ -8971,6 +9003,13 @@ struct DueReadback<'a> {
     mark: ReadbackMark<'a>,
 }
 
+/// 登録した読み出しを待つ間に、バッファが `free` されたときの拒否の値。
+fn freed_while_waiting(op: &str) -> ContractError {
+    ContractError::InvalidArgument(format!(
+        "{op}: buffer was freed while a read-back was waiting"
+    ))
+}
+
 /// 配達の時点で、登録した読み戻しの読む元を表から引き直す。呼ぶ側がバッファの表の錠を持つ。
 ///
 /// 表に無い・世代が違うバッファと、範囲・用途・解決の待ちの照らしに外れる場合は `InvalidArgument` などの拒否の値。
@@ -8984,8 +9023,8 @@ fn readback_source(
         .filter(|entry| entry.generation == wait.buffer_generation)
         .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
     let (start, end) = access_range(
-        "download_async",
-        UsageRole::ReadbackSource,
+        wait.op,
+        wait.role,
         entry.usage,
         entry.slice.len() as u64,
         wait.src_offset,
@@ -9534,21 +9573,30 @@ impl MemoryOps for CudaDevice {
         byte_len: u64,
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
     ) {
-        let mut callback = Some(callback);
-        let result = match self.begin_async_read(src, src_offset, byte_len, &mut callback) {
+        let mut slot = Some(callback);
+        let started = self.begin_async_read(
+            "download_async",
+            UsageRole::ReadbackSource,
+            src,
+            src_offset,
+            byte_len,
+            |_| {
+                slot.take().ok_or_else(|| {
+                    ContractError::InvalidArgument("the callback was already taken".into())
+                })
+            },
+        );
+        let settled = match started {
             Ok(AsyncStart::Registered) => None,
             // 待つ投入が無いときは `download_blocking` と同じ流れで、device の stream の同期まで呼び出しの中で終える。
-            Ok(AsyncStart::Now { started, mark }) => Some(self.finish_read(started, mark)),
-            Err(e) => Some(Err(e)),
+            Ok(AsyncStart::Now {
+                started,
+                mark,
+                callback,
+            }) => Some((callback, self.finish_read(started, mark))),
+            Err(e) => slot.take().map(|callback| (callback, Err(e))),
         };
-        // ロストの通知と古い世代の完了の callback が panic しても、コールバックに結果を渡してから最初の panic を再送出する。
-        let lost_panic = self.deliver_lost();
-        let own_panic = result.zip(callback).and_then(|(result, callback)| {
-            catch_unwind(AssertUnwindSafe(|| callback(result))).err()
-        });
-        if let Some(payload) = first_panic_of(lost_panic, own_panic) {
-            std::panic::resume_unwind(payload);
-        }
+        self.deliver_settled(settled);
     }
 
     /// 表から外したバッファを、再利用の一覧へ回すか、解放を保留する。
@@ -9629,15 +9677,13 @@ impl MemoryOps for CudaDevice {
         cancelled.extend(cancelled_flight);
         let ready = cancelled
             .into_iter()
-            .map(|(callback, judged)| {
+            .map(|(callback, judged, op)| {
                 let value = if current > judged {
                     ContractError::DeviceLost {
                         generation: current,
                     }
                 } else {
-                    ContractError::InvalidArgument(
-                        "download_async: buffer was freed while a read-back was waiting".into(),
-                    )
+                    freed_while_waiting(op)
                 };
                 (callback, Err(value))
             })
@@ -34637,6 +34683,8 @@ mod readback_wait_tests {
     ) -> ReadbackWait {
         let calls = Arc::clone(calls);
         ReadbackWait {
+            op: "download_async",
+            role: UsageRole::ReadbackSource,
             buffer_id,
             buffer_generation,
             device_generation,

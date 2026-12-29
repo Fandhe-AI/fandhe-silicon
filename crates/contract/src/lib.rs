@@ -152,9 +152,15 @@ mod resource_report_cases;
 ))]
 mod wgsl_compute_cases;
 
-// バッファの対応付けの状態と、ビューの貸し出しの数え（TASK-323・TASK-349 のポインタ）。
-#[cfg(feature = "backend-metal")]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// バッファの対応付けの状態と、ビューの貸し出しの数え（TASK-323・TASK-349・TASK-2648 のポインタ）。
+#[cfg(any(
+    feature = "backend-metal",
+    all(feature = "backend-gl", not(target_arch = "wasm32"))
+))]
+#[cfg_attr(
+    not(all(feature = "backend-metal", target_os = "macos")),
+    allow(dead_code)
+)]
 mod map_ledger;
 
 // 一時資源を置く領域の一覧と、使用中の場所が渡らないことの検査（TASK-326 のポインタ）。

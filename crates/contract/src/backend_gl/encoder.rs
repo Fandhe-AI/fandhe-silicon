@@ -25,6 +25,14 @@ pub(super) enum Command {
     EndQuery { set: u64 },
     /// `set` の組の `index` 番の query に、時刻を書く。
     WriteTimestamp { set: u64, index: u32 },
+    /// `src` の `src_offset` から `size` バイトを、`dst` の `dst_offset` へ写す。
+    CopyBuffer {
+        src: u64,
+        src_offset: u64,
+        dst: u64,
+        dst_offset: u64,
+        size: u64,
+    },
     /// `buffer` の `offset` から `size` バイトを 0 で埋める。
     ClearBuffer { buffer: u64, offset: u64, size: u64 },
     /// 試験で列の順を見分ける命令。
@@ -58,9 +66,9 @@ pub(super) fn open_query(recorded: &[Command]) -> Option<u64> {
 }
 
 impl Command {
-    /// 使う物。ここで返した物だけが、投入の完了まで GL から消されずに残る。
-    pub(super) fn used(&self) -> Option<Used> {
-        match *self {
+    /// 使う物（多くて 2 つ）。ここで返した物だけが、投入の完了まで GL から消されずに残る。
+    pub(super) fn used(&self) -> [Option<Used>; 2] {
+        let one = match *self {
             Self::Bind { ref bound, .. } => Some(match *bound {
                 Bound::Buffer { id, .. } => Used::Buffer(id),
                 Bound::Sampler { id } => Used::Sampler(id),
@@ -70,13 +78,17 @@ impl Command {
             | Self::EndQuery { set }
             | Self::WriteTimestamp { set, .. } => Some(Used::QuerySet(set)),
             Self::ClearBuffer { buffer, .. } => Some(Used::Buffer(buffer)),
+            Self::CopyBuffer { src, dst, .. } => {
+                return [Some(Used::Buffer(src)), Some(Used::Buffer(dst))];
+            }
             #[cfg(test)]
             Self::Numbered(_) => None,
             #[cfg(test)]
             Self::BindBuffer(id) => Some(Used::Buffer(id)),
             #[cfg(test)]
             Self::Use(used) => Some(used),
-        }
+        };
+        [one, None]
     }
 }
 

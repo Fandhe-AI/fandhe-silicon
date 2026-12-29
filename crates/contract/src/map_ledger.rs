@@ -1,4 +1,4 @@
-//! バッファの対応付けの状態と、ビューの貸し出しの数え（TASK-323・TASK-349 のポインタ）。
+//! バッファの対応付けの状態と、ビューの貸し出しの数え（TASK-323・TASK-349・TASK-2648 のポインタ）。
 //!
 //! 下位の API は呼ばず、`unsafe` を持たない。
 
@@ -105,6 +105,16 @@ impl MapLedger {
             }
             _ => false,
         }
+    }
+
+    /// 番号 `ticket` の対応付けが、まだ待ちの間にあるか。待ちを終える前の仕事（読み戻し）をするかの判定が使う。
+    #[cfg(all(feature = "backend-gl", not(target_arch = "wasm32")))]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn is_waiting(&self, slot: u64, ticket: u64) -> bool {
+        self.lock()
+            .mappings
+            .get(&slot)
+            .is_some_and(|m| m.ticket == ticket && m.waiting && !m.released)
     }
 
     /// 番号 `ticket` の待ちを取り下げる。
@@ -278,6 +288,21 @@ mod tests {
         ledger.abort(1, first);
         assert!(ledger.complete(1, second));
         assert!(ledger.lend(1, MapMode::Read, 0, 8).is_ok());
+    }
+
+    #[cfg(all(feature = "backend-gl", not(target_arch = "wasm32")))]
+    #[test]
+    fn only_the_current_pending_ticket_is_waiting() {
+        let ledger = MapLedger::default();
+        let first = ledger.begin(1, MapMode::Read, 0, 8).expect("begin");
+        assert!(ledger.is_waiting(1, first));
+        assert!(!ledger.is_waiting(2, first));
+        assert!(ledger.unmap(1).is_ok());
+        assert!(!ledger.is_waiting(1, first));
+        let second = ledger.begin(1, MapMode::Read, 0, 8).expect("begin again");
+        assert!(!ledger.is_waiting(1, first));
+        assert!(ledger.complete(1, second));
+        assert!(!ledger.is_waiting(1, second));
     }
 
     #[test]
