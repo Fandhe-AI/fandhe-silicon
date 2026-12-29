@@ -62,7 +62,13 @@ struct MapLender {
 /// ビューを落とすと、戻し先つきで作ったときだけ、戻し先の `release` が渡した番号で 1 回呼ばれる。
 /// `mem::forget` したビューは戻さない。
 pub struct MappedRange<'a> {
-    bytes: &'a [u8],
+    /// 参照を直接の欄に置かない。値で受けた関数の中で落とした後も、直接の欄の参照は関数が戻るまで有効と
+    /// 扱われるので、戻し先が領域を先に解放すると食い違う。
+    #[expect(
+        clippy::redundant_allocation,
+        reason = "the reference must not be a direct field"
+    )]
+    bytes: Box<&'a [u8]>,
     lender: Option<MapLender>,
 }
 
@@ -71,7 +77,7 @@ impl<'a> MappedRange<'a> {
     #[doc(hidden)]
     pub fn __backend_new(bytes: &'a [u8]) -> Self {
         Self {
-            bytes,
+            bytes: Box::new(bytes),
             lender: None,
         }
     }
@@ -84,7 +90,7 @@ impl<'a> MappedRange<'a> {
         loan: u64,
     ) -> Self {
         Self {
-            bytes,
+            bytes: Box::new(bytes),
             lender: Some(MapLender { lender, loan }),
         }
     }
@@ -94,7 +100,7 @@ impl core::ops::Deref for MappedRange<'_> {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
-        self.bytes
+        &self.bytes
     }
 }
 
@@ -179,7 +185,12 @@ impl fmt::Debug for MappedRange<'_> {
 /// assert_eq!(n, 4);
 /// ```
 pub struct MappedRangeMut<'a> {
-    bytes: &'a mut [MaybeUninit<u8>],
+    /// 参照を直接の欄に置かない理由は [`MappedRange`] の欄と同じ。
+    #[expect(
+        clippy::redundant_allocation,
+        reason = "the reference must not be a direct field"
+    )]
+    bytes: Box<&'a mut [MaybeUninit<u8>]>,
     lender: Option<MapLender>,
 }
 
@@ -188,7 +199,7 @@ impl<'a> MappedRangeMut<'a> {
     #[doc(hidden)]
     pub fn __backend_new(bytes: &'a mut [MaybeUninit<u8>]) -> Self {
         Self {
-            bytes,
+            bytes: Box::new(bytes),
             lender: None,
         }
     }
@@ -201,7 +212,7 @@ impl<'a> MappedRangeMut<'a> {
         loan: u64,
     ) -> Self {
         Self {
-            bytes,
+            bytes: Box::new(bytes),
             lender: Some(MapLender { lender, loan }),
         }
     }
@@ -252,7 +263,7 @@ impl<'a> MappedRangeMut<'a> {
         });
         match narrowed {
             Some(bytes) => Ok(MappedRangeMut {
-                bytes,
+                bytes: Box::new(bytes),
                 lender: None,
             }),
             None => Err(ContractError::InvalidArgument(format!(
