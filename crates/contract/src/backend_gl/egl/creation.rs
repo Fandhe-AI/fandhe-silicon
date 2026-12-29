@@ -57,7 +57,7 @@ pub(super) struct DisplayFacts<'a> {
 
 /// context を作る EGL の呼び出し。失敗は `eglGetError` の番号。
 pub(super) trait ContextCalls {
-    /// 作った context。落とすと破棄する。
+    /// 作った context のハンドル。破棄は呼び手が持つ。作成が成功するのは 1 回だけなので、残る context は無い。
     type Context;
 
     /// このスレッドの、以後の作成の対象の client API を `api` にする。
