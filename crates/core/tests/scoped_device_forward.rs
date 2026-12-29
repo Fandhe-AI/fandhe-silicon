@@ -32,6 +32,7 @@ use scoped_device::{
 fn all_ops() -> usize {
     101 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 11 * usize::from(cfg!(feature = "ext-interop"))
+        + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
@@ -39,6 +40,7 @@ fn all_ops() -> usize {
 fn failable_ops() -> usize {
     70 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 11 * usize::from(cfg!(feature = "ext-interop"))
+        + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
 
@@ -1238,4 +1240,12 @@ fn diagnostic_ports_reach_the_inner_device() {
 fn drm_queries_reach_the_wrapped_device() {
     let (inner, _, _) = Counted::new(None);
     scoped_device::check_drm_queries(&*__backend_scoped(Box::new(inner)));
+}
+
+#[cfg(all(feature = "ext-interop", unix))]
+#[test]
+fn dma_buf_exports_reach_the_wrapped_device() {
+    let (inner, _, _) = Counted::new(None);
+    let buffer = BufferHandle::__backend_new(0, 7, 1, 8, BufferUsage::EXPORTABLE_DMA_BUF);
+    scoped_device::check_dma_buf_exports(&*__backend_scoped(Box::new(inner)), &buffer);
 }

@@ -83,7 +83,9 @@ impl ScopedDevice {
         op: &'static str,
         usage: BufferUsage,
     ) -> Result<(), ContractError> {
-        if usage.contains(BufferUsage::EXPORTABLE) {
+        if usage.contains(BufferUsage::EXPORTABLE)
+            || usage.contains(BufferUsage::EXPORTABLE_DMA_BUF)
+        {
             self.gate(op, EXTERNAL_INTEROP)?;
         }
         if usage.contains(BufferUsage::BLAS_INPUT) || usage.contains(BufferUsage::TLAS_INPUT) {

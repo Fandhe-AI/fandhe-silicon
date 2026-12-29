@@ -784,6 +784,7 @@ mod tests {
             BufferUsage::EXPORTABLE,
             BufferUsage::BLAS_INPUT,
             BufferUsage::TLAS_INPUT,
+            BufferUsage::EXPORTABLE_DMA_BUF,
         ] {
             // 確保は拒まない。
             let handle = device.allocate(4, WRITE | other).unwrap();

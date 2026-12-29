@@ -1,12 +1,12 @@
 //! 用途と操作の対応の検査を、別の crate から全入力の網羅で確かめる（TASK-1796。MEM-109 のポインタ）。
 //!
-//! 公開のパスだけを使う。13 個の用途の定数を OR した 8192 通りの申告 × 全役割を回し、
+//! 公開のパスだけを使う。14 個の用途の定数を OR した 16384 通りの申告 × 全役割を回し、
 //! 期待は定数で書き下した「役割 → 要る用途」の定数の並びと集合の包含で求める。
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{BufferUsage, UsageRole, validate_usage_for_role};
 
-const ALL_USAGES: [BufferUsage; 13] = [
+const ALL_USAGES: [BufferUsage; 14] = [
     BufferUsage::STORAGE,
     BufferUsage::UPLOAD,
     BufferUsage::DOWNLOAD,
@@ -20,10 +20,11 @@ const ALL_USAGES: [BufferUsage; 13] = [
     BufferUsage::QUERY_RESOLVE,
     BufferUsage::BLAS_INPUT,
     BufferUsage::TLAS_INPUT,
+    BufferUsage::EXPORTABLE_DMA_BUF,
 ];
 
 /// 役割ごとに要る用途（実装の `required_usage` とは別に書き下す）。
-const REQUIRED: [(UsageRole, BufferUsage); 17] = [
+const REQUIRED: [(UsageRole, BufferUsage); 18] = [
     (UsageRole::MapRead, BufferUsage::MAP_READ),
     (UsageRole::MapWrite, BufferUsage::MAP_WRITE),
     (UsageRole::CopyBufferSource, BufferUsage::DOWNLOAD),
@@ -47,6 +48,7 @@ const REQUIRED: [(UsageRole, BufferUsage); 17] = [
         UsageRole::CopyTargetToBufferDestination,
         BufferUsage::UPLOAD,
     ),
+    (UsageRole::ExportDmaBuf, BufferUsage::EXPORTABLE_DMA_BUF),
 ];
 
 fn combo(mask: u32) -> BufferUsage {
@@ -69,7 +71,7 @@ fn usage_check_role_table_matches_expected() {
     }
 }
 
-/// 8192 通りの申告 × 17 役割で、通るのは要る用途を含むときだけ。
+/// 16384 通りの申告 × 18 役割で、通るのは要る用途を含むときだけ。
 #[test]
 fn usage_check_exhaustive_pass_iff_contains() {
     let mut passed = 0usize;
@@ -86,9 +88,9 @@ fn usage_check_exhaustive_pass_iff_contains() {
             }
         }
     }
-    assert_eq!(passed + rejected, 8192 * 17);
-    assert_eq!(passed, 4096 * 17);
-    assert_eq!(rejected, 4096 * 17);
+    assert_eq!(passed + rejected, 16384 * 18);
+    assert_eq!(passed, 8192 * 18);
+    assert_eq!(rejected, 8192 * 18);
 }
 
 #[test]
@@ -151,6 +153,7 @@ fn usage_check_message_names_role_and_missing_usage() {
         "DOWNLOAD",
         "UPLOAD",
         "UPLOAD",
+        "EXPORTABLE_DMA_BUF",
     ];
     let mut role_names = Vec::new();
     for (i, role) in UsageRole::ALL.iter().enumerate() {
@@ -164,7 +167,7 @@ fn usage_check_message_names_role_and_missing_usage() {
     }
     role_names.sort();
     role_names.dedup();
-    assert_eq!(role_names.len(), 17, "messages must differ per role");
+    assert_eq!(role_names.len(), 18, "messages must differ per role");
 }
 
 /// 頂点バッファは `VERTEX` だけを要り、`STORAGE` は要らない。

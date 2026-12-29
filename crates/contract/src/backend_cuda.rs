@@ -280,6 +280,10 @@ use fandhe_silicon_core::interop::{
     DrmFormatModifier, DrmNode, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
     PhysicalGpuId,
 };
+#[cfg(all(feature = "ext-interop", unix))]
+use fandhe_silicon_core::interop::{
+    ExternalDmaBufHandle, ExternalDrmImageHandle, ExternalImageDescriptor,
+};
 use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
@@ -9567,7 +9571,7 @@ impl Device for CudaDevice {
     }
 }
 
-/// 相互運用の操作。必須の 4 操作と DRM の問合せは `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
+/// 相互運用の操作。必須の 4 操作と、DRM の問合せ、DRM の画像と dma-buf の export は `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
 #[cfg(feature = "ext-interop")]
 impl ExternalInterop for CudaDevice {
     fn export_memory(&self, _buffer: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
@@ -9632,6 +9636,27 @@ impl ExternalInterop for CudaDevice {
     fn drm_node(&self) -> Result<DrmNode, ContractError> {
         Err(ContractError::Unsupported {
             op: "drm_node",
+            backend: BACKEND,
+        })
+    }
+    #[cfg(unix)]
+    fn export_image_drm(
+        &self,
+        _desc: &ExternalImageDescriptor,
+        _candidates: &[u64],
+    ) -> Result<ExternalDrmImageHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "export_image_drm",
+            backend: BACKEND,
+        })
+    }
+    #[cfg(unix)]
+    fn export_memory_dma_buf(
+        &self,
+        _buffer: &BufferHandle,
+    ) -> Result<ExternalDmaBufHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "export_memory_dma_buf",
             backend: BACKEND,
         })
     }
@@ -9768,7 +9793,7 @@ impl MemoryOps for CudaDevice {
 
     /// 領域の中の空きの場所を渡す（TASK-352 のポインタ）。
     ///
-    /// 領域に入らない大きさと、用途に `EXPORTABLE` を含むものは `allocate` と同じ。
+    /// 領域に入らない大きさと、用途に `EXPORTABLE`・`EXPORTABLE_DMA_BUF` を含むものは `allocate` と同じ。
     fn allocate_transient(
         &self,
         byte_len: u64,
@@ -11682,8 +11707,8 @@ mod tests {
         ));
     }
 
-    /// 共通の型の用途の 13 値。1 ビットずつ試すための一覧。
-    const ALL_USAGES: [BufferUsage; 13] = [
+    /// 共通の型の用途の 14 値。1 ビットずつ試すための一覧。
+    const ALL_USAGES: [BufferUsage; 14] = [
         BufferUsage::STORAGE,
         BufferUsage::UPLOAD,
         BufferUsage::DOWNLOAD,
@@ -11697,6 +11722,7 @@ mod tests {
         BufferUsage::QUERY_RESOLVE,
         BufferUsage::BLAS_INPUT,
         BufferUsage::TLAS_INPUT,
+        BufferUsage::EXPORTABLE_DMA_BUF,
     ];
 
     /// `access_range` を呼ぶ操作の組。操作の名前・役割・要る用途・文字列に含まれる用途の名前。
@@ -11769,10 +11795,10 @@ mod tests {
         }
     }
 
-    /// 13 値の全部分集合で、通るのは `STORAGE` を含むときだけ。
+    /// 14 値の全部分集合で、通るのは `STORAGE` を含むときだけ。
     #[test]
     fn binding_usage_passes_exactly_for_subsets_containing_storage() {
-        for mask in 0u32..(1 << 13) {
+        for mask in 0u32..(1 << 14) {
             let usage = ALL_USAGES
                 .iter()
                 .enumerate()
@@ -11790,11 +11816,11 @@ mod tests {
         }
     }
 
-    /// 要る 1 ビットだけで通り、それ以外の 12 値の 1 ビットだけと空は用途の拒否になる。
+    /// 要る 1 ビットだけで通り、それ以外の 13 値の 1 ビットだけと空は用途の拒否になる。
     #[test]
     fn access_range_accepts_the_required_bit_and_rejects_every_other_single_bit() {
         let all = all_usages_union();
-        assert_eq!(all.bits().count_ones(), 13);
+        assert_eq!(all.bits().count_ones(), 14);
         for (op, role, required, name) in ACCESS_OPS {
             assert!(matches!(
                 access_range(op, role, required, 16, 0, 16),
@@ -11814,7 +11840,7 @@ mod tests {
                 assert_usage_rejection(access_range(op, role, single, 16, 0, 16), op, name);
                 rejected += 1;
             }
-            assert_eq!(rejected, 12);
+            assert_eq!(rejected, 13);
         }
     }
 

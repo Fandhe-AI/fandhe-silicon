@@ -37,9 +37,9 @@ private spec 側の記録に従う（ポインタのみ）。spec の本文は�
 
 | 試験 | 入力 | 照らす値 |
 | ---- | ---- | -------- |
-| `binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names` | 空の用途・`STORAGE` を除く 12 値の各 1 値・`UPLOAD \| DOWNLOAD \| UNIFORM` | `InvalidArgument` で、文言に `dispatch_ex` と `STORAGE` を含む |
-| `binding_usage_with_storage_passes` | `STORAGE` だけ・`STORAGE \| UPLOAD \| DOWNLOAD`・13 値すべての和 | `Ok` |
-| `binding_usage_passes_exactly_for_subsets_containing_storage` | 13 値の全部分集合（8192 通り） | 通るのは `STORAGE` を含むときだけ。期待は実装の関数と別に、ビットの有無で書く |
+| `binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names` | 空の用途・`STORAGE` を除く 13 値の各 1 値・`UPLOAD \| DOWNLOAD \| UNIFORM` | `InvalidArgument` で、文言に `dispatch_ex` と `STORAGE` を含む |
+| `binding_usage_with_storage_passes` | `STORAGE` だけ・`STORAGE \| UPLOAD \| DOWNLOAD`・14 値すべての和 | `Ok` |
+| `binding_usage_passes_exactly_for_subsets_containing_storage` | 14 値の全部分集合（16384 通り） | 通るのは `STORAGE` を含むときだけ。期待は実装の関数と別に、ビットの有無で書く |
 
 ## 確かめ方
 

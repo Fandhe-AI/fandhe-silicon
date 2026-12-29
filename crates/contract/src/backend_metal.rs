@@ -58619,8 +58619,8 @@ mod precheck_tests {
         assert_ne!(cache_key_version("a", "bc"), cache_key_version("ab", "c"));
     }
 
-    /// 用途の 13 値（`STORAGE` が添字 0）。
-    const ALL_USAGES: [BufferUsage; 13] = [
+    /// 用途の 14 値（`STORAGE` が添字 0）。
+    const ALL_USAGES: [BufferUsage; 14] = [
         BufferUsage::STORAGE,
         BufferUsage::UPLOAD,
         BufferUsage::DOWNLOAD,
@@ -58634,6 +58634,7 @@ mod precheck_tests {
         BufferUsage::QUERY_RESOLVE,
         BufferUsage::BLAS_INPUT,
         BufferUsage::TLAS_INPUT,
+        BufferUsage::EXPORTABLE_DMA_BUF,
     ];
 
     /// `STORAGE` を含まない用途は、操作の名前と足りない用途の名前を含む `InvalidArgument` で拒む。
@@ -58670,10 +58671,10 @@ mod precheck_tests {
         }
     }
 
-    /// 13 値の全部分集合で、通るのは `STORAGE` を含むときだけ（期待はビット 0 の有無で独立に書く）。
+    /// 14 値の全部分集合で、通るのは `STORAGE` を含むときだけ（期待はビット 0 の有無で独立に書く）。
     #[test]
     fn binding_usage_passes_exactly_for_subsets_containing_storage() {
-        for mask in 0u32..(1 << 13) {
+        for mask in 0u32..(1 << 14) {
             let usage = ALL_USAGES
                 .iter()
                 .enumerate()

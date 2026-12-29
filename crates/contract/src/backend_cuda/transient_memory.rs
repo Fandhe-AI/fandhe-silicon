@@ -7,7 +7,7 @@ use std::sync::{PoisonError, RwLock};
 
 use super::buffer_memory::{PlacedMemory, Region};
 use super::*;
-use crate::transient_region::{TransientRange, TransientRegions};
+use crate::transient_region::{TransientRange, TransientRegions, needs_own_allocation};
 
 /// 領域 1 つの大きさ（16 MiB）。
 pub(super) const REGION_BYTES: u64 = 16 << 20;
@@ -109,7 +109,7 @@ impl CudaDevice {
         self.check_not_lost()?;
         let fits = REGION_BYTES <= self.limits.max_buffer_bytes
             && self.lock().transients.regions.fits(byte_len);
-        if !fits || usage.contains(BufferUsage::EXPORTABLE) {
+        if !fits || needs_own_allocation(usage) {
             return self.allocate(byte_len, usage);
         }
         let len = self.checked_allocation_len(byte_len)?;
