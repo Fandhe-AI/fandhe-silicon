@@ -604,11 +604,13 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/gl-device.md` | GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）・sRGB のクリアのプログラム（TASK-2608）・名前を送るかの門（TASK-2610）・GL の関数の読み込み（TASK-2599）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2607 の 4/4・TASK-2610 の 4/4） |
 | `docs/gl-submit.md` | GL の背後実装の投入と完了の確かめ・待ち・使用中のバッファの解放（TASK-2694）・バッファの 0 クリアとコピー（TASK-2680）の所在と、模擬で確かめた動き |
 | `docs/gl-egl-context.md` | GL の背後実装の EGL の context の作成（TASK-2599）の所在と、模擬で確かめた動き |
+| `docs/gl-pipeline-input.md` | GL の背後実装が受けるパイプラインの入力の種類の照らし（TASK-2656）の所在と動き |
 | `docs/gl-egl-setup.md` | GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8） |
 | `docs/gl-command-encoder.md` | GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-fence.md` | GL の背後実装の fence（TASK-2692）と待ち（TASK-2693）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-texture-create.md` | GL の背後実装がテクスチャの記述子から target と確保の方式を選び、device の内側で確保して破棄する関数（TASK-2649・2650）の所在と、返す値・完了の条件の確かめ、GL の形式の対応表（TASK-2650） |
 | `docs/gl-query-set.md` | GL の背後実装の問合せの組の target の選び方・作成と破棄・命令の記録と実行・解決（TASK-2695・TASK-2696）の所在と、模擬で確かめた動き・完了の条件の確かめ |
+| `docs/gl-simulation-completion.md` | GL の背後実装の模擬（TASK-2587）の完了の条件の確かめ |
 | `docs/gl-sampler-create.md` | GL の背後実装のサンプラーの値の写し・作成と破棄（TASK-2653。完了の条件の確かめを含む）の所在と、模擬で確かめた動き |
 | `docs/gl-bind-group.md` | GL の背後実装の束縛の組（TASK-2655）の所在と、模擬で確かめた動き |
 | `docs/gl-binding-slots.md` | GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ |
