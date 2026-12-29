@@ -995,27 +995,44 @@ impl<'c> Current<'c> {
     ///
     /// どちらかの範囲の外なら、何も写さず `error` にだけ出る。
     pub(super) fn copy_to_buffer(&self, target: Target, offset: i32, size: i32) {
+        self.copy_buffer(Target::CopyRead, target, 0, offset, size);
+    }
+
+    /// `from` に束縛したバッファの `read_offset` から `size` バイトを、`to` に束縛したバッファの `write_offset` へ写す。
+    ///
+    /// どちらかの範囲の外なら、何も写さず `error` にだけ出る。
+    pub(super) fn copy_buffer(
+        &self,
+        from: Target,
+        to: Target,
+        read_offset: i32,
+        write_offset: i32,
+        size: i32,
+    ) {
         match &self.calls {
             Calls::Driver(functions) => {
-                let [offset, size] = [offset, size]
+                let [read_offset, write_offset, size] = [read_offset, write_offset, size]
                     .map(|value| isize::try_from(value).expect("a GL size fits in isize"));
                 // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、範囲の外はエラーになるだけ。
                 unsafe {
                     (functions.0.copy_buffer_sub_data)(
-                        Target::CopyRead as u32,
-                        target as u32,
-                        0,
-                        offset,
+                        from as u32,
+                        to as u32,
+                        read_offset,
+                        write_offset,
                         size,
                     );
                 }
             }
             #[cfg(test)]
             Calls::Simulated { simulation, .. } => {
+                // 読む側の offset は、0 でないときだけ残す。
+                let read = (read_offset != 0).then(|| format!(" from={read_offset}"));
                 let args = format!(
-                    "{:#06X} -> {:#06X} offset={offset} size={size}",
-                    Target::CopyRead as u32,
-                    target as u32
+                    "{:#06X} -> {:#06X} offset={write_offset} size={size}{}",
+                    from as u32,
+                    to as u32,
+                    read.unwrap_or_default()
                 );
                 simulated_call(simulation, GlCall::CopyBufferSubData, args);
             }
@@ -2532,6 +2549,7 @@ mod tests {
         let data = Allocation::Data { usage };
         assert_eq!(gl.allocate_buffer(Target::ElementArray, 7, data), Ok(()));
         gl.copy_to_buffer(Target::ElementArray, 4, 3);
+        gl.copy_buffer(Target::CopyRead, Target::CopyWrite, 8, 4, 12);
         gl.bind_buffer(Target::Array, None);
         assert_eq!(
             RECEIVED.take(),
@@ -2540,6 +2558,7 @@ mod tests {
                 "storage 0x8892 2147483647 0x0141",
                 "data 0x8893 null 7 0x88E1",
                 "copy 0x8F36 0x8893 0 4 3",
+                "copy 0x8F36 0x8F37 8 4 12",
                 "bind buffer 0x8892 0",
             ]
         );
