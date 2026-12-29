@@ -136,6 +136,7 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 - 両方のビューは、落とすと戻し先を外して `release` を渡した番号で 1 回だけ呼ぶ。戻し先なしのビューは何も呼ばない。
 - `MappedRangeMut::slice` の子は戻し先を持たず、落としても呼ばない。親を落としたときに 1 回呼ぶ。
 - `mem::forget` したビューは戻さない。
+- 両方のビューは、借りた参照を `Box` に入れて持つ。ビューを値で受けた関数が、その中でビューを落としてから領域を解放させても、Rust の参照の規則に反しない。ビューを作るときと `slice` で絞るときに、参照 1 つ分の確保が起きる。
 - 借りた領域より長く生きられないことは、`compile_fail` の doctest で確かめる。
 - 確かめ方: `cargo test -p fandhe-silicon-core --doc mapped_range` と `cargo test -p fandhe-silicon-core --lib memory::mapped_range`
 
