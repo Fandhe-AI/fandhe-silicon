@@ -1,6 +1,6 @@
-//! 変換の出力の言語ごとに違う字句（TASK-1627）。crate の中だけ。
+//! 変換の出力の字句のうち、組み立てから分けて持つもの（TASK-1627・TASK-2657）。crate の中だけ。
 //!
-//! 文と式の組み立ては `cuda_c`・`cuda_c_expr` が持ち、言語で綴りが変わる所だけをここから引く。
+//! 文と式の組み立ては `cuda_c`・`cuda_c_expr` が持ち、言語で綴りが変わる所と、型の変換・初期化・読み書きの形をここから引く。
 
 use super::cuda_c::FAILED;
 use super::cuda_c_expr::{Input, Kind};
