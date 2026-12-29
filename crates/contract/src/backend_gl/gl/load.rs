@@ -24,14 +24,14 @@ pub(in super::super) enum LoadError {
 struct Addresses<'a>(&'a mut dyn FnMut(&CStr) -> *const c_void);
 
 impl Addresses<'_> {
-    /// `name` の番地を関数ポインタにする。引けなければ `None`。
+    /// `name` の番地を関数ポインタにする。名前が `None` か、番地を引けなければ `None`。
     ///
     /// # Safety
     ///
     /// `F` は、`name` の GL の関数の宣言と同じ署名の関数ポインタであること。
-    unsafe fn optional<F: Copy>(&mut self, name: &CStr) -> Option<F> {
+    unsafe fn optional<F: Copy>(&mut self, name: Option<&CStr>) -> Option<F> {
         const { assert!(size_of::<F>() == size_of::<*const c_void>()) };
-        let address = (self.0)(name);
+        let address = (self.0)(name?);
         // 0 のほか、1・2・3・-1 も、有効な関数のアドレスとして扱わない。
         if matches!(address.addr(), 0..=3 | usize::MAX) {
             return None;
@@ -47,7 +47,7 @@ impl Addresses<'_> {
     /// `optional` と同じ。
     unsafe fn required<F: Copy>(&mut self, name: &'static CStr) -> Result<F, LoadError> {
         // SAFETY: 呼び手が `optional` の条件を保証している。
-        unsafe { self.optional(name) }.ok_or(LoadError::MissingFunction(name))
+        unsafe { self.optional(Some(name)) }.ok_or(LoadError::MissingFunction(name))
     }
 }
 
@@ -169,6 +169,19 @@ pub(in super::super) unsafe fn load(
     let mut a = Addresses(address);
     // SAFETY: 呼び手が `load` の条件を保証している。
     let has = unsafe { offered(&mut a) }?;
+    let when = |offered: bool, name: &'static CStr| offered.then_some(name);
+    // 版か拡張で分かれる関数の名前。`None` は、context が持たないので引かない。
+    let buffer_storage = has.buffer_storage();
+    let object_label = has.debug(c"glObjectLabel", c"glObjectLabelKHR");
+    let push_debug_group = has.debug(c"glPushDebugGroup", c"glPushDebugGroupKHR");
+    let pop_debug_group = has.debug(c"glPopDebugGroup", c"glPopDebugGroupKHR");
+    let tex_storage_2d = when(has.texture_storage(), c"glTexStorage2D");
+    let tex_storage_3d = when(has.texture_storage(), c"glTexStorage3D");
+    let tex_storage_2d_multisample = when(has.multisample_storage(), c"glTexStorage2DMultisample");
+    // デスクトップの下限の版が必ず持ち、GLES には無い関数。
+    let get_buffer_sub_data = when(!has.is_es(), c"glGetBufferSubData");
+    let tex_image_2d_multisample = when(!has.is_es(), c"glTexImage2DMultisample");
+    let query_counter = when(!has.is_es(), c"glQueryCounter");
     // SAFETY: 欄の型は、引く名前の GL の関数の宣言と同じ署名（`FunctionPointers` の欄の名前と型が対応する）。
     let pointers = unsafe {
         FunctionPointers {
@@ -183,14 +196,10 @@ pub(in super::super) unsafe fn load(
             gen_buffers: a.required(c"glGenBuffers")?,
             bind_buffer: a.required(c"glBindBuffer")?,
             buffer_data: a.required(c"glBufferData")?,
-            buffer_storage: has.buffer_storage().and_then(|name| a.optional(name)),
+            buffer_storage: a.optional(buffer_storage),
             copy_buffer_sub_data: a.required(c"glCopyBufferSubData")?,
             delete_buffers: a.required(c"glDeleteBuffers")?,
-            get_buffer_sub_data: if has.is_es() {
-                None
-            } else {
-                Some(a.required(c"glGetBufferSubData")?)
-            },
+            get_buffer_sub_data: a.optional(get_buffer_sub_data),
             map_buffer_range: a.required(c"glMapBufferRange")?,
             unmap_buffer: a.required(c"glUnmapBuffer")?,
             gen_framebuffers: a.required(c"glGenFramebuffers")?,
@@ -209,15 +218,9 @@ pub(in super::super) unsafe fn load(
             get_synciv: a.required(c"glGetSynciv")?,
             client_wait_sync: a.required(c"glClientWaitSync")?,
             delete_sync: a.required(c"glDeleteSync")?,
-            object_label: has
-                .debug(c"glObjectLabel", c"glObjectLabelKHR")
-                .and_then(|name| a.optional(name)),
-            push_debug_group: has
-                .debug(c"glPushDebugGroup", c"glPushDebugGroupKHR")
-                .and_then(|name| a.optional(name)),
-            pop_debug_group: has
-                .debug(c"glPopDebugGroup", c"glPopDebugGroupKHR")
-                .and_then(|name| a.optional(name)),
+            object_label: a.optional(object_label),
+            push_debug_group: a.optional(push_debug_group),
+            pop_debug_group: a.optional(pop_debug_group),
             flush: a.required(c"glFlush")?,
             finish: a.required(c"glFinish")?,
             gen_textures: a.required(c"glGenTextures")?,
@@ -226,23 +229,10 @@ pub(in super::super) unsafe fn load(
             tex_parameteri: a.required(c"glTexParameteri")?,
             tex_image_2d: a.required(c"glTexImage2D")?,
             tex_image_3d: a.required(c"glTexImage3D")?,
-            tex_storage_2d: has
-                .texture_storage()
-                .then(|| a.optional(c"glTexStorage2D"))
-                .flatten(),
-            tex_storage_3d: has
-                .texture_storage()
-                .then(|| a.optional(c"glTexStorage3D"))
-                .flatten(),
-            tex_storage_2d_multisample: has
-                .multisample_storage()
-                .then(|| a.optional(c"glTexStorage2DMultisample"))
-                .flatten(),
-            tex_image_2d_multisample: if has.is_es() {
-                None
-            } else {
-                Some(a.required(c"glTexImage2DMultisample")?)
-            },
+            tex_storage_2d: a.optional(tex_storage_2d),
+            tex_storage_3d: a.optional(tex_storage_3d),
+            tex_storage_2d_multisample: a.optional(tex_storage_2d_multisample),
+            tex_image_2d_multisample: a.optional(tex_image_2d_multisample),
             gen_renderbuffers: a.required(c"glGenRenderbuffers")?,
             bind_renderbuffer: a.required(c"glBindRenderbuffer")?,
             delete_renderbuffers: a.required(c"glDeleteRenderbuffers")?,
@@ -256,13 +246,23 @@ pub(in super::super) unsafe fn load(
             delete_queries: a.required(c"glDeleteQueries")?,
             begin_query: a.required(c"glBeginQuery")?,
             end_query: a.required(c"glEndQuery")?,
-            query_counter: if has.is_es() {
-                None
-            } else {
-                Some(a.required(c"glQueryCounter")?)
-            },
+            query_counter: a.optional(query_counter),
         }
     };
+    // デスクトップで必ず要る関数の番地が引けなければ、表を作らない。
+    let desktop_only = [
+        (get_buffer_sub_data, pointers.get_buffer_sub_data.is_some()),
+        (
+            tex_image_2d_multisample,
+            pointers.tex_image_2d_multisample.is_some(),
+        ),
+        (query_counter, pointers.query_counter.is_some()),
+    ];
+    for (name, found) in desktop_only {
+        if let (Some(name), false) = (name, found) {
+            return Err(LoadError::MissingFunction(name));
+        }
+    }
     // SAFETY: どの欄も、欄の名前の GL の関数の番地（`load` の条件）。必須の欄の関数は下限の版（GL 3.3・GLES 3.0）に在り、
     // `Option` の欄は版か拡張が持つときだけ `Some`。
     Ok(unsafe { Functions::new(pointers) })
@@ -605,6 +605,7 @@ mod tests {
                 c"glGetString",
                 c"glFenceSync",
                 c"glGetBufferSubData",
+                c"glTexImage2DMultisample",
                 c"glQueryCounter",
             ] {
                 let (result, _) = run(c"3.3", &[], &[name], null);
