@@ -354,6 +354,9 @@ fn unpacked_len(size: [i32; 3], texel: u32, strides: Strides) -> Option<u64> {
 #[cfg(test)]
 fn simulated_texels(data: &[u8], size: [i32; 3], texel: u32, strides: Strides) -> Vec<u8> {
     let [width, height, depth] = size.map(|value| value as usize);
+    if width == 0 || height == 0 || depth == 0 {
+        return Vec::new();
+    }
     let texel = texel as usize;
     let or = |value: i32, packed: usize| if value == 0 { packed } else { value as usize };
     let stride = or(strides.row_length, width) * texel;
@@ -3184,6 +3187,18 @@ mod tests {
                 expected,
                 "{size:?} {strides:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_simulated_read_of_no_texels_needs_no_data() {
+        let strides = Strides {
+            row_length: 3,
+            image_height: 3,
+        };
+        for size in [[0, 2, 2], [2, 0, 2], [2, 2, 0]] {
+            assert_eq!(unpacked_len(size, 4, strides), Some(0), "{size:?}");
+            assert!(simulated_texels(&[], size, 4, strides).is_empty());
         }
     }
 
