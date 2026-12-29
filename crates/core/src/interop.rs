@@ -21,6 +21,11 @@ pub use drm::{DrmDeviceNumber, DrmFormatModifier, DrmNode};
 #[cfg(unix)]
 pub use drm::{DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle};
 
+mod ipc;
+pub use ipc::IpcEventHandle;
+#[cfg(unix)]
+pub use ipc::ShareableMemoryHandle;
+
 mod same_gpu;
 pub use same_gpu::{
     check_same_physical_gpu, import_image_checked, import_memory_checked, import_semaphore_checked,
