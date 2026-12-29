@@ -131,6 +131,7 @@ use fandhe_silicon_core::compute_extension::{
 use fandhe_silicon_core::debug_capability_key::{CAPTURE_DEVICE, CAPTURE_REGION, LABEL_DELIVERY};
 use fandhe_silicon_core::device::Profile;
 use fandhe_silicon_core::device_lost::LostCallback;
+use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
 use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
@@ -226,7 +227,7 @@ use objc2_metal::MTLOrigin;
 mod indirect_dispatch;
 
 // シェーダーのログの写しと受け皿の表（TASK-1567 のポインタ）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod shader_log;
 
 // 追加の queue の順序の判定（TASK-326 のポインタ）。
@@ -369,6 +370,8 @@ struct CompilePlan {
     safe_math: bool,
     /// 関数の精度を `Precise` に設定する。
     precise_functions: bool,
+    /// シェーダーのログを有効にする。入力からは決まらず、ログを受け取る device が立てる。
+    logging: bool,
 }
 
 /// 入力から [`CompilePlan`] を読む。device にも Metal の API にも触らない。
@@ -392,6 +395,7 @@ fn compile_plan(input: &PipelineInput<'_>) -> Result<CompilePlan, ContractError>
         PipelineInput::MslWithOptions { math_mode, .. } => Ok(CompilePlan {
             safe_math: safe(math_mode)?,
             precise_functions: false,
+            logging: false,
         }),
         PipelineInput::MslSpecializedWithOptions {
             math_mode,
@@ -404,6 +408,7 @@ fn compile_plan(input: &PipelineInput<'_>) -> Result<CompilePlan, ContractError>
                 MslFloatFunctions::Fast => false,
                 _ => return Err(unsupported()),
             },
+            logging: false,
         }),
         _ => Ok(CompilePlan::default()),
     }
@@ -9276,6 +9281,10 @@ struct MetalCapabilitySnapshot {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const TEXTURE_ATOMIC_MIN_MSL: (u8, u8) = (3, 1);
 
+/// シェーダーのログに要る MSL の版（主、副）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SHADER_LOG_MIN_MSL: (u8, u8) = (3, 2);
+
 /// macOS の版から、使える MSL の最も新しい版（主、副）を引く。表の下限に届かない版は `None`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn msl_version_for_macos(major: isize, minor: isize) -> Option<(u8, u8)> {
@@ -9421,7 +9430,7 @@ enum MetalRule {
 
 /// Metal の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 15] = [
+static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 16] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: MetalRule::AppleFamily {
@@ -9525,6 +9534,14 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 15] = [
         rule: MetalRule::AppleFamilyAndMsl {
             min: 6,
             min_msl: TEXTURE_ATOMIC_MIN_MSL,
+        },
+        source: "Metal Feature Set Tables; Metal Shading Language Specification",
+    },
+    FeatureRow {
+        feature: SHADER_LOG,
+        rule: MetalRule::AppleFamilyAndMsl {
+            min: 6,
+            min_msl: SHADER_LOG_MIN_MSL,
         },
         source: "Metal Feature Set Tables; Metal Shading Language Specification",
     },
@@ -22631,6 +22648,7 @@ mod imp {
     };
     use super::pending_deps_to_wait;
     use super::residency::{NativeSet, ResidencyTable};
+    use super::shader_log::{check_shader_log_support, log_buffer_of, logging_cache_key};
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
@@ -22763,6 +22781,7 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
     use fandhe_silicon_core::feature_key::FEATURE_MAPPABLE_PRIMARY_BUFFERS;
+    use fandhe_silicon_core::instance::ShaderLogOptions;
     use fandhe_silicon_core::memory::{
         AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
         MemoryEvents, MemoryOps, MemoryReport, ResidencyPriority, ResidencySetHandle, UsageRole,
@@ -22838,7 +22857,7 @@ mod imp {
     /// 計画をライブラリのコンパイルのオプションにする。`create_pipeline` から呼ばれる。
     ///
     /// 既定の計画は `None`（既定のオプション）を返す。そうでなければ新しいオプションに、計画が求める
-    /// 数学モード・関数の精度だけを設定する（言語版などほかの設定は呼ばない）。設定の関数を持たない
+    /// 数学モード・関数の精度・シェーダーのログだけを設定する（言語版などほかの設定は呼ばない）。設定の関数を持たない
     /// 環境では、Metal の設定の API を呼ぶ前に `Unsupported` を返し、既定のオプションで黙って作らない。
     fn compile_options(
         plan: CompilePlan,
@@ -22862,6 +22881,12 @@ mod imp {
                 return Err(unsupported());
             }
             options.setMathFloatingPointFunctions(MTLMathFloatingPointFunctions::Precise);
+        }
+        if plan.logging {
+            if !options.respondsToSelector(sel!(setEnableLogging:)) {
+                return Err(unsupported());
+            }
+            options.setEnableLogging(true);
         }
         Ok(Some(options))
     }
@@ -22940,7 +22965,14 @@ mod imp {
         use_table: bool,
         thresholds: MemoryBudgetThresholds,
     ) -> Result<Box<dyn Device>, ContractError> {
-        request_build(req, faults, use_table, thresholds).map(|built| match built {
+        request_build(
+            req,
+            faults,
+            use_table,
+            thresholds,
+            ShaderLogOptions::default(),
+        )
+        .map(|built| match built {
             Built::Fresh(d) => d as Box<dyn Device>,
             Built::Shared(inner) => Box::new(SharedMetalDevice { inner }),
         })
@@ -22949,7 +22981,17 @@ mod imp {
     /// `request_with` と同じ本体で、`Shared` でない device を具体型で返す。試験が数の欄を読むために使う。
     #[cfg(test)]
     fn request_concrete(req: DeviceRequest, faults: Faults) -> Result<MetalDevice, ContractError> {
-        match request_build(req, faults, false, MemoryBudgetThresholds::default())? {
+        request_concrete_with(req, faults, ShaderLogOptions::default())
+    }
+
+    /// `request_concrete` に、シェーダーのログの受け取りの指定を渡す。
+    #[cfg(test)]
+    fn request_concrete_with(
+        req: DeviceRequest,
+        faults: Faults,
+        logs: ShaderLogOptions,
+    ) -> Result<MetalDevice, ContractError> {
+        match request_build(req, faults, false, MemoryBudgetThresholds::default(), logs)? {
             Built::Fresh(d) => Ok(*d),
             Built::Shared(_) => Err(ContractError::InvalidCombination(
                 "request_concrete does not serve Shared".into(),
@@ -22957,11 +22999,13 @@ mod imp {
         }
     }
 
+    /// `request` の本体。`logs` はシェーダーのログの受け取りの指定で、範囲は `log_buffer_of` が照らす。
     fn request_build(
         req: DeviceRequest,
         faults: Faults,
         use_table: bool,
         thresholds: MemoryBudgetThresholds,
+        logs: ShaderLogOptions,
     ) -> Result<Built, ContractError> {
         if req.backend != BACKEND {
             return Err(ContractError::InvalidCombination(format!(
@@ -23013,6 +23057,7 @@ mod imp {
         };
 
         let shared = matches!(req.ownership, DeviceOwnership::Shared);
+        let log_buffer = log_buffer_of(&logs, shared)?;
         let slot = shared_slot(req.profile);
         // 共有の表は閾値を持たないので、閾値を指定した要求は表の device を受け取らず、表にも置かない。
         let use_table = use_table && thresholds == MemoryBudgetThresholds::default();
@@ -23046,6 +23091,16 @@ mod imp {
         };
 
         super::check_thresholds_readable(thresholds, device.recommendedMaxWorkingSetSize())?;
+        // 旗を立てたのに受け取れない device は、キューを作る前に断る。
+        let shader_log = match log_buffer {
+            Some(bytes) => {
+                let snapshot = (!faults.capability_capture_fails)
+                    .then(|| capture_with_no_above(&device, faults.apple_family_no_above));
+                check_shader_log_support(snapshot.as_ref())?;
+                Some(ShaderLog::new(&device, bytes)?)
+            }
+            None => None,
+        };
 
         let queue_injected = if faults.command_queue_none {
             " (injected)"
@@ -23055,7 +23110,7 @@ mod imp {
         let queue = if faults.command_queue_none {
             None
         } else {
-            device.newCommandQueue()
+            new_queue(&device, shader_log.as_ref())
         }
         .ok_or_else(|| {
             ContractError::DeviceUnavailable(format!(
@@ -23082,6 +23137,7 @@ mod imp {
         created.ownership = req.ownership;
         created.thresholds = thresholds;
         created.workgroup_size = Some(workgroup_size);
+        created.shader_log = shader_log;
         if let Some(ceiling) = faults.apple_family_no_above {
             created.capabilities = Some(capture_with_no_above(&created.device, Some(ceiling)));
         }
@@ -25181,6 +25237,9 @@ mod imp {
         on_queue_wait: Mutex<Option<QueueWaitHook>>,
         /// 次に作る追加の queue の番号。
         next_queue: AtomicU64,
+        /// シェーダーのログの受け取り。受け取らない device は `None` で、ログの状態も受け皿も作らない。
+        /// 欄は宣言の順に落ちる。ログの状態を使うキューとコマンドバッファより後に落とすので、最後の欄に置く。
+        shader_log: Option<ShaderLog>,
     }
 
     /// 試験専用。描画先のテクスチャの作成を呼びに来た回数と、何回目を作れなかったことにするか。
@@ -27516,6 +27575,7 @@ mod imp {
                 loss_seen: AtomicBool::new(false),
                 validation: ValidationReporter::new(),
                 errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
+                shader_log: None,
                 ownership: DeviceOwnership::ProductIndependent,
                 thresholds: MemoryBudgetThresholds::default(),
                 adapter_name,
@@ -27651,7 +27711,7 @@ mod imp {
         /// `generation` は呼び出した操作が読んだ今の世代。世代がこれと違う登録は、列の状態に関わらず `Lost` で呼ぶ。
         ///
         /// `submit`・`submit_many`・`submit_render`・`poll`・`poll_ex`・`wait_blocking`・`allocate`・`allocate_transient` の中で呼ぶ駆動点。本体は `drive_table_with`。
-        /// 続けて、待つ投入が終わった `download_async` の読み戻しも配達する（`drive_reads`）。
+        /// 続けて、待つ投入が終わった `download_async` の読み戻しと、溜まったシェーダーのログも配達する（`drive_reads`・`ShaderLog`）。
         ///
         /// 回収はロストの印を立てる分類（`observe_group`）で行う。分類のあと、取り出した callback を呼ぶ前に
         /// `enter_observed_loss` を呼び、印があればロストへ移す。戻り値が無いので、`enter_observed_loss` の `Err` は
@@ -27670,6 +27730,10 @@ mod imp {
                     |callback: Callback, state| callback(state),
                 )
             });
+            // 錠を持たない所で、溜まったシェーダーのログを渡す。
+            if let Some(log) = &self.shader_log {
+                log.router().deliver_pending();
+            }
         }
 
         /// 回収していない投入の印を、番号の小さい順に写す。錠は写す間だけ持つ。`poll_device`・`wait_device` が使う。
@@ -28355,6 +28419,14 @@ mod imp {
             // 待っていた投入は全部終わった。残る読み戻しにも 1 回ずつ渡す。
             self.finish_reads();
             self.keep_lent_memory();
+            // 投入が全部終わった後に、届いているシェーダーのログを渡す。以後に届くログは利用者へ渡さない。
+            if let Some(log) = &self.shader_log
+                && let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    log.router().deliver_pending();
+                }))
+            {
+                discard_panic(payload);
+            }
         }
     }
 
@@ -28677,6 +28749,20 @@ mod imp {
             self.current_generation()
         }
 
+        fn diagnostic_messages(
+            &self,
+        ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DiagnosticMessageNotify> {
+            let log = self.shader_log.as_ref()?;
+            Some(log.router())
+        }
+
+        fn dropped_logs(
+            &self,
+        ) -> Option<&dyn fandhe_silicon_core::diagnostic_message::DroppedLogReport> {
+            let log = self.shader_log.as_ref()?;
+            Some(log.dropped())
+        }
+
         // N・G のカーネルの口は TASK-933 のポインタ。
         #[cfg(feature = "native-blocking-wait")]
         fn native_kernels(&self) -> Option<&dyn NativeKernelOps> {
@@ -28744,9 +28830,8 @@ mod imp {
             let id = take_next(&self.next_queue)
                 .and_then(|id| QueueId::try_from(id).ok())
                 .ok_or_else(|| failure("queue id space is exhausted"))?;
-            let queue = self
-                .device
-                .newCommandQueue()
+            // ログを受け取る device では、追加の queue も同じログの状態を使う。
+            let queue = new_queue(&self.device, self.shader_log.as_ref())
                 .ok_or_else(|| failure("newCommandQueue returned None"))?;
             Ok(Box::new(MetalAddedQueue {
                 device: self,
@@ -30099,7 +30184,10 @@ mod imp {
             layout: &BindingLayout,
         ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
             let (source, entry_point, constants, specialized) = classify_pipeline_input(input)?;
-            let plan = compile_plan(input)?;
+            let plan = CompilePlan {
+                logging: self.shader_log.is_some(),
+                ..compile_plan(input)?
+            };
             check_unique_slots(&layout.slots)?;
             let prepared = prepare_constants(constants)?;
             let options = compile_options(plan)?;
@@ -30582,6 +30670,7 @@ mod imp {
         ///
         /// 欄の作り方は `metal_cache_key`。`compiler_version`・`driver_version` は、OS の版の文字列
         /// （`NSProcessInfo` の `operatingSystemVersionString`）と device 名（`MTLDevice::name`）から作る。
+        /// ログを受け取る device のキーは `logging_cache_key` で分ける。
         fn pipeline_cache_key(
             &self,
             input: &PipelineInput<'_>,
@@ -30591,11 +30680,15 @@ mod imp {
                 .operatingSystemVersionString()
                 .to_string();
             let device_name = self.device.name().to_string();
-            metal_cache_key(
+            let key = metal_cache_key(
                 input,
                 bounds_checked,
                 cache_key_version(&os_version, &device_name),
-            )
+            )?;
+            Some(match self.shader_log {
+                Some(_) => logging_cache_key(key),
+                None => key,
+            })
         }
 
         /// MSL はコンパイル、`Wgsl` は共通の検証で診断の一覧を返す。パイプラインは作らない。
@@ -30620,7 +30713,10 @@ mod imp {
             let (source, entry_point) = classify_for_diagnostics(&input)?;
             check_entry_point_without_nul(entry_point)?;
             check_unique_slots(&layout.slots)?;
-            let plan = compile_plan(&input).map_err(rename_unsupported_op)?;
+            let plan = CompilePlan {
+                logging: self.shader_log.is_some(),
+                ..compile_plan(&input).map_err(rename_unsupported_op)?
+            };
             let options = compile_options(plan).map_err(rename_unsupported_op)?;
             match self
                 .device
@@ -34248,6 +34344,9 @@ mod imp {
     #[cfg(test)]
     mod resource_report_device_tests;
 
+    mod shader_log;
+    use self::shader_log::{ShaderLog, new_queue};
+
     mod transient_heap;
 
     #[cfg(test)]
@@ -34291,6 +34390,7 @@ mod imp {
                 let plan = CompilePlan {
                     safe_math,
                     precise_functions,
+                    logging: false,
                 };
                 let options = compile_options(plan)
                     .expect("options")
@@ -35736,6 +35836,7 @@ mod imp {
                         Some(CompilePlan {
                             safe_math: true,
                             precise_functions: false,
+                            logging: false,
                         }),
                         "{index}"
                     );
@@ -57826,7 +57927,8 @@ mod precheck_tests {
                 }),
                 CompilePlan {
                     safe_math,
-                    precise_functions: false
+                    precise_functions: false,
+                    logging: false
                 }
             );
             for (functions, precise_functions) in [
@@ -57843,7 +57945,8 @@ mod precheck_tests {
                     }),
                     CompilePlan {
                         safe_math,
-                        precise_functions
+                        precise_functions,
+                        logging: false
                     }
                 );
             }

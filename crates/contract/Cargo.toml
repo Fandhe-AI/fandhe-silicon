@@ -13,12 +13,13 @@ publish.workspace = true
 fandhe-silicon-core = { path = "../core" }
 
 # Metal の背後実装の FFI 境界（device の取得・診断・確保）。macOS 向けにだけ宣言し、backend-metal から dep: で有効にする
-# （ほかの target・feature の依存グラフには入らない）。承認の記録は deps-approved.toml（approval_ref は objc2・objc2-foundation・objc2-core-graphics が #421、objc2-metal が #714）。
-# block2・dispatch2 を引き込まないよう default-features = false とし、使う header・型の feature だけを列挙する。
+# （ほかの target・feature の依存グラフには入らない）。承認の記録は deps-approved.toml（approval_ref は objc2・objc2-foundation・objc2-core-graphics が #421、objc2-metal が #714、block2 が #421）。
+# default-features = false とし、使う header・型の feature だけを列挙する。block2 はシェーダーのログを受ける関数を渡すためにだけ使い、dispatch2 は引き込まない。
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "=0.6.5", optional = true }
+block2 = { version = "=0.6.2", optional = true, default-features = false, features = ["std"] }
 objc2-foundation = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
-objc2-metal = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLArgument", "MTLBinaryArchive", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePass", "MTLComputePipeline", "MTLCounters", "MTLDataType", "MTLDevice", "MTLFunctionConstantValues", "MTLHeap", "MTLLibrary", "MTLResidencySet", "MTLResource", "MTLTypes", "objc2-core-foundation"] }
+objc2-metal = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "MTLAllocation", "MTLArgument", "MTLBinaryArchive", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePass", "MTLComputePipeline", "MTLCounters", "MTLDataType", "MTLDevice", "MTLFunctionConstantValues", "MTLHeap", "MTLLibrary", "MTLLogState", "MTLResidencySet", "MTLResource", "MTLTypes", "block2", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "=0.3.2", optional = true, default-features = false }
 
 # CUDA・Vulkan・GL の背後実装の依存を置く共通のテーブル（どれも wasm32 の依存グラフには入らない）。
@@ -45,7 +46,7 @@ ext-interop = ["fandhe-silicon-core/ext-interop"]
 # 共通の crate の同名の feature（同期の request の口）へ転送する。背後実装の feature が有効にする。
 sync-request = ["fandhe-silicon-core/sync-request"]
 # backend-* は共通契約の入口（contract-core）を前提とする。artifact-inspection は Metal の成果物を検査するため backend-metal を要求する。
-backend-metal = ["contract-core", "sync-request", "dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-core-graphics", "wgsl"]
+backend-metal = ["contract-core", "sync-request", "dep:block2", "dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-core-graphics", "wgsl"]
 backend-vulkan = ["contract-core", "sync-request", "dep:ash"]
 backend-cuda = ["contract-core", "sync-request", "dep:cudarc", "wgsl"]
 # DX12 の compute の背後実装の置き場（中身なし・名前は仮。形は spec TASK-222、

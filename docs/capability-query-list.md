@@ -176,3 +176,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ## 今の値の補い（base 03ae1ba9）
 
 「Metal の表示先の鍵の行（2/4）」の「8 行の表」`METAL_FEATURE_TABLE` は 15 行になった（上の補いの 14 行に、`FEATURE_TEXTURE_ATOMIC` の 1 行を足した。TASK-1951。[metal-texture-atomic](metal-texture-atomic.md)）。`FEATURE_QUERY_KEYS` の鍵のうち、この行で値が変わったのは `FEATURE_TEXTURE_ATOMIC` だけで、`Unsupported`・`UnknownFeature` から、捕捉した値で決まる値に変わった。`feature:SURFACE` の値と、表を引く順は変わらない（行数は `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs`、値は `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::msl_version_tests` で確かめた）。
+
+## 今の値の補い（base 3ce692b5）
+
+`METAL_FEATURE_TABLE` は 16 行になった（`SHADER_LOG` の 1 行を足した。TASK-1567。[shader-log-capability](shader-log-capability.md)）。`FEATURE_QUERY_KEYS` の鍵の値と、表を引く順は変わらない。

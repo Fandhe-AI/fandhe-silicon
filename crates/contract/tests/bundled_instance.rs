@@ -91,13 +91,16 @@ fn a_shader_log_request_to_a_backend_that_cannot_receive_it_is_unsupported() {
     oversized.shader_log.buffer_bytes = u32::MAX;
     for backend in enabled_backends().iter().filter_map(BackendSet::to_kind) {
         for descriptor in [&logging, &resized] {
-            assert_eq!(
-                requested(descriptor, backend),
+            let expected = if backend == BackendKind::Metal {
+                // 集合にある背後実装は、既定の要求と同じ所まで進む。
+                requested(&InstanceDescriptor::default(), backend)
+            } else {
                 Err(ContractError::Unsupported {
                     op: "request(shader log)",
                     backend,
                 })
-            );
+            };
+            assert_eq!(requested(descriptor, backend), expected);
         }
         let result = requested(&oversized, backend);
         assert!(
