@@ -334,6 +334,9 @@ pub(super) fn level_text(query: &CapabilityQuery) -> &'static str {
             Some(UnsupportedReason::UnknownFeature) => "Unsupported(UnknownFeature)",
             Some(UnsupportedReason::ProvidedBySameGpu { .. }) => "Unsupported(ProvidedBySameGpu)",
             Some(UnsupportedReason::RequiresBackend { .. }) => "Unsupported(RequiresBackend)",
+            Some(UnsupportedReason::ProvidedByAlternative { .. }) => {
+                "Unsupported(ProvidedByAlternative)"
+            }
         },
     }
 }
@@ -932,7 +935,7 @@ mod tests {
         }
     }
 
-    // TASK-1623: 段階 8 値と理由 4 値の文字列。backend の値は載せない。
+    // TASK-1623: 段階 8 値と理由の文字列。backend・feature の値は載せない。
     #[test]
     fn level_and_reason_texts() {
         use CapabilityLevel::*;
@@ -961,6 +964,12 @@ mod tests {
                     backend: crate::capability::BackendKind::Metal,
                 },
                 "Unsupported(ProvidedBySameGpu)",
+            ),
+            (
+                UnsupportedReason::ProvidedByAlternative {
+                    feature: FeatureId("cap:ALTERNATIVE"),
+                },
+                "Unsupported(ProvidedByAlternative)",
             ),
         ];
         for (reason, text) in reasons {
