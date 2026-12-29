@@ -9,14 +9,11 @@
 
 use std::ops::Range;
 
-use fandhe_silicon_core::memory::validate_buffer_range;
+use fandhe_silicon_core::memory::{COPY_BUFFER_ALIGNMENT, validate_buffer_range};
 
 use super::super::buffer::target_of;
 use super::super::encoder::Command;
 use super::*;
-
-/// `clear_buffer` の offset と長さの単位。
-const TRANSFER_ALIGN: u64 = 4;
 
 /// 記録の時点の、ハンドル 1 本の事実。表の中身は写しで持ち、錠は残さない。
 #[derive(Clone, Copy)]
@@ -59,12 +56,12 @@ fn check_operand(operand: Operand) -> Result<Entry, ContractError> {
     Ok(entry)
 }
 
-/// `offsets` と `size` がどれも `TRANSFER_ALIGN` の倍数かを照らす。
+/// `offsets` と `size` がどれも `COPY_BUFFER_ALIGNMENT` の倍数かを照らす。
 fn check_alignment(op: &str, offsets: &[u64], size: u64) -> Result<(), ContractError> {
     let mut values = offsets.iter().chain(std::iter::once(&size));
-    if values.any(|value| value % TRANSFER_ALIGN != 0) {
+    if values.any(|value| value % COPY_BUFFER_ALIGNMENT != 0) {
         return Err(ContractError::InvalidArgument(format!(
-            "{op}: offset and size must be multiples of {TRANSFER_ALIGN}"
+            "{op}: offset and size must be multiples of {COPY_BUFFER_ALIGNMENT}"
         )));
     }
     Ok(())
