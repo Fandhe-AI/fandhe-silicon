@@ -622,6 +622,7 @@ impl QuerySetOps for CudaDevice {
             ledger_check,
         )?;
         if let Some(record) = record {
+            self.check_all_unmapped([destination.__backend_id()])?;
             self.open.record(encoder.__backend_id(), record)?;
             encoder.__backend_record();
         }

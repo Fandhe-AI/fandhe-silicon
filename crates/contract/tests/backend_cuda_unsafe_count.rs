@@ -27,6 +27,16 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_cuda/buffer_map_device_tests.rs",
+        source: include_str!("../src/backend_cuda/buffer_map_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/buffer_map_ops.rs",
+        source: include_str!("../src/backend_cuda/buffer_map_ops.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/buffer_memory.rs",
         source: include_str!("../src/backend_cuda/buffer_memory.rs"),
         expected: UnsafeCounts::ZERO,

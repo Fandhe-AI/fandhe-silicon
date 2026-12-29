@@ -3,11 +3,11 @@
 //! CPU に貸すのは、バッファの範囲を写した host のメモリだけで、device のメモリは貸さない。
 //! この型は driver を呼ばず、錠も自分の物だけを取る。ビューの安全は、この型の中だけで成り立つ。
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem::MaybeUninit;
 use std::ops::Range;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
@@ -59,8 +59,8 @@ struct MapTable<D> {
 pub(super) enum Unmapping {
     /// もう対応付けていない。
     Done,
-    /// 待ちを取り消した。callback には、錠を放してから拒否の値を渡す。
-    Cancelled(MapCallback),
+    /// 番号 `ticket` の待ちを取り消した。callback には、錠を放してから拒否の値を渡す。
+    Cancelled { callback: MapCallback, ticket: u64 },
     /// 書き込みの向きの写し。device のメモリへ書き戻し、その成否を `end_write_back` に渡す。
     WriteBack { bytes: Vec<u8>, offset: u64 },
 }
@@ -90,6 +90,11 @@ impl<D> Default for BufferMaps<D> {
 impl<D> BufferMaps<D> {
     fn lock(&self) -> MutexGuard<'_, MapTable<D>> {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 読み出しを始めてよいか。対応付けのための読み出しは、番号の対応付けがまだ待ちの間のときだけ。ほかの読み出しはいつも真。
+    pub(super) fn wants_read(&self, id: u64, mapping: Option<u64>) -> bool {
+        mapping.is_none_or(|ticket| self.ledger.is_waiting(id, ticket))
     }
 
     /// 待ちの間と対応付け中は `InvalidArgument`。
@@ -199,7 +204,10 @@ impl<D> BufferMaps<D> {
         if let Some(waiting) = table.waiting.remove(&id) {
             self.ledger.abort(id, waiting.ticket);
             drop(table);
-            return Ok(Unmapping::Cancelled(waiting.callback));
+            return Ok(Unmapping::Cancelled {
+                callback: waiting.callback,
+                ticket: waiting.ticket,
+            });
         }
         if self.ledger.is_lent(id) {
             return Err(ContractError::InvalidArgument(
@@ -382,6 +390,131 @@ impl<D: Send> __BackendMapLender for BufferMaps<D> {
     }
 }
 
+/// 対応付けの読み出しの項目や領域の写しを手に持っている数の、番号ごとの表。
+///
+/// 持つ側は、元の表から取り出すときに `hold` で自分の番号の数を足し、戻すか終えた後に `HeldRead` を落とす。
+/// 取り消し（`take_cancelled`）は、自分の番号の数が 0 になるのだけを待つ。ほかの操作はこの表で待たない。
+/// 持ったまま利用者の callback を呼ばないので、callback の中の取り消しは自分を待たない。
+/// 錠の順は、項目の一覧、この表。
+#[derive(Default)]
+pub(super) struct MapReads {
+    state: Mutex<HeldState>,
+    released: Condvar,
+}
+
+#[derive(Default)]
+struct HeldState {
+    held: BTreeMap<u64, usize>,
+    /// 取り消しの途中の番号。新しく持たせない。
+    cancelling: BTreeSet<u64>,
+    /// 試験専用。取り消しが待ちに入った番号。
+    #[cfg(test)]
+    parked: BTreeSet<u64>,
+}
+
+/// 手に持っている 1 件。落とすと数を減らし、取り消しの待ちを起こす。番号の無い読み出しは数えない。
+pub(super) struct HeldRead<'a> {
+    reads: &'a MapReads,
+    mapping: Option<u64>,
+}
+
+impl Drop for HeldRead<'_> {
+    fn drop(&mut self) {
+        let Some(ticket) = self.mapping else {
+            return;
+        };
+        let mut state = self.reads.lock();
+        if let Some(count) = state.held.get_mut(&ticket) {
+            *count -= 1;
+            if *count == 0 {
+                state.held.remove(&ticket);
+                self.reads.released.notify_all();
+            }
+        }
+    }
+}
+
+impl MapReads {
+    fn lock(&self) -> MutexGuard<'_, HeldState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 番号 `mapping` の読み出しを手に持つ。取り消しの途中の番号は `None`。待たない。
+    pub(super) fn hold(&self, mapping: Option<u64>) -> Option<HeldRead<'_>> {
+        if let Some(ticket) = mapping {
+            let mut state = self.lock();
+            if state.cancelling.contains(&ticket) {
+                return None;
+            }
+            *state.held.entry(ticket).or_insert(0) += 1;
+        }
+        Some(HeldRead {
+            reads: self,
+            mapping,
+        })
+    }
+
+    /// `items` から `wanted` の項目を、持った印を付けて取り出す。取り消しの途中の番号の項目は残す。待たない。
+    ///
+    /// 取り出しと数の足しは `items` の錠の中で行うので、取り消しが「一覧にも手元にも無い」と見る間は無い。
+    pub(super) fn take_held<T>(
+        &self,
+        items: &Mutex<Vec<T>>,
+        mapping_of: impl Fn(&T) -> Option<u64>,
+        wanted: impl Fn(&T) -> bool,
+    ) -> Vec<(T, HeldRead<'_>)> {
+        let mut guard = items.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut taken = Vec::new();
+        let mut kept = Vec::new();
+        for item in std::mem::take(&mut *guard) {
+            match wanted(&item)
+                .then(|| self.hold(mapping_of(&item)))
+                .flatten()
+            {
+                Some(held) => taken.push((item, held)),
+                None => kept.push(item),
+            }
+        }
+        *guard = kept;
+        taken
+    }
+
+    /// 番号 `ticket` を持つ側が全部落とすのを待ち、`items` に残る番号 `ticket` の項目を取り出す。
+    ///
+    /// 呼ぶ側は、台帳で取り消した後に、どの錠も持たずに呼ぶ。ほかの番号を持つ側は待たない。
+    pub(super) fn take_cancelled<T>(
+        &self,
+        items: &Mutex<Vec<T>>,
+        ticket: u64,
+        mapping_of: impl Fn(&T) -> Option<u64>,
+    ) -> Vec<T> {
+        let mut state = self.lock();
+        state.cancelling.insert(ticket);
+        while state.held.contains_key(&ticket) {
+            #[cfg(test)]
+            state.parked.insert(ticket);
+            state = self
+                .released
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(state);
+        let taken = super::take_of_mapping(
+            &mut items.lock().unwrap_or_else(PoisonError::into_inner),
+            ticket,
+            mapping_of,
+        );
+        self.lock().cancelling.remove(&ticket);
+        taken
+    }
+
+    /// 試験専用。番号 `ticket` の取り消しが待ちに入ったか。
+    #[cfg(test)]
+    fn is_parked(&self, ticket: u64) -> bool {
+        self.lock().parked.contains(&ticket)
+    }
+}
+
 /// 待ちを取り消した対応付けの callback に渡す値。
 pub(super) fn cancelled_map() -> ContractError {
     ContractError::InvalidArgument("map_async: the mapping was cancelled".into())
@@ -552,7 +685,7 @@ mod tests {
                 &mut callback,
             )
             .expect("begin");
-        let Ok(Unmapping::Cancelled(callback)) = maps.begin_unmap(1) else {
+        let Ok(Unmapping::Cancelled { callback, .. }) = maps.begin_unmap(1) else {
             panic!("a waiting mapping must be cancelled");
         };
         assert!(maps.settle(1, ticket, Ok(ramp())).is_none());
@@ -593,6 +726,78 @@ mod tests {
         assert!(invalid(&again));
         assert!(callback.is_some());
         assert!(maps.lend(1, 8, 32).is_ok());
+    }
+
+    /// 取り出した項目が持つ物。番号・領域の写し・読み出しの印。
+    struct Item<'a> {
+        ticket: u64,
+        _slice: Arc<()>,
+        _mark: super::super::ReadbackMark<'a>,
+    }
+
+    /// 止まらないことを確かめる待ちの期限。過ぎたら落とす。合否は時間の長さで決めない。
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+    #[test]
+    fn cancelling_waits_only_for_holders_of_its_own_ticket() {
+        use super::super::{ReadbackMark, ReadbackMarks};
+        // 待ちが戻らない壊れ方でも落ちて終わるように、join は結果を受け取った後にだけ行い、使う物は手放さない。
+        let reads: &'static MapReads = Box::leak(Box::default());
+        let marks: &'static Mutex<ReadbackMarks> = Box::leak(Box::default());
+        let slice = Arc::new(());
+        let item = |ticket: u64| Item {
+            ticket,
+            _slice: Arc::clone(&slice),
+            _mark: ReadbackMark::for_read(marks, ticket, Some(ticket)),
+        };
+        let items: &'static Mutex<Vec<Item<'static>>> =
+            Box::leak(Box::new(Mutex::new(vec![item(1)])));
+        let ticket_of = |item: &Item<'_>| Some(item.ticket);
+        // 回収の側が番号 1 の項目を手に持つ。
+        let mut held = reads.take_held(items, ticket_of, |_| true);
+        assert_eq!(held.len(), 1);
+        let (sender, returned) = std::sync::mpsc::channel();
+        let first = std::thread::spawn(move || {
+            let taken = reads.take_cancelled(items, 1, |item| Some(item.ticket));
+            let count = taken.len();
+            drop(taken);
+            sender.send(count).expect("send");
+        });
+        // (a) 待ちに入るまで、戻らないことを見る。
+        let started = std::time::Instant::now();
+        while !reads.is_parked(1) {
+            assert!(returned.try_recv().is_err(), "returned while held");
+            assert!(started.elapsed() < LIMIT, "timed out");
+            std::thread::yield_now();
+        }
+        assert!(returned.try_recv().is_err());
+        // (c) その間も、別の番号の取り消しと、回収の取り出しは止まらない。
+        items.lock().expect("items").push(item(2));
+        items.lock().expect("items").push(item(3));
+        let (other, done) = std::sync::mpsc::channel();
+        let second = std::thread::spawn(move || {
+            let cancelled = reads
+                .take_cancelled(items, 3, |item| Some(item.ticket))
+                .len();
+            let collected = reads.take_held(items, |item| Some(item.ticket), |_| true);
+            let tickets: Vec<_> = collected.iter().map(|(item, _)| item.ticket).collect();
+            drop(collected);
+            other.send((cancelled, tickets)).expect("send");
+        });
+        assert_eq!(done.recv_timeout(LIMIT), Ok((1, vec![2])));
+        // 取り消しの途中の番号は、新しく持てない。
+        assert!(reads.hold(Some(1)).is_none());
+        // (b) 持つ側が項目を戻して落とすと戻り、項目を取り出す。
+        let (item, guard) = held.pop().expect("held");
+        items.lock().expect("items").push(item);
+        drop(guard);
+        assert_eq!(returned.recv_timeout(LIMIT), Ok(1));
+        // 結果を受け取れた後なので、どちらも終わる。
+        first.join().expect("first");
+        second.join().expect("second");
+        assert!(items.lock().expect("items").is_empty());
+        assert_eq!(marks.lock().expect("marks").first_marked(&[1, 2, 3]), None);
+        assert_eq!(Arc::strong_count(&slice), 1);
     }
 
     #[test]
@@ -775,5 +980,35 @@ mod tests {
         mapped(10, MapMode::Read);
         drop(maps.clear());
         dropped(11, "clear");
+    }
+
+    /// ビューを値で受けて落とし、同じ関数の中で写しを解放する。ビューの型が参照を欄にそのまま持つと、引数の参照が
+    /// 生きている間の解放になる（Miri が検出する形）。
+    fn drop_then_sweep(maps: &Maps, view: MappedRange<'_>) {
+        drop(view);
+        maps.sweep();
+    }
+
+    /// `drop_then_sweep` の書き込み用。
+    fn drop_then_sweep_mut(maps: &Maps, view: MappedRangeMut<'_>) {
+        drop(view);
+        maps.sweep();
+    }
+
+    #[test]
+    fn a_view_passed_by_value_can_be_dropped_before_its_copy_is_swept() {
+        let maps = Maps::default();
+        let device = Arc::new(());
+        mapped(&maps, 1, MapMode::Read, &device);
+        let view = maps.lend(1, 8, 32).expect("view");
+        assert!(maps.release(1).is_none());
+        drop_then_sweep(&maps, view);
+        assert_eq!(Arc::strong_count(&device), 1);
+
+        mapped(&maps, 2, MapMode::Write, &device);
+        let view = maps.lend_mut(2, 8, 32).expect("view");
+        assert!(maps.release(2).is_none());
+        drop_then_sweep_mut(&maps, view);
+        assert_eq!(Arc::strong_count(&device), 1);
     }
 }

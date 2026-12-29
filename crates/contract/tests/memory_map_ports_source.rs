@@ -1,6 +1,6 @@
-//! 3 つの背後実装の、バッファの対応付けの 4 つの操作の形をソースで確かめる試験（TASK-2959・TASK-323 のポインタのみ）。
+//! 3 つの背後実装の、バッファの対応付けの 4 つの操作の形をソースで確かめる試験（TASK-2959・TASK-323・TASK-349 のポインタのみ）。
 //!
-//! CUDA と Vulkan は、どの操作も `map_unsupported` に自分の名前を渡すだけ。Metal は対応付けを持ち、
+//! Vulkan は、どの操作も `map_unsupported` に自分の名前を渡すだけ。Metal と CUDA は対応付けを持ち、
 //! 能力が無い device でだけ `map_unsupported` を通る。`map_unsupported` はロストの照らしの後に `Unsupported` を返す。
 //! device を開かないので、GPU の無い端末でも流れる。
 
@@ -43,10 +43,10 @@ fn body<'a>(src: &'a str, head: &str) -> &'a str {
 }
 
 #[test]
-fn every_backend_rejects_the_mapping_operations_by_name() {
+fn a_backend_without_mapping_rejects_the_operations_by_name() {
     for (ty, src, _) in BACKENDS
         .into_iter()
-        .filter(|(ty, _, _)| *ty != "MetalDevice")
+        .filter(|(ty, _, _)| *ty == "VulkanDevice")
     {
         let ops = body(src, &format!("impl MemoryOps for {ty} "));
         let call = |op: &str| format!("self.map_unsupported(\"{op}\")");
@@ -189,4 +189,107 @@ fn metal_checks_before_it_lends_memory() {
     let count = lend.find("self.maps.lend(").expect("lend");
     let contents = lend.find(".contents()").expect("contents");
     assert!(storage < contents && contents < count);
+}
+
+/// CUDA の背後実装が、対応付けの状態を照らす所（TASK-349 のポインタ）。
+///
+/// CPU に貸すのは写しなので、外れてもメモリの安全は壊れない。外れると、対応付け中のバッファを使えてしまう。
+#[test]
+fn cuda_checks_the_mapping_on_every_path_that_touches_a_buffer() {
+    let src = BACKENDS[0].1;
+    let ops = include_str!("../src/backend_cuda/buffer_map_ops.rs");
+    let query = include_str!("../src/backend_cuda/query.rs");
+    for (src, head, part) in [
+        (
+            src,
+            "fn begin_read(",
+            "self.maps.check_not_mapped(src.__backend_id())?;",
+        ),
+        (src, "fn issue_event(", "self.check_all_unmapped(touched)?;"),
+        (
+            src,
+            "fn record_transfer(",
+            "self.check_all_unmapped(record.buffers()",
+        ),
+        (
+            query,
+            "fn resolve_query_set(",
+            "self.check_all_unmapped([destination.__backend_id()])?;",
+        ),
+        (
+            src,
+            "fn destroy_buffer(&self, buffer: BufferHandle)",
+            "self.maps.release(buffer.__backend_id())",
+        ),
+        (src, "fn release_finished(", "self.maps.sweep();"),
+        (ops, "fn start_map(", "self.check_mappable(MAP_ASYNC)"),
+        (ops, "fn end_map(", "self.check_mappable(\"unmap\")?;"),
+        (
+            ops,
+            "fn end_map(",
+            "return self.write_back(&mut buffers, id, bytes, offset);",
+        ),
+        (
+            ops,
+            "fn write_back(",
+            "let sent = self.send_copy(buffers, id, &bytes, offset);",
+        ),
+        (
+            ops,
+            "fn write_back(",
+            "self.maps.end_write_back(id, bytes, offset, memory, sent)",
+        ),
+        (
+            ops,
+            "fn lend_map<",
+            "self.check_mappable(\"mapped_range\")?;",
+        ),
+        (
+            ops,
+            "fn lend_map_mut<",
+            "self.check_mappable(\"mapped_range_mut\")?;",
+        ),
+        (
+            ops,
+            "fn check_mappable(",
+            "return self.map_unsupported(op);",
+        ),
+    ] {
+        assert!(
+            squeeze(body(src, head)).contains(&squeeze(part)),
+            "{head} {part}"
+        );
+    }
+    let memory = body(src, "impl MemoryOps for CudaDevice ");
+    for (head, part) in [
+        (
+            "fn upload(",
+            "self.maps.check_not_mapped(dst.__backend_id())?;",
+        ),
+        ("fn free(", "self.maps.release(buffer.__backend_id())"),
+        ("fn map_async(", "self.start_map("),
+        ("fn unmap(", "self.end_map("),
+        ("fn mapped_range<", "self.lend_map("),
+        ("fn mapped_range_mut<", "self.lend_map_mut("),
+    ] {
+        assert!(
+            squeeze(body(memory, head)).contains(&squeeze(part)),
+            "{head} {part}"
+        );
+    }
+    // 実体の解放は、写しの持ち分を手放した後の判定だけに任せる。
+    let squeezed = squeeze(src);
+    let cleared = squeezed.find(".maps.clear().into_iter()").expect("clear");
+    let released = squeezed.find("release_if(synced,(buffers,");
+    assert!(released.is_some_and(|released| cleared < released));
+}
+
+/// 写しを貸す型は、driver にも device の表にも触れない。
+#[test]
+fn the_cuda_copies_are_lent_without_the_driver() {
+    let src = include_str!("../src/backend_cuda/buffer_map.rs");
+    for word in ["cudarc", "CudaDevice", "CudaSlice", "use super::"] {
+        let product = src.split("#[cfg(test)]").next().expect("product");
+        assert!(!product.contains(word), "{word}");
+    }
 }

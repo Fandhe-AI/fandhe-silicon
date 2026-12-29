@@ -108,8 +108,11 @@ impl MapLedger {
     }
 
     /// 番号 `ticket` の対応付けが、まだ待ちの間にあるか。待ちを終える前の仕事（読み戻し）をするかの判定が使う。
-    #[cfg(all(feature = "backend-gl", not(target_arch = "wasm32")))]
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(all(
+        any(feature = "backend-gl", feature = "backend-cuda"),
+        not(target_arch = "wasm32")
+    ))]
+    #[cfg_attr(not(any(test, feature = "backend-cuda")), allow(dead_code))]
     pub(crate) fn is_waiting(&self, slot: u64, ticket: u64) -> bool {
         self.lock()
             .mappings
