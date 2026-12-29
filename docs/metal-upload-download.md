@@ -43,7 +43,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 用途の拒否の文字列は `<操作の名前>: buffer usage lacks <値> required for <役割>` の形。
 - 判定に使うのは確保のときに記録した用途で、ハンドルの `usage()` は使わない。
 - 長さ 0 の `upload` と読み出しも同じ順で照らす。
-- `download_async` も用途・範囲までは同じ検査で、結果はコールバックに 1 回渡す。表の 5 は `upload` の行で、使用中のとき、`download_async` は拒まず登録して戻り、投入が終わった後の駆動で渡す。`download_blocking` は投入が終わるまで待って読む（長さ 0 は待たない）。
+- `download_async` も用途・範囲までは同じ検査で、結果はコールバックに 1 回渡す。表の 5 は `upload` の行で、使用中のとき、`download_async` は拒まず登録して戻り、投入が終わった後の駆動で渡す。`download_blocking` は投入が終わるまで待って読む（長さ 0 は待たない）。最後に使った投入が失敗していれば、確保の全体を書く `upload` か後の投入が成功するまで、読み出しは `BackendFailure`（[metal-download-async](metal-download-async.md)）。
 - `free` のゼロ化は用途の検査を通さない。
 
 device に触らない試験:

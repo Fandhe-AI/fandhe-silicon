@@ -1,8 +1,9 @@
 //! GL の device の対応付けの待ちと解除、CPU 側のメモリの持ち方（TASK-2648 のポインタ）。
 //!
-//! `map_buffer_async`・`unmap_buffer` は公開の操作からは呼ばない。対応付けられるのは、CPU 側のメモリを持つバッファだけ。
-//! そのメモリは `HostMemory` の口からしか触れず、ビューを貸している間は参照を作れない。
-//! GL の buffer を持つバッファの対応付けは、呼んだ時点の投入が終わった後に全体を読み戻してから成功にする。
+//! `map_buffer_async`・`unmap_buffer` は `MemoryOps` の `map_async`・`unmap` の本体。CPU に貸すのは、CPU 側のメモリか、
+//! 対応付けた範囲の写し（子の `map_copy`）だけ。そのメモリは `HostMemory` の口からしか触れず、ビューを貸している間は参照を作れない。
+//! GL の buffer を持つバッファの対応付けは、呼んだ時点の投入が終わった後に読み戻してから成功にする。読み戻すのは、CPU 側の
+//! メモリも持つバッファでは全体、GL の buffer だけのバッファでは対応付けた範囲。
 //! GL は完了を自分から知らせないので、待ちは `CommandQueue` の操作の中で配る。callback は、錠も順番も持たずに呼ぶ。
 
 #![forbid(unsafe_code)]
@@ -25,10 +26,13 @@ pub(super) type MapCallback = Box<dyn FnOnce(Result<(), ContractError>) + Send>;
 
 /// 通知していない対応付け 1 件。
 pub(super) struct MapWait {
-    buffer: u64,
-    ticket: u64,
+    pub(super) buffer: u64,
+    pub(super) ticket: u64,
+    pub(super) mode: MapMode,
+    pub(super) offset: u64,
+    pub(super) len: u64,
     /// 呼んだ時点で、バッファを使う命令を送っていた最後の投入。無ければ 0。
-    last_use: u64,
+    pub(super) last_use: u64,
     /// 呼んだ時点で、バッファを使う投入のうち完了を確かめていなかったもの。どれが失敗しても、対応付けは失敗にする。
     uses: Vec<u64>,
     callback: MapCallback,
@@ -67,7 +71,7 @@ pub(super) fn rethrow(first: Option<Payload>) {
     run_callbacks(first, Vec::new());
 }
 
-fn cancelled() -> ContractError {
+pub(super) fn cancelled() -> ContractError {
     ContractError::InvalidArgument("map_async was cancelled before it completed".to_owned())
 }
 
@@ -134,6 +138,9 @@ impl GlDevice {
             Ok((ticket, last_use, uses)) => MapWait {
                 buffer: handle.__backend_id(),
                 ticket,
+                mode,
+                offset,
+                len,
                 last_use,
                 uses,
                 callback,
@@ -179,10 +186,6 @@ impl GlDevice {
         validate_buffer_range(offset, len, buffer.byte_len)?;
         validate_map_alignment(offset, len)?;
         gl_range(offset, len)?;
-        // GL の buffer だけを持つバッファは、対応付けを扱わない。
-        if buffer.memory.is_none() {
-            return Err(unsupported(OP));
-        }
         let ticket = self.maps.begin(handle.__backend_id(), mode, offset, len)?;
         let uses = buffer.uses.iter().copied().filter(|&n| n > confirmed);
         Ok((ticket, buffer.last_use, uses.collect()))
@@ -212,12 +215,16 @@ impl GlDevice {
                 detail,
             });
         }
-        let has_gl_buffer = {
+        let held = {
             let buffers = self.lock_buffers();
             let buffer = buffers.live.get(&wait.buffer);
-            buffer.is_some_and(|buffer| buffer.name.is_some())
+            buffer.map(|buffer| (buffer.name.is_some(), buffer.memory.is_some()))
         };
-        if has_gl_buffer {
+        // GL の buffer だけなら、範囲の写しを作る。両方を持てば、全体を CPU 側のメモリに読み戻す。
+        if held == Some((true, false)) {
+            return self.complete_with_copy(wait, enter);
+        }
+        if held == Some((true, true)) {
             let gl = enter()?;
             self.delete_doomed(&gl)?;
             self.read_in_turn(&gl, OP, wait.buffer, wait.last_use, |_| ())?;
@@ -324,18 +331,32 @@ impl GlDevice {
             .collect()
     }
 
-    /// `MemoryOps::unmap` の本体。GL は呼ばない。
+    /// `MemoryOps::unmap` の本体。GL を呼ぶのは、書き込みの向きの写しを持つバッファを書き戻すときだけ。
     ///
     /// 待ちの間なら取り消し、callback に `InvalidArgument` を渡す。待ちが一覧にあれば、渡してから戻る。ほかのスレッドが結果を
     /// 決めている最中なら、通知はそのスレッドがする（どちらも 1 回だけ）。対応付けていなければ何もしない。
-    /// ビューが戻っていなければ `InvalidArgument` で、対応付けは変わらない。
+    /// ビューが戻っていなければ `InvalidArgument` で、対応付けは変わらない。書き戻しに失敗したときは、その失敗を返し、
+    /// 対応付けと写しを残す。呼ぶスレッドは、順番を持たないこと。
     pub(super) fn unmap_buffer(&self, handle: &mut BufferHandle) -> Result<(), ContractError> {
         self.check_not_lost()?;
         let cancelled = {
-            let buffers = self.lock_buffers();
+            let mut buffers = self.lock_buffers();
             self.own_buffer(&buffers, handle)?;
-            self.maps.unmap(handle.__backend_id())?;
-            self.cancel_maps(handle.__backend_id())
+            let id = handle.__backend_id();
+            let buffer = buffers.live.get_mut(&id);
+            if buffer
+                .as_ref()
+                .and_then(|buffer| buffer.copy.as_ref())
+                .is_some_and(|copy| copy.writes && !copy.memory.is_empty())
+            {
+                drop(buffers);
+                return self.write_back(handle);
+            }
+            self.maps.unmap(id)?;
+            if let Some(buffer) = buffer {
+                buffer.copy = None;
+            }
+            self.cancel_maps(id)
         };
         rethrow(run_maps(cancelled));
         Ok(())
@@ -470,22 +491,6 @@ mod tests {
                 .check_not_mapped(readable.__backend_id())
                 .is_err()
         );
-    }
-
-    #[test]
-    fn a_buffer_that_only_gl_holds_is_not_mapped() {
-        const OFFERED: super::super::super::values::GlValues =
-            super::super::super::values::GlValues {
-                extensions: &["GL_ARB_buffer_storage"],
-                ..super::super::super::values::SAMPLE.gl
-            };
-        let (fixture, device) = Fixture::open_valued(OFFERED, ES30, one_buffer(), &[0, 0, 0]);
-        let handle = device.allocate(4, READ).unwrap();
-        let seen = Seen::default();
-        let ((), calls) = fixture.during(|| map(&device, &handle, MapMode::Read, &seen));
-        assert_calls(&calls, &[]);
-        assert_eq!(results(&seen), [Err(unsupported("map_async"))]);
-        fixture.assert_all_used();
     }
 
     #[test]
@@ -784,6 +789,9 @@ mod tests {
         let wait = |ticket| MapWait {
             buffer,
             ticket,
+            mode: MapMode::Write,
+            offset: 0,
+            len: 4,
             last_use: 0,
             uses: Vec::new(),
             callback: Box::new(|_| {}),

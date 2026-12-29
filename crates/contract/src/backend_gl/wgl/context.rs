@@ -15,10 +15,11 @@ use std::ops::Deref;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
-use super::super::gl::HoldsCurrent;
+use super::super::gl::{Capability, Current, HoldsCurrent, StringName};
+use super::super::version::context_version;
 
 thread_local! {
-    /// このスレッドで、このモジュールが context を current にしたままか。
+    /// このスレッドに `make_current` の値（`Binding`）が在るか。最初の context が current なことは数えない。
     static BOUND_HERE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -143,7 +144,7 @@ fn unavailable(step: &str, cause: String) -> ContractError {
     ContractError::DeviceUnavailable(format!("{step}: {cause}"))
 }
 
-/// このスレッドで context を current にしたままなら、`step` の失敗を返す。
+/// このスレッドに `Binding` が在れば、`step` の失敗を返す。
 ///
 /// 作成は current の context を置き換えて外すので、`Binding` が在る間に
 /// 進むと、その印を通す GL の呼び出しが、表を読み込んだ context の無い状態で行われる。
@@ -329,6 +330,17 @@ pub(super) fn settle_context<C: ExtensionCalls + Clone, T>(
     Ok((owned, loaded))
 }
 
+/// デスクトップの GL の版が 3.0 以上なら `FRAMEBUFFER_SRGB` を有効にする。
+///
+/// 3.0 から core に在り、拡張の名前が並ばないこともあるので、版で決める。関数の表の読み込みは 3.3 未満を断るので、
+/// 読み込みの後ではデスクトップの GL の全部が当たる。有効にしないと、sRGB の描画先への書き込みは変換されない。
+pub(super) fn enable_framebuffer_srgb(gl: &Current<'_>) {
+    let version = gl.string(StringName::Version);
+    if let Some(((3.., _), true)) = version.as_deref().and_then(context_version) {
+        gl.enable(Capability::FramebufferSrgb);
+    }
+}
+
 /// 順番に並べて使う context と、current にする先の device context。
 ///
 /// current にするのは `make_current` が返す値の間だけ。
@@ -404,6 +416,8 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::backend_gl::simulation::{Call, GlCall, NoContext};
+    use crate::backend_gl::values::{GlValues, SAMPLE};
 
     const DC: NonZeroUsize = NonZeroUsize::new(0x10).unwrap();
     const CHOSEN: NonZeroUsize = NonZeroUsize::new(7).unwrap();
@@ -689,6 +703,36 @@ mod tests {
         assert_eq!(simulation.log.take(), ["delete"]);
         drop(binding);
         assert!(create_initial_context(second, DC).is_ok());
+    }
+
+    // GL-38
+    #[test]
+    fn framebuffer_srgb_is_enabled_by_the_version_of_a_desktop_context() {
+        for (version, enabled) in [
+            (Some("4.6.0 vendor"), true),
+            (Some("3.3"), true),
+            (Some("3.0"), true),
+            (Some("2.1"), false),
+            (Some("OpenGL ES 3.2"), false),
+            (None, false),
+        ] {
+            let values = GlValues {
+                version,
+                extensions: &[],
+                ..SAMPLE.gl
+            };
+            let simulation = crate::backend_gl::simulation::Simulation::new();
+            let current = Current::simulated(&simulation, &values, Box::new(NoContext));
+            enable_framebuffer_srgb(&current);
+            let calls: Vec<_> = simulation
+                .log()
+                .into_iter()
+                .filter(|logged| logged.call == Call::Gl(GlCall::Enable))
+                .map(|logged| logged.args)
+                .collect();
+            let expected: &[&str] = if enabled { &["0x8DB9"] } else { &[] };
+            assert_eq!(calls, expected, "{version:?}");
+        }
     }
 
     // GL-37

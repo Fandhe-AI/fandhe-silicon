@@ -22,7 +22,7 @@
 //! [`resolve_render_entry`] は段（[`RenderStage`]）ごとに描画の入口点を 1 つ選び、[`RenderEntry`] を返す。
 //! [`compile_diagnostics`] は compute の入口点 1 つ分を検証し、拒否の診断の一覧を返す（通れば空）。
 //! `cuda_c`・`cuda_c_expr` は検証を通した compute の入口点を CUDA C の文字列にする（背後実装へは `__backend_translate_cuda_c` だけを渡す。受けない文・式・型は断る）。
-//! `msl` は同じ組み立てで MSL の文字列にする（背後実装へは `__backend_translate_msl` だけを渡す）。`dialect` は、出力のうち言語ごとに違う字句を持つ。
+//! `msl` は同じ組み立てで MSL の文字列にする（背後実装へは `__backend_translate_msl` だけを渡す）。`dialect` は、出力のうち組み立てから分けた字句を持つ。
 //! 外部依存を持たず、ファイル・環境変数・時刻・背後実装に触れない。
 
 mod acceptance;

@@ -581,7 +581,7 @@ const METAL_EXTRA: [ExpectedFile; 14] = [
 ];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 44] = [
+const GL_EXTRA: [ExpectedFile; 46] = [
     ExpectedFile {
         path: "src/backend_gl/egl/creation.rs",
         source: include_str!("../src/backend_gl/egl/creation.rs"),
@@ -653,6 +653,11 @@ const GL_EXTRA: [ExpectedFile; 44] = [
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/device/map_copy.rs",
+        source: include_str!("../src/backend_gl/device/map_copy.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_gl/device/map_ops.rs",
         source: include_str!("../src/backend_gl/device/map_ops.rs"),
         expected: UnsafeCounts::ZERO,
@@ -699,8 +704,8 @@ const GL_EXTRA: [ExpectedFile; 44] = [
         path: "src/backend_gl/egl.rs",
         source: include_str!("../src/backend_gl/egl.rs"),
         expected: UnsafeCounts {
-            block: 48,
-            func: 25,
+            block: 60,
+            func: 30,
             impl_: 1,
             ..UnsafeCounts::ZERO
         },
@@ -708,6 +713,11 @@ const GL_EXTRA: [ExpectedFile; 44] = [
     ExpectedFile {
         path: "src/backend_gl/egl/display.rs",
         source: include_str!("../src/backend_gl/egl/display.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/egl/messages.rs",
+        source: include_str!("../src/backend_gl/egl/messages.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
@@ -734,8 +744,8 @@ const GL_EXTRA: [ExpectedFile; 44] = [
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 69,
-            func: 63,
+            block: 74,
+            func: 65,
             ..UnsafeCounts::ZERO
         },
     },
@@ -807,8 +817,8 @@ const GL_EXTRA: [ExpectedFile; 44] = [
         path: "src/backend_gl/wgl/system.rs",
         source: include_str!("../src/backend_gl/wgl/system.rs"),
         expected: UnsafeCounts {
-            block: 30,
-            func: 15,
+            block: 45,
+            func: 21,
             ..UnsafeCounts::ZERO
         },
     },

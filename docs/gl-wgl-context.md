@@ -25,6 +25,7 @@
 | `WGL_ARB_create_context_profile` と `wglCreateContextAttribsARB` が在れば版 3.3 の core の profile の context を作り直して最初の context を消し、current の間に読み込みを行ってから外す。`InstanceFlags::DEBUG` のときは debug の旗の属性を足す | `a_core_context_replaces_the_initial_one_and_is_released` |
 | 作り直すとき、`WGL_ARB_create_context_robustness` が在れば robust access の旗を足す。範囲外アクセスの守りとしては数えない | `robust_access_is_asked_for_only_when_the_extension_is_listed` |
 | robust access を求めた作成が失敗したら、無しで 1 回だけ作り直す。作り直しで外すのは robust access の旗だけで、版・profile・debug の旗は最初の作成と同じ。debug の旗が原因の失敗は作り直しても残り、作成の失敗になる | `a_context_refused_with_robust_access_is_created_without_it` |
+| デスクトップの GL の版が 3.0 以上なら、拡張の名前を見ずに `FRAMEBUFFER_SRGB` を有効にする。関数の表の読み込みが 3.3 未満を断るので、作った部品では常に有効 | `framebuffer_srgb_is_enabled_by_the_version_of_a_desktop_context` |
 | どちらかが無ければ、最初の context を使う | `the_initial_context_is_kept_without_the_extension_or_the_function` |
 | 作成・読み込み・外しの失敗では、作った context を全部消す。失敗は段の名前を載せた `DeviceUnavailable` | `a_failure_while_settling_deletes_every_context`・`a_core_context_that_cannot_be_made_current_is_deleted_with_the_initial_one` |
 
@@ -36,7 +37,7 @@
 | ---- | ---------------- |
 | 返す値の間だけ current で、落とすと外す | `a_pooled_context_is_current_only_while_it_is_bound` |
 | このスレッドで別の context を current にしている間は、呼び出しをせずに断る | `a_second_context_is_not_made_current_over_the_first` |
-| このスレッドで context を current にしたままなら、context を作らずに失敗する | `no_context_is_created_while_one_is_bound_on_the_thread` |
+| このスレッドで `make_current` の値が在る間は、context を作らずに失敗し、先に作った最初の context は消す。最初の context が current なことは、この印に数えない | `no_context_is_created_while_one_is_bound_on_the_thread` |
 | current にできなければ値を返さず、外せなかった context は以後 current にしない | `a_context_that_is_not_made_current_or_released_is_reported` |
 
 ## ライブラリと非表示のウィンドウ
@@ -52,6 +53,9 @@
 | クラスの名前は番地を含み、NUL で終わる | `the_class_name_holds_the_address_and_ends_with_nul` |
 | NUL で終わらない名前は、OS に渡す前に失敗にする（`system` が使う照らし） | `a_name_that_does_not_end_with_nul_is_refused` |
 
+部品の作成は、呼んだスレッドの current の context を置き換える。前に current だった context は外れ、戻さない。
+GL の操作も、呼んだスレッドの current の context を置き換える。終わった後は current の context が無い。
+
 ## Win32 と WGL の宣言
 
 `crates/contract/src/backend_gl/wgl/system.rs` にある。Windows の target だけでコンパイルし、試験は無い（`make gl-windows-clippy` は型検査だけ）。次は、コードの形の説明。
@@ -59,7 +63,8 @@
 - ライブラリはリンクせず、`libloading` の `load_with_flags` に `LOAD_LIBRARY_SEARCH_SYSTEM32` を渡して開く。実行ファイルの横・`PATH`・作業ディレクトリからは探さないので、横に置いた別の実装の GL を使う形は取れない。
 - 同じ名前のモジュールがプロセスに読み込み済みなら、OS は探さずにそれを返す。
 - 番地が全部そろったら、ライブラリを閉じずに番地を控える。途中で失敗したら、開いたライブラリを閉じる。
-- `open_hidden_context` は、読み込み、ウィンドウ、context の順に組み立てる。組み立てた値は欄の順に、context を消してからウィンドウを壊す。
+- `part` は、読み込み、ウィンドウ、最初の context、使う context、GL の関数の表の順に組み立てる。組み立てた値は欄の順に、context を消してからウィンドウを壊す。
+- 拡張の関数の番地は `wglGetProcAddress` で、context が current の間だけ引く。GL の関数の番地を `wglGetProcAddress` が返さないときは、`opengl32.dll` から引く。
 
 | 事実 | 確かめ方 |
 | ---- | -------- |

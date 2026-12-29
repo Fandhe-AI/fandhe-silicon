@@ -1,9 +1,27 @@
-//! 変換の出力の言語ごとに違う字句（TASK-1627）。crate の中だけ。
+//! 変換の出力の字句のうち、組み立てから分けて持つもの（TASK-1627・TASK-2657）。crate の中だけ。
 //!
-//! 文と式の組み立ては `cuda_c`・`cuda_c_expr` が持ち、言語で綴りが変わる所だけをここから引く。
+//! 文と式の組み立ては `cuda_c`・`cuda_c_expr` が持ち、言語で綴りが変わる所と、型の変換・初期化・読み書きの形をここから引く。
 
-use super::cuda_c_expr::Input;
+use super::cuda_c::FAILED;
+use super::cuda_c_expr::{Input, Kind};
 use super::msl::input_name;
+
+/// まとまりの値の初期化の形。
+#[derive(Clone, Copy)]
+pub(super) enum Aggregate {
+    /// メンバーの並び（構造体・ベクトル・行列）。
+    Members,
+    /// 配列の要素の並び。
+    Elements,
+}
+
+/// 局所の `var` と `var<private>` の中の道の区切り。
+pub(super) enum Segment {
+    /// 名前・`.m0`・`.e[t1]` の字句。
+    Text(String),
+    /// 実行時の添字 `index` で、手前までの道のメンバー `m0`〜`m<last>` の 1 つを選ぶ。
+    Member { index: String, last: u32 },
+}
 
 /// 出力の言語。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,7 +48,7 @@ impl Dialect {
     }
 
     /// 64 ビットの符号つき整数の型。
-    pub(super) fn signed_wide(self) -> &'static str {
+    fn signed_wide(self) -> &'static str {
         match self {
             Self::CudaC => "long long",
             Self::Msl => "long",
@@ -43,6 +61,108 @@ impl Dialect {
             Self::CudaC => "ull",
             Self::Msl => "ul",
         }
+    }
+
+    /// 字句 `x` を型 `to` の値に変換する字句。
+    pub(super) fn cast(self, to: Kind, x: &str) -> String {
+        format!("({}){x}", to.spelled())
+    }
+
+    /// `i32` の値の字句。ビットの並びを `unsigned int` のリテラルで書いて変換する。
+    pub(super) fn int_literal(self, value: i32) -> String {
+        let bits = u32::from_ne_bytes(value.to_ne_bytes());
+        self.cast(Kind::I32, &format!("{bits}u"))
+    }
+
+    /// まとまりの初期化の開きと閉じの字句。
+    pub(super) fn brackets(self, form: Aggregate) -> (&'static str, &'static str) {
+        match form {
+            Aggregate::Members => ("{", "}"),
+            Aggregate::Elements => ("{{", "}}"),
+        }
+    }
+
+    /// `, ` で区切った字句 `list` から、まとまりの初期化の字句を作る。
+    pub(super) fn composite(self, form: Aggregate, list: &str) -> String {
+        let (open, close) = self.brackets(form);
+        format!("{open}{list}{close}")
+    }
+
+    /// 型の名前を書かずに置く、まとまりの 0 の字句。
+    pub(super) fn empty(self) -> &'static str {
+        "{}"
+    }
+
+    /// 型 `ty` の、まとまりの 0 の値の字句。代入の右辺に置ける。
+    pub(super) fn empty_value(self, ty: &str) -> String {
+        format!("{ty}{{}}")
+    }
+
+    /// 型 `kind` の字句 `x` を 64 ビットの符号なし整数に広げる字句。`i32` は符号を保つ。整数でない型は `None`。
+    pub(super) fn widened(self, kind: Kind, x: &str) -> Option<String> {
+        let wide = self.wide();
+        match kind {
+            Kind::I32 => Some(format!("({wide})({}){x}", self.signed_wide())),
+            Kind::U32 => Some(format!("({wide}){x}")),
+            Kind::F32 | Kind::Bool => None,
+        }
+    }
+
+    /// 繰り返しの残りの回数 `name` を、上限の値で宣言する文。
+    pub(super) fn counter_start(self, name: &str) -> String {
+        format!("{} {name} = {}{};", self.wide(), u64::MAX, self.suffix())
+    }
+
+    /// 残りの回数 `name` が尽きた条件。
+    pub(super) fn counter_ended(self, name: &str) -> String {
+        format!("{name} == 0{}", self.suffix())
+    }
+
+    /// 残りの回数 `name` を 1 減らす文。
+    pub(super) fn counter_step(self, name: &str) -> String {
+        format!("{name} = {name} - 1{};", self.suffix())
+    }
+
+    /// 道 `path` を読む式。メンバーの選択は、左辺にも置ける 3 項の鎖にする。
+    pub(super) fn named_read(self, path: &[Segment]) -> String {
+        let mut text = String::new();
+        for segment in path {
+            match segment {
+                Segment::Text(part) => text.push_str(part),
+                Segment::Member { index, last } => {
+                    let mut chain = String::from(self.chain_open());
+                    for position in 0..*last {
+                        chain.push_str(&self.chain_branch(index, position, &text));
+                    }
+                    chain.push_str(&self.chain_last(&text, *last));
+                    text = chain;
+                }
+            }
+        }
+        text
+    }
+
+    /// 道 `path` へ `value` を書く文。
+    pub(super) fn named_write(self, path: &[Segment], value: &str) -> String {
+        format!("{} = {value};", self.named_read(path))
+    }
+
+    /// 3 項の鎖の開き。
+    pub(super) fn chain_open(self) -> &'static str {
+        "("
+    }
+
+    /// 3 項の鎖のうち、`index` が `position` のときの枝。
+    pub(super) fn chain_branch(self, index: &str, position: u32, path: &str) -> String {
+        format!(
+            "{index} == {position}{} ? {path}.m{position} : ",
+            self.suffix()
+        )
+    }
+
+    /// 3 項の鎖の最後の枝と閉じ。
+    pub(super) fn chain_last(self, path: &str, last: u32) -> String {
+        format!("{path}.m{last})")
     }
 
     /// `unsigned int` の字句 `x` のビットの並びを `float` にする字句。
@@ -94,12 +214,58 @@ impl Dialect {
     }
 
     /// バッファの中の `ty` 1 つを指すポインタの型。
-    pub(super) fn pointer(self, ty: &str, read_only: bool) -> String {
+    fn pointer(self, ty: &str, read_only: bool) -> String {
         let qualifier = if read_only { "const " } else { "" };
         match self {
             Self::CudaC => format!("{qualifier}{ty}*"),
             Self::Msl => format!("{qualifier}device {ty}*"),
         }
+    }
+
+    /// バッファ `binding` のスカラー 1 つを読む式。
+    ///
+    /// 位置はバイトで、`offset` と実行時の添字の項 `dynamic`（` + t0 * 4ull` の並び）の和。
+    /// `bool` はバッファに置けないので `Err`。
+    pub(super) fn buffer_load(
+        self,
+        binding: u32,
+        offset: u32,
+        dynamic: &str,
+        kind: Kind,
+    ) -> Result<String, &'static str> {
+        self.buffer_access(binding, offset, dynamic, kind, true)
+    }
+
+    /// [`Self::buffer_load`] と同じ場所へ `value` を書く文。
+    pub(super) fn buffer_store(
+        self,
+        binding: u32,
+        offset: u32,
+        dynamic: &str,
+        kind: Kind,
+        value: &str,
+    ) -> Result<String, &'static str> {
+        let access = self.buffer_access(binding, offset, dynamic, kind, false)?;
+        Ok(format!("{access} = {value};"))
+    }
+
+    /// バッファのスカラー 1 つに触る字句。バッファに触る出力はここだけで作る。
+    fn buffer_access(
+        self,
+        binding: u32,
+        offset: u32,
+        dynamic: &str,
+        kind: Kind,
+        read_only: bool,
+    ) -> Result<String, &'static str> {
+        if kind == Kind::Bool {
+            return Err(FAILED);
+        }
+        Ok(format!(
+            "*({})(b{binding} + {offset}{}{dynamic})",
+            self.pointer(kind.spelled(), read_only),
+            self.suffix()
+        ))
     }
 
     /// 呼び出し元の局所の変数への参照の型。

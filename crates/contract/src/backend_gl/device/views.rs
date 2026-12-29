@@ -1,6 +1,6 @@
-//! GL の device の、対応付けた範囲のビュー（TASK-2648 のポインタ）。公開の操作からは呼ばない。
+//! GL の device の、対応付けた範囲のビュー（TASK-2648 のポインタ）。`MemoryOps` の同じ操作の本体。
 //!
-//! バッファの表から CPU 側のメモリを引いて、`HostMemory` に貸させる。GL は呼ばず、順番も取らない。
+//! バッファの表から CPU 側のメモリ（バッファの全体か、対応付けた範囲の写し）を引いて、`HostMemory` に貸させる。GL は呼ばず、順番も取らない。
 
 #![forbid(unsafe_code)]
 
@@ -10,12 +10,15 @@ use super::*;
 
 /// `id` のバッファの CPU 側のメモリと、その先頭のバッファの中の位置。
 fn mapped_memory(buffers: &mut Buffers, id: u64) -> Result<(&mut HostMemory, u64), ContractError> {
-    let memory = buffers
+    let found = buffers
         .live
         .get_mut(&id)
-        .and_then(|buffer| buffer.memory.as_mut());
-    memory
-        .map(|memory| (memory, 0))
+        .and_then(|buffer| match &mut buffer.copy {
+            // 写しは対応付けた範囲だけを持つ。
+            Some(copy) => Some((&mut copy.memory, copy.offset)),
+            None => buffer.memory.as_mut().map(|memory| (memory, 0)),
+        });
+    found
         .ok_or_else(|| ContractError::InvalidArgument("the buffer has no mapped memory".to_owned()))
 }
 
@@ -228,6 +231,50 @@ mod tests {
             }
             assert_eq!(device.pending_release_count(), Some(0));
         }
+    }
+
+    #[test]
+    fn the_public_operations_map_lend_and_unmap() {
+        let (_fixture, device) = Fixture::open(ES30, no_buffer(), &[]);
+        let memory: &dyn MemoryOps = &device;
+        let mut handle = memory.allocate(16, WRITE | READ).unwrap();
+        let level =
+            device.query(fandhe_silicon_core::feature_key::FEATURE_MAPPABLE_PRIMARY_BUFFERS);
+        assert_eq!(level, CapabilityLevel::Unsupported);
+        for (mode, expected) in [(MapMode::Write, None), (MapMode::Read, Some([7; 16]))] {
+            let (sender, done) = std::sync::mpsc::channel();
+            let callback = Box::new(move |result| sender.send(result).unwrap());
+            memory.map_async(&handle, mode, 0, 16, callback);
+            assert_eq!(done.try_recv(), Ok(Ok(())));
+            match expected {
+                None => {
+                    let mut view = memory.mapped_range_mut(&mut handle, 0, 16).unwrap();
+                    view.copy_from_slice(&[7; 16]).unwrap();
+                }
+                Some(bytes) => {
+                    let view = memory.mapped_range(&handle, 0, 16).unwrap();
+                    assert_eq!(view[..], bytes);
+                }
+            }
+            assert_eq!(memory.unmap(&mut handle), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_buffer_with_another_usage_is_refused_when_mapped() {
+        let (_fixture, device) = Fixture::open(ES30, no_buffer(), &[]);
+        let memory: &dyn MemoryOps = &device;
+        let handle = memory.allocate(16, WRITE | BufferUsage::STORAGE).unwrap();
+        let (sender, done) = std::sync::mpsc::channel();
+        let callback = Box::new(move |result| sender.send(result).unwrap());
+        memory.map_async(&handle, MapMode::Write, 0, 16, callback);
+        assert_eq!(
+            done.try_recv(),
+            Ok(Err(ContractError::Unsupported {
+                op: "map_async",
+                backend: BackendKind::Gl,
+            }))
+        );
     }
 
     #[test]

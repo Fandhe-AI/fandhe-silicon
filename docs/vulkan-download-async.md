@@ -10,10 +10,11 @@
 
 ## 呼び出しの時点
 
-- 投入の完了を待たずに戻る。feature `native-blocking-wait` の有無で変わらない。別のスレッドの `wait_blocking`・`wait_device` が待つ間は、投入済みの表の錠が空くまで待たされる
+- 投入の完了を待たずに戻る。feature `native-blocking-wait` の有無で変わらない。device はスレッドをまたげない（`Send` でも `Sync` でもない）ので、`wait_blocking`・`wait_device` の待ちとは重ならない
 - 照らす順は `download_blocking` と同じ（ロスト → 別の device → 表に無い・世代違い → 確かめていない解決先 → 用途 `DOWNLOAD` → 範囲）。使用中のバッファは拒まない
 - 拒否・長さ 0・待つ投入の無い読み戻しは、呼び出しの中で callback を 1 回呼ぶ。結果の領域は呼び出しの時点で確保し、できなければ `AllocationFailed`。長さ 0 は使用中のバッファでも待たず、バッファの領域に触らずに空の列を渡す
 - 待つのは、呼び出しの時点で終わりを確かめていない投入のうち、そのバッファを使った番号。ほかの投入は、終わっていなくても失敗していても待たない
+- バッファを最後に使った投入が呼ぶ前に失敗して終わっていれば、内容を渡さず `DeviceLost`（`download_blocking` も同じ）。Vulkan で投入が失敗として終わるのは device のロストだけである。`download_blocking` は、入口の照らしの後に呼び出しの中の回収で失敗が分かったときも `DeviceLost`（長さ 0 は見ない）。試験は `only_a_reclaimed_failure_of_the_last_use_is_reported` と、device の要る `reads_of_a_buffer_whose_last_use_failed_unobserved_are_lost`・`a_blocking_read_does_not_return_bytes_of_a_failure_found_inside_the_call`
 
 ## 配達の点
 

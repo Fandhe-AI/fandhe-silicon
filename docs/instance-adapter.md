@@ -190,6 +190,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `CommandQueue::begin_capture` | `cap:CAPTURE_REGION` |
 | `Device::start_capture` | `cap:CAPTURE_DEVICE` |
 | `MemoryOps::allocate_placed`・`is_write_combined`・`prefetch_buffer`・`advise_buffer`・`discard_buffer`・`discard_and_prefetch_buffer` | `cap:MEMORY_PLACEMENT` |
+| `MemoryOps::create_heap`・`place_buffer`・`heap_max_available`・`heap_purgeable_state`・`buffer_requirements`・`dedicated_requirement` | `cap:MEMORY_HEAP` |
 
 拒むかは、能力の問合せの絞りと同じ判定で決まる。操作の試験は `crates/core/tests/scoped_device_strict.rs`。
 

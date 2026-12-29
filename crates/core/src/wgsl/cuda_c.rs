@@ -1,5 +1,5 @@
 //! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。背後実装へは `__backend_translate_cuda_c` だけを渡す。
-//! 組み立ては MSL の出力（`msl`）と共通で、言語で違う字句は `dialect` から引く。
+//! 組み立ては MSL の出力（`msl`）と共通で、組み立てから分けた字句は `dialect` から引く。
 //!
 //! 出力は型の宣言、利用者の関数（参照先が先）、入口の順に並ぶ。
 //! 受ける文・式・型だけを通し、ほかは固定の英語の句で断る。
@@ -849,7 +849,7 @@ impl<'t> Translator<'t, '_> {
                 let text = match &d.initializer {
                     Some(initializer) => self.value(initializer, &ty)?.text,
                     // 代入では、まとまりの 0 に型の名前が要る。
-                    None if hoisted && Kind::of(&ty).is_err() => format!("{spelled}{{}}"),
+                    None if hoisted && Kind::of(&ty).is_err() => self.dialect.empty_value(&spelled),
                     None => zero(self.dialect, &ty),
                 };
                 if hoisted {
@@ -1050,13 +1050,12 @@ impl<'t> Translator<'t, '_> {
     #[inline(never)]
     fn repeat(&mut self, parts: &Repeat<'_>) -> Result<(), &'static str> {
         let remaining = self.temporary()?;
-        let (wide, suffix) = (self.dialect.wide(), self.dialect.suffix());
-        self.out
-            .line(&format!("  {wide} {remaining} = {}{suffix};", u64::MAX))?;
+        let start = self.dialect.counter_start(&remaining);
+        self.out.line(&format!("  {start}"))?;
         self.out.line("  while (true) {")?;
-        self.break_when(&format!("{remaining} == 0{suffix}"))?;
-        self.out
-            .line(&format!("  {remaining} = {remaining} - 1{suffix};"))?;
+        self.break_when(&self.dialect.counter_ended(&remaining))?;
+        let step = self.dialect.counter_step(&remaining);
+        self.out.line(&format!("  {step}"))?;
         if let Some(condition) = parts.condition {
             let condition = self.condition(condition)?;
             self.break_when(&format!("!{condition}"))?;
@@ -1125,9 +1124,9 @@ fn fields(ty: &str, count: usize) -> String {
 }
 
 /// 初期値の無い `var` の字句。
-fn zero(dialect: Dialect, ty: &Type) -> String {
+pub(super) fn zero(dialect: Dialect, ty: &Type) -> String {
     match Kind::of(ty) {
         Ok(kind) => kind.zero(dialect),
-        Err(_) => "{}".to_string(),
+        Err(_) => dialect.empty().to_string(),
     }
 }

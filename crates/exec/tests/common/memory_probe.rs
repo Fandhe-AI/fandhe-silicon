@@ -289,6 +289,11 @@ impl MemoryOps for MemoryProbe {
         self.inner.memory().release_residency_set(set)
     }
 
+    fn release_heap(&self, heap: fandhe_silicon_core::memory::HeapHandle) {
+        let _ = self.enter(MemCall::Other("release_heap"));
+        self.inner.memory().release_heap(heap)
+    }
+
     fn set_residency_priority(
         &self,
         buffer: &BufferHandle,

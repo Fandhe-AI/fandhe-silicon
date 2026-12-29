@@ -15,7 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 口 | `impl MemoryOps for CudaDevice` の `download_async`。待つ投入が無ければ呼び出しの中で読んで callback を 1 回呼び、あれば登録して戻る | `git grep -n "fn download_async" -- crates/contract/src/backend_cuda.rs` |
 | 呼び出しの時点の検査 | `CudaDevice::begin_async_read`（検査・待つ投入の判定・登録を表の錠の中で 1 回に行う）・`begin_read`（範囲の検査と結果の領域の確保）。結果は `AsyncStart`（`Registered`・`Now`・`Failed`）。`Now` は `finish_read` で読む | `git grep -n "fn begin_async_read\|fn begin_read\|enum AsyncStart\|fn finish_read" -- crates/contract/src/backend_cuda.rs` |
-| 待つ投入 | `Submissions::read_waits`（そのバッファを使う投入のうち、呼び出しの中の回収の後も表に残るもの・`wait_blocking` の待ちが失敗したもの・解決の書き込みが残るものの全部。範囲が空の読み出しは何も見ず、対応付けは範囲が空でも見る）と `judge_waits`（未完了があれば待ち、次に失敗が 1 つでもあれば `Failed`）。`wait_target`・`async_wait_target` は、`download_blocking` が転送の前に stream の直近の投入を待つのに使う | `git grep -n "fn read_waits\|fn judge_waits\|fn wait_target\|fn async_wait_target" -- crates/contract/src/backend_cuda.rs` |
+| 待つ投入 | `Submissions::read_waits`（そのバッファを使う投入のうち、呼び出しの中の回収の後も表に残るもの・`wait_blocking` の待ちが失敗したもの・解決の書き込みが残るものの全部と、最も新しい番号（最後に使った投入）が失敗していればそれ（全体を書いた `upload` が打ち消した番号は除く）。範囲が空の読み出しは何も見ず、対応付けは範囲が空でも見る）と `judge_waits`（未完了があれば待ち、次に失敗が 1 つでもあれば `Failed`）。`wait_target`・`async_wait_target` は、`download_blocking` が転送の前に stream の直近の投入を待つのに使う | `git grep -n "fn read_waits\|fn judge_waits\|fn wait_target\|fn async_wait_target" -- crates/contract/src/backend_cuda.rs` |
 | 登録簿 | `ReadbackWait`（待つ読み戻し 1 件）・`ReadbackJudgement`（`Ready`・`Failed`・`Lost`）。`Submissions` の `register_readback`・`take_due_readbacks`・`take_stale_readbacks`・`take_readbacks_of`・`take_all_readbacks` | `git grep -n "struct ReadbackWait\|enum ReadbackJudgement\|fn register_readback\|fn take_due_readbacks\|fn take_stale_readbacks\|fn take_readbacks_of\|fn take_all_readbacks" -- crates/contract/src/backend_cuda.rs` |
 | 配達 | `drive_callbacks`・`drive_callbacks_blocking`・`drive_callbacks_catching`（駆動の本体）・`deliver_readbacks`・`run_readbacks`。転送は `readback_stream`（device ごとの別の stream）・`enqueue_transfer`・`start_transfer`、完了の確かめは `take_finished_transfers`・`finish_in_flight` | `git grep -n "fn drive_callbacks\|fn deliver_readbacks\|fn run_readbacks\|fn readback_stream\|fn enqueue_transfer\|fn start_transfer\|fn take_finished_transfers\|fn finish_in_flight" -- crates/contract/src/backend_cuda.rs` |
 | 印 | `ReadbackMarks`（バッファの識別子ごとの読み戻しの数）・`ReadbackMark`（`Drop` で外す guard） | `git grep -n "struct ReadbackMarks\|struct ReadbackMark" -- crates/contract/src/backend_cuda.rs` |
@@ -33,10 +33,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 2 | `DOWNLOAD` の無い用途 | `InvalidArgument` | 呼び出しの中 | `download_async_without_download_usage_calls_back_once_with_invalid_argument` |
 | 3 | 範囲が確保長を超える・`u64` であふれる | `InvalidArgument` | 呼び出しの中 | `download_async_beyond_the_length_calls_back_inside_the_call_with_invalid_argument`・`download_async_beyond_the_length_gives_invalid_argument_without_native_blocking_wait` |
 | 4 | 範囲が空 | `Ok(空の Vec)`。待つ投入の有無によらず登録も転送もしない | 呼び出しの中 | `download_async_with_an_empty_range_calls_back_once_with_empty_bytes`・`download_async_of_zero_length_calls_back_with_an_empty_vec`・`only_a_mapping_watches_uses_for_an_empty_range` |
-| 5 | 待つ投入が無い（このバッファを使う投入が全部、呼んだ時点で終わっている。呼ぶ前に終わって失敗した投入は見ない） | 書いた値の `Ok(Vec)`。device の stream の転送と同期まで呼び出しの中で終える | 呼び出しの中 | `download_async_calls_back_once_with_the_same_bytes`・`download_async_calls_back_once_with_the_written_bytes`・`download_async_calls_back_once_without_native_blocking_wait`・`read_waits_skips_finished_uses_and_keeps_wait_failures` |
+| 5 | 待つ投入が無い（このバッファを使う投入が全部、呼んだ時点で終わっていて、最後に使った投入が成功している。呼ぶ前に終わって失敗した投入は、後の投入が使っていれば見ない。最後に使った投入が失敗していても、その後に確保の全体を書く `upload` が成功していれば、ここに当たる） | 書いた値の `Ok(Vec)`。device の stream の転送と同期まで呼び出しの中で終える | 呼び出しの中 | `download_async_calls_back_once_with_the_same_bytes`・`download_async_calls_back_once_with_the_written_bytes`・`download_async_calls_back_once_without_native_blocking_wait`・`read_waits_skips_finished_uses_and_keeps_wait_failures` |
 | 6 | このバッファを使う投入に未完了のものがある | 登録して戻る。callback は呼ばない | 駆動の点（次の節） | `download_async_returns_before_a_gated_writer_finishes_and_delivers_after_the_gate_opens`・`a_read_back_waits_for_every_use_not_only_the_newest` |
 
-- このバッファを使う投入に未完了のものが無くても、次のどちらかに当たれば、呼び出しの中で `BackendFailure`。
+- このバッファを使う投入に未完了のものが無くても、次のどれかに当たれば、呼び出しの中で `BackendFailure`（長さ 0 の読み出しを除く）。
+  最後に使った投入が失敗して終わっている（`a_failed_last_use_fails_a_read_started_after_it_finished`）。
   `wait_blocking` の待ちが失敗した投入を使う（`read_waits_skips_finished_uses_and_keeps_wait_failures`）。回収がほかの
   未完了の投入で止まって表に残った、このバッファの投入が、全部終わっていて失敗を含む
   （`a_failed_use_behind_another_buffers_pending_one_is_judged_at_once`）。
@@ -104,7 +105,11 @@ module `readback_wait_tests`（`#[cfg(test)]`）。
 | ---- | -------- |
 | `a_read_back_fails_when_an_earlier_use_fails_and_the_later_one_succeeds` | 先の投入の失敗と後の投入の成功の順でも `Failed` |
 | `a_read_back_waits_for_every_use_not_only_the_newest` | 後の投入だけが完了した間は配らない |
-| `read_waits_skips_finished_uses_and_keeps_wait_failures` | 呼ぶ前に終わって失敗した投入は見ず、待ちが失敗した番号は見る |
+| `read_waits_skips_finished_uses_and_keeps_wait_failures` | 呼ぶ前に終わって失敗した投入は後の投入が使っていれば見ず、待ちが失敗した番号は見る |
+| `a_failed_last_use_fails_a_read_started_after_it_finished` | 最後に使った投入の失敗は、回収済みでも `Failed` |
+| `only_a_whole_upload_over_a_known_failed_last_use_marks_it` | 打ち消すのは、失敗の分かった最後の使いの後に全体を書く `upload` だけ（一部・長さ 0 は打ち消さない） |
+| `a_marked_failure_is_not_seen_until_a_later_use_fails` | 打ち消した失敗は読み出しが見ず、使用中の判定は変わらず、後の投入の失敗は見る |
+| `a_later_use_hides_an_earlier_finished_failure` | 後の投入が使うと、前の失敗は見ない |
 | `a_failed_use_behind_a_pending_one_is_still_watched` | 回収が止まった後ろの失敗した投入も見て `Failed` |
 | `only_a_mapping_watches_uses_for_an_empty_range` | 範囲が空の読み出しは投入を見ず、対応付けは見る |
 | `a_failed_use_behind_another_buffers_pending_one_is_judged_at_once` | ほかのバッファの未完了で回収が止まった後ろの失敗は、呼び出しの時点で `Failed` |
@@ -151,6 +156,7 @@ module `tests` の関連分。
 | 同上 | `other_operations_do_not_wait_for_a_download_blocking_in_progress` | 読み戻しの最中でも、ほかの操作はその終わりを待たずに戻る |
 | 同上 | `a_failed_writer_gives_a_backend_failure_and_not_the_bytes` | 書き手の失敗で 1 回 `BackendFailure`、書き込み前の値は渡さず、ロストへ移らない |
 | 同上 | `a_failed_earlier_writer_fails_the_read_back_after_a_later_one_succeeds` | 先の書き手だけの失敗で、後の書き手が成功しても `BackendFailure` |
+| 同上 | `reads_after_a_failed_last_use_fail_until_a_later_use_succeeds` | 最後に使った投入の失敗の後は、一部だけの `upload` の後でも 3 つの読み出しが `BackendFailure`、全体の `upload` の後は読め、後の投入の成功でも読める |
 | 同上 | `download_blocking_fails_after_an_earlier_use_failed_and_a_later_one_succeeded` | 先の投入の待ちの失敗の後、後の投入が成功しても `download_blocking` は `BackendFailure`、ロストへ移らない |
 
 ### 結合試験

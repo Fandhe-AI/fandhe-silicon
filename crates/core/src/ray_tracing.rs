@@ -1,7 +1,16 @@
 //! 加速構造の型（TASK-684）。
 //!
-//! feature の条件なしで公開される。背後実装の API は呼ばず、BLAS を指す不透明な handle と、
-//! 加速構造の入力の頂点の形式の値の型を置く。
+//! feature の条件なしで公開される。背後実装の API は呼ばず、BLAS を指す不透明な handle、
+//! 加速構造の入力の頂点の形式の値の型、TLAS の値とそのインスタンスの型、
+//! BLAS の圧縮の準備の状態の型を置く。
+
+use core::ops::Range;
+
+use crate::error::ContractError;
+
+mod compaction;
+
+pub use compaction::BlasCompaction;
 
 /// BLAS を指す不透明な handle。
 ///
@@ -169,5 +178,236 @@ impl AccelerationStructureVertexFormat {
             | Self::Snorm16x2
             | Self::Snorm16x4 => true,
         }
+    }
+}
+
+/// TLAS の槽に置くインスタンス。
+///
+/// BLAS の識別（世代・識別子・device の識別子）の写しを持つ。BLAS は所有しない。
+///
+/// ```
+/// use fandhe_silicon_core::ray_tracing::{BlasHandle, TlasInstance};
+/// let blas = BlasHandle::__backend_new(5, 3, 1);
+/// let mut instance = TlasInstance::new(&blas);
+/// drop(blas);
+/// assert_eq!(instance.__backend_blas_id(), 3);
+/// instance.set_blas(&BlasHandle::__backend_new(6, 4, 1));
+/// assert_eq!(instance.__backend_blas_id(), 4);
+/// ```
+///
+/// 構造体式は拒まれる。
+///
+/// ```compile_fail,E0451
+/// use fandhe_silicon_core::ray_tracing::TlasInstance;
+/// let _ = TlasInstance { blas_generation: 5, blas_id: 3, blas_device_id: 1 };
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct TlasInstance {
+    blas_generation: u64,
+    blas_id: u64,
+    blas_device_id: u64,
+}
+
+impl TlasInstance {
+    /// `blas` の識別を写したインスタンスを作る。
+    #[must_use]
+    pub fn new(blas: &BlasHandle) -> Self {
+        Self {
+            blas_generation: blas.generation,
+            blas_id: blas.id,
+            blas_device_id: blas.device_id,
+        }
+    }
+
+    /// 指す BLAS を `blas` の識別に差し替える。
+    pub fn set_blas(&mut self, blas: &BlasHandle) {
+        *self = Self::new(blas);
+    }
+
+    /// 背後実装向けの読み出しの口（BLAS の世代）。
+    #[doc(hidden)]
+    pub fn __backend_blas_generation(&self) -> u64 {
+        self.blas_generation
+    }
+
+    /// 背後実装向けの読み出しの口（BLAS の識別子）。
+    #[doc(hidden)]
+    pub fn __backend_blas_id(&self) -> u64 {
+        self.blas_id
+    }
+
+    /// 背後実装向けの読み出しの口（BLAS の device の識別子）。
+    #[doc(hidden)]
+    pub fn __backend_blas_device_id(&self) -> u64 {
+        self.blas_device_id
+    }
+}
+
+/// TLAS を表す値。識別とインスタンスの槽を持つ。
+///
+/// 欄は非公開で、`Clone`・`Copy` を実装しない。槽の中身は照らさない。
+///
+/// ```
+/// use fandhe_silicon_core::ray_tracing::{BlasHandle, Tlas, TlasInstance};
+/// let mut tlas = Tlas::__backend_new(5, 3, 1, 2)?;
+/// let blas = BlasHandle::__backend_new(8, 7, 1);
+/// if let Some(slot) = tlas.get_mut_single(0) {
+///     *slot = Some(TlasInstance::new(&blas));
+/// }
+/// assert_eq!(tlas.get().len(), 2);
+/// assert_eq!(tlas.lowest_unmodified(), 1);
+/// # Ok::<(), fandhe_silicon_core::error::ContractError>(())
+/// ```
+///
+/// 構造体式は拒まれる。
+///
+/// ```compile_fail,E0451
+/// use fandhe_silicon_core::ray_tracing::Tlas;
+/// let _ = Tlas {
+///     generation: 5,
+///     id: 3,
+///     device_id: 1,
+///     slots: Vec::new(),
+///     lowest_unmodified: 0,
+/// };
+/// ```
+///
+/// `clone` は呼べない。
+///
+/// ```compile_fail,E0599
+/// use fandhe_silicon_core::ray_tracing::Tlas;
+/// let tlas = Tlas::__backend_new(5, 3, 1, 2)?;
+/// let _ = tlas.clone();
+/// # Ok::<(), fandhe_silicon_core::error::ContractError>(())
+/// ```
+///
+/// 値で受ける関数に渡した後は使えない。
+///
+/// ```compile_fail,E0382
+/// use fandhe_silicon_core::ray_tracing::Tlas;
+/// fn consume(_: Tlas) {}
+/// let tlas = Tlas::__backend_new(5, 3, 1, 2)?;
+/// consume(tlas);
+/// consume(tlas);
+/// # Ok::<(), fandhe_silicon_core::error::ContractError>(())
+/// ```
+#[derive(Debug)]
+pub struct Tlas {
+    generation: u64,
+    id: u64,
+    device_id: u64,
+    slots: Vec<Option<TlasInstance>>,
+    lowest_unmodified: u32,
+}
+
+impl Tlas {
+    /// 背後実装向けの組み立ての口。空の槽を `max_instances` 個持つ値を作る。
+    ///
+    /// `max_instances` の上限は呼ぶ側が先に照らす。識別の値は検査しない。
+    ///
+    /// # Errors
+    ///
+    /// 槽を確保できなければ `ContractError::AllocationFailed`。
+    #[doc(hidden)]
+    pub fn __backend_new(
+        generation: u64,
+        id: u64,
+        device_id: u64,
+        max_instances: u32,
+    ) -> Result<Self, ContractError> {
+        let slots = empty_slots(usize::try_from(max_instances).unwrap_or(usize::MAX))?;
+        Ok(Self {
+            generation,
+            id,
+            device_id,
+            slots,
+            lowest_unmodified: 0,
+        })
+    }
+
+    /// 背後実装向けの読み出しの口（世代）。
+    #[doc(hidden)]
+    pub fn __backend_generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// 背後実装向けの読み出しの口（識別子）。
+    #[doc(hidden)]
+    pub fn __backend_id(&self) -> u64 {
+        self.id
+    }
+
+    /// 背後実装向けの読み出しの口（device の識別子）。
+    #[doc(hidden)]
+    pub fn __backend_device_id(&self) -> u64 {
+        self.device_id
+    }
+
+    /// 全部の槽を返す。
+    #[must_use]
+    pub fn get(&self) -> &[Option<TlasInstance>] {
+        &self.slots
+    }
+
+    /// `range` の槽を書き換えられる形で返す。
+    ///
+    /// 返すときは [`Self::lowest_unmodified`] を `range.end` 以上にする（空の範囲も同じ）。
+    /// 向きが逆の範囲と、槽の数を超える範囲は `None` で、何も変えない。
+    pub fn get_mut_slice(&mut self, range: Range<usize>) -> Option<&mut [Option<TlasInstance>]> {
+        let end = u32::try_from(range.end).ok()?;
+        let part = self.slots.get_mut(range)?;
+        self.lowest_unmodified = self.lowest_unmodified.max(end);
+        Some(part)
+    }
+
+    /// 位置 `index` の槽を書き換えられる形で返す。
+    ///
+    /// 返すときは [`Self::lowest_unmodified`] を `index + 1` 以上にする。
+    /// 槽の数以上の位置は `None` で、何も変えない。
+    pub fn get_mut_single(&mut self, index: usize) -> Option<&mut Option<TlasInstance>> {
+        let end = u32::try_from(index).ok()?.checked_add(1)?;
+        let slot = self.slots.get_mut(index)?;
+        self.lowest_unmodified = self.lowest_unmodified.max(end);
+        Some(slot)
+    }
+
+    /// 書き換えの口で返した槽の終わりの最大値。最初は 0 で、下がらない。
+    #[must_use]
+    pub fn lowest_unmodified(&self) -> u32 {
+        self.lowest_unmodified
+    }
+}
+
+/// 空の槽を `count` 個並べる。確保の失敗は `AllocationFailed`。
+fn empty_slots(count: usize) -> Result<Vec<Option<TlasInstance>>, ContractError> {
+    let mut slots = Vec::new();
+    slots
+        .try_reserve_exact(count)
+        .map_err(|_| ContractError::AllocationFailed {
+            requested_bytes: slot_bytes(count),
+        })?;
+    slots.resize_with(count, || None);
+    Ok(slots)
+}
+
+/// 槽 `count` 個のバイト数。`u64` に入らなければ `u64::MAX`。
+fn slot_bytes(count: usize) -> u64 {
+    u64::try_from(count)
+        .ok()
+        .zip(u64::try_from(size_of::<Option<TlasInstance>>()).ok())
+        .and_then(|(count, size)| count.checked_mul(size))
+        .unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_that_cannot_be_reserved_are_an_error() {
+        assert!(matches!(
+            empty_slots(usize::MAX),
+            Err(ContractError::AllocationFailed { .. })
+        ));
     }
 }

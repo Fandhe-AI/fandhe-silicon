@@ -5,6 +5,8 @@ use std::sync::Arc;
 use fandhe_silicon_core::adapter::{AdapterInfo, PowerPreference};
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::device::{Device, DeviceRequest};
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::diagnostic_message::LogKind;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::{InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
@@ -27,6 +29,14 @@ pub(crate) struct PartContext {
 pub(crate) trait BackendPart: Send + Sync {
     /// adapter を背後実装の順で返す。失敗は理由の文字列。
     fn adapters(self: Arc<Self>) -> Result<PartList, String>;
+
+    /// 前に受け取ってから、背後実装がためたログ。受け取ると空になる。古い順で、種類は背後実装が決める。
+    ///
+    /// 呼ぶのは、ログを利用者へ渡す列挙だけ。文は背後実装の側が出したものを含みうる。
+    #[cfg(feature = "sync-request")]
+    fn take_logs(&self) -> Vec<(LogKind, String)> {
+        Vec::new()
+    }
 }
 
 /// 部品 1 つの 1 回の列挙の結果。
