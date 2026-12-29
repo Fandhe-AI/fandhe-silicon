@@ -552,10 +552,14 @@ fn releasing_a_mapped_buffer_without_views_ends_its_mapping_at_once() {
     let device = new_device();
     for destroy in [false, true] {
         for (usage, mode) in [(readable(), MapMode::Read), (writable(), MapMode::Write)] {
-            let src = buffer(&device, usage);
+            let view = |buffer: &mut _| match mode {
+                MapMode::Read => device.mapped_range(buffer, 0, LEN).map(drop),
+                MapMode::Write => device.mapped_range_mut(buffer, 0, LEN).map(drop),
+            };
+            let mut src = buffer(&device, usage);
             device.upload(&src, 0, &ramp()).expect("upload");
             map_now(&device, &src, mode);
-            drop(device.mapped_range(&src, 0, LEN));
+            assert_eq!(view(&mut src), Ok(()));
             let maps = Arc::strong_count(&device.maps);
             let mut old = copy_of(&src);
             if destroy {
@@ -565,7 +569,7 @@ fn releasing_a_mapped_buffer_without_views_ends_its_mapping_at_once() {
             }
             assert_eq!(device.pending_release_count(), Some(0));
             assert_eq!(Arc::strong_count(&device.maps), maps);
-            assert!(invalid(&device.mapped_range(&old, 0, LEN)));
+            assert!(invalid(&view(&mut old)));
             assert!(invalid(&device.unmap(&mut old)));
             // 同じ大きさの確保は、前の対応付けを引き継がない。
             let next = buffer(&device, usage);
