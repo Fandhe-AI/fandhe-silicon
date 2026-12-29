@@ -13,6 +13,8 @@ use fandhe_silicon_core::capability::{
     Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
 use fandhe_silicon_core::device::{Device, DeviceRequest};
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::diagnostic_message::LogKind;
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 
 use super::clear::{self, Dialect};
@@ -96,6 +98,11 @@ impl BackendPart for GlPart {
             Err(reason) => list.warnings.push(reason.to_string()),
         }
         Ok(list)
+    }
+
+    #[cfg(feature = "sync-request")]
+    fn take_logs(&self) -> Vec<(LogKind, String)> {
+        self.context.take_debug_messages()
     }
 }
 

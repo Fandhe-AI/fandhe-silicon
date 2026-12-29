@@ -477,8 +477,8 @@ impl ExtensionCalls for SystemCalls {
 
 /// 非表示のウィンドウの context と、その GL の関数の表。
 ///
-/// 欄の順に落ちるので、context を消してから、ウィンドウを壊す。鍵は `Sync` を得るためのもので、順番（`Held`）を
-/// 取った側だけが取るので待たない。
+/// 欄の順に落ちるので、context を消してから、ウィンドウを壊す。鍵は `Sync` を得るためのもの。取るのは、
+/// 順番（`Held`）を取った側と、`release_failed` だけ。`release_failed` は作成の途中に呼ぶもので、待たない。
 struct WglSource {
     context: Mutex<PooledContext<SystemCalls>>,
     functions: gl::Functions,
@@ -486,6 +486,11 @@ struct WglSource {
 }
 
 impl MarkSource for WglSource {
+    fn release_failed(&self) -> bool {
+        let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
+        context.is_broken()
+    }
+
     fn mark(&self, _turn: &Held<'_>) -> Result<Current<'_>, String> {
         let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
         let binding = make_current(context)
