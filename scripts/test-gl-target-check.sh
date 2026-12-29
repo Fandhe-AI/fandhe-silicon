@@ -351,7 +351,7 @@ positive_control() {
   expect_results "${name}" 9 1
 }
 positive_control real-egl-ungated '#[cfg(not(target_os = "windows"))]' "${R_WINDOWS_EGL}"
-positive_control real-wgl-ungated '#[cfg(target_os = "windows")]' "${R_LINUX_WGL}"
+positive_control real-wgl-ungated '#[cfg(any(target_os = "windows", test))]' "${R_LINUX_WGL}"
 
 echo "test-gl-target-check: ${passed} passed, ${failed} failed"
 if [ "${failed}" -ne 0 ]; then
