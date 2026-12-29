@@ -8,7 +8,7 @@
 | -------- | ---- |
 | `crates/contract/src/map_ledger.rs` | 対応付けの状態と、ビューの貸し出しの数え（背後実装で共通。[buffer-map-ports](buffer-map-ports.md)） |
 | `crates/contract/src/backend_gl/mapping.rs` | 範囲の始まりと長さを GL の値にする変換。GL を呼ばない |
-| `crates/contract/src/backend_gl/map_views.rs` | CPU 側のメモリの持ち方と、ビューのスライスを作る所（`unsafe` は 2 か所） |
+| `crates/contract/src/backend_gl/map_views.rs` | CPU 側のメモリの持ち方と、ビューのスライスを作る所（`unsafe` はここだけに置く） |
 | `crates/contract/src/backend_gl/device/map_ops.rs` | 対応付けの待ちと通知、解除 |
 | `crates/contract/src/backend_gl/device/views.rs` | バッファの表から CPU 側のメモリを引いて貸す |
 
