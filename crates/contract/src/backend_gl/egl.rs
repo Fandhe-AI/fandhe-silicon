@@ -694,12 +694,7 @@ impl EglContext<'static, 'static> {
         // 表は、この context を持つ `EglSource` だけが使う。
         let functions = unsafe { gl::load::load(&mut address) };
         drop(binding);
-        let functions = functions.map_err(|error| {
-            unusable(match error {
-                gl::load::LoadError::Version(rejection) => rejection.to_string(),
-                other => format!("{other:?}"),
-            })
-        })?;
+        let functions = functions.map_err(|error| unusable(error.cause()))?;
         if self.broken.get() {
             return Err(unusable(
                 "eglMakeCurrent failed to release the context".into(),

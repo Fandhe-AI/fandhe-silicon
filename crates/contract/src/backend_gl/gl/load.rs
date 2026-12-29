@@ -20,6 +20,16 @@ pub(in super::super) enum LoadError {
     MissingFunction(&'static CStr),
 }
 
+impl LoadError {
+    /// 失敗の文に載せる原因。版の失敗は、値の形でなく文にする。
+    pub(in super::super) fn cause(&self) -> String {
+        match self {
+            Self::Version(rejection) => rejection.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+}
+
 /// `address` を関数の番地として扱えるか。0 のほか、1・2・3・-1 も、引けなかったことを表す値とする。
 pub(in super::super) fn is_function_address(address: *const c_void) -> bool {
     !matches!(address.addr(), 0..=3 | usize::MAX)
