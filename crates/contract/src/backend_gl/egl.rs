@@ -17,9 +17,13 @@ use std::ptr::{self, NonNull};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance::InstanceDescriptor;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use libloading::Library;
 
+use crate::instance::part::BackendPart;
+
+use super::adapter::GlPart;
 use super::context::{Held, MarkSource, SharedContext};
 use super::gl::{self, Current, HoldsCurrent};
 
@@ -347,13 +351,16 @@ impl Handle {
     }
 }
 
-// SAFETY: 中身は EGL のハンドルで、参照先をたどらない。EGL はどのスレッドからも呼べて、current はスレッドごとの状態
-// （EGL 1.5 の 3.7）。別のスレッドで current の context を current にしようとすると、EGL は `EGL_BAD_ACCESS` を返す
+// SAFETY: 中身は EGL のハンドルで、参照先をたどらない。EGL はどのスレッドからも呼べて（EGL 1.5 の 2.6）、current は
+// スレッドごとの状態（3.7）。別のスレッドで current の context を current にしようとすると、EGL は `EGL_BAD_ACCESS` を返す
 // （3.7.3）。context を current にするのは `into_shared`（関数の読み込みの間）と `mark` の 2 つで、どちらも値を落とすと
 // 外す。外せなかったとき（`EglContext::release`）や `Binding` を `mem::forget` したときは、current のまま context の値が
 // 落ちうるが、EGL は surface と context の破棄と終了を、current でなくなるまで遅らせる（3.5・3.7.2・3.2）。
-// display を得た接続を別のスレッドから
-// 使うときのウィンドウシステムの側の同期は、`NativeDisplay::new` の呼び手の約束。`Sync` は持たせない。
+// display・config・context・surface はこの同じ型で、context と一緒に別のスレッドへ渡る。呼び手が接続を渡した display
+// では、ウィンドウシステムの側の同期は `NativeDisplay::new` の呼び手の約束。`part` は接続を渡さないので、経路は
+// surfaceless か既定の display。既定の display で EGL の実装が内部に開く接続の扱いは、EGL の側の約束（2.6）に
+// 含まれると読む。初期化した display はほかのスレッドから使える（3.2）。同じ display は複数の部品で共有されうる。
+// `DisplayUses` が順に並べるのは初期化と終了だけで、ほかの呼び出しの重なりは 2.6 に依る。`Sync` は持たせない。
 unsafe impl Send for Handle {}
 
 /// EGL の display。得ただけで、初期化していない。もとの接続より長く生きない。
@@ -848,6 +855,34 @@ impl<'f, 'w> EglDisplay<'f, 'w> {
     }
 }
 
+/// GL の部品を作る。束ねた instance が部品を作る口（`PartCtor`）の形。
+///
+/// ウィンドウシステムへの接続は渡さない。display を得て context を作り、GL の関数の表を読み込む。
+/// 失敗は理由の文だけを返し、束ねた instance が GL を外して理由を残す。
+///
+/// 製品の口へつなぐ前に、次の 2 つの扱いを決める。
+///
+/// - 作成は、呼んだスレッドの current の context と、選んだ client API を置き換えて、戻さない。
+/// - ここで得る display はプロセスの中で共有されうるが、`DisplayUses` はこの crate の分しか数えない。
+///   最後の部品を落とすと、ほかの利用者がいても `eglTerminate` を呼ぶ。
+pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
+    part_from(open(None, descriptor.flags), descriptor.flags)
+}
+
+/// 得た display か、得るまでの失敗から、GL の部品を作る。
+fn part_from(
+    display: Result<EglDisplay<'static, 'static>, ContractError>,
+    flags: InstanceFlags,
+) -> Result<Arc<dyn BackendPart>, String> {
+    let context = display.and_then(|display| display.into_context(flags)?.into_shared());
+    match context {
+        Ok(context) => Ok(Arc::new(GlPart { context })),
+        // 種類は束ねた側が付けるので、文だけを返す。
+        Err(ContractError::DeviceUnavailable(reason)) => Err(reason),
+        Err(other) => Err(other.to_string()),
+    }
+}
+
 /// EGL のライブラリを開き、display を得て、config を選ぶ。
 pub(super) fn open(
     native: Option<NativeDisplay<'_>>,
@@ -893,8 +928,14 @@ mod tests {
     use std::cell::RefCell;
     use std::thread::{self, ThreadId};
 
+    use fandhe_silicon_core::backend_set::BackendSet;
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::instance::Instance;
+
     use super::super::context::EnterError;
     use super::*;
+    use crate::instance::BundledInstance;
+    use crate::instance::part::{PartCtor, PartList};
 
     const EGL_SUCCESS: i32 = 0x3000;
     const EGL_BAD_DISPLAY: i32 = 0x3008;
@@ -1177,10 +1218,11 @@ mod tests {
         done()
     }
 
-    /// `glGetString` の模擬。版だけを答える。
+    /// `glGetString` の模擬。GL の版とシェーダー言語の版だけを答える。
     extern "system" fn gl_string_of(name: u32) -> *const u8 {
         match name {
             0x1F02 => GL_VERSION_TEXT.get().as_ptr().cast(),
+            0x8B8C => c"3.30".as_ptr().cast(),
             _ => ptr::null(),
         }
     }
@@ -1851,5 +1893,143 @@ mod tests {
         // SAFETY: libc は、このプロセスにもう読み込まれていて、EGL の名前の関数を持たない。
         let opened = unsafe { Functions::open("libc.so.6") };
         assert!(opened.is_err());
+    }
+
+    /// 終了まで残る関数の表と使っている数で、初期化した display を作る。
+    fn lasting_display() -> EglDisplay<'static, 'static> {
+        let functions = Box::leak(Box::new(functions(None)));
+        let uses = Box::leak(Box::new(DisplayUses::new()));
+        ready(functions, uses, LOOKUP)
+    }
+
+    #[test]
+    fn a_display_becomes_a_part_that_lists_one_adapter() {
+        let part = part_from(Ok(lasting_display()), InstanceFlags::empty())
+            .map_err(drop)
+            .unwrap();
+        // 作成は、読み込みの間だけ context を current にする。
+        assert!(LIFE.take().ends_with(&["current", "release"]));
+        let list = Arc::clone(&part).adapters().unwrap();
+        assert_eq!(list.adapters.len(), 1);
+        assert_eq!(list.adapters[0].info().backend, BackendKind::Gl);
+        assert_eq!(LIFE.take(), ["current", "release"]);
+        drop(part);
+        // adapter が部品を持つ間は、context を壊さない。
+        assert!(LIFE.take().is_empty());
+        drop(list);
+        assert_eq!(LIFE.take(), ["destroy", "terminate"]);
+    }
+
+    /// EGL のライブラリを開けないときの部品の口。
+    fn without_library(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
+        let failure = open_library(false, |_| Err::<(), _>("missing")).unwrap_err();
+        part_from(Err(failure.into()), descriptor.flags)
+    }
+
+    /// display を得られないときの部品の口。
+    fn without_display(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
+        let failure = OpenFailure::Display {
+            route: Route::Default,
+            code: EGL_BAD_ALLOC,
+        };
+        part_from(Err(failure.into()), descriptor.flags)
+    }
+
+    // GL-8
+    #[test]
+    fn a_failure_before_the_display_leaves_no_gl_only_instance() {
+        for (ctor, reason) in [
+            (&without_library as &PartCtor, "Gl: unable to open libEGL"),
+            (&without_display, "Gl: failed to get default display"),
+        ] {
+            let mut descriptor = InstanceDescriptor::default();
+            descriptor.backends = BackendSet::GL;
+            let parts = [(BackendKind::Gl, ctor)];
+            let failure = BundledInstance::from_parts(&descriptor, BackendSet::GL, &parts)
+                .map(drop)
+                .unwrap_err();
+            assert!(matches!(failure, ContractError::DeviceUnavailable(_)));
+            let text = failure.to_string();
+            assert!(text.contains(reason), "{text}");
+        }
+    }
+
+    /// adapter を持たない、作れる部品。GL のほかの背後実装に当たる。
+    struct Empty;
+
+    impl BackendPart for Empty {
+        fn adapters(self: Arc<Self>) -> Result<PartList, String> {
+            Ok(PartList::default())
+        }
+    }
+
+    // GL-8
+    #[test]
+    fn a_failure_before_the_display_drops_gl_from_the_bundled_set() {
+        let other = |_: &InstanceDescriptor| Ok(Arc::new(Empty) as Arc<dyn BackendPart>);
+        for (ctor, reason) in [
+            (&without_library as &PartCtor, "unable to open libEGL"),
+            (&without_display, "failed to get default display"),
+        ] {
+            let mut descriptor = InstanceDescriptor::default();
+            descriptor.backends = BackendSet::GL.union(BackendSet::VULKAN);
+            let parts = [
+                (BackendKind::Gl, ctor),
+                (BackendKind::Vulkan, &other as &PartCtor),
+            ];
+            let instance =
+                BundledInstance::from_parts(&descriptor, descriptor.backends, &parts).unwrap();
+            assert_eq!(instance.backends(), BackendSet::VULKAN);
+            let [error] = instance.backend_errors() else {
+                panic!("{:?}", instance.backend_errors());
+            };
+            assert_eq!(error.backend, BackendKind::Gl);
+            let text = error.error.to_string();
+            assert!(text.contains(reason), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_context_that_is_not_created_gives_its_reason_without_a_part() {
+        let display = lasting_display();
+        CONTEXT.set(ptr::null_mut());
+        let reason = part_from(Ok(display), InstanceFlags::empty())
+            .map(drop)
+            .unwrap_err();
+        let failure = ContractError::DeviceUnavailable(reason.clone()).to_string();
+        // 理由の文は、種類の名前を重ねて持たない。
+        assert_eq!(failure.matches("unavailable").count(), 1, "{failure}");
+        assert!(
+            reason.contains("unable to create OpenGL or GLES 3.x context"),
+            "{reason}"
+        );
+        assert_eq!(LIFE.take().last(), Some(&"terminate"));
+    }
+
+    // GL-24
+    #[test]
+    fn the_flags_of_the_instance_reach_the_context() {
+        // `EGL_CONTEXT_FLAGS_KHR`。1.5 未満で debug の context を求める属性。
+        const FLAGS_KHR: i32 = 0x30FC;
+        const DEBUGGABLE: &CStr =
+            c"EGL_KHR_get_all_proc_addresses EGL_KHR_surfaceless_context EGL_KHR_create_context";
+        for (flags, debug) in [
+            (InstanceFlags::empty(), false),
+            (InstanceFlags::DEBUG, true),
+        ] {
+            let functions = Box::leak(Box::new(functions(None)));
+            let uses = Box::leak(Box::new(DisplayUses::new()));
+            let display = ready(functions, uses, DEBUGGABLE);
+            CREATED.take();
+            part_from(Ok(display), flags).map_err(drop).unwrap();
+            let created = CREATED.take();
+            assert_eq!(created[0].2.contains(&FLAGS_KHR), debug, "{flags:?}");
+        }
+    }
+
+    #[test]
+    fn the_part_has_the_shape_of_a_part_constructor() {
+        // 本物の EGL を開くので、呼ばない。
+        let _: &PartCtor = &part;
     }
 }
