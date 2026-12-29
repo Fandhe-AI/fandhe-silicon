@@ -3,7 +3,11 @@
 //! 公開の口だけで確かめる。どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
 #![cfg(all(
     feature = "shader-validation",
-    any(feature = "backend-vulkan", feature = "backend-cuda"),
+    any(
+        all(feature = "backend-metal", target_os = "macos"),
+        feature = "backend-vulkan",
+        feature = "backend-cuda"
+    ),
     not(target_arch = "wasm32")
 ))]
 
@@ -72,6 +76,15 @@ fn only_the_enabled_validation_is_refused<P: DeviceProvider>(kind: BackendKind) 
             .err(),
         plain
     );
+}
+
+#[cfg(all(feature = "backend-metal", target_os = "macos"))]
+#[test]
+#[ignore = "requires a Metal device"]
+fn metal_refuses_only_the_enabled_validation() {
+    only_the_enabled_validation_is_refused::<
+        fandhe_silicon_contract::backend_metal::MetalDeviceProvider,
+    >(BackendKind::Metal);
 }
 
 #[cfg(feature = "backend-vulkan")]
