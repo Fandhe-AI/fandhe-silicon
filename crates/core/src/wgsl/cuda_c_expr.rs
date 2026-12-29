@@ -69,15 +69,11 @@ impl Kind {
     pub(super) fn zero(self, dialect: Dialect) -> String {
         match self {
             Self::F32 => dialect.float_literal(0.0),
-            Self::I32 => int_literal(0),
+            Self::I32 => dialect.int_literal(0),
             Self::U32 => "0u".to_string(),
             Self::Bool => "false".to_string(),
         }
     }
-}
-
-fn int_literal(value: i32) -> String {
-    format!("(int){}u", u32::from_ne_bytes(value.to_ne_bytes()))
 }
 
 /// 値の字句（リテラルか、後で書き換わらない名前の道）と型。
@@ -260,7 +256,12 @@ fn scalar_operation(
     // 割れない組の条件。
     let undivided = || {
         if signed {
-            format!("{b} == (int)0u || ({a} == (int)2147483648u && {b} == (int)4294967295u)")
+            format!(
+                "{b} == {} || ({a} == {} && {b} == {})",
+                dialect.int_literal(0),
+                dialect.int_literal(i32::MIN),
+                dialect.int_literal(-1),
+            )
         } else {
             format!("{b} == 0u")
         }
@@ -279,7 +280,8 @@ fn scalar_operation(
             return Ok(format!("{} ? {zero} : {a} % {b}", undivided()));
         }
         Op::ShiftLeft if signed => {
-            return Ok(format!("(int)((unsigned int){a} << ({b} & 31u))"));
+            let shifted = format!("({} << ({b} & 31u))", dialect.cast(Kind::U32, a));
+            return Ok(dialect.cast(Kind::I32, &shifted));
         }
         Op::ShiftLeft if integer => return Ok(format!("{a} << ({b} & 31u)")),
         Op::ShiftRight if integer => return Ok(format!("{a} >> ({b} & 31u)")),
@@ -287,7 +289,8 @@ fn scalar_operation(
     };
     Ok(
         if signed && matches!(operator, Op::Add | Op::Subtract | Op::Multiply) {
-            format!("(int)((unsigned int){a} {symbol} (unsigned int){b})")
+            let (a, b) = (dialect.cast(Kind::U32, a), dialect.cast(Kind::U32, b));
+            dialect.cast(Kind::I32, &format!("({a} {symbol} {b})"))
         } else {
             format!("{a} {symbol} {b}")
         },
@@ -306,17 +309,19 @@ fn right_leaf(operator: BinaryOperator, leaf: Scalar) -> Scalar {
 fn float_to_int(dialect: Dialect, x: &str, kind: Kind) -> Result<String, &'static str> {
     Ok(match kind {
         Kind::I32 => format!(
-            "{x} >= {} ? {} : {x} > {} ? (int){x} : {x} == {x} ? {} : {}",
+            "{x} >= {} ? {} : {x} > {} ? {} : {x} == {x} ? {} : {}",
             dialect.float_literal(2_147_483_520.0),
-            int_literal(2_147_483_520),
+            dialect.int_literal(2_147_483_520),
             dialect.float_literal(-2_147_483_648.0),
-            int_literal(i32::MIN),
-            int_literal(0),
+            dialect.cast(Kind::I32, x),
+            dialect.int_literal(i32::MIN),
+            dialect.int_literal(0),
         ),
         Kind::U32 => format!(
-            "{x} >= {} ? 4294967040u : {x} > {} ? (unsigned int){x} : 0u",
+            "{x} >= {} ? 4294967040u : {x} > {} ? {} : 0u",
             dialect.float_literal(4_294_967_040.0),
             dialect.float_literal(0.0),
+            dialect.cast(Kind::U32, x),
         ),
         _ => return Err(UNSUPPORTED_EXPRESSION),
     })
@@ -328,15 +333,13 @@ fn converted(dialect: Dialect, from: Kind, to: Kind, x: &str) -> Result<String, 
     Ok(match (from, to) {
         _ if from == to => x.to_string(),
         (F32, I32 | U32) => return float_to_int(dialect, x, to),
-        (I32 | U32, F32) => format!("(float){x}"),
-        (U32, I32) => format!("(int){x}"),
-        (I32, U32) => format!("(unsigned int){x}"),
+        (I32 | U32, F32) | (U32, I32) | (I32, U32) => dialect.cast(to, x),
         (Bool, F32) => format!(
             "{x} ? {} : {}",
             dialect.float_literal(1.0),
             to.zero(dialect)
         ),
-        (Bool, I32) => format!("{x} ? {} : {}", int_literal(1), to.zero(dialect)),
+        (Bool, I32) => format!("{x} ? {} : {}", dialect.int_literal(1), to.zero(dialect)),
         (Bool, U32) => format!("{x} ? 1u : {}", to.zero(dialect)),
         (F32 | I32 | U32, Bool) => format!("{x} != {}", from.zero(dialect)),
         _ => return Err(UNSUPPORTED_EXPRESSION),
@@ -350,11 +353,10 @@ fn reinterpreted(dialect: Dialect, from: Kind, to: Kind, x: &str) -> Result<Stri
         (Bool, _) | (_, Bool) => return Err(UNSUPPORTED_EXPRESSION),
         _ if from == to => x.to_string(),
         (F32, U32) => dialect.float_to_bits(x),
-        (F32, I32) => format!("(int){}", dialect.float_to_bits(x)),
+        (F32, I32) => dialect.cast(I32, &dialect.float_to_bits(x)),
         (U32, F32) => dialect.float_from_bits(x),
-        (I32, F32) => dialect.float_from_bits(&format!("(unsigned int){x}")),
-        (U32, I32) => format!("(int){x}"),
-        (I32, U32) => format!("(unsigned int){x}"),
+        (I32, F32) => dialect.float_from_bits(&dialect.cast(U32, x)),
+        (U32, I32) | (I32, U32) => dialect.cast(to, x),
         _ => return Err(UNSUPPORTED_EXPRESSION),
     })
 }
@@ -376,10 +378,14 @@ fn builtin_leaf(
     };
     Ok(match (name, kind, args) {
         ("abs", F32, [x]) => dialect.math("fabs", x),
-        ("abs", I32, [x]) => format!(
-            "{x} < {} ? (int)(0u - (unsigned int){x}) : {x}",
-            int_literal(0)
-        ),
+        ("abs", I32, [x]) => {
+            let negated = format!("(0u - {})", dialect.cast(U32, x));
+            format!(
+                "{x} < {} ? {} : {x}",
+                dialect.int_literal(0),
+                dialect.cast(I32, &negated)
+            )
+        }
         ("abs", U32, [x]) => x.clone(),
         ("min", F32, [x, y]) => dialect.math("fmin", &format!("{x}, {y}")),
         ("min", I32 | U32, [x, y]) => format!("{x} < {y} ? {x} : {y}"),
@@ -395,11 +401,11 @@ fn builtin_leaf(
             dialect.float_literal(-1.0)
         ),
         ("sign", I32, [x]) => {
-            let zero = int_literal(0);
+            let zero = dialect.int_literal(0);
             format!(
                 "{x} > {zero} ? {} : {x} < {zero} ? {} : {zero}",
-                int_literal(1),
-                int_literal(-1)
+                dialect.int_literal(1),
+                dialect.int_literal(-1)
             )
         }
         ("saturate", F32, [x]) => clamped(x, &zero, &one),
@@ -454,7 +460,7 @@ enum Piece<'v> {
 fn scalar_literal(dialect: Dialect, value: &ScalarValue) -> Result<String, &'static str> {
     Ok(match value {
         ScalarValue::F32(v) => dialect.float_literal(*v),
-        ScalarValue::I32(v) => int_literal(*v),
+        ScalarValue::I32(v) => dialect.int_literal(*v),
         ScalarValue::U32(v) => format!("{v}u"),
         ScalarValue::Bool(v) => v.to_string(),
         _ => return Err(UNSUPPORTED_TYPE),
@@ -1349,7 +1355,8 @@ impl Translator<'_, '_> {
             let apply = |x: String| -> Result<String, &'static str> {
                 Ok(match (operation.operator, kind) {
                     (UnaryOperator::Negation, Kind::I32) => {
-                        format!("(int)(0u - (unsigned int){x})")
+                        let negated = format!("(0u - {})", self.dialect.cast(Kind::U32, &x));
+                        self.dialect.cast(Kind::I32, &negated)
                     }
                     (UnaryOperator::Negation, Kind::F32) => format!("-{x}"),
                     (UnaryOperator::LogicalNot, Kind::Bool) => format!("!{x}"),
@@ -1507,7 +1514,7 @@ impl Translator<'_, '_> {
             let (a, b) = (side(left, path), side(right, path));
             let text = scalar_operation(self.dialect, operator, kind, &a, &b)?;
             *path = if narrows {
-                format!("(bool)({text})")
+                self.dialect.cast(Kind::Bool, &format!("({text})"))
             } else {
                 text
             };
@@ -1693,13 +1700,16 @@ impl Translator<'_, '_> {
             let (x, y) = (side(a, path), side(b, path));
             terms.push(match kind {
                 Kind::F32 | Kind::U32 => format!("{x} * {y}"),
-                Kind::I32 => format!("(unsigned int){x} * (unsigned int){y}"),
+                Kind::I32 => {
+                    let x = self.dialect.cast(Kind::U32, &x);
+                    format!("{x} * {}", self.dialect.cast(Kind::U32, &y))
+                }
                 Kind::Bool => return Err(UNSUPPORTED_EXPRESSION),
             });
         }
         let sum = terms.join(" + ");
         Ok(if kind == Kind::I32 {
-            format!("(int)({sum})")
+            self.dialect.cast(Kind::I32, &format!("({sum})"))
         } else {
             sum
         })
@@ -1899,7 +1909,7 @@ impl Translator<'_, '_> {
     ) -> Result<(), &'static str> {
         let place = self.typed_place(target)?;
         let one = match Kind::of(&place.ty)? {
-            Kind::I32 => int_literal(1),
+            Kind::I32 => self.dialect.int_literal(1),
             Kind::U32 => "1u".to_string(),
             _ => return Err(UNSUPPORTED_STATEMENT),
         };

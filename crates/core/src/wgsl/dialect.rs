@@ -2,7 +2,7 @@
 //!
 //! 文と式の組み立ては `cuda_c`・`cuda_c_expr` が持ち、言語で綴りが変わる所だけをここから引く。
 
-use super::cuda_c_expr::Input;
+use super::cuda_c_expr::{Input, Kind};
 use super::msl::input_name;
 
 /// 出力の言語。
@@ -43,6 +43,17 @@ impl Dialect {
             Self::CudaC => "ull",
             Self::Msl => "ul",
         }
+    }
+
+    /// 字句 `x` を型 `to` の値に変換する字句。
+    pub(super) fn cast(self, to: Kind, x: &str) -> String {
+        format!("({}){x}", to.spelled())
+    }
+
+    /// `i32` の値の字句。ビットの並びを `unsigned int` のリテラルで書いて変換する。
+    pub(super) fn int_literal(self, value: i32) -> String {
+        let bits = u32::from_ne_bytes(value.to_ne_bytes());
+        self.cast(Kind::I32, &format!("{bits}u"))
     }
 
     /// `unsigned int` の字句 `x` のビットの並びを `float` にする字句。
