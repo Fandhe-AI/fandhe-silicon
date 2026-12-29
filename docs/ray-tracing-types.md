@@ -4,8 +4,8 @@
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 実装 | `crates/core/src/ray_tracing.rs` |
-| 公開のパス | `fandhe_silicon_core::ray_tracing::{BlasHandle, AccelerationStructureVertexFormat, Tlas, TlasInstance}` |
+| 実装 | `crates/core/src/ray_tracing.rs`・`crates/core/src/ray_tracing/compaction.rs` |
+| 公開のパス | `fandhe_silicon_core::ray_tracing::{BlasHandle, AccelerationStructureVertexFormat, Tlas, TlasInstance, BlasCompaction}` |
 | feature の条件 | 条件なし |
 
 ## 型の動き
@@ -35,6 +35,17 @@
 
 `None` のときは、槽も値も変えない。
 
+- `BlasCompaction<C>` は BLAS 1 つの圧縮の準備の状態を持つ。状態の列挙は非公開で、callback `C` は呼ばずに返す。`Clone`・`Copy` を持たない。`Default` は `new` と同じ。
+
+| 操作 | 動き |
+| ---- | ---- |
+| `new` / `from_compaction` | 準備していない状態 / 圧縮で作った状態で始める |
+| `begin(build, allowed, callback)` | 準備していない状態で、`build` が `Some`、`allowed` が `true` のときだけ準備中にする。ほかは `ContractError::InvalidArgument` と callback を返し、状態を変えない |
+| `finish(build, size)` | 準備中で `build` が同じときだけ進み、callback と成否を返す。`size` が 0 でない `Some` なら `true` で `is_ready` が `true` の状態に、ほかは `false` で準備していない状態になる。それ以外は `None` で、何も変えない |
+| `cancel` | 準備中なら callback を返し、準備していない状態にする。`is_ready` が `true` の状態は、準備していない状態にして `None`。ほかは変えずに `None` |
+| `is_ready` | `finish` が `true` を返した後、`cancel` までの間だけ `true` |
+| `compacted_size(build)` | `is_ready` が `true` で、`build` が同じときだけ `Some` |
+
 ## 試験
 
 | ファイル | 内容 |
@@ -43,12 +54,15 @@
 | `crates/core/tests/ray_tracing_handle_types.rs` | handle の 3 つの値・6 値の全部のバイト長・成分のバイト長・`is_extended` |
 | `crates/core/src/ray_tracing.rs`（単体試験） | 槽を確保できないときの `AllocationFailed` |
 | `crates/core/tests/ray_tracing_tlas_instances.rs` | インスタンスの識別・`Tlas` の識別・空の槽・4 つの操作の端と槽の数を超える位置と範囲・逆向きの範囲・書いた値の読み出し |
+| `crates/core/src/ray_tracing/compaction.rs`（doctest） | 準備の使用例・`clone` の拒否 |
+| `crates/core/tests/ray_tracing_compaction.rs` | 4 つの状態の `begin`・断る条件と callback の戻り・大きさが 0 か無い `finish`・違う構築の `finish`・`cancel`・大きさの読み出し・操作の列の全部で callback がちょうど 1 回戻ること |
 
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --test ray_tracing_handle_types
 cargo test -p fandhe-silicon-core --test ray_tracing_tlas_instances
+cargo test -p fandhe-silicon-core --test ray_tracing_compaction
 cargo test -p fandhe-silicon-core --lib ray_tracing
 make doctest-error-code-check
 make verify
