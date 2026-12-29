@@ -126,6 +126,15 @@ impl GlDevice {
         }
     }
 
+    /// ハンドルが指す表の識別子。照らす順と拒否は、写しと埋めのハンドルと同じ。
+    pub(super) fn checked_buffer(
+        &self,
+        buffers: &Buffers,
+        handle: &BufferHandle,
+    ) -> Result<u64, ContractError> {
+        check_operand(self.operand(buffers, handle)).map(|entry| entry.id)
+    }
+
     /// `encoder` の記録に、`src` の範囲を `dst` へ写す命令を足す。組は、ハンドルと offset。長さ 0 は、全部の照らしを
     /// 通した後に何も足さない。
     ///

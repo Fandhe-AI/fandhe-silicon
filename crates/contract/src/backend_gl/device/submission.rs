@@ -18,6 +18,7 @@ use fandhe_silicon_core::query_set::RecordedUse;
 use super::super::encoder::{Command, Used, open_query};
 use super::super::fence::{self, Fence, WaitOutcome};
 use super::super::gl::SyncObject;
+use super::transitions::send_barrier;
 use super::*;
 
 const OP: &str = "submit";
@@ -380,6 +381,9 @@ impl GlDevice {
             let is_not_run = |command: &Command| match command {
                 Command::Bind { .. } => true,
                 Command::WriteTimestamp { .. } => !gl.has_query_counter(),
+                Command::BufferBarrier { .. } | Command::TextureBarrier { .. } => {
+                    !gl.has_memory_barrier()
+                }
                 _ => false,
             };
             if recordings.iter().flatten().any(is_not_run) {
@@ -439,6 +443,8 @@ impl GlDevice {
                 buffer,
                 offset,
             } => return self.run_resolve(gl, set, first, count, buffer, offset),
+            Command::BufferBarrier { buffer, to } => self.run_buffer_barrier(gl, buffer, to),
+            Command::TextureBarrier { bits } => send_barrier(gl, bits),
             #[cfg(test)]
             Command::Numbered(_) | Command::Use(_) => {}
             #[cfg(test)]

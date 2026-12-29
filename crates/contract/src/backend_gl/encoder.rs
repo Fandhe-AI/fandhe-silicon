@@ -13,6 +13,7 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::__BackendSharedEncoderCloser;
 
 use super::bind_group::Bound;
+use super::transition::BufferUses;
 
 /// 記録した GL の命令 1 つ。
 #[derive(Debug, PartialEq, Eq)]
@@ -43,6 +44,10 @@ pub(super) enum Command {
         buffer: u64,
         offset: u64,
     },
+    /// `buffer` を `to` の用途で使う前に、shader の書き込みを見えるようにする。
+    BufferBarrier { buffer: u64, to: BufferUses },
+    /// テクスチャを使う前に、shader の書き込みを見えるようにする。`bits` は `glMemoryBarrier` の旗。
+    TextureBarrier { bits: u32 },
     /// 試験で列の順を見分ける命令。
     #[cfg(test)]
     Numbered(u32),
@@ -85,7 +90,10 @@ impl Command {
             Self::BeginQuery { set, .. }
             | Self::EndQuery { set }
             | Self::WriteTimestamp { set, .. } => Some(Used::QuerySet(set)),
-            Self::ClearBuffer { buffer, .. } => Some(Used::Buffer(buffer)),
+            Self::ClearBuffer { buffer, .. } | Self::BufferBarrier { buffer, .. } => {
+                Some(Used::Buffer(buffer))
+            }
+            Self::TextureBarrier { .. } => None,
             Self::CopyBuffer { src, dst, .. } => {
                 return [Some(Used::Buffer(src)), Some(Used::Buffer(dst))];
             }

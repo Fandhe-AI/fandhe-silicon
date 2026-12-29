@@ -95,6 +95,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/device/transitions.rs",
+        source: include_str!("../src/backend_gl/device/transitions.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_gl/egl.rs",
         source: include_str!("../src/backend_gl/egl.rs"),
         expected: UnsafeCounts {
@@ -185,6 +190,11 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_gl/texture.rs",
         source: include_str!("../src/backend_gl/texture.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/transition.rs",
+        source: include_str!("../src/backend_gl/transition.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
