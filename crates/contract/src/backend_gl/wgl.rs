@@ -1,7 +1,7 @@
 //! GL の背後実装の WGL の側の子モジュール（Windows の target と、試験のビルド）。
 //!
 //! `context` と `window` は WGL と Win32 の関数を持たず、呼び出しを trait で受ける。宣言と番地の読み込みは、
-//! Windows の target だけの `system` にある。呼ぶ製品のコードは無い。
+//! Windows の target だけの `system` にある。`system` の作った context は、ここの `part_of` が部品にする。呼ぶ製品のコードは無い。
 
 // Windows の試験のビルドでも、`system` の宣言は使われない。
 #![cfg_attr(
@@ -17,7 +17,15 @@ mod context;
 mod system;
 mod window;
 
+use std::sync::Arc;
+
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance_flags::InstanceFlags;
+
+use super::adapter::GlPart;
+use super::context::SharedContext;
+use super::debug;
+use crate::instance::part::BackendPart;
 
 /// WGL の経路が開くライブラリ。先頭が GL の実装で、ほかは Win32 の関数を持つ。
 const LIBRARIES: [&str; 4] = ["opengl32.dll", "gdi32.dll", "user32.dll", "kernel32.dll"];
@@ -39,9 +47,212 @@ fn open_libraries<L>(
     Ok([one(gl)?, one(gdi)?, one(user)?, one(kernel)?])
 }
 
+/// 作った context か、作るまでの失敗から、GL の部品を作る。検証の旗があれば、context の debug のメッセージの受け取りも
+/// 登録する。失敗は理由の文だけを返す（種類は束ねた側が付ける）。
+///
+/// 受け取りの解除は、部品の最後の持ち主が落ちるときに `SharedContext` が行う。context を持つ印の口が落ちるより前になる。
+fn part_of(
+    context: Result<SharedContext, ContractError>,
+    flags: InstanceFlags,
+) -> Result<Arc<dyn BackendPart>, String> {
+    let context = context.and_then(|mut context| {
+        debug::receive_messages(&mut context, flags).map_err(|_| {
+            ContractError::DeviceUnavailable(
+                "unable to create OpenGL context: wglMakeCurrent failed to release the context"
+                    .into(),
+            )
+        })?;
+        Ok(context)
+    });
+    match context {
+        Ok(context) => Ok(Arc::new(GlPart { context })),
+        Err(ContractError::DeviceUnavailable(reason)) => Err(reason),
+        Err(other) => Err(other.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, PoisonError};
+
+    use super::super::context::{Held, MarkSource};
+    use super::super::debug::is_registered;
+    use super::super::gl::Current;
+    #[cfg(feature = "sync-request")]
+    use super::super::gl::call_debug_callback;
+    use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation};
+    use super::super::values::{GlValues, SAMPLE};
     use super::*;
+    #[cfg(feature = "sync-request")]
+    use crate::instance::{BundledInstance, part::PartCtor};
+    #[cfg(feature = "sync-request")]
+    use fandhe_silicon_core::{
+        backend_set::BackendSet,
+        capability::BackendKind,
+        diagnostic_message::{DiagnosticMessage, LogKind},
+        instance::{InstanceDescriptor, SyncInstance},
+    };
+
+    /// 印の口が落ちた時点の呼び出し。落ちる前は `None`。
+    type AtDrop = Arc<Mutex<Option<Vec<(Call, String)>>>>;
+
+    /// 部品を作った結果と、落とすまでの呼び出しを見るための印の口。WGL の context とウィンドウを持つ型の代わり。
+    struct Source {
+        marks: Arc<SimulatedMarks>,
+        /// 立てると、受け取りを登録した後は current から外せなかったことにする。
+        stuck: bool,
+        at_drop: AtDrop,
+    }
+
+    impl MarkSource for Source {
+        fn release_failed(&self) -> bool {
+            self.stuck && !callbacks(&self.marks).is_empty()
+        }
+
+        fn mark(&self, turn: &Held<'_>) -> Result<Current<'_>, String> {
+            self.marks.mark(turn)
+        }
+    }
+
+    impl Drop for Source {
+        fn drop(&mut self) {
+            let calls = calls(&self.marks);
+            *self.at_drop.lock().unwrap_or_else(PoisonError::into_inner) = Some(calls);
+        }
+    }
+
+    /// current・有効化・受け取りの登録の呼び出しを、名前と引数で返す。
+    fn calls(marks: &SimulatedMarks) -> Vec<(Call, String)> {
+        let watched = [
+            Call::Egl(EglCall::MakeCurrent),
+            Call::Gl(GlCall::DebugMessageCallback),
+            Call::Gl(GlCall::Enable),
+        ];
+        let log = marks.simulation.log().into_iter();
+        log.filter(|logged| watched.contains(&logged.call))
+            .map(|logged| (logged.call, logged.args))
+            .collect()
+    }
+
+    /// 受け取りの登録と解除に渡した番号。
+    fn callbacks(marks: &SimulatedMarks) -> Vec<usize> {
+        let calls = calls(marks).into_iter();
+        calls
+            .filter(|(call, _)| *call == Call::Gl(GlCall::DebugMessageCallback))
+            .map(|(_, id)| id.parse().unwrap())
+            .collect()
+    }
+
+    fn source(stuck: bool) -> (Source, Arc<SimulatedMarks>) {
+        let marks = Arc::new(SimulatedMarks {
+            simulation: Simulation::new(),
+            values: GlValues {
+                version: Some("4.6"),
+                extensions: &[],
+                ..SAMPLE.gl
+            },
+        });
+        let source = Source {
+            marks: Arc::clone(&marks),
+            stuck,
+            at_drop: Arc::default(),
+        };
+        (source, marks)
+    }
+
+    // GL-40
+    #[test]
+    fn a_wgl_part_registers_the_debug_callback_once_and_releases_it_before_the_context_goes() {
+        let (source, marks) = source(false);
+        let at_drop = Arc::clone(&source.at_drop);
+        let shared = SharedContext::new(Arc::new(source));
+        let part = part_of(Ok(shared), InstanceFlags::VALIDATION)
+            .map_err(drop)
+            .unwrap();
+        let [id] = callbacks(&marks)[..] else {
+            panic!("{:?}", callbacks(&marks));
+        };
+        assert!(id != 0 && is_registered(id));
+        assert_eq!(*at_drop.lock().unwrap(), None);
+
+        drop(part);
+        let seen = at_drop.lock().unwrap().take().unwrap();
+        assert_eq!(
+            seen[seen.len() - 2..],
+            [
+                (Call::Egl(EglCall::MakeCurrent), String::new()),
+                (Call::Gl(GlCall::DebugMessageCallback), "0".to_owned()),
+            ]
+        );
+        assert!(!is_registered(id));
+    }
+
+    #[test]
+    fn a_wgl_part_without_the_validation_flag_registers_nothing() {
+        for flags in [InstanceFlags::empty(), InstanceFlags::DEBUG] {
+            let (source, marks) = source(false);
+            let part = part_of(Ok(SharedContext::new(Arc::new(source))), flags)
+                .map_err(drop)
+                .unwrap();
+            drop(part);
+            assert_eq!(calls(&marks), [], "{flags:?}");
+        }
+    }
+
+    // GL-40
+    #[test]
+    fn a_wgl_context_that_is_not_released_after_registering_gives_no_part() {
+        let (source, marks) = source(true);
+        let shared = SharedContext::new(Arc::new(source));
+        let reason = part_of(Ok(shared), InstanceFlags::VALIDATION)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            reason,
+            "unable to create OpenGL context: wglMakeCurrent failed to release the context"
+        );
+        let [id] = callbacks(&marks)[..] else {
+            panic!("{:?}", callbacks(&marks));
+        };
+        assert!(!is_registered(id));
+    }
+
+    #[test]
+    fn a_wgl_context_that_is_not_created_gives_its_reason_without_a_part() {
+        let failure = ContractError::DeviceUnavailable("no window".into());
+        let reason = part_of(Err(failure), InstanceFlags::VALIDATION)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(reason, "no window");
+    }
+
+    #[cfg(feature = "sync-request")]
+    #[test]
+    fn a_gl_debug_message_of_a_wgl_part_reaches_the_enumeration_once() {
+        let (source, marks) = source(false);
+        let part = part_of(
+            Ok(SharedContext::new(Arc::new(source))),
+            InstanceFlags::VALIDATION,
+        )
+        .map_err(drop)
+        .unwrap();
+        call_debug_callback(0x9146, 3, Some(b"bad"), callbacks(&marks)[0]);
+        let ctor = move |_: &InstanceDescriptor| Ok(Arc::clone(&part));
+        let mut descriptor = InstanceDescriptor::default();
+        descriptor.backends = BackendSet::GL;
+        let parts = [(BackendKind::Gl, &ctor as &PartCtor)];
+        let instance = BundledInstance::from_parts(&descriptor, BackendSet::GL, &parts).unwrap();
+        let messages = instance.enumerate_adapters().unwrap().messages;
+        assert_eq!(
+            messages,
+            [DiagnosticMessage::from_log(
+                BackendKind::Gl,
+                LogKind::Error,
+                "GL debug message: bad"
+            )]
+        );
+        assert!(instance.enumerate_adapters().unwrap().messages.is_empty());
+    }
 
     // GL-32
     #[test]

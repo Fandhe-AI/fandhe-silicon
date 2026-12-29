@@ -56,6 +56,21 @@
 部品の作成は、呼んだスレッドの current の context を置き換える。前に current だった context は外れ、戻さない。
 GL の操作も、呼んだスレッドの current の context を置き換える。終わった後は current の context が無い。
 
+## GL の debug のメッセージ（TASK-2602 のポインタ）
+
+部品を作る道の `wgl.rs` の `part_of` が、context を作った直後に `debug.rs` の `receive_messages` を呼ぶ。受け取りと解除の動きは EGL の部品と同じ（[gl-egl-context](gl-egl-context.md) の「GL の debug のメッセージ」）。
+試験は模擬の呼び出しと、context とウィンドウを持つ型の代わりの印の口で流す。`system.rs` の `part` が `part_of` を呼ぶ所は Windows の型検査（`make gl-windows-clippy`）だけで、本物の WGL の context では流していない。
+
+| 事実 | 確かめ方（試験） |
+| ---- | ---------------- |
+| `InstanceFlags::VALIDATION` があるときだけ受け取りを 1 回登録し、部品の最後の持ち主が落ちるときに、context を current にできれば、context とウィンドウを持つ型が落ちるより前に解除する | `a_wgl_part_registers_the_debug_callback_once_and_releases_it_before_the_context_goes`・`a_wgl_part_without_the_validation_flag_registers_nothing` |
+| 登録の後に current を外せないときは、番号を表から外し、部品を作らずに理由を返す | `a_wgl_context_that_is_not_released_after_registering_gives_no_part` |
+| context を作るまでの失敗の理由はそのまま返す | `a_wgl_context_that_is_not_created_gives_its_reason_without_a_part` |
+| ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る | `a_gl_debug_message_of_a_wgl_part_reaches_the_enumeration_once` |
+
+検証の旗で受け取りを登録した部品は、最後の持ち主が落ちるときに解除のために context を current にする。落としたスレッドの current の context は置き換わり、戻さない。
+解除できないことがあるので、この crate を含むライブラリを途中で外さないことを前提にする。
+
 ## Win32 と WGL の宣言
 
 `crates/contract/src/backend_gl/wgl/system.rs` にある。Windows の target だけでコンパイルし、試験は無い（`make gl-windows-clippy` は型検査だけ）。次は、コードの形の説明。
@@ -63,7 +78,7 @@ GL の操作も、呼んだスレッドの current の context を置き換え�
 - ライブラリはリンクせず、`libloading` の `load_with_flags` に `LOAD_LIBRARY_SEARCH_SYSTEM32` を渡して開く。実行ファイルの横・`PATH`・作業ディレクトリからは探さないので、横に置いた別の実装の GL を使う形は取れない。
 - 同じ名前のモジュールがプロセスに読み込み済みなら、OS は探さずにそれを返す。
 - 番地が全部そろったら、ライブラリを閉じずに番地を控える。途中で失敗したら、開いたライブラリを閉じる。
-- `part` は、読み込み、ウィンドウ、最初の context、使う context、GL の関数の表の順に組み立てる。組み立てた値は欄の順に、context を消してからウィンドウを壊す。
+- `part` は、読み込み、ウィンドウ、最初の context、使う context、GL の関数の表の順に組み立て、できた context を `wgl.rs` の `part_of` に渡して部品にする。組み立てた値は欄の順に、context を消してからウィンドウを壊す。
 - 拡張の関数の番地は `wglGetProcAddress` で、context が current の間だけ引く。GL の関数の番地を `wglGetProcAddress` が返さないときは、`opengl32.dll` から引く。
 
 | 事実 | 確かめ方 |

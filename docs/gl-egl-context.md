@@ -186,7 +186,7 @@ make verify + build-profiles (macos-latest): success
 
 ## GL の debug のメッセージ（TASK-2600 のポインタ）
 
-context の側のメッセージで、上の EGL のメッセージとは別の置き場にためる。登録の関数は `debug.rs` の `receive_messages`、受け取り関数と `glDebugMessageCallback` の呼び出しは `gl.rs` にある。EGL の部品を作る道だけが呼び、WGL の部品は呼ばない。試験は模擬の呼び出しと模擬の関数ポインタで流し、本物の GL の context では流していない。
+context の側のメッセージで、上の EGL のメッセージとは別の置き場にためる。登録の関数は `debug.rs` の `receive_messages`、受け取り関数と `glDebugMessageCallback` の呼び出しは `gl.rs` にある。EGL と WGL の部品を作る道が、context を作った直後に呼ぶ（WGL の側は [gl-wgl-context](gl-wgl-context.md)）。試験は模擬の呼び出しと模擬の関数ポインタで流し、本物の GL の context では流していない。
 
 | 事実 | 試験 |
 | ---- | ---- |

@@ -7,8 +7,10 @@ use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::feature_key::{
     FEATURE_SHADER_BARYCENTRICS, FEATURE_SHADER_EARLY_DEPTH_TEST, FEATURE_SHADER_PER_VERTEX,
 };
-use fandhe_silicon_core::graphics::{DepthFormat, GraphicsOps, PixelFormat};
-use fandhe_silicon_core::parity::pixel::{PixelView, T3, compare_pixels};
+use fandhe_silicon_core::graphics::{
+    CompareFunction, DepthConfig, DepthFormat, GraphicsOps, PixelFormat, ScissorRect,
+};
+use fandhe_silicon_core::parity::pixel::{PixelView, T3, compare_pixels, compare_pixels_exact};
 use std::time::Duration;
 
 /// 投入の完了を待つ上限。
@@ -59,6 +61,29 @@ const COMBINED_SHADER: &str = "#include <metal_stdlib>\n\
         out.color = float4(1.0);\n\
         out.depth = 0.5;\n\
         return out;\n\
+    }\n";
+
+/// 深度で前後を分ける描画の関数。2 つの印のフラグメント関数は、早い深度の試験の指定の有無だけが違う。
+/// 印を書く位置は描画先の内の画素の位置なので、幅 × 高さ個の要素に収まる。
+/// `MARK_ROW_PIXELS` はコンパイルの前に描画先の幅で定義する。
+const MARK_SHADERS: &str = "#include <metal_stdlib>\n\
+    using namespace metal;\n\
+    vertex float4 bare_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {\n\
+        return points[id];\n\
+    }\n\
+    fragment float4 white_fragment() { return float4(1.0); }\n\
+    inline void mark(float4 position, device uint* marks) {\n\
+        marks[uint(position.y) * MARK_ROW_PIXELS + uint(position.x)] = 0xffffffffu;\n\
+    }\n\
+    [[early_fragment_tests]] fragment float4 early_mark_fragment(\n\
+        float4 position [[position]], device uint* marks [[buffer(0)]]) {\n\
+        mark(position, marks);\n\
+        return float4(1.0);\n\
+    }\n\
+    fragment float4 plain_mark_fragment(\n\
+        float4 position [[position]], device uint* marks [[buffer(0)]]) {\n\
+        mark(position, marks);\n\
+        return float4(1.0);\n\
     }\n";
 
 fn new_graphics_device() -> MetalDevice {
@@ -290,4 +315,160 @@ fn an_early_test_with_a_depth_output_is_observed_at_creation() {
 
     create(SINGLE_SHADERS, "early_fragment").expect("early tests only, again");
     assert_eq!(tables(&device), (after.0 + 1, 0, after.2 + 1));
+}
+
+/// 記録先の fragment 側の index 0 にバッファを設定し、記録先が使うバッファとして載せる。
+/// 公開の描画の口には fragment への束縛が無いので、記録先の表から encoder を引いて設定する。
+fn bind_fragment_buffer(device: &MetalDevice, encoder: &RenderEncoder, buffer: &BufferHandle) {
+    assert_eq!(buffer.__backend_device_id(), device.id);
+    assert_eq!(buffer.__backend_generation(), device.current_generation());
+    // バッファの表の錠は複製の間だけ持ち、記録先の表の錠と重ねない。
+    let (raw, len) = {
+        let buffers = device.lock_buffers();
+        let entry = buffers
+            .map
+            .get(&buffer.__backend_id())
+            .expect("buffer entry");
+        (entry.buffer.clone(), entry.allocation_len)
+    };
+    // `MARK_SHADERS` が書く範囲は、描画先の画素ごとに 4 バイト。
+    assert!(len >= u64::from(WIDTH) * u64::from(HEIGHT) * 4);
+    let mut table = device.lock_render_encoders();
+    let entry = table
+        .map
+        .get_mut(&encoder.__backend_id())
+        .expect("render recording");
+    // SAFETY: バッファは表から複製した生きた `Retained` で、下で記録先が保持する欄と使うバッファの欄に入れ、
+    // 投入の生存の照らしと寿命に載る。offset は 0。index の 0 はバッファの引数の範囲 0〜30 に入る。
+    // GPU はこのバッファに `uint` を書く。書く位置が内に収まるのは、固定のシェーダー（`MARK_SHADERS`）と、
+    // 上の `assert` で照らした幅 × 高さ × 4 バイト以上の長さによる。CPU は投入の完了の後にだけ読む。
+    // 表に在る記録先はまだ `endEncoding` していない。encoder への設定は記録先の表の錠を持つ間にだけ行う。
+    unsafe {
+        entry
+            .encoder
+            .setFragmentBuffer_offset_atIndex(Some(&raw), 0, 0);
+    }
+    push_unique(&mut entry.bound_buffers, &raw);
+    let used = (buffer.__backend_id(), buffer.__backend_generation());
+    if !entry.used_buffers.contains(&used) {
+        entry.used_buffers.push(used);
+    }
+}
+
+/// 左半分に手前の深度を書いてから、画面全体の奥に `mark_fragment` を描き、印のバッファを読む。
+/// 左半分のフラグメントは深度の試験（`Less`）で落ちる。
+fn marks_behind_the_depth(device: &MetalDevice, mark_fragment: &str) -> Vec<u8> {
+    let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+    let wait = |token| assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+    let source = format!("#define MARK_ROW_PIXELS {WIDTH}u\n{MARK_SHADERS}");
+    let pipeline = |fragment| {
+        device
+            .create_render_pipeline_with_depth(
+                msl(&source, "bare_vertex"),
+                msl(&source, fragment),
+                &BindingLayout::new(vec![0]),
+                DepthFormat::Depth32Float,
+            )
+            .expect("render pipeline with depth")
+    };
+    let covering_at = |z: f32| {
+        let handle = device.allocate(16 * 3, usage).expect("vertex buffer");
+        let bytes: Vec<u8> = COVERING
+            .iter()
+            .flat_map(|[x, y, _, w]| [*x, *y, z, *w])
+            .flat_map(f32::to_ne_bytes)
+            .collect();
+        device.upload(&handle, 0, &bytes).expect("upload");
+        handle
+    };
+
+    let byte_len = u64::from(WIDTH) * u64::from(HEIGHT) * 4;
+    let marks = device.allocate(byte_len, usage).expect("mark buffer");
+    let zeros = vec![0; usize::try_from(byte_len).expect("mark length")];
+    device.upload(&marks, 0, &zeros).expect("clear marks");
+    let (color, depth) = device
+        .create_offscreen_target_with_depth(
+            WIDTH,
+            HEIGHT,
+            PixelFormat::Rgba8Unorm,
+            DepthConfig {
+                format: DepthFormat::Depth32Float,
+                clear_value: 1.0,
+                compare: CompareFunction::Less,
+                write_enabled: true,
+            },
+        )
+        .expect("color and depth targets");
+    let mut drawing = device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]);
+    let scissor = |width| ScissorRect {
+        x: 0,
+        y: 0,
+        width,
+        height: HEIGHT,
+    };
+
+    assert_eq!(
+        device.set_scissor_rect(&mut drawing, scissor(WIDTH / 2)),
+        Ok(())
+    );
+    let near = pipeline("white_fragment");
+    assert_eq!(
+        device.draw(&mut drawing, &near, &covering_at(0.25), 3),
+        Ok(())
+    );
+    assert_eq!(
+        device.set_scissor_rect(&mut drawing, scissor(WIDTH)),
+        Ok(())
+    );
+    bind_fragment_buffer(device, &drawing, &marks);
+    let far = pipeline(mark_fragment);
+    assert_eq!(
+        device.draw(&mut drawing, &far, &covering_at(0.75), 3),
+        Ok(())
+    );
+    wait(device.submit_render(drawing, &[]).expect("draw"));
+    device
+        .download_blocking(&marks, 0, byte_len)
+        .expect("download")
+}
+
+/// 早い深度の試験を指定した関数は、深度で落ちる画素でバッファへ書かない。
+/// 指定の無い関数の結果は実装に任されているので、出力に出すだけで照らさない。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_fragment_behind_the_depth_does_not_write_with_early_tests() {
+    let device = new_graphics_device();
+    let (width, height) = (WIDTH as usize, HEIGHT as usize);
+    let expected: Vec<u8> = (0..width * height)
+        .flat_map(|at| {
+            if at % width < width / 2 {
+                [0; 4]
+            } else {
+                [255; 4]
+            }
+        })
+        .collect();
+    let compare = |actual: &[u8]| {
+        compare_pixels_exact(
+            PixelView::new(&expected, width, height).expect("reference view"),
+            PixelView::new(actual, width, height).expect("actual view"),
+        )
+        .expect("same size")
+    };
+
+    let plain = compare(&marks_behind_the_depth(&device, "plain_mark_fragment"));
+    println!(
+        "without early tests: compared={} mismatched={} first_mismatch={:?}",
+        plain.compared(),
+        plain.mismatched(),
+        plain.first_mismatch()
+    );
+
+    let early = compare(&marks_behind_the_depth(&device, "early_mark_fragment"));
+    assert!(
+        early.is_match(),
+        "mismatched={} first_mismatch={:?}",
+        early.mismatched(),
+        early.first_mismatch()
+    );
 }
