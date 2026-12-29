@@ -19,9 +19,10 @@ use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLi
 use super::super::adapter::GlPart;
 use super::super::context::{Held, MarkSource, SharedContext};
 use super::super::gl::{self, Current, HoldsCurrent, load::is_function_address};
+use super::super::version::enable_framebuffer_srgb;
 use super::context::{
     ContextCalls, DESCRIPTOR_SIZE, ExtensionCalls, PixelFormatDescriptor, PooledContext,
-    create_initial_context, enable_framebuffer_srgb, make_current, settle_context,
+    create_initial_context, make_current, settle_context,
 };
 use super::open_libraries;
 use super::window::{HiddenWindow, WindowCalls, WindowClass, class_name, nul_terminated};

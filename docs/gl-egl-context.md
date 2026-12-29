@@ -33,6 +33,9 @@
 | GL の関数の表を作れなければ、context を外して破棄し、`DeviceUnavailable` | `a_context_whose_functions_are_not_loaded_is_released_and_destroyed` |
 | 部品を作るときは、instance の旗を context の作り方の選びに渡す | `the_flags_of_the_instance_reach_the_context` |
 | 部品の作成は、context を current にして GL の関数を読み込み、current を外す。前に current だった context と client API へは戻さない | `a_display_becomes_a_part_that_lists_one_adapter` |
+| sRGB の描画先を持つ display のデスクトップの GL は、読み込みの後にもう一度 current にして `FRAMEBUFFER_SRGB` を有効にする。判定は WGL の側と同じ関数（`version.rs`） | `framebuffer_srgb_is_enabled_for_a_desktop_context_on_an_srgb_display` |
+| sRGB の描画先を持たない display と GLES では `glEnable` を呼ばず、current にし直さない | `framebuffer_srgb_is_left_alone_without_an_srgb_surface_or_on_gles` |
+| 有効にするために current にできないとき・外せないときは、context を破棄して `DeviceUnavailable` | `a_context_that_cannot_be_made_current_to_enable_srgb_is_not_shared`・`a_context_that_is_not_released_after_enabling_srgb_is_not_shared` |
 | display を使っている数はこの crate の分だけを数え、最後の 1 つが落ちると `eglTerminate` を呼ぶ | `only_the_last_use_of_a_display_terminates_it` |
 | 検証の旗があり client の拡張に `EGL_KHR_debug` があれば、4 種のメッセージを有効にして受け取る関数を登録する。登録はプロセスに 1 回 | `debug_output_is_registered_once_with_all_four_types_enabled` |
 | 旗か拡張が無ければ登録しない | `debug_output_is_not_registered_without_the_flag_or_the_extension` |
