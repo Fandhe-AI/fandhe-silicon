@@ -155,10 +155,14 @@ mod wgsl_compute_cases;
 // バッファの対応付けの状態と、ビューの貸し出しの数え（TASK-323・TASK-349・TASK-2648 のポインタ）。
 #[cfg(any(
     feature = "backend-metal",
+    all(feature = "backend-cuda", not(target_arch = "wasm32")),
     all(feature = "backend-gl", not(target_arch = "wasm32"))
 ))]
 #[cfg_attr(
-    not(all(feature = "backend-metal", target_os = "macos")),
+    not(any(
+        all(feature = "backend-metal", target_os = "macos"),
+        all(feature = "backend-cuda", not(target_arch = "wasm32"))
+    )),
     allow(dead_code)
 )]
 mod map_ledger;

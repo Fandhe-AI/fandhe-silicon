@@ -165,6 +165,8 @@
 //! `write_timestamp` は記録先に積み、投入で時刻つきの event を stream に記録して組の枠へ入れる。
 //! device の作成で時刻の基準の event を 1 つ記録して同期する（TASK-623）。
 
+#[cfg_attr(not(test), allow(dead_code))]
+mod buffer_map;
 mod buffer_memory;
 mod compute_extension;
 mod managed_memory;
