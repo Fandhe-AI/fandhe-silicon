@@ -34,10 +34,25 @@
 | 部品を作るときは、instance の旗を context の作り方の選びに渡す | `the_flags_of_the_instance_reach_the_context` |
 | 部品の作成は、context を current にして GL の関数を読み込み、current を外す。前に current だった context と client API へは戻さない | `a_display_becomes_a_part_that_lists_one_adapter` |
 | display を使っている数はこの crate の分だけを数え、最後の 1 つが落ちると `eglTerminate` を呼ぶ | `only_the_last_use_of_a_display_terminates_it` |
+| 検証の旗があり client の拡張に `EGL_KHR_debug` があれば、4 種のメッセージを有効にして受け取る関数を登録する。登録はプロセスに 1 回 | `debug_output_is_registered_once_with_all_four_types_enabled` |
+| 旗か拡張が無ければ登録しない | `debug_output_is_not_registered_without_the_flag_or_the_extension` |
+| `eglDebugMessageControlKHR` を引けなければ、理由を返して部品を作らない | `a_missing_control_function_is_a_failure_with_its_reason` |
+| 登録の呼び出しが失敗したら受け取らないまま進み、返った番号を載せた警告を 1 件ためる。次の作成で呼び直す | `a_refused_registration_is_tried_again_and_leaves_no_error_behind` |
+| critical・error は `Error`、warn は `Warning`、ほかは `Verbose` | `the_message_type_decides_the_log_kind` |
+| 文は NUL か上限（`command` は 128、`message` は 4096 バイト）までを写し、null は `<none>` | `a_text_is_copied_up_to_its_end_or_the_limit`・`a_missing_text_is_told_and_taking_empties_the_store` |
+| ためるのは 64 件までで、超えた分は古い順に捨て、捨てた数を 1 件で伝える | `the_oldest_messages_are_dropped_and_counted` |
+| 写す長さの上限は、`command` と `message` のそれぞれの定数 | `a_received_message_reaches_the_enumeration_once_with_its_kind` |
+| 部品が置き場を列挙へ渡すのは、置き場を受け取ったときだけ。置き場を受け取るのは、受け取る関数を登録したときと、登録の呼び出しが失敗したとき | `a_part_hands_over_the_logs_only_when_it_is_given_a_store`・`a_refused_registration_is_tried_again_and_leaves_no_error_behind` |
+| 登録の失敗では display を得ず、部品を作らない。display の失敗の理由はそのまま返す | `a_failed_registration_opens_no_display_and_gives_its_reason`・`a_display_failure_is_returned_as_it_is` |
+| ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る。`request_adapter` は取り出さない | `a_received_message_reaches_the_enumeration_once_with_its_kind` |
 | display から作った部品は adapter を 1 件列挙し、adapter が在る間は context を壊さない | `a_display_becomes_a_part_that_lists_one_adapter` |
 | ライブラリを開けない・display を得られないとき、GL だけの束ねた instance の作成は、理由の文を載せた `DeviceUnavailable` | `a_failure_before_the_display_leaves_no_gl_only_instance` |
-| ライブラリを開けない・display を得られないとき、ほかの背後実装と束ねた instance は GL を集合から外し、理由を `backend_errors` に残す | `a_failure_before_the_display_drops_gl_from_the_bundled_set` |
+| ライブラリを開けない・display を得られない・Apple の target で開かないとき、ほかの背後実装と束ねた instance は GL を集合から外し、理由を `backend_errors` に残す。列挙に GL の adapter は出ない | `a_failure_before_the_display_drops_gl_from_the_bundled_set` |
 | context を作れなければ部品を作らず、理由の文を返して display を手放す | `a_context_that_is_not_created_gives_its_reason_without_a_part` |
+
+メッセージの置き場と受け取る関数の登録は、プロセスで 1 つ。どの instance の列挙も置き場の全部を取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。
+登録は、このプロセスのほかの EGL の利用者の登録を置き換える。ほかの利用者が後で登録し直すと受け取りは止まり、この crate は気付かない。登録は解除しない。
+同じプロセスのほかの EGL の利用者の呼び出しのメッセージも受ける。
 
 ## 関連
 

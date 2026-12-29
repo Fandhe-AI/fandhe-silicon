@@ -140,14 +140,18 @@ fn a_reused_place_reads_zero() {
 fn large_and_exportable_requests_are_ordinary_buffers() {
     let device = new_device();
     let large = transient(&device, REGION_BYTES + 1);
-    let exportable = device
-        .allocate_transient(64, usage() | BufferUsage::EXPORTABLE)
-        .expect("exportable");
+    let exportable = [BufferUsage::EXPORTABLE, BufferUsage::EXPORTABLE_DMA_BUF].map(|export| {
+        device
+            .allocate_transient(64, usage() | export)
+            .expect("exportable")
+    });
     let whole = transient(&device, REGION_BYTES);
     assert_eq!(place_of(&device, &large), None);
-    assert_eq!(place_of(&device, &exportable), None);
+    for handle in &exportable {
+        assert_eq!(place_of(&device, handle), None);
+    }
     assert!(place_of(&device, &whole).is_some());
-    assert_report(&device, &[REGION_BYTES + 1, 64, REGION_BYTES], 3);
+    assert_report(&device, &[REGION_BYTES + 1, 64, 64, REGION_BYTES], 4);
     for byte_len in [0, LIMIT + 1] {
         assert!(matches!(
             device.allocate_transient(byte_len, usage()),

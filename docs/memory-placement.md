@@ -132,6 +132,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | そのバッファを使った投入が残っている | 全部終わるまで待って読む。期限は無く、待つ間は device の錠を持たない |
 | 待って読み終えるまでの、そのバッファを使う記録・投入・`upload` | `InvalidArgument`。ほかの読み戻しと、ほかのバッファの操作は拒まない |
 | 待った投入が失敗 | 内容を渡さず `BackendFailure`（`op` は `download_blocking`） |
+| バッファを最後に使った投入が、呼ぶ前に失敗して終わっていた | 同じ `BackendFailure`。後の投入がそのバッファを使っているか、確保の全体を書く `upload` が成功した後は見ない。長さ 0 は見ない |
 | 待つ間に device を失った | 内容を渡さず `DeviceLost` |
 | 終わったと確かめられない投入が残る | 内容を渡さず `BackendFailure` |
 

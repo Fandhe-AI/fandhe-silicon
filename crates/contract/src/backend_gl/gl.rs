@@ -79,6 +79,8 @@ type MapBufferRange = unsafe extern "system" fn(
 ) -> *mut c_void;
 /// `glUnmapBuffer`。戻り値は `GLboolean`。
 type UnmapBuffer = unsafe extern "system" fn(target: u32) -> u8;
+/// `glFlushMappedBufferRange`。`offset` は、対応付けた範囲の始まりからの位置。
+type FlushMappedBufferRange = unsafe extern "system" fn(target: u32, offset: isize, length: isize);
 /// `glCreateShader`。
 type CreateShader = unsafe extern "system" fn(stage: u32) -> u32;
 /// `glCreateProgram`。
@@ -121,6 +123,8 @@ type BeginQuery = unsafe extern "system" fn(target: u32, name: u32);
 type EndQuery = unsafe extern "system" fn(target: u32);
 /// `glQueryCounter`。引数の順は `glBeginQuery` と逆。
 type QueryCounter = unsafe extern "system" fn(name: u32, target: u32);
+/// `glEnable`。
+type Enable = unsafe extern "system" fn(capability: u32);
 /// `glMemoryBarrier`。
 type MemoryBarrier = unsafe extern "system" fn(barriers: u32);
 /// `glTexParameteri`・`glSamplerParameteri`（`target` は sampler の名前）。
@@ -233,6 +237,14 @@ type CompressedTexSubImage3d = unsafe extern "system" fn(
 
 const GL_EXTENSIONS: u32 = 0x1F03;
 const GL_STATIC_DRAW: u32 = 0x88E4;
+
+/// `glEnable` で有効にする機能の名前。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum Capability {
+    /// `GL_FRAMEBUFFER_SRGB`。
+    FramebufferSrgb = 0x8DB9,
+}
 
 /// 文字列の問い合わせの名前。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,7 +430,7 @@ pub(super) enum ReadPath {
     Map,
 }
 
-/// バッファを読めなかった理由。GL のエラーは別に読む。
+/// バッファを読み書きできなかった理由。GL のエラーは別に読む。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadFailure {
     /// 読む関数を context が持たない。GL は呼んでいない。
@@ -512,6 +524,8 @@ impl Query {
 const GL_RENDERBUFFER: u32 = 0x8D41;
 const GL_MAP_READ_BIT: u32 = 0x0001;
 const GL_QUERY_RESULT: u32 = 0x8866;
+/// 書き戻しの対応付けの旗（`GL_MAP_WRITE_BIT`・`GL_MAP_FLUSH_EXPLICIT_BIT`・`GL_MAP_PERSISTENT_BIT`）。中身を捨てる旗は入れない。
+const WRITE_BACK_ACCESS: u32 = 0x0002 | 0x0010 | 0x0040;
 const GL_TEXTURE: u32 = 0x1702;
 const GL_SAMPLER: u32 = 0x82E6;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
@@ -654,6 +668,8 @@ pub(super) struct FunctionPointers {
     pub(super) map_buffer_range: MapBufferRange,
     /// `glUnmapBuffer`。
     pub(super) unmap_buffer: UnmapBuffer,
+    /// `glFlushMappedBufferRange`。`glMapBufferRange` と同じ版から在る。
+    pub(super) flush_mapped_buffer_range: FlushMappedBufferRange,
     /// `glGenFramebuffers`。
     pub(super) gen_framebuffers: GenNames,
     /// `glDeleteFramebuffers`。
@@ -692,6 +708,8 @@ pub(super) struct FunctionPointers {
     pub(super) push_debug_group: Option<PushDebugGroup>,
     /// `glPopDebugGroup`（拡張では `glPopDebugGroupKHR`）。在る版は `glPushDebugGroup` と同じ。
     pub(super) pop_debug_group: Option<WithoutArguments>,
+    /// `glEnable`。
+    pub(super) enable: Enable,
     /// `glFlush`。
     pub(super) flush: WithoutArguments,
     /// `glFinish`。
@@ -1356,7 +1374,8 @@ impl<'c> Current<'c> {
 
     /// `GL_COPY_READ_BUFFER` に束縛したバッファの `offset` から、`into` の長さを読む。
     ///
-    /// - 前提: バッファは `glBufferData` で確保し、対応付けをしていないこと。
+    /// - 前提: バッファは対応付けをしていないこと。確保は `glBufferData` でも `glBufferStorage` でもよい。`Map` の経路は、
+    ///   読みを許さない確保では対応付けが null になる。
     /// - `into` が空なら GL を呼ばない。
     /// - 戻り値: `Ok` でも GL のエラーが出ていれば `into` は使えない。呼び手はエラーを読んで確かめる。
     pub(super) fn read_buffer(
@@ -1418,11 +1437,54 @@ impl<'c> Current<'c> {
         Ok(())
     }
 
-    /// `GL_COPY_READ_BUFFER` に束縛したバッファの先頭から `size` バイトを、`target` に束縛したバッファの `offset` へ写す。
+    /// `GL_COPY_READ_BUFFER` に束縛したバッファの `offset` から `from` の長さを、対応付けて書き、書いた範囲を flush して外す。
+    ///
+    /// - 前提: バッファは対応付けをしていないこと。`glBufferStorage` の `GL_MAP_WRITE_BIT` と `GL_MAP_PERSISTENT_BIT` を持たない
+    ///   バッファでは、対応付けが null になる。
+    /// - 対応付けの旗は `WRITE_BACK_ACCESS` で、呼び手は変えられない。
+    /// - `from` が空なら GL を呼ばない。
+    /// - 戻り値: `Ok` でも GL のエラーが出ていれば、書けたとは言えない。呼び手はエラーを読んで確かめる。
+    pub(super) fn write_mapped_buffer(&self, offset: i32, from: &[u8]) -> Result<(), ReadFailure> {
+        if from.is_empty() {
+            return Ok(());
+        }
+        let target = Target::CopyRead as u32;
+        let offset = isize::try_from(offset).expect("a GL size fits in isize");
+        let length = isize::try_from(from.len()).expect("a slice length fits in isize");
+        match &self.calls {
+            Calls::Driver(functions) => {
+                // SAFETY: context は current（`Current::new` の条件）。渡すのは値だけで、受けない範囲には null が返る。
+                let mapped = unsafe {
+                    (functions.0.map_buffer_range)(target, offset, length, WRITE_BACK_ACCESS)
+                };
+                if mapped.is_null() {
+                    return Err(ReadFailure::NullMap);
+                }
+                // SAFETY: null でない戻り値は、外すまで `length` バイトを書ける対応付けの先頭（`WRITE_BACK_ACCESS` は write を含む）。
+                // `from` は同じ長さの借用で、ドライバーのメモリと重ならない。ドライバーのメモリは読まない。
+                unsafe {
+                    std::ptr::copy_nonoverlapping(from.as_ptr(), mapped.cast::<u8>(), from.len());
+                }
+                // SAFETY: context は current（`Current::new` の条件）。渡すのは値だけで、対応付けた範囲の全部を指す。
+                unsafe { (functions.0.flush_mapped_buffer_range)(target, 0, length) };
+                // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さない。対応付けの先は、ここから後で使わない。
+                if unsafe { (functions.0.unmap_buffer)(target) } == 0 {
+                    return Err(ReadFailure::Corrupted);
+                }
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                return simulated_write(simulation, offset, from);
+            }
+        }
+        Ok(())
+    }
+
+    /// `GL_COPY_READ_BUFFER` に束縛したバッファの `from` から `size` バイトを、`target` に束縛したバッファの `offset` へ写す。
     ///
     /// どちらかの範囲の外なら、何も写さず `error` にだけ出る。
-    pub(super) fn copy_to_buffer(&self, target: Target, offset: i32, size: i32) {
-        self.copy_buffer(Target::CopyRead, target, 0, offset, size);
+    pub(super) fn copy_to_buffer(&self, target: Target, from: i32, offset: i32, size: i32) {
+        self.copy_buffer(Target::CopyRead, target, from, offset, size);
     }
 
     /// `from` に束縛したバッファの `read_offset` から `size` バイトを、`to` に束縛したバッファの `write_offset` へ写す。
@@ -1707,6 +1769,25 @@ impl<'c> Current<'c> {
             #[cfg(test)]
             Calls::Simulated { values, .. } => required_version(values.version.map(str::to_owned))
                 .is_ok_and(ContextVersion::has_memory_barriers),
+        }
+    }
+
+    /// `capability` を有効にする。context の状態なので、外すまで残る。
+    pub(super) fn enable(&self, capability: Capability) {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                // SAFETY: context は current（`Current::new` の条件）。渡すのは `Capability` の値だけで、GL はホストの
+                // メモリを読み書きしない。
+                unsafe { (functions.0.enable)(capability as u32) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                simulated_call(
+                    simulation,
+                    GlCall::Enable,
+                    format!("{:#06X}", capability as u32),
+                );
+            }
         }
     }
 
@@ -2447,6 +2528,23 @@ fn simulated_read(
     Ok(())
 }
 
+/// 模擬の書き込み。対応付けの答えの 0 は null、`glUnmapBuffer` の答えの 0 は偽。書いた中身は flush の記録に残す。
+#[cfg(test)]
+fn simulated_write(simulation: &Simulation, offset: isize, from: &[u8]) -> Result<(), ReadFailure> {
+    let call = Call::Gl(GlCall::MapBufferRange);
+    let args = format!("{offset} {} {WRITE_BACK_ACCESS:#06X}", from.len());
+    if matches!(simulation.answer(call, args), Ok(0) | Err(_)) {
+        return Err(ReadFailure::NullMap);
+    }
+    let args = format!("0 {} {from:?}", from.len());
+    simulated_call(simulation, GlCall::FlushMappedBufferRange, args);
+    let call = Call::Gl(GlCall::UnmapBuffer);
+    if simulation.answer(call, "").unwrap_or(0) == 0 {
+        return Err(ReadFailure::Corrupted);
+    }
+    Ok(())
+}
+
 /// 模擬に、値を返さない呼び出しを 1 回渡す。差し込んだ失敗は記録にだけ残る。
 #[cfg(test)]
 fn simulated_call(simulation: &Simulation, call: GlCall, args: String) {
@@ -2544,6 +2642,8 @@ mod tests {
         static MAP_FAILS: Cell<bool> = const { Cell::new(false) };
         /// 立てると `unmap_of` は偽を返す。
         static CORRUPTED: Cell<bool> = const { Cell::new(false) };
+        /// 書きの対応付けの先。
+        static WRITTEN: Cell<[u8; 8]> = const { Cell::new([0; 8]) };
     }
 
     fn receive(call: String) {
@@ -2683,13 +2783,23 @@ mod tests {
         if MAP_FAILS.get() {
             return std::ptr::null_mut();
         }
-        // 呼び手は読むだけ。長さは `MAPPED` 以下で呼ぶ。
+        // 下の 2 つの先は 8 バイトなので、超える長さはここで止める。
+        assert!(length <= 8, "the simulated mapping is 8 bytes long");
+        // 書きの旗があれば、このスレッドの書ける先を返す。
+        if access & 0x0002 != 0 {
+            return WRITTEN.with(|written| written.as_ptr().cast());
+        }
+        // 呼び手は読むだけ。
         MAPPED.as_ptr().cast_mut().cast()
     }
 
     extern "system" fn unmap_of(target: u32) -> u8 {
         receive(format!("unmap {target:#06X}"));
         u8::from(!CORRUPTED.get())
+    }
+
+    extern "system" fn flush_of(target: u32, offset: isize, length: isize) {
+        receive(format!("flush {target:#06X} {offset} {length}"));
     }
 
     extern "system" fn copy_buffer_of(from: u32, to: u32, read: isize, write: isize, size: isize) {
@@ -2832,6 +2942,10 @@ mod tests {
             "query result {name} {parameter:#06X} {}",
             values.addr()
         ));
+    }
+
+    extern "system" fn enable_of(capability: u32) {
+        receive(format!("enable {capability:#06X}"));
     }
 
     extern "system" fn memory_barrier_of(barriers: u32) {
@@ -3073,6 +3187,7 @@ mod tests {
                 get_buffer_sub_data: Some(get_sub_data_of),
                 map_buffer_range: map_range_of,
                 unmap_buffer: unmap_of,
+                flush_mapped_buffer_range: flush_of,
                 gen_framebuffers: generate_of::<3>,
                 delete_framebuffers: delete_of::<3>,
                 create_shader: create_shader_of,
@@ -3092,6 +3207,7 @@ mod tests {
                 object_label: Some(object_label_of),
                 push_debug_group: Some(push_debug_group_of),
                 pop_debug_group: Some(without_arguments_of::<3>),
+                enable: enable_of,
                 flush: without_arguments_of::<1>,
                 finish: without_arguments_of::<2>,
                 gen_textures: generate_of::<4>,
@@ -3150,6 +3266,43 @@ mod tests {
         ..FLAT
     };
 
+    /// 行の長さが幅より小さい並びと、枚の高さが高さより小さい並び。画素は 4 バイトで、行も枚も 2 つ以上。
+    const OVERLAPPING: [([i32; 3], Strides, u64); 2] = [
+        // 行の間隔は 2*4=8、枚の間隔は 8*2=16。最後の行は 16+8=24 から、幅の 3*4=12 バイト。
+        (
+            [3, 2, 2],
+            Strides {
+                row_length: 2,
+                image_height: 0,
+            },
+            36,
+        ),
+        // 行の間隔は 2*4=8、枚の間隔は 8*1=8。最後の行は 8+2*8=24 から、幅の 2*4=8 バイト。
+        (
+            [2, 3, 2],
+            Strides {
+                row_length: 0,
+                image_height: 1,
+            },
+            32,
+        ),
+    ];
+
+    #[test]
+    fn a_simulated_read_with_overlapping_strides_stops_at_the_read_length() {
+        for (size, strides, len) in OVERLAPPING {
+            assert_eq!(unpacked_len(size, 4, strides), Some(len), "{size:?}");
+            let data: Vec<u8> = (0..len).map(|index| u8::try_from(index).unwrap()).collect();
+            let read = simulated_texels(&data, size, 4, strides);
+            let [width, height, depth] = size.map(|value| usize::try_from(value).unwrap());
+            assert_eq!(read.len(), width * height * depth * 4, "{size:?}");
+            assert_eq!(read.last(), data.last(), "{size:?}");
+            let short = &data[..data.len() - 1];
+            let outside = std::panic::catch_unwind(|| simulated_texels(short, size, 4, strides));
+            assert!(outside.is_err(), "{size:?}");
+        }
+    }
+
     #[test]
     fn the_read_length_follows_the_size_and_the_strides() {
         let packed = Strides::default();
@@ -3181,7 +3334,8 @@ mod tests {
                 None,
             ),
         ];
-        for (size, strides, expected) in cases {
+        let overlapping = OVERLAPPING.map(|(size, strides, len)| (size, strides, Some(len)));
+        for (size, strides, expected) in cases.into_iter().chain(overlapping) {
             assert_eq!(
                 unpacked_len(size, 4, strides),
                 expected,
@@ -3375,6 +3529,31 @@ mod tests {
     }
 
     #[test]
+    fn a_driver_write_maps_copies_flushes_and_unmaps() {
+        let functions = functions();
+        let gl = driver(&functions);
+        assert_eq!(gl.write_mapped_buffer(8, &[5, 6, 7]), Ok(()));
+        assert_eq!(WRITTEN.get(), [5, 6, 7, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            RECEIVED.take(),
+            ["map 0x8F36 8 3 0x0052", "flush 0x8F36 0 3", "unmap 0x8F36"]
+        );
+        assert_eq!(gl.write_mapped_buffer(8, &[]), Ok(()));
+        assert_eq!(RECEIVED.take(), Vec::<String>::new());
+        CORRUPTED.set(true);
+        let result = gl.write_mapped_buffer(0, &[9]);
+        assert_eq!(result, Err(ReadFailure::Corrupted));
+        CORRUPTED.set(false);
+        RECEIVED.take();
+        MAP_FAILS.set(true);
+        let result = gl.write_mapped_buffer(0, &[1]);
+        assert_eq!(result, Err(ReadFailure::NullMap));
+        assert_eq!(RECEIVED.take(), ["map 0x8F36 0 1 0x0052"]);
+        assert_eq!(WRITTEN.get()[0], 9);
+        MAP_FAILS.set(false);
+    }
+
+    #[test]
     fn driver_reads_of_nothing_or_without_the_function_call_no_gl() {
         let mut functions = functions();
         functions.0.get_buffer_sub_data = None;
@@ -3385,6 +3564,13 @@ mod tests {
         let result = gl.read_buffer(0, &mut [0; 2], ReadPath::GetSubData);
         assert_eq!(result, Err(ReadFailure::MissingFunction));
         assert_eq!(RECEIVED.take(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn driver_enable_passes_the_capability() {
+        let functions = functions();
+        driver(&functions).enable(Capability::FramebufferSrgb);
+        assert_eq!(RECEIVED.take(), ["enable 0x8DB9"]);
     }
 
     #[test]
@@ -3479,7 +3665,7 @@ mod tests {
         let usage = DataUsage::StreamRead;
         let data = Allocation::Data { usage };
         assert_eq!(gl.allocate_buffer(Target::ElementArray, 7, data), Ok(()));
-        gl.copy_to_buffer(Target::ElementArray, 4, 3);
+        gl.copy_to_buffer(Target::ElementArray, 0, 4, 3);
         gl.copy_buffer(Target::CopyRead, Target::CopyWrite, 8, 4, 12);
         gl.write_buffer(Target::CopyWrite, 4, &[5, 6]);
         gl.bind_buffer(Target::Array, None);

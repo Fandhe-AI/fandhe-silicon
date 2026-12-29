@@ -41,6 +41,10 @@ impl BufferUsage {
     pub const BLAS_INPUT: Self = Self(1 << 11);
     /// 上位の加速構造の構築の入力として使う。
     pub const TLAS_INPUT: Self = Self(1 << 12);
+    /// 確保のときに dma-buf として export する意図を申告する。`EXPORTABLE` とは独立で、互いを含まない。
+    ///
+    /// 背後実装の確保は、この用途を理由に拒まない。
+    pub const EXPORTABLE_DMA_BUF: Self = Self(1 << 13);
 
     /// どの用途も含まない値。
     pub const fn empty() -> Self {

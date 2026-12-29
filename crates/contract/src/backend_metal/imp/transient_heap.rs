@@ -5,6 +5,8 @@
 
 use objc2_metal::{MTLHazardTrackingMode, MTLHeap, MTLHeapDescriptor, MTLHeapType};
 
+use crate::transient_region::needs_own_allocation;
+
 use super::*;
 
 /// 領域 1 つの下位の物。
@@ -80,7 +82,7 @@ impl MetalDevice {
         usage: BufferUsage,
     ) -> Result<BufferHandle, ContractError> {
         self.check_not_lost()?;
-        if byte_len > REGION_BYTES || usage.contains(BufferUsage::EXPORTABLE) {
+        if byte_len > REGION_BYTES || needs_own_allocation(usage) {
             return self.allocate(byte_len, usage);
         }
         // 世代は駆動の後に読む（`allocate` と同じ）。

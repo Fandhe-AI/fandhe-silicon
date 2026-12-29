@@ -1031,3 +1031,11 @@ fn prefetch_and_advise_keep_the_contents_and_discard_stays_unsupported() {
     device.free(plain);
     device.free(buffer);
 }
+
+// TASK-1817 のポインタ。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn heap_operations_are_unsupported() {
+    let device = open();
+    crate::placement_support::assert_heap_is_refused(&device, BACKEND);
+}

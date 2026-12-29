@@ -175,7 +175,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 
 | 操作・値 | 機能 ID |
 | -------- | ------- |
-| `Device::external_interop`（口が `None` になる）・`submit_exportable` の `exportable` が真の呼び出し・`BufferUsage::EXPORTABLE` の確保 | `cap:EXTERNAL_INTEROP` |
+| `Device::external_interop`（口が `None` になる）・`submit_exportable` の `exportable` が真の呼び出し・`BufferUsage::EXPORTABLE`・`EXPORTABLE_DMA_BUF` の確保 | `cap:EXTERNAL_INTEROP` |
 | `Wgsl`・`WgslWithOptions` のほかの `PipelineInput` を渡す生成・検査・鍵の操作（`pipeline_cache_key` は `None`、`accepted_pipeline_inputs` からは除く） | `feature:PASSTHROUGH_SHADERS` |
 | `PipelineCacheOps::create_cache`・`pipeline_cache_data` と、入れ物を渡した `ComputeOps::create_pipeline_reported` | `feature:PIPELINE_CACHE` |
 | `BufferUsage::BLAS_INPUT`・`TLAS_INPUT` の確保 | `feature:EXPERIMENTAL_RAY_QUERY` |
@@ -190,6 +190,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `CommandQueue::begin_capture` | `cap:CAPTURE_REGION` |
 | `Device::start_capture` | `cap:CAPTURE_DEVICE` |
 | `MemoryOps::allocate_placed`・`is_write_combined`・`prefetch_buffer`・`advise_buffer`・`discard_buffer`・`discard_and_prefetch_buffer` | `cap:MEMORY_PLACEMENT` |
+| `MemoryOps::create_heap`・`place_buffer`・`heap_max_available`・`heap_purgeable_state`・`buffer_requirements`・`dedicated_requirement` | `cap:MEMORY_HEAP` |
 
 拒むかは、能力の問合せの絞りと同じ判定で決まる。操作の試験は `crates/core/tests/scoped_device_strict.rs`。
 

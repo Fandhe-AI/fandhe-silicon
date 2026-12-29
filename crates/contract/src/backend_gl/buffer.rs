@@ -161,6 +161,7 @@ mod tests {
             BufferUsage::QUERY_RESOLVE,
             BufferUsage::BLAS_INPUT,
             BufferUsage::TLAS_INPUT,
+            BufferUsage::EXPORTABLE_DMA_BUF,
         ];
         (0_u32..1 << bits.len()).map(move |set| {
             bits.iter()

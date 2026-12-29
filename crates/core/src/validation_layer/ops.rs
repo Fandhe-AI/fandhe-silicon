@@ -1,7 +1,7 @@
 //! `ValidationLayer` のメモリ・キュー・問合せの組の操作（TASK-1563 のポインタ）。
 //!
 //! 用途を照らす操作は、食い違えば中を呼ばずに `ValidationFailed` を返す。ほかの操作は中の同じ名前の method を 1 回呼ぶ。
-//! 外部連携の操作（feature `ext-interop`）も同じ形で、`export_memory` は用途を照らし、`import_memory` は `Ok` のとき用途を覚える。
+//! 外部連携の操作（feature `ext-interop`）も同じ形で、`export_memory`・`export_memory_dma_buf` は用途を照らし、`import_memory` は `Ok` のとき用途を覚える。
 //! 呼び元は `Device` の口（`memory()`・`queue()`・`query_sets()`・`external_interop()`）が返す層自身。
 
 use super::ValidationLayer;
@@ -13,16 +13,21 @@ use crate::execution::{
 };
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
-    ExternalImageDescriptor, ExternalImageHandle, ExternalInterop, ExternalMemoryHandle,
-    ExternalSemaphoreHandle, ImportedImageHandle,
+    DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageHandle, ExternalInterop,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
 };
+#[cfg(all(feature = "ext-interop", unix))]
+use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle};
 use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport, ResidencyPriority,
-    ResidencySetHandle, UsageRole,
+    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
+    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
+    MemoryLocation, MemoryOps, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
+    UsageRole,
 };
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
+#[cfg(feature = "ext-interop")]
+use crate::texture_format::TextureFormat;
 
 /// 対応付けの向きに要る用途の役割。
 fn map_role(mode: MapMode) -> UsageRole {
@@ -332,6 +337,50 @@ impl MemoryOps for ValidationLayer {
 
     fn take_memory_events(&self) -> Result<MemoryEvents, ContractError> {
         self.call(|d| d.memory().take_memory_events())
+    }
+
+    fn create_heap(&self, desc: &HeapDescriptor) -> Result<HeapHandle, ContractError> {
+        self.call(|d| d.memory().create_heap(desc))
+    }
+
+    fn place_buffer(
+        &self,
+        heap: &HeapHandle,
+        offset: u64,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        let handle = self.call(|d| d.memory().place_buffer(heap, offset, byte_len, usage))?;
+        self.usages.borrow_mut().insert(Self::key(&handle), usage);
+        Ok(handle)
+    }
+
+    fn release_heap(&self, heap: HeapHandle) {
+        self.inner.memory().release_heap(heap)
+    }
+
+    fn heap_max_available(&self, heap: &HeapHandle, alignment: u64) -> Result<u64, ContractError> {
+        self.call(|d| d.memory().heap_max_available(heap, alignment))
+    }
+
+    fn heap_purgeable_state(&self, heap: &HeapHandle) -> Result<PurgeableState, ContractError> {
+        self.call(|d| d.memory().heap_purgeable_state(heap))
+    }
+
+    fn buffer_requirements(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferRequirements, ContractError> {
+        self.call(|d| d.memory().buffer_requirements(byte_len, usage))
+    }
+
+    fn dedicated_requirement(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<DedicatedRequirement, ContractError> {
+        self.call(|d| d.memory().dedicated_requirement(byte_len, usage))
     }
 }
 
@@ -1207,5 +1256,49 @@ impl ExternalInterop for ValidationLayer {
             Some(ops) => ops.import_semaphore_timeline(external, wait_value),
             None => Err(self.missing("import_semaphore_timeline")),
         })
+    }
+
+    fn drm_format_modifiers(
+        &self,
+        format: TextureFormat,
+    ) -> Result<Vec<DrmFormatModifier>, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.drm_format_modifiers(format),
+            None => Err(self.missing("drm_format_modifiers")),
+        })
+    }
+
+    fn drm_node(&self) -> Result<DrmNode, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.drm_node(),
+            None => Err(self.missing("drm_node")),
+        })
+    }
+
+    #[cfg(unix)]
+    fn export_image_drm(
+        &self,
+        desc: &ExternalImageDescriptor,
+        candidates: &[u64],
+    ) -> Result<ExternalDrmImageHandle, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.export_image_drm(desc, candidates),
+            None => Err(self.missing("export_image_drm")),
+        })
+    }
+
+    #[cfg(unix)]
+    fn export_memory_dma_buf(
+        &self,
+        buffer: &BufferHandle,
+    ) -> Result<ExternalDmaBufHandle, ContractError> {
+        self.checked(
+            "export_memory_dma_buf",
+            [(buffer, UsageRole::ExportDmaBuf)],
+            |d| match d.external_interop() {
+                Some(ops) => ops.export_memory_dma_buf(buffer),
+                None => Err(self.missing("export_memory_dma_buf")),
+            },
+        )
     }
 }

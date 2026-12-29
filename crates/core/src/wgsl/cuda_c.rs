@@ -1,5 +1,5 @@
 //! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。背後実装へは `__backend_translate_cuda_c` だけを渡す。
-//! 組み立ては MSL の出力（`msl`）と共通で、言語で違う字句は `dialect` から引く。
+//! 組み立ては MSL の出力（`msl`）・GLSL の出力（`glsl`）と共通で、組み立てから分けた字句は `dialect` から引く。
 //!
 //! 出力は型の宣言、利用者の関数（参照先が先）、入口の順に並ぶ。
 //! 受ける文・式・型だけを通し、ほかは固定の英語の句で断る。
@@ -135,7 +135,7 @@ impl Output {
     }
 
     /// 型の宣言の行を足す。
-    fn type_line(&mut self, line: &str) -> Result<(), &'static str> {
+    pub(super) fn type_line(&mut self, line: &str) -> Result<(), &'static str> {
         self.fits(line.len())?;
         self.types.push_str(line);
         self.types.push('\n');
@@ -156,6 +156,14 @@ pub(super) struct StructEntry {
     name: Option<String>,
     /// 葉の型が 1 種類ならその型。
     leaf: Option<Kind>,
+}
+
+/// 出力の型 1 つの中身。
+pub(super) enum Shape<'a> {
+    /// メンバー `m<位置>` の型の並び。
+    Members(&'a [String]),
+    /// 要素の型 `element` の `count` 個の配列 `e`。
+    Elements { element: &'a str, count: u32 },
 }
 
 /// 出力の型の名前の表。`HashMap` は引くだけで、出力の順は登録の順。
@@ -252,6 +260,10 @@ fn numbered(name: &str, prefix: char) -> bool {
 
 /// 入口の名前として出す綴り。
 fn entry_name(dialect: Dialect, name: &str) -> &str {
+    // GLSL の入口は `main` に限る。
+    if dialect.is_glsl() {
+        return "main";
+    }
     let mut bytes = name.bytes();
     let shaped = bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -295,21 +307,23 @@ pub(super) fn translate_with_limits(
     bytes: usize,
 ) -> Result<CudaCSource, &'static str> {
     let (source, entry_point) =
-        translate_limited(Dialect::CudaC, validated, bounds_checks, steps, bytes)?;
+        translate_limited(Dialect::CudaC, &[], validated, bounds_checks, steps, bytes)?;
     Ok(CudaCSource {
         source,
         entry_point,
     })
 }
 
-/// 検証を通した入口点を、既定の上限で `dialect` の言語にする。返すのはソースと、ソースに書いた入口の名前。
+/// 検証を通した入口点を、頭の行 `header` を置いて既定の上限で `dialect` の言語にする。返すのはソースと、ソースに書いた入口の名前。
 pub(super) fn translate_as(
     dialect: Dialect,
+    header: &[String],
     validated: &ValidatedCompute,
     bounds_checks: bool,
 ) -> Result<(String, String), &'static str> {
     translate_limited(
         dialect,
+        header,
         validated,
         bounds_checks,
         MAX_STEPS,
@@ -319,6 +333,7 @@ pub(super) fn translate_as(
 
 fn translate_limited(
     dialect: Dialect,
+    header: &[String],
     validated: &ValidatedCompute,
     bounds_checks: bool,
     steps: u64,
@@ -358,8 +373,8 @@ fn translate_limited(
         jump: Jump::default(),
         hoisted: BTreeSet::new(),
     };
-    if let Some(header) = dialect.header() {
-        translator.out.type_line(header)?;
+    for line in header {
+        translator.out.type_line(line)?;
     }
     translator.structs(&program.module, program.entry)?;
     translator.variables(&program.variables)?;
@@ -454,13 +469,15 @@ impl<'t> Translator<'t, '_> {
             storable &= self.storable(ty);
         }
         let name = if emittable {
-            let mut fields = String::new();
-            for (position, ty) in (0u32..).zip(&members) {
+            let mut fields = Vec::new();
+            let mut length = 0usize;
+            for ty in &members {
                 let field = self.type_name(ty)?;
-                fields.push_str(&format!(" {field} m{position};"));
-                self.out.fits(fields.len())?;
+                length = length.saturating_add(field.len());
+                self.out.fits(length)?;
+                fields.push(field);
             }
-            Some(self.new_type(&fields)?)
+            Some(self.new_type(Shape::Members(&fields))?)
         } else {
             None
         };
@@ -529,13 +546,23 @@ impl<'t> Translator<'t, '_> {
         }
     }
 
-    /// `struct T<n> {<fields> };` を出して名前を返す。
-    fn new_type(&mut self, fields: &str) -> Result<String, &'static str> {
+    /// `struct T<n> { ... };` を出して名前を返す。
+    fn new_type(&mut self, shape: Shape<'_>) -> Result<String, &'static str> {
         let number = self.types.count;
         self.types.count = number.checked_add(1).ok_or(FAILED)?;
         let name = format!("T{number}");
+        let fields = match &shape {
+            Shape::Members(types) => (0u32..)
+                .zip(types.iter())
+                .map(|(i, ty)| format!(" {ty} m{i};"))
+                .collect(),
+            Shape::Elements { element, count } => format!(" {element} e[{count}];"),
+        };
         self.out
             .type_line(&format!("struct {name} {{{fields} }};"))?;
+        if self.dialect.is_glsl() {
+            self.zero_function(&name, &shape)?;
+        }
         Ok(name)
     }
 
@@ -553,7 +580,7 @@ impl<'t> Translator<'t, '_> {
             current = element;
         }
         let mut name = match current {
-            Type::Scalar(_) => Kind::of(current)?.spelled().to_string(),
+            Type::Scalar(_) => Kind::of(current)?.spelled(self.dialect).to_string(),
             Type::Vector { size, scalar } => {
                 self.vector_name(Kind::of(&Type::Scalar(*scalar))?, size_len(*size))?
             }
@@ -567,7 +594,7 @@ impl<'t> Translator<'t, '_> {
                     name.clone()
                 } else {
                     let column = self.vector_name(Kind::F32, key.1)?;
-                    let name = self.new_type(&fields(&column, key.0))?;
+                    let name = self.new_type(Shape::Members(&vec![column; key.0]))?;
                     self.types.matrices.insert(key, name.clone());
                     name
                 }
@@ -586,7 +613,10 @@ impl<'t> Translator<'t, '_> {
             name = match self.types.arrays.get(&key) {
                 Some(known) => known.clone(),
                 None => {
-                    let new = self.new_type(&format!(" {} e[{count}];", key.0))?;
+                    let new = self.new_type(Shape::Elements {
+                        element: &key.0,
+                        count,
+                    })?;
                     self.types.arrays.insert(key, new.clone());
                     new
                 }
@@ -596,11 +626,12 @@ impl<'t> Translator<'t, '_> {
     }
 
     fn vector_name(&mut self, kind: Kind, size: usize) -> Result<String, &'static str> {
-        let key = (kind.spelled(), size);
+        let spelled = kind.spelled(self.dialect);
+        let key = (spelled, size);
         if let Some(name) = self.types.vectors.get(&key) {
             return Ok(name.clone());
         }
-        let name = self.new_type(&fields(kind.spelled(), size))?;
+        let name = self.new_type(Shape::Members(&vec![spelled.to_string(); size]))?;
         self.types.vectors.insert(key, name.clone());
         Ok(name)
     }
@@ -667,11 +698,14 @@ impl<'t> Translator<'t, '_> {
     pub(super) fn resource_list(&self, number: u32) -> Result<Vec<(String, String)>, &'static str> {
         let used = self.resources.get(&number).ok_or(FAILED)?;
         let mut list = Vec::new();
-        for b in &used.buffers {
-            list.push((format!("{} b{b}", self.dialect.bytes()), format!("b{b}")));
-        }
-        for b in &used.buffers {
-            list.push((format!("{} n{b}", self.dialect.wide()), format!("n{b}")));
+        // ポインタの無い言語は、バッファと長さを大域の名前で使う。
+        if let Some(bytes) = self.dialect.bytes() {
+            for b in &used.buffers {
+                list.push((format!("{bytes} b{b}"), format!("b{b}")));
+            }
+            for b in &used.buffers {
+                list.push((format!("{} n{b}", self.dialect.wide()), format!("n{b}")));
+            }
         }
         for p in &used.privates {
             let (_, ty) = self.privates.get(p).ok_or(FAILED)?;
@@ -708,10 +742,10 @@ impl<'t> Translator<'t, '_> {
                 .declared_local(&parameter.name)
                 .ok_or(FAILED)?;
             let ty = self.type_name(ty)?;
-            parameters.push(format!("const {ty} v{local}"));
+            parameters.push(format!("{}{ty} v{local}", self.dialect.constant()));
         }
         self.out.line(&format!(
-            "{} {result} f{number}({}) {{",
+            "{}{result} f{number}({}) {{",
             self.dialect.function(),
             parameters.join(", ")
         ))?;
@@ -721,8 +755,8 @@ impl<'t> Translator<'t, '_> {
         if let Some(ty) = &self.returns
             && !matches!(last, Some(StatementKind::Return(_)))
         {
-            self.out
-                .line(&format!("  return {};", zero(self.dialect, ty)))?;
+            let value = zero(self.dialect, ty, &result);
+            self.out.line(&format!("  return {value};"))?;
         }
         self.out.line("}")
     }
@@ -758,7 +792,7 @@ impl<'t> Translator<'t, '_> {
         };
         let text = match &variable.initializer {
             Some(initializer) => self.value(initializer, &ty)?.text,
-            None => zero(self.dialect, &ty),
+            None => zero(self.dialect, &ty, &spelled),
         };
         self.out.line(&format!("  {spelled} p{number} = {text};"))
     }
@@ -790,13 +824,17 @@ impl<'t> Translator<'t, '_> {
 
     /// 入口の宣言の行。CUDA C の仮引数はポインタ `b<番号>` の列と長さ `n<番号>` の列。
     fn signature(&mut self, name: &str, validated: &ValidatedCompute) -> Result<(), &'static str> {
-        if self.dialect == Dialect::Msl {
-            return self.msl_signature(name, validated);
+        match self.dialect {
+            Dialect::CudaC => {}
+            Dialect::Msl => return self.msl_signature(name, validated),
+            // バッファ・長さ・組み込み値は大域の名前なので、仮引数は無い。
+            Dialect::Glsl { .. } => return self.out.line(&format!("void {name}() {{")),
         }
         let buffers = validated.storage_buffers();
+        let bytes = self.dialect.bytes().ok_or(FAILED)?;
         let pointers = buffers
             .iter()
-            .map(|b| format!("{} b{}", self.dialect.bytes(), b.binding.binding));
+            .map(|b| format!("{bytes} b{}", b.binding.binding));
         let lengths = buffers
             .iter()
             .map(|b| format!("{} n{}", self.dialect.wide(), b.binding.binding));
@@ -838,8 +876,9 @@ impl<'t> Translator<'t, '_> {
                 if self.hoisted.contains(&local) {
                     self.out.line(&format!("  v{local} = {value};"))
                 } else {
+                    let constant = self.dialect.constant();
                     self.out
-                        .line(&format!("  const {spelled} v{local} = {value};"))
+                        .line(&format!("  {constant}{spelled} v{local} = {value};"))
                 }
             }
             StatementKind::Variable(d) => {
@@ -849,8 +888,8 @@ impl<'t> Translator<'t, '_> {
                 let text = match &d.initializer {
                     Some(initializer) => self.value(initializer, &ty)?.text,
                     // 代入では、まとまりの 0 に型の名前が要る。
-                    None if hoisted && Kind::of(&ty).is_err() => format!("{spelled}{{}}"),
-                    None => zero(self.dialect, &ty),
+                    None if hoisted && Kind::of(&ty).is_err() => self.dialect.empty_value(&spelled),
+                    None => zero(self.dialect, &ty, &spelled),
                 };
                 if hoisted {
                     self.out.line(&format!("  v{local} = {text};"))
@@ -1050,19 +1089,21 @@ impl<'t> Translator<'t, '_> {
     #[inline(never)]
     fn repeat(&mut self, parts: &Repeat<'_>) -> Result<(), &'static str> {
         let remaining = self.temporary()?;
-        let (wide, suffix) = (self.dialect.wide(), self.dialect.suffix());
-        self.out
-            .line(&format!("  {wide} {remaining} = {}{suffix};", u64::MAX))?;
+        for line in self.dialect.counter_start(&remaining) {
+            self.out.line(&format!("  {line}"))?;
+        }
         self.out.line("  while (true) {")?;
-        self.break_when(&format!("{remaining} == 0{suffix}"))?;
-        self.out
-            .line(&format!("  {remaining} = {remaining} - 1{suffix};"))?;
+        self.break_when(&self.dialect.counter_ended(&remaining))?;
+        for line in self.dialect.counter_step(&remaining) {
+            self.out.line(&format!("  {line}"))?;
+        }
         if let Some(condition) = parts.condition {
             let condition = self.condition(condition)?;
             self.break_when(&format!("!{condition}"))?;
         }
         let mark = self.temporary()?;
-        self.out.line(&format!("  unsigned int {mark} = 0u;"))?;
+        let unsigned = self.dialect.unsigned();
+        self.out.line(&format!("  {unsigned} {mark} = 0u;"))?;
         if parts.continuing.is_some() {
             self.hoist(&parts.body.statements)?;
         }
@@ -1104,10 +1145,8 @@ impl<'t> Translator<'t, '_> {
             self.tick(statement.span)?;
             let (local, ty) = self.declared(name)?;
             let spelled = self.type_name(&ty)?;
-            self.out.line(&format!(
-                "  {spelled} v{local} = {};",
-                zero(self.dialect, &ty)
-            ))?;
+            let value = zero(self.dialect, &ty, &spelled);
+            self.out.line(&format!("  {spelled} v{local} = {value};"))?;
             self.hoisted.insert(local);
         }
         Ok(())
@@ -1119,15 +1158,10 @@ fn leaf_kind(ty: &Type) -> Option<Kind> {
     Kind::of(&Type::Scalar(ty.leaf_scalar()?)).ok()
 }
 
-/// `count` 個の同じ型のメンバー `m<位置>` の並び。
-fn fields(ty: &str, count: usize) -> String {
-    (0..count).map(|i| format!(" {ty} m{i};")).collect()
-}
-
-/// 初期値の無い `var` の字句。
-fn zero(dialect: Dialect, ty: &Type) -> String {
+/// 初期値の無い `var` の字句。`spelled` は `ty` の出力の型の名前。
+pub(super) fn zero(dialect: Dialect, ty: &Type, spelled: &str) -> String {
     match Kind::of(ty) {
         Ok(kind) => kind.zero(dialect),
-        Err(_) => "{}".to_string(),
+        Err(_) => dialect.empty(spelled),
     }
 }

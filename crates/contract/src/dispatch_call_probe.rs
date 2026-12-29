@@ -16,6 +16,7 @@
 //! 背後実装の中から呼ばれた `allocate` は包みを通らない。`open` と `finish` が前後に 1 件ずつ確保を挟み、
 //! 確保のたびに 1 つ進むハンドルの識別子が、その間で連番になることを照らして見分ける。
 //! 置き場の 6 つの操作で控えるのは `allocate_placed` の確保だけで、`is_write_combined` と範囲の 4 操作は控えない。
+//! ヒープの 7 つの操作で控えるのは `place_buffer` の確保だけ。
 //! 確保として数えるのは `MemoryOps` の確保の操作のバッファだけで、`compute()`・`textures()`・`graphics()`・`external_interop()` が返す口で
 //! 作る資源と、それらの口での記録・投入は、控えの外にある。
 
@@ -598,6 +599,65 @@ impl MemoryOps for CallProbe {
 
     fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
         self.inner.memory().is_write_combined(buffer)
+    }
+
+    fn create_heap(
+        &self,
+        desc: &fandhe_silicon_core::memory::HeapDescriptor,
+    ) -> Result<fandhe_silicon_core::memory::HeapHandle, ContractError> {
+        self.inner.memory().create_heap(desc)
+    }
+
+    fn place_buffer(
+        &self,
+        heap: &fandhe_silicon_core::memory::HeapHandle,
+        offset: u64,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        let buffer = self
+            .inner
+            .memory()
+            .place_buffer(heap, offset, byte_len, usage)?;
+        self.push(Call::Allocate {
+            id: buffer.__backend_id(),
+        });
+        Ok(buffer)
+    }
+
+    fn release_heap(&self, heap: fandhe_silicon_core::memory::HeapHandle) {
+        self.inner.memory().release_heap(heap)
+    }
+
+    fn heap_max_available(
+        &self,
+        heap: &fandhe_silicon_core::memory::HeapHandle,
+        alignment: u64,
+    ) -> Result<u64, ContractError> {
+        self.inner.memory().heap_max_available(heap, alignment)
+    }
+
+    fn heap_purgeable_state(
+        &self,
+        heap: &fandhe_silicon_core::memory::HeapHandle,
+    ) -> Result<fandhe_silicon_core::memory::PurgeableState, ContractError> {
+        self.inner.memory().heap_purgeable_state(heap)
+    }
+
+    fn buffer_requirements(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<fandhe_silicon_core::memory::BufferRequirements, ContractError> {
+        self.inner.memory().buffer_requirements(byte_len, usage)
+    }
+
+    fn dedicated_requirement(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<fandhe_silicon_core::memory::DedicatedRequirement, ContractError> {
+        self.inner.memory().dedicated_requirement(byte_len, usage)
     }
 
     fn prefetch_buffer(

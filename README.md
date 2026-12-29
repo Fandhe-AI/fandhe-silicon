@@ -223,6 +223,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/capability-requirements.md` | 能力の要求の宣言・パイプラインが持つ要求・要求を照らす共通の関数（TASK-2961）の所在と、本リポの現状の事実・要求の型と共通の関数（1/4）・パイプラインが持つ要求と compute の口（2/4）・描画のパイプラインの要求と描画の口（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base afd723c）・今の値の補い（base 8da468ea） |
 | `docs/device-descriptor.md` | device の記述子（TASK-1422）の所在と、本リポの現状の事実・記述子の型と値の検査（1/5）・申告を能力の問合せに当てる検査（2/5）・呼び出しの記録の書き出し（3/5）・操作の記録（4/5）・完了の条件の確かめ（5/5） |
 | `docs/memory-placement.md` | バッファの置き場の口（TASK-1814）の所在と、本リポの現状の事実・値と記述子・能力の鍵・操作・Metal の確保と読み戻しの待ち・試験 |
+| `docs/memory-heap.md` | 明示のヒープと大きさの問合せの口（TASK-1817）の所在と、本リポの現状の事実・型・能力の鍵・操作・実装ごとの返し・試験 |
 | `docs/memory-residency.md` | メモリの常駐の口（TASK-1826）の所在と、本リポの現状の事実・鍵・記述子の欄・操作・試験 |
 | `docs/debug-labels.md` | 記録先の名前（TASK-1918）の所在と、本リポの現状の事実・操作・包む型の転送・鍵・Metal の動き・ほかの背後実装・捕捉・試験・確かめ方 |
 | `docs/capture-types.md` | 投入の捕捉の操作と値（TASK-1918）の所在と、本リポの現状の事実・操作・型・包む型の転送・鍵・Metal の動き・試験・確かめ方 |
@@ -250,6 +251,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/launch-check-dry-run.md` | compute の起動の前の照らしの関数・dry run の入口・compute の指定の型・指定を受ける操作・総スレッド数の dispatch と最大スレッド数の問合せの口（TASK-2040）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/query-check.md` | 問合せの結果の配置と問合せの組・解決先の検査（TASK-1877）の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・段の表 |
 | `docs/query-set-types.md` | 問合せの組の型・操作の口・確かめた解決先の台帳（TASK-609）の所在・型の動き・台帳・試験用の device の動き・試験 |
+| `docs/ray-tracing-types.md` | 加速構造の型（TASK-684）の所在・型の動き・試験・確かめ方・完了の条件の確かめ（8/8） |
 | `docs/native-kernel-port.md` | N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答え（TASK-933）の所在・型の動き・試験・確かめ方・出力の見方 |
 | `docs/bundled-kernel-review.md` | 同梱のカーネルを足す・変えるときにレビューで照らす点（TASK-2968）の対象・範囲・終わること・束縛・要る機能・照らした結果の書き方・確かめ方 |
 | `docs/metal-native-kernels.md` | Metal の N・G のカーネル 8 入口と投入（TASK-933）の所在・束縛・動き・確かめ方・出力の形の試験（4/5）・完了の条件の確かめ（5/5）・照らした結果（8 入口） |
@@ -610,7 +612,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/gl-command-encoder.md` | GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-fence.md` | GL の背後実装の fence（TASK-2692）と待ち（TASK-2693）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-texture-create.md` | GL の背後実装がテクスチャの記述子から target と確保の方式を選び、device の内側で確保して破棄する関数（TASK-2649・2650）の所在と、返す値・完了の条件の確かめ、GL の形式の対応表（TASK-2650） |
-| `docs/gl-wgl-context.md` | GL の背後実装の WGL の context の作成（TASK-2601）の所在と、模擬で確かめた動き |
+| `docs/gl-wgl-context.md` | GL の背後実装の WGL の context の作成（TASK-2601）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-query-set.md` | GL の背後実装の問合せの組の target の選び方・作成と破棄・命令の記録と実行・解決（TASK-2695・TASK-2696）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-simulation-completion.md` | GL の背後実装の模擬（TASK-2587）の完了の条件の確かめ |
 | `docs/gl-transition.md` | GL の背後実装の用途の遷移と `glMemoryBarrier`（TASK-2685）の所在と、模擬で確かめた動き・完了の条件の確かめ |

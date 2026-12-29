@@ -524,7 +524,7 @@ impl GlDevice {
             let target = target_of(buffer.usage);
             // `fill_buffer` が `staging` を `GL_COPY_READ_BUFFER` に束縛したままにしている。
             gl.bind_buffer(target, Some(name));
-            gl.copy_to_buffer(target, offset, size);
+            gl.copy_to_buffer(target, 0, offset, size);
             gl.bind_buffer(target, None);
         }
         gl.delete_buffer(staging);

@@ -12,7 +12,7 @@
 // （方針: docs/unsafe-policy.md、spec TASK-9 のポインタ）。
 #![deny(unsafe_code)]
 
-// 置き場つきの確保と、それに続く操作を扱わない背後実装の返しのマクロ（TASK-1814 のポインタ）。
+// 置き場つきの確保と続く操作・ヒープの操作を扱わない背後実装の返しのマクロ（TASK-1814・TASK-1817 のポインタ）。
 #[cfg(any(
     feature = "backend-metal",
     all(

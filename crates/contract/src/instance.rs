@@ -356,7 +356,7 @@ impl Instance for BundledInstance {
 
 #[cfg(feature = "sync-request")]
 impl SyncInstance for BundledInstance {
-    /// 一部の列挙の失敗は `errors` に、部品の警告は `messages` に添え、全部の部品が失敗したときだけ `Err` を返す。
+    /// 一部の列挙の失敗は `errors` に、部品の警告とためたログは `messages` に添え、全部の部品が失敗したときだけ `Err` を返す。
     fn enumerate_adapters(&self) -> Result<AdapterList, ContractError> {
         let mut messages = Vec::new();
         let Listing { adapters, failures } = self.list(|kind, warnings| {
@@ -371,6 +371,13 @@ impl SyncInstance for BundledInstance {
                 "no adapters could be enumerated ({})",
                 join_reasons(&failures)
             )));
+        }
+        for (kind, part) in &self.shared.parts {
+            messages.extend(
+                part.take_logs()
+                    .into_iter()
+                    .map(|(log, body)| DiagnosticMessage::from_log(*kind, log, &body)),
+            );
         }
         let adapters = adapters
             .into_iter()

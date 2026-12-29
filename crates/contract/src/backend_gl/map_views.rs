@@ -58,6 +58,11 @@ impl HostMemory {
         Ok(&mut self.bytes)
     }
 
+    /// 大きさが 0 か。中身を読まないので、ビューを貸していても呼べる。
+    pub(super) fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
     /// バッファの `offset` から `len` バイトの、先頭の番地とバイト数。`origin` は、このメモリの先頭のバッファの中の位置。
     ///
     /// メモリの外なら `InvalidArgument`。番地を作るだけで、参照は作らないので、先に作ったビューは無効にならない。

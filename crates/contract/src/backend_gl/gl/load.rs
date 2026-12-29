@@ -20,6 +20,16 @@ pub(in super::super) enum LoadError {
     MissingFunction(&'static CStr),
 }
 
+impl LoadError {
+    /// 失敗の文に載せる原因。版の失敗は、値の形でなく文にする。
+    pub(in super::super) fn cause(&self) -> String {
+        match self {
+            Self::Version(rejection) => rejection.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+}
+
 /// `address` を関数の番地として扱えるか。0 のほか、1・2・3・-1 も、引けなかったことを表す値とする。
 pub(in super::super) fn is_function_address(address: *const c_void) -> bool {
     !matches!(address.addr(), 0..=3 | usize::MAX)
@@ -209,6 +219,7 @@ pub(in super::super) unsafe fn load(
             get_buffer_sub_data: a.optional(get_buffer_sub_data),
             map_buffer_range: a.required(c"glMapBufferRange")?,
             unmap_buffer: a.required(c"glUnmapBuffer")?,
+            flush_mapped_buffer_range: a.required(c"glFlushMappedBufferRange")?,
             gen_framebuffers: a.required(c"glGenFramebuffers")?,
             delete_framebuffers: a.required(c"glDeleteFramebuffers")?,
             create_shader: a.required(c"glCreateShader")?,
@@ -228,6 +239,7 @@ pub(in super::super) unsafe fn load(
             object_label: a.optional(object_label),
             push_debug_group: a.optional(push_debug_group),
             pop_debug_group: a.optional(pop_debug_group),
+            enable: a.required(c"glEnable")?,
             flush: a.required(c"glFlush")?,
             finish: a.required(c"glFinish")?,
             gen_textures: a.required(c"glGenTextures")?,
@@ -378,6 +390,7 @@ mod tests {
             delete_buffers,
             map_buffer_range,
             unmap_buffer,
+            flush_mapped_buffer_range,
             gen_framebuffers,
             delete_framebuffers,
             create_shader,
@@ -394,6 +407,7 @@ mod tests {
             get_synciv,
             client_wait_sync,
             delete_sync,
+            enable,
             flush,
             finish,
             gen_textures,
@@ -447,6 +461,10 @@ mod tests {
             (Some(delete_buffers as usize), "glDeleteBuffers"),
             (Some(map_buffer_range as usize), "glMapBufferRange"),
             (Some(unmap_buffer as usize), "glUnmapBuffer"),
+            (
+                Some(flush_mapped_buffer_range as usize),
+                "glFlushMappedBufferRange",
+            ),
             (Some(gen_framebuffers as usize), "glGenFramebuffers"),
             (Some(delete_framebuffers as usize), "glDeleteFramebuffers"),
             (Some(create_shader as usize), "glCreateShader"),
@@ -463,6 +481,7 @@ mod tests {
             (Some(get_synciv as usize), "glGetSynciv"),
             (Some(client_wait_sync as usize), "glClientWaitSync"),
             (Some(delete_sync as usize), "glDeleteSync"),
+            (Some(enable as usize), "glEnable"),
             (Some(flush as usize), "glFlush"),
             (Some(finish as usize), "glFinish"),
             (Some(gen_textures as usize), "glGenTextures"),

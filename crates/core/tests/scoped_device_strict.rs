@@ -14,7 +14,9 @@ use fandhe_silicon_core::execution::{
     PipelineInput,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
-use fandhe_silicon_core::memory::{AllocationDescriptor, BufferUsage, MemoryPlacement};
+use fandhe_silicon_core::memory::{
+    AllocationDescriptor, BufferUsage, HeapDescriptor, MemoryPlacement,
+};
 use fandhe_silicon_core::pipeline_cache::PipelineCreationOptions;
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 use fandhe_silicon_core::scoped_device::{
@@ -45,6 +47,12 @@ const GATED_OPS: &[(&str, &str)] = &[
     ("residency_set_commit", "residency_set_commit"),
     ("set_residency_priority", "set_residency_priority"),
     ("set_residency_limit", "set_residency_limit"),
+    ("create_heap", "create_heap"),
+    ("place_buffer", "place_buffer"),
+    ("heap_max_available", "heap_max_available"),
+    ("heap_purgeable_state", "heap_purgeable_state"),
+    ("buffer_requirements", "buffer_requirements"),
+    ("dedicated_requirement", "dedicated_requirement"),
     // 表の行は、空でない集合の列を渡す。
     ("submit_with_residency_sets", "submit_with_residency_sets"),
     ("begin_capture", "begin_capture"),
@@ -73,6 +81,10 @@ const INTEROP_OPS: &[&str] = &[
     "import_image",
     "export_semaphore_timeline",
     "import_semaphore_timeline",
+    "drm_format_modifiers",
+    "drm_node",
+    "export_image_drm",
+    "export_memory_dma_buf",
 ];
 
 /// provider と同じ形に包んだ device へ旗を持たせる。
@@ -178,7 +190,8 @@ fn strict_rejects_only_the_listed_operations_before_the_inner_device() {
         }
     }
     assert_eq!(gated, GATED_OPS.len());
-    let expected = if cfg!(feature = "ext-interop") { 8 } else { 0 };
+    let expected = 10 * usize::from(cfg!(feature = "ext-interop"))
+        + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)));
     assert_eq!(hidden, expected);
     for (name, call) in others() {
         ops.borrow_mut().clear();
@@ -247,6 +260,31 @@ fn strict_rejects_a_placed_allocation_of_any_placement_and_usage() {
     assert!(ops.borrow().is_empty());
 }
 
+/// ヒープの作成と配置は、用途に依らず中へ届かない（TASK-1817 のポインタ）。
+#[test]
+fn strict_rejects_a_heap_of_any_usage() {
+    let (device, ops) = flagged(STRICT);
+    let heap = scoped_device::heap_handle();
+    for usage in [
+        BufferUsage::STORAGE,
+        BufferUsage::EXPORTABLE,
+        BufferUsage::MAP_READ | BufferUsage::STORAGE,
+    ] {
+        let desc = HeapDescriptor::new(64, usage);
+        assert_eq!(
+            device.memory().create_heap(&desc).map(drop),
+            Err(unsupported("create_heap")),
+            "{usage:?}"
+        );
+        assert_eq!(
+            device.memory().place_buffer(&heap, 0, 8, usage).map(drop),
+            Err(unsupported("place_buffer")),
+            "{usage:?}"
+        );
+    }
+    assert!(ops.borrow().is_empty());
+}
+
 // DEV-234
 #[test]
 fn without_the_strict_flag_nothing_changes() {
@@ -267,7 +305,10 @@ fn without_the_strict_flag_nothing_changes() {
                 .create_pipeline(input, &BindingLayout::new(vec![0]));
             assert!(made.is_ok(), "{flags:?}");
         }
-        let all = BufferUsage::EXPORTABLE | BufferUsage::BLAS_INPUT | BufferUsage::TLAS_INPUT;
+        let all = BufferUsage::EXPORTABLE
+            | BufferUsage::EXPORTABLE_DMA_BUF
+            | BufferUsage::BLAS_INPUT
+            | BufferUsage::TLAS_INPUT;
         assert!(device.memory().allocate(8, all).is_ok(), "{flags:?}");
         assert!(
             device
@@ -463,7 +504,7 @@ fn strict_lists_only_the_wgsl_kinds_as_accepted() {
 
 // DEV-234
 #[test]
-fn strict_rejects_the_three_usages_webgpu_does_not_have() {
+fn strict_rejects_the_four_usages_webgpu_does_not_have() {
     let rows = [
         (BufferUsage::STORAGE, true),
         (BufferUsage::UPLOAD, true),
@@ -478,6 +519,7 @@ fn strict_rejects_the_three_usages_webgpu_does_not_have() {
         (BufferUsage::QUERY_RESOLVE, true),
         (BufferUsage::BLAS_INPUT, false),
         (BufferUsage::TLAS_INPUT, false),
+        (BufferUsage::EXPORTABLE_DMA_BUF, false),
     ];
     let (device, ops) = flagged(STRICT);
     for (usage, accepted) in rows {
@@ -531,6 +573,7 @@ fn strict_accepts_only_the_four_mapping_usages_webgpu_has() {
         BufferUsage::QUERY_RESOLVE,
         BufferUsage::BLAS_INPUT,
         BufferUsage::TLAS_INPUT,
+        BufferUsage::EXPORTABLE_DMA_BUF,
     ];
     let (strict, ops) = flagged(STRICT);
     let (plain, _) = flagged(InstanceFlags::empty());
@@ -568,7 +611,7 @@ fn strict_accepts_only_the_four_mapping_usages_webgpu_has() {
             assert!(ops.borrow().is_empty(), "{usage:?}");
         }
     }
-    assert_eq!((passed, refused), (4, 3 * (1 << 11) - 4));
+    assert_eq!((passed, refused), (4, 3 * (1 << 12) - 4));
 }
 
 // DEV-234

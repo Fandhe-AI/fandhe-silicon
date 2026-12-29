@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | 領域 | 位置を指定して置く形の `MTLHeap`。16 MiB（`REGION_BYTES`）。storage は shared、資源の間の順序は Metal の自動の追跡（`MTLHazardTrackingMode::Tracked`） |
 | 作るとき | 領域の全長に 1 つのバッファを置いて 0 で埋めてから使う |
-| ふつうの確保になるもの | 領域に入らない大きさ、用途に `EXPORTABLE` を含むもの |
+| ふつうの確保になるもの | 領域に入らない大きさ、用途に `EXPORTABLE`・`EXPORTABLE_DMA_BUF` を含むもの |
 | 場所の状態 | 生きている → 解放待ち → ゼロ化中 → 空き。`free`・`destroy` の受け付けで解放待ちに、使った投入が終わった後の手放しでゼロ化中に進み、0 で埋め終えて空きに戻る |
 | `destroy` | 領域のメモリは残るので、`free` と同じく 0 で埋めて空きに戻す |
 | 0 で埋められなかった場所 | 空きに戻さず、二度と渡さない |
@@ -47,7 +47,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | 領域 | ふつうの確保と同じ `alloc_zeros` で取る 16 MiB（`REGION_BYTES`）の確保 1 つ。stream の順の確保を持つ device では `cuMemAllocAsync`、持たない device では `cuMemAlloc` になる |
 | 場所 | 領域の先頭から 256 バイトの倍数の位置。大きさは求めた長さ |
-| ふつうの確保になるもの | 領域に入らない大きさ、用途に `EXPORTABLE` を含むもの |
+| ふつうの確保になるもの | 領域に入らない大きさ、用途に `EXPORTABLE`・`EXPORTABLE_DMA_BUF` を含むもの |
 | 領域を足せないとき | 求めた長さの `AllocationFailed`。使用量の上限に全長の分の空きが無いときも同じ（[memory-usage-report](memory-usage-report.md)） |
 | 手放した場所 | 使った投入の完了を確かめ、読み戻しと問合せの解決の転送が残っていないことを確かめてから、0 で埋める仕事を stream に積む。その完了を確かめた後の `allocate`・`allocate_transient` の入口と `release_cached_memory` で空きに戻る |
 | `destroy` | 領域のメモリは残るので、`free` と同じく 0 で埋めて空きに戻す |
@@ -73,8 +73,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | `live_transients_do_not_share_contents`・`a_later_transient_reads_zero`・`rejections_match_allocate` | `crates/core/tests/stub_device_memory_transient.rs` |
 | `a_transient_is_checked_like_an_ordinary_buffer` | `crates/core/tests/validation_layer_checks.rs` |
-| `strict_rejects_the_three_usages_webgpu_does_not_have` | `crates/core/tests/scoped_device_strict.rs` |
-| 場所の一覧の 11 本 | `crates/contract/src/transient_region.rs` |
+| `strict_rejects_the_four_usages_webgpu_does_not_have` | `crates/core/tests/scoped_device_strict.rs` |
+| `only_export_usages_need_their_own_allocation`・場所の一覧の 11 本 | `crates/contract/src/transient_region.rs` |
 | わざと誤った表で検査が落ちること・場所の重なりの判定 | `crates/contract/src/transient_cases.rs` |
 | `retire_disposition_follows_the_origin_and_the_request`・`cached_memory_is_the_pool_and_the_empty_regions` | `crates/contract/src/backend_metal.rs` |
 | Metal の device が要る 9 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_metal/imp/transient_heap_device_tests.rs` |

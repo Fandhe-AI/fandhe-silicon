@@ -14,10 +14,15 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::SubmitToken;
+#[cfg(unix)]
+use fandhe_silicon_core::interop::{
+    ExternalImageDescriptor, ExternalImageFormat, ExternalImageLayout, ExternalImageTiling,
+};
 use fandhe_silicon_core::interop::{
     ExternalMemoryHandle, ExternalSemaphoreHandle, check_same_physical_gpu,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::texture_format::TextureFormat;
 
 fn new_device() -> Box<dyn Device> {
     CudaDeviceProvider::request(DeviceRequest {
@@ -67,6 +72,46 @@ fn required_interop_ops_are_unsupported() {
             .import_semaphore(ExternalSemaphoreHandle::__backend_new(1, false))
             .unwrap_err(),
         unsupported("import_semaphore")
+    );
+}
+
+/// DRM の並べ方とノードの問合せは、呼んだ操作の名前つきの `Unsupported` を返す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn drm_queries_are_unsupported() {
+    let device = new_device();
+    let interop = device.external_interop().expect("external_interop");
+    assert_eq!(
+        interop
+            .drm_format_modifiers(TextureFormat::Rgba8Unorm)
+            .unwrap_err(),
+        unsupported("drm_format_modifiers")
+    );
+    assert_eq!(interop.drm_node().unwrap_err(), unsupported("drm_node"));
+}
+
+/// DRM の画像と dma-buf の export は、呼んだ操作の名前つきの `Unsupported` を返す。
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn dma_buf_exports_are_unsupported() {
+    let device = new_device();
+    let interop = device.external_interop().expect("external_interop");
+    let desc = ExternalImageDescriptor {
+        format: ExternalImageFormat::Rgba8Unorm,
+        extent: [4, 4, 1],
+        tiling: ExternalImageTiling::Optimal,
+        initial_layout: ExternalImageLayout::Undefined,
+        dedicated: None,
+    };
+    assert_eq!(
+        interop.export_image_drm(&desc, &[0]).unwrap_err(),
+        unsupported("export_image_drm")
+    );
+    let buffer = BufferHandle::__backend_new(1, 1, 1, 16, BufferUsage::EXPORTABLE_DMA_BUF);
+    assert_eq!(
+        interop.export_memory_dma_buf(&buffer).unwrap_err(),
+        unsupported("export_memory_dma_buf")
     );
 }
 

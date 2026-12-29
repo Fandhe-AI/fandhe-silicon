@@ -43,16 +43,18 @@ use fandhe_silicon_core::graphics::{
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
-    ExternalImageDescriptor, ExternalImageFormat, ExternalImageHandle, ExternalImageLayout,
-    ExternalImageTiling, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
-    ImportedImageHandle,
+    DrmDeviceNumber, DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageFormat,
+    ExternalImageHandle, ExternalImageLayout, ExternalImageTiling, ExternalInterop,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
 };
+#[cfg(all(feature = "ext-interop", unix))]
+use fandhe_silicon_core::interop::{DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle};
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryAdvice, MemoryLocation, MemoryOps, MemoryPlacement, ResidencyPriority,
-    ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
+    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryLocation,
+    MemoryOps, MemoryPlacement, PurgeableState, ResidencyPriority, ResidencySetHandle,
 };
 #[cfg(feature = "native-blocking-wait")]
 use fandhe_silicon_core::native_kernel::{
@@ -591,6 +593,75 @@ impl MemoryOps for Counted {
     ) -> Result<(), ContractError> {
         self.op("discard_and_prefetch_buffer");
         self.result(())
+    }
+
+    fn create_heap(&self, desc: &HeapDescriptor) -> Result<HeapHandle, ContractError> {
+        self.op("create_heap");
+        self.args
+            .borrow_mut()
+            .extend([desc.byte_len(), u64::from(desc.usage().bits())]);
+        self.result(heap_handle())
+    }
+
+    fn place_buffer(
+        &self,
+        heap: &HeapHandle,
+        offset: u64,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.op("place_buffer");
+        let args = [
+            heap.__backend_id(),
+            offset,
+            byte_len,
+            u64::from(usage.bits()),
+        ];
+        self.args.borrow_mut().extend(args);
+        self.result(BufferHandle::__backend_new(1, 13, 1, byte_len, usage))
+    }
+
+    fn release_heap(&self, heap: HeapHandle) {
+        self.op("release_heap");
+        self.args.borrow_mut().push(heap.__backend_id());
+    }
+
+    fn heap_max_available(&self, heap: &HeapHandle, alignment: u64) -> Result<u64, ContractError> {
+        self.op("heap_max_available");
+        self.args
+            .borrow_mut()
+            .extend([heap.__backend_id(), alignment]);
+        self.result(768)
+    }
+
+    fn heap_purgeable_state(&self, heap: &HeapHandle) -> Result<PurgeableState, ContractError> {
+        self.op("heap_purgeable_state");
+        self.args.borrow_mut().push(heap.__backend_id());
+        self.result(PurgeableState::Volatile)
+    }
+
+    fn buffer_requirements(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferRequirements, ContractError> {
+        self.op("buffer_requirements");
+        self.args
+            .borrow_mut()
+            .extend([byte_len, u64::from(usage.bits())]);
+        self.result(BufferRequirements::__backend_new(96, 32))
+    }
+
+    fn dedicated_requirement(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<DedicatedRequirement, ContractError> {
+        self.op("dedicated_requirement");
+        self.args
+            .borrow_mut()
+            .extend([byte_len, u64::from(usage.bits())]);
+        self.result(DedicatedRequirement::Preferred)
     }
 }
 
@@ -1579,6 +1650,66 @@ impl ExternalInterop for Counted {
         self.op("import_semaphore_timeline");
         self.result(ImportedSemaphoreHandle::__backend_new(wait_value))
     }
+
+    // 引数が届いたことを見分けられるよう、形式ごとに違う値を返す。
+    fn drm_format_modifiers(
+        &self,
+        format: TextureFormat,
+    ) -> Result<Vec<DrmFormatModifier>, ContractError> {
+        self.op("drm_format_modifiers");
+        let planes = if format == TextureFormat::Rgba8Unorm {
+            1
+        } else {
+            2
+        };
+        self.result(vec![DrmFormatModifier::new(71, planes)])
+    }
+
+    fn drm_node(&self) -> Result<DrmNode, ContractError> {
+        self.op("drm_node");
+        self.result(DrmNode::new(
+            Some(DrmDeviceNumber::new(226, 1)),
+            Some(DrmDeviceNumber::new(226, 129)),
+        ))
+    }
+
+    // 引数が届いたことを見分けられるよう、候補と記述子の値を戻り値に写す。
+    #[cfg(unix)]
+    fn export_image_drm(
+        &self,
+        desc: &ExternalImageDescriptor,
+        candidates: &[u64],
+    ) -> Result<ExternalDrmImageHandle, ContractError> {
+        self.op("export_image_drm");
+        let plane = DrmPlaneLayout::new(
+            u64::from(desc.extent[0]),
+            u64::from(desc.extent[1]),
+            candidates.len() as u64,
+        );
+        self.result(ExternalDrmImageHandle::__backend_new(
+            null_fd(),
+            candidates.first().copied().unwrap_or(0),
+            vec![plane],
+        ))
+    }
+
+    #[cfg(unix)]
+    fn export_memory_dma_buf(
+        &self,
+        buffer: &BufferHandle,
+    ) -> Result<ExternalDmaBufHandle, ContractError> {
+        self.op("export_memory_dma_buf");
+        self.result(ExternalDmaBufHandle::__backend_new(
+            null_fd(),
+            buffer.size(),
+            buffer.__backend_id(),
+        ))
+    }
+}
+
+#[cfg(all(feature = "ext-interop", unix))]
+fn null_fd() -> std::os::fd::OwnedFd {
+    std::fs::File::open("/dev/null").expect("open").into()
 }
 
 #[cfg(feature = "native-blocking-wait")]
@@ -2297,6 +2428,44 @@ pub fn timed(query_set: &QuerySetHandle) -> DispatchOptions<'_> {
     options
 }
 
+/// DRM の問合せの引数と戻り値が、包みを通っても変わらないこと。
+#[cfg(feature = "ext-interop")]
+pub fn check_drm_queries(device: &dyn Device) {
+    let interop = device.external_interop().unwrap();
+    for (format, planes) in [
+        (TextureFormat::Rgba8Unorm, 1),
+        (TextureFormat::Bgra8Unorm, 2),
+    ] {
+        assert_eq!(
+            interop.drm_format_modifiers(format),
+            Ok(vec![DrmFormatModifier::new(71, planes)])
+        );
+    }
+    assert_eq!(
+        interop.drm_node(),
+        Ok(DrmNode::new(
+            Some(DrmDeviceNumber::new(226, 1)),
+            Some(DrmDeviceNumber::new(226, 129)),
+        ))
+    );
+}
+
+/// dma-buf と画像の export の引数と戻り値が、包みを通っても変わらないこと。
+#[cfg(all(feature = "ext-interop", unix))]
+pub fn check_dma_buf_exports(device: &dyn Device, buffer: &BufferHandle) {
+    let interop = device.external_interop().unwrap();
+    let desc = image_desc();
+    let image = interop.export_image_drm(&desc, &[81, 82]).unwrap();
+    assert_eq!(image.modifier(), 81);
+    let plane = DrmPlaneLayout::new(u64::from(desc.extent[0]), u64::from(desc.extent[1]), 2);
+    assert_eq!(image.planes(), [plane]);
+    let memory = interop.export_memory_dma_buf(buffer).unwrap();
+    assert_eq!(
+        (memory.byte_len(), memory.allocation_size()),
+        (buffer.size(), buffer.__backend_id())
+    );
+}
+
 /// 任意の口が要る `Result` を返す操作の表。
 pub fn port_failable() -> Vec<Failable> {
     #[cfg_attr(
@@ -2451,7 +2620,7 @@ pub fn port_failable() -> Vec<Failable> {
         }),
     ];
     #[cfg(feature = "ext-interop")]
-    rows.extend::<[Failable; 8]>([
+    rows.extend::<[Failable; 10]>([
         ("export_memory", |d| {
             d.external_interop()
                 .unwrap()
@@ -2502,6 +2671,30 @@ pub fn port_failable() -> Vec<Failable> {
             d.external_interop()
                 .unwrap()
                 .import_semaphore_timeline(ExternalSemaphoreHandle::__backend_new(1, true), 5)
+                .map(drop)
+        }),
+        ("drm_format_modifiers", |d| {
+            d.external_interop()
+                .unwrap()
+                .drm_format_modifiers(TextureFormat::Rgba8Unorm)
+                .map(drop)
+        }),
+        ("drm_node", |d| {
+            d.external_interop().unwrap().drm_node().map(drop)
+        }),
+    ]);
+    #[cfg(all(feature = "ext-interop", unix))]
+    rows.extend::<[Failable; 2]>([
+        ("export_image_drm", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_image_drm(&image_desc(), &[0])
+                .map(drop)
+        }),
+        ("export_memory_dma_buf", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_memory_dma_buf(&buffer())
                 .map(drop)
         }),
     ]);
@@ -2823,6 +3016,45 @@ pub fn residency_set() -> ResidencySetHandle {
     ResidencySetHandle::__backend_new(1, 61, 1)
 }
 
+/// 試験用のヒープのハンドル。
+pub fn heap_handle() -> HeapHandle {
+    HeapHandle::__backend_new(1, 71, 1)
+}
+
+/// 包みのヒープの操作に渡した値と中の戻り値が、変わらずに届くこと。`args` は中の `Counted` の欄。
+pub fn check_heap_arguments(device: &dyn Device, args: &RefCell<Vec<u64>>) {
+    let memory = device.memory();
+    let storage = BufferUsage::STORAGE;
+    let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD;
+    let heap = memory
+        .create_heap(&HeapDescriptor::new(4096, usage))
+        .unwrap();
+    assert_eq!(heap.__backend_id(), 71);
+    let placed = memory.place_buffer(&heap, 256, 80, storage).unwrap();
+    assert_eq!((placed.size(), placed.usage()), (80, storage));
+    assert_eq!(memory.heap_max_available(&heap, 16), Ok(768));
+    assert_eq!(
+        memory.heap_purgeable_state(&heap),
+        Ok(PurgeableState::Volatile)
+    );
+    assert_eq!(
+        memory.buffer_requirements(72, usage),
+        Ok(BufferRequirements::__backend_new(96, 32))
+    );
+    assert_eq!(
+        memory.dedicated_requirement(88, storage),
+        Ok(DedicatedRequirement::Preferred)
+    );
+    memory.release_heap(heap);
+    let (all, one) = (u64::from(usage.bits()), u64::from(storage.bits()));
+    assert_eq!(
+        *args.borrow(),
+        [
+            4096, all, 71, 256, 80, one, 71, 16, 71, 72, all, 88, one, 71
+        ]
+    );
+}
+
 /// 試験用の常駐の優先度。
 pub fn residency_priority() -> ResidencyPriority {
     ResidencyPriority::new(0.5).expect("a value in the range")
@@ -2912,6 +3144,32 @@ fn base_failable() -> Vec<Failable> {
         }),
         ("set_residency_limit", |d| {
             d.memory().set_residency_limit(Some(64))
+        }),
+        ("create_heap", |d| {
+            d.memory()
+                .create_heap(&HeapDescriptor::new(64, BufferUsage::STORAGE))
+                .map(drop)
+        }),
+        ("place_buffer", |d| {
+            d.memory()
+                .place_buffer(&heap_handle(), 0, 8, BufferUsage::STORAGE)
+                .map(drop)
+        }),
+        ("heap_max_available", |d| {
+            d.memory().heap_max_available(&heap_handle(), 16).map(drop)
+        }),
+        ("heap_purgeable_state", |d| {
+            d.memory().heap_purgeable_state(&heap_handle()).map(drop)
+        }),
+        ("buffer_requirements", |d| {
+            d.memory()
+                .buffer_requirements(8, BufferUsage::STORAGE)
+                .map(drop)
+        }),
+        ("dedicated_requirement", |d| {
+            d.memory()
+                .dedicated_requirement(8, BufferUsage::STORAGE)
+                .map(drop)
         }),
         ("set_memory_limit", |d| d.memory().set_memory_limit(Some(4))),
         ("release_cached_memory", |d| {
@@ -3119,6 +3377,7 @@ fn base_others() -> Vec<Other> {
         ("release_residency_set", |d| {
             d.memory().release_residency_set(residency_set())
         }),
+        ("release_heap", |d| d.memory().release_heap(heap_handle())),
         ("pending_release_count", |d| {
             let _ = d.memory().pending_release_count();
         }),

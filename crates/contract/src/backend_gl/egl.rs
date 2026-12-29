@@ -11,8 +11,9 @@ use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
 use std::fmt;
 use std::marker::PhantomData;
-use std::mem::ManuallyDrop;
+use std::mem::{self, ManuallyDrop};
 use std::ops::Deref;
+use std::panic;
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -32,10 +33,12 @@ use self::creation::{
     needs_pbuffer,
 };
 use self::display::{DisplayCalls, OpenFailure, Route, WindowSystem, open_display, open_library};
+use self::messages::{COMMAND_BYTES, CONTROL_ATTRIBUTES, LoggedPart, MessageStore, TEXT_BYTES};
 use self::setup::{DisplayUses, Setup, SetupCalls, SetupFailure, TierRules, set_up};
 
 mod creation;
 mod display;
+mod messages;
 mod setup;
 
 /// `EGLNativeDisplayType`。Apple の target では整数、ほかではポインタ。
@@ -106,6 +109,22 @@ type MakeCurrent = unsafe extern "system" fn(
 /// `eglGetProcAddress`。
 type GetProcAddress = unsafe extern "system" fn(name: *const c_char) -> *const c_void;
 
+/// `EGLDEBUGPROCKHR`。
+type DebugProc = unsafe extern "system" fn(
+    error: u32,
+    command: *const c_char,
+    message_type: i32,
+    thread_label: *mut c_void,
+    object_label: *mut c_void,
+    message: *const c_char,
+);
+/// `eglDebugMessageControlKHR`。
+type DebugMessageControl =
+    unsafe extern "system" fn(callback: Option<DebugProc>, attributes: *const isize) -> i32;
+
+/// `EGL_KHR_debug` で受けたメッセージの置き場。受け取る関数は値を運べないので、プロセスで 1 つ。
+static MESSAGES: MessageStore = MessageStore::new();
+
 thread_local! {
     /// このスレッドで、このモジュールが context を current にしたままか。
     static BOUND_HERE: Cell<bool> = const { Cell::new(false) };
@@ -116,6 +135,7 @@ const EGL_CLIENT_APIS: i32 = 0x308D;
 const EGL_OPENGL_ES_API: u32 = 0x30A0;
 const EGL_OPENGL_API: u32 = 0x30A2;
 const EGL_EXTENSIONS: i32 = 0x3055;
+const EGL_SUCCESS_CODE: i32 = 0x3000;
 const EGL_NONE: isize = 0x3038;
 /// `eglChooseConfig` の属性の並びの `EGL_NONE`。
 const EGL_CONFIG_NONE: i32 = 0x3038;
@@ -694,12 +714,7 @@ impl EglContext<'static, 'static> {
         // 表は、この context を持つ `EglSource` だけが使う。
         let functions = unsafe { gl::load::load(&mut address) };
         drop(binding);
-        let functions = functions.map_err(|error| {
-            unusable(match error {
-                gl::load::LoadError::Version(rejection) => rejection.to_string(),
-                other => format!("{other:?}"),
-            })
-        })?;
+        let functions = functions.map_err(|error| unusable(error.cause()))?;
         if self.broken.get() {
             return Err(unusable(
                 "eglMakeCurrent failed to release the context".into(),
@@ -860,13 +875,143 @@ impl<'f, 'w> EglDisplay<'f, 'w> {
 /// ウィンドウシステムへの接続は渡さない。display を得て context を作り、GL の関数の表を読み込む。
 /// 失敗は理由の文だけを返し、束ねた instance が GL を外して理由を残す。
 ///
-/// 製品の口へつなぐ前に、次の 2 つの扱いを決める。
+/// 検証の旗のときのメッセージの受け取りは、置き場も登録もプロセスで 1 つ。どの instance の列挙も置き場の全部を
+/// 取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。登録は、このプロセスのほかの EGL の
+/// 利用者の登録を置き換える。ほかの利用者が後で登録し直すと受け取りは止まり、この crate は気付かない。
+/// 同じプロセスのほかの EGL の利用者の呼び出しのメッセージも受ける。
+///
+/// 製品の口へつなぐ前に、次の 3 つの扱いを決める。
 ///
 /// - 作成は、呼んだスレッドの current の context と、選んだ client API を置き換えて、戻さない。
 /// - ここで得る display はプロセスの中で共有されうるが、`DisplayUses` はこの crate の分しか数えない。
 ///   最後の部品を落とすと、ほかの利用者がいても `eglTerminate` を呼ぶ。
+/// - メッセージを受け取る関数の登録は解除しないので、この crate を含むライブラリは途中で外せない。
 pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
-    part_from(open(None, descriptor.flags), descriptor.flags)
+    /// このプロセスで、受け取る関数の登録が成功したか。
+    static REGISTERED: Mutex<bool> = Mutex::new(false);
+    let flags = descriptor.flags;
+    // display の初期化のメッセージも受けるので、登録を先にする。
+    let logs = Functions::loaded()
+        .map_err(ContractError::from)
+        .and_then(|functions| enable_debug_output(functions, flags, &REGISTERED, &MESSAGES));
+    part_with_logs(logs, || open(None, flags), flags)
+}
+
+/// 登録の結果と display から部品を作る。`logs` は、列挙へ渡すものがあるときの置き場。
+///
+/// 登録が失敗なら display を得ずに、その理由を返す。置き場があれば、それを列挙へ渡す部品で包む。
+fn part_with_logs(
+    logs: Result<Option<&'static MessageStore>, ContractError>,
+    display: impl FnOnce() -> Result<EglDisplay<'static, 'static>, ContractError>,
+    flags: InstanceFlags,
+) -> Result<Arc<dyn BackendPart>, String> {
+    let (display, store) = match logs {
+        Ok(store) => (display(), store),
+        Err(failure) => (Err(failure), None),
+    };
+    let part = part_from(display, flags)?;
+    Ok(match store {
+        Some(store) => Arc::new(LoggedPart { inner: part, store }),
+        None => part,
+    })
+}
+
+/// 検証の旗があり、client の拡張に `EGL_KHR_debug` があれば、メッセージを受け取る関数を登録して、列挙へ渡す置き場
+/// （`store`）を返す。旗か拡張が無ければ `None`。
+///
+/// 登録はプロセスに 1 つで、このプロセスのほかの EGL の利用者が登録した関数は置き換わる。成功した後は呼び直さない。
+/// 登録の呼び出しが失敗したら、受け取らないまま進み、`store` に警告を 1 件ためて返す。関数を引けないときは失敗。
+fn enable_debug_output(
+    functions: &Functions,
+    flags: InstanceFlags,
+    registered: &Mutex<bool>,
+    store: &'static MessageStore,
+) -> Result<Option<&'static MessageStore>, ContractError> {
+    if !flags.contains(InstanceFlags::VALIDATION) {
+        return Ok(None);
+    }
+    // 対応しない実装は拡張の並びに null を返す。
+    let extensions = functions.string(None, EGL_EXTENSIONS).unwrap_or_default();
+    if !extensions
+        .split_ascii_whitespace()
+        .any(|name| name == "EGL_KHR_debug")
+    {
+        return Ok(None);
+    }
+    let mut registered = registered.lock().unwrap_or_else(PoisonError::into_inner);
+    if *registered {
+        return Ok(Some(store));
+    }
+    // SAFETY: 名前は NUL 終端の定数。`eglGetProcAddress` は display が無くても呼べる。
+    let address = unsafe { (functions.0.get_proc_address)(c"eglDebugMessageControlKHR".as_ptr()) };
+    if address.is_null() {
+        return Err(ContractError::DeviceUnavailable(
+            "failed to get eglDebugMessageControlKHR proc address".into(),
+        ));
+    }
+    // SAFETY: null でない番地は、client の拡張に `EGL_KHR_debug` がある実装の `eglDebugMessageControlKHR` で、
+    // `DebugMessageControl` は拡張の宣言と同じ署名。
+    let control = unsafe { mem::transmute::<*const c_void, DebugMessageControl>(address) };
+    // SAFETY: `debug_message` は拡張の宣言と同じ署名の、この crate が読み込まれている間在る関数。属性の並びは
+    // `EGL_NONE` で終わる定数で、呼び出しの間だけ読まれる。登録はプロセスが終わるまで残るので、この crate を含む
+    // ライブラリが途中で外されないことを前提にする。
+    let code = unsafe { control(Some(debug_message), CONTROL_ATTRIBUTES.as_ptr()) };
+    *registered = code == EGL_SUCCESS_CODE;
+    if !*registered {
+        // このスレッドの番号を読み捨てて、後の呼び出しの失敗の番号に混ぜない。
+        functions.error();
+        store.warn(format!(
+            "eglDebugMessageControlKHR failed: {code:#06X}; EGL debug messages are not received"
+        ));
+    }
+    Ok(Some(store))
+}
+
+/// EGL がメッセージを渡す関数。呼んだスレッドにも、実装の内部のスレッドにも呼ばれうる。
+///
+/// EGL は呼ばない（拡張はこの中の EGL の呼び出しを未定義とする）。触るのは `MESSAGES` だけ。
+///
+/// # Safety
+///
+/// `command` と `message` は、null か、呼び出しの間だけ読める NUL 終端の文字列であること。
+unsafe extern "system" fn debug_message(
+    error: u32,
+    command: *const c_char,
+    message_type: i32,
+    _thread_label: *mut c_void,
+    _object_label: *mut c_void,
+    message: *const c_char,
+) {
+    // panic を EGL の側へ出さない。
+    let _ = panic::catch_unwind(|| {
+        // SAFETY: `command` の条件は、呼び手（EGL）がこの関数の条件として保証している。戻る前に写し終える。
+        let command = unsafe { copy_bounded(command, COMMAND_BYTES) };
+        // SAFETY: `message` の条件も同じ。
+        let message = unsafe { copy_bounded(message, TEXT_BYTES) };
+        MESSAGES.push(error, command.as_deref(), message_type, message.as_deref());
+    });
+}
+
+/// NUL の手前か `limit` バイトまでを写す。null は `None`。
+///
+/// # Safety
+///
+/// `text` は、null か、NUL か `limit` バイト目のうち先に来る方まで読める番地であること。
+unsafe fn copy_bounded(text: *const c_char, limit: usize) -> Option<Vec<u8>> {
+    if text.is_null() {
+        return None;
+    }
+    let text = text.cast::<u8>();
+    let mut bytes = Vec::new();
+    while bytes.len() < limit {
+        // SAFETY: 前の番地はどれも NUL でなく、`limit` に届いていないので、この番地は読める（呼び手の条件）。
+        let byte = unsafe { *text.add(bytes.len()) };
+        if byte == 0 {
+            break;
+        }
+        bytes.push(byte);
+    }
+    Some(bytes)
 }
 
 /// 得た display か、得るまでの失敗から、GL の部品を作る。
@@ -926,16 +1071,27 @@ fn open_with<'w>(
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    #[cfg(feature = "sync-request")]
+    use std::ffi::CString;
     use std::thread::{self, ThreadId};
 
+    use fandhe_silicon_core::adapter::{AdapterInfo, DeviceType, PowerPreference};
     use fandhe_silicon_core::backend_set::BackendSet;
-    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::capability::{
+        BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
+    };
+    use fandhe_silicon_core::device::{Device, DeviceRequest};
+    use fandhe_silicon_core::diagnostic_message::LogKind;
     use fandhe_silicon_core::instance::Instance;
+    #[cfg(feature = "sync-request")]
+    use fandhe_silicon_core::{
+        adapter::AdapterOptions, diagnostic_message::DiagnosticMessage, instance::SyncInstance,
+    };
 
     use super::super::context::EnterError;
     use super::*;
     use crate::instance::BundledInstance;
-    use crate::instance::part::{PartCtor, PartList};
+    use crate::instance::part::{AdapterPart, PartContext, PartCtor, PartList};
 
     const EGL_SUCCESS: i32 = 0x3000;
     const EGL_BAD_DISPLAY: i32 = 0x3008;
@@ -1241,7 +1397,7 @@ mod tests {
         unsafe { data.write(0) };
     }
 
-    /// `eglGetProcAddress` の模擬。版と拡張を読む 3 つ以外の番地は、呼ばれない目印。
+    /// `eglGetProcAddress` の模擬。版と拡張を読む 3 つと、メッセージの登録以外の番地は、呼ばれない目印。
     ///
     /// # Safety
     ///
@@ -1253,6 +1409,7 @@ mod tests {
             b"glGetString" => gl_string_of as *const c_void,
             b"glGetStringi" => gl_stringi_of as *const c_void,
             b"glGetIntegerv" => gl_integer_of as *const c_void,
+            b"eglDebugMessageControlKHR" => control_of as *const c_void,
             _ => ptr::without_provenance(0x1000),
         }
     }
@@ -1963,13 +2120,66 @@ mod tests {
         }
     }
 
+    /// Apple の target で、EGL のライブラリを開かないときの部品の口。
+    fn on_an_apple_target(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
+        let failure = open_library(true, |name| -> Result<(), ()> {
+            panic!("{name} is opened")
+        })
+        .unwrap_err();
+        part_from(Err(failure.into()), descriptor.flags)
+    }
+
+    /// GL でない側の部品。自分と同じ中身の adapter を 1 つ返す。
+    struct Other(AdapterInfo);
+
+    impl BackendPart for Other {
+        fn adapters(self: Arc<Self>) -> Result<PartList, String> {
+            Ok(PartList {
+                adapters: vec![Arc::new(Other(self.0.clone()))],
+                ..PartList::default()
+            })
+        }
+    }
+
+    impl Capabilities for Other {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            unreachable!()
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            unreachable!()
+        }
+    }
+
+    impl AdapterPart for Other {
+        fn info(&self) -> &AdapterInfo {
+            &self.0
+        }
+
+        fn fits(&self, _: PowerPreference) -> bool {
+            unreachable!()
+        }
+
+        fn create_device(
+            &self,
+            _: DeviceRequest,
+            _: PartContext,
+        ) -> Result<Box<dyn Device>, ContractError> {
+            unreachable!()
+        }
+    }
+
     // GL-8
     #[test]
     fn a_failure_before_the_display_drops_gl_from_the_bundled_set() {
-        let other = |_: &InstanceDescriptor| Ok(Arc::new(Empty) as Arc<dyn BackendPart>);
+        let other = |_: &InstanceDescriptor| {
+            let info = AdapterInfo::new(BackendKind::Vulkan, DeviceType::DiscreteGpu);
+            Ok(Arc::new(Other(info)) as Arc<dyn BackendPart>)
+        };
         for (ctor, reason) in [
             (&without_library as &PartCtor, "unable to open libEGL"),
             (&without_display, "failed to get default display"),
+            (&on_an_apple_target, "not opened on Apple targets"),
         ] {
             let mut descriptor = InstanceDescriptor::default();
             descriptor.backends = BackendSet::GL.union(BackendSet::VULKAN);
@@ -1986,7 +2196,260 @@ mod tests {
             assert_eq!(error.backend, BackendKind::Gl);
             let text = error.error.to_string();
             assert!(text.contains(reason), "{text}");
+
+            // 列挙に出るのは、GL でない側の 1 つだけ。
+            let list = instance.enumerate_adapters().unwrap();
+            let backends: Vec<_> = list.adapters.iter().map(|a| a.info().backend).collect();
+            assert_eq!(backends, [BackendKind::Vulkan]);
+            assert!(list.errors.is_empty(), "{:?}", list.errors);
         }
+    }
+
+    thread_local! {
+        /// 模擬の `eglDebugMessageControlKHR` が受けた属性と、返す番号。
+        static CONTROLLED: RefCell<Vec<Vec<isize>>> = const { RefCell::new(Vec::new()) };
+        static CONTROL_CODE: Cell<i32> = const { Cell::new(EGL_SUCCESS) };
+    }
+
+    /// # Safety
+    ///
+    /// `attributes` は、`CONTROL_ATTRIBUTES` と同じ 9 個の値を読める番地であること。
+    unsafe extern "system" fn control_of(
+        callback: Option<DebugProc>,
+        attributes: *const isize,
+    ) -> i32 {
+        assert!(callback.is_some());
+        // SAFETY: 呼び手は、9 個の `EGL_NONE` で終わる並びを渡す。
+        let attributes = unsafe { std::slice::from_raw_parts(attributes, 9) };
+        CONTROLLED.with_borrow_mut(|received| received.push(attributes.to_vec()));
+        CONTROL_CODE.get()
+    }
+
+    extern "system" fn lookup_nothing(_: *const c_char) -> *const c_void {
+        ptr::null()
+    }
+
+    fn debugging(lookup: GetProcAddress) -> Functions {
+        let mut functions = functions(None);
+        functions.0.get_proc_address = lookup;
+        functions
+    }
+
+    fn leaked_store() -> &'static MessageStore {
+        Box::leak(Box::new(MessageStore::new()))
+    }
+
+    // GL-27
+    #[test]
+    fn debug_output_is_registered_once_with_all_four_types_enabled() {
+        let (functions, registered) = (debugging(proc_of), Mutex::new(false));
+        EXTENSIONS.set(Some(c"EGL_EXT_client_extensions EGL_KHR_debug"));
+        CONTROL_CODE.set(EGL_SUCCESS);
+        let store = leaked_store();
+        for _ in 0..2 {
+            let logs =
+                enable_debug_output(&functions, InstanceFlags::VALIDATION, &registered, store)
+                    .unwrap();
+            assert!(logs.is_some());
+        }
+        assert_eq!(store.take(), []);
+        assert_eq!(
+            CONTROLLED.take(),
+            [vec![0x33B9, 1, 0x33BA, 1, 0x33BB, 1, 0x33BC, 1, 0x3038]]
+        );
+    }
+
+    #[test]
+    fn debug_output_is_not_registered_without_the_flag_or_the_extension() {
+        let registered = Mutex::new(false);
+        let functions = debugging(lookup_nothing);
+        for (flags, extensions) in [
+            (InstanceFlags::DEBUG, Some(c"EGL_KHR_debug")),
+            (InstanceFlags::VALIDATION, Some(c"EGL_KHR_debug_x")),
+            (InstanceFlags::VALIDATION, None),
+        ] {
+            EXTENSIONS.set(extensions);
+            let store = leaked_store();
+            let logs = enable_debug_output(&functions, flags, &registered, store).unwrap();
+            assert!(logs.is_none());
+            assert_eq!(store.take(), []);
+        }
+        assert!(CONTROLLED.take().is_empty());
+    }
+
+    // GL-27
+    #[test]
+    fn a_missing_control_function_is_a_failure_with_its_reason() {
+        EXTENSIONS.set(Some(c"EGL_KHR_debug"));
+        let failure = enable_debug_output(
+            &debugging(lookup_nothing),
+            InstanceFlags::VALIDATION,
+            &Mutex::new(false),
+            leaked_store(),
+        )
+        .map(drop)
+        .unwrap_err();
+        assert!(
+            failure
+                .to_string()
+                .contains("failed to get eglDebugMessageControlKHR proc address"),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn a_refused_registration_is_tried_again_and_leaves_no_error_behind() {
+        let (functions, registered) = (debugging(proc_of), Mutex::new(false));
+        EXTENSIONS.set(Some(c"EGL_KHR_debug"));
+        CONTROL_CODE.set(EGL_BAD_ALLOC);
+        ERROR.set(EGL_BAD_ALLOC);
+        let store = leaked_store();
+        for _ in 0..2 {
+            let logs =
+                enable_debug_output(&functions, InstanceFlags::VALIDATION, &registered, store)
+                    .unwrap();
+            assert!(logs.is_some());
+            assert_eq!(
+                store.take(),
+                [(
+                    LogKind::Warning,
+                    "eglDebugMessageControlKHR failed: 0x3003; EGL debug messages are not received"
+                        .to_owned()
+                )]
+            );
+        }
+        assert_eq!(CONTROLLED.take().len(), 2);
+        assert_eq!(ERROR.get(), EGL_SUCCESS);
+    }
+
+    #[test]
+    fn a_text_is_copied_up_to_its_end_or_the_limit() {
+        let text = c"abcdef";
+        // SAFETY: NUL 終端の定数。
+        let cut = unsafe { copy_bounded(text.as_ptr(), 3) };
+        // SAFETY: 同じ定数。
+        let whole = unsafe { copy_bounded(text.as_ptr(), 64) };
+        // SAFETY: null は読まない。
+        let missing = unsafe { copy_bounded(ptr::null(), 3) };
+        assert_eq!(cut.as_deref(), Some(&b"abc"[..]));
+        assert_eq!(whole.as_deref(), Some(&b"abcdef"[..]));
+        assert_eq!(missing, None);
+    }
+
+    /// プロセスの置き場に書くのは、この試験だけ。
+    #[cfg(feature = "sync-request")]
+    #[test]
+    fn a_received_message_reaches_the_enumeration_once_with_its_kind() {
+        let ctor = |_: &InstanceDescriptor| {
+            Ok(Arc::new(LoggedPart {
+                inner: Arc::new(Empty),
+                store: &MESSAGES,
+            }) as Arc<dyn BackendPart>)
+        };
+        let mut descriptor = InstanceDescriptor::default();
+        descriptor.backends = BackendSet::GL;
+        let parts = [(BackendKind::Gl, &ctor as &PartCtor)];
+        let instance = BundledInstance::from_parts(&descriptor, BackendSet::GL, &parts).unwrap();
+        // SAFETY: 文字列は NUL 終端の定数。
+        unsafe {
+            debug_message(
+                0x300C,
+                c"eglCreateContext".as_ptr(),
+                0x33BB,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                c"bad".as_ptr(),
+            );
+        }
+        // adapter を選ぶ道は、ログを受け取らない。
+        let selected = instance.request_adapter(&AdapterOptions::default());
+        assert!(selected.is_err());
+        let messages = instance.enumerate_adapters().unwrap().messages;
+        assert_eq!(
+            messages,
+            [DiagnosticMessage::from_log(
+                BackendKind::Gl,
+                LogKind::Warning,
+                "EGL debug message: eglCreateContext error 0x300C: bad"
+            )]
+        );
+        assert!(instance.enumerate_adapters().unwrap().messages.is_empty());
+
+        // 上限より 1 バイト長い文は、上限で切る。
+        let command = CString::new("c".repeat(COMMAND_BYTES + 1)).unwrap();
+        let text = CString::new("m".repeat(TEXT_BYTES + 1)).unwrap();
+        // SAFETY: 文字列は、呼び出しの間生きている NUL 終端の値。
+        unsafe {
+            debug_message(
+                0x300C,
+                command.as_ptr(),
+                0x33BB,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                text.as_ptr(),
+            );
+        }
+        let expected = format!(
+            "EGL debug message: {} error 0x300C: {}",
+            "c".repeat(COMMAND_BYTES),
+            "m".repeat(TEXT_BYTES)
+        );
+        assert_eq!(MESSAGES.take(), [(LogKind::Warning, expected)]);
+    }
+
+    // GL-27
+    #[cfg(feature = "sync-request")]
+    #[test]
+    fn a_part_hands_over_the_logs_only_when_it_is_given_a_store() {
+        for given in [true, false] {
+            let store = leaked_store();
+            store.push(0x3000, None, 0x33BB, None);
+            let part = part_with_logs(
+                Ok(given.then_some(store)),
+                || Ok(lasting_display()),
+                InstanceFlags::VALIDATION,
+            )
+            .map_err(drop)
+            .unwrap();
+            assert_eq!(part.take_logs().len(), usize::from(given));
+            assert_eq!(Arc::clone(&part).adapters().unwrap().adapters.len(), 1);
+        }
+    }
+
+    // GL-27
+    #[test]
+    fn a_failed_registration_opens_no_display_and_gives_its_reason() {
+        EXTENSIONS.set(Some(c"EGL_KHR_debug"));
+        let logs = enable_debug_output(
+            &debugging(lookup_nothing),
+            InstanceFlags::VALIDATION,
+            &Mutex::new(false),
+            leaked_store(),
+        );
+        let reason = part_with_logs(
+            logs,
+            || panic!("the display is not opened"),
+            InstanceFlags::VALIDATION,
+        )
+        .map(drop)
+        .unwrap_err();
+        assert_eq!(
+            reason,
+            "failed to get eglDebugMessageControlKHR proc address"
+        );
+    }
+
+    #[test]
+    fn a_display_failure_is_returned_as_it_is() {
+        let store = leaked_store();
+        let reason = part_with_logs(
+            Ok(Some(store)),
+            || Err(ContractError::DeviceUnavailable("no display".into())),
+            InstanceFlags::VALIDATION,
+        )
+        .map(drop)
+        .unwrap_err();
+        assert_eq!(reason, "no display");
     }
 
     #[test]

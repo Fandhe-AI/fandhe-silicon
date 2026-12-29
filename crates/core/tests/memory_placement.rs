@@ -4,8 +4,8 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{
     AllocationDescriptor, BufferUsage, MANAGED_MEMORY_EXPLICIT_ONLY,
     MANAGED_MEMORY_HARDWARE_COHERENT, MANAGED_MEMORY_KEYS, MANAGED_MEMORY_LIMITED,
-    MANAGED_MEMORY_SOFTWARE_COHERENT, MEMORY_PLACEMENT, MemoryPlacement, RESIDENCY_CAPABILITY_KEYS,
-    UNIFIED_MEMORY, validate_placement,
+    MANAGED_MEMORY_SOFTWARE_COHERENT, MEMORY_HEAP, MEMORY_PLACEMENT, MemoryPlacement,
+    RESIDENCY_CAPABILITY_KEYS, UNIFIED_MEMORY, validate_placement,
 };
 
 const PLACEMENTS: [MemoryPlacement; 4] = [
@@ -15,8 +15,8 @@ const PLACEMENTS: [MemoryPlacement; 4] = [
     MemoryPlacement::Unified,
 ];
 
-/// 用途の 13 値と、ホストの経路を持つか。
-const USAGES: [(BufferUsage, bool); 13] = [
+/// 用途の 14 値と、ホストの経路を持つか。
+const USAGES: [(BufferUsage, bool); 14] = [
     (BufferUsage::STORAGE, false),
     (BufferUsage::UPLOAD, true),
     (BufferUsage::DOWNLOAD, true),
@@ -30,6 +30,7 @@ const USAGES: [(BufferUsage, bool); 13] = [
     (BufferUsage::QUERY_RESOLVE, false),
     (BufferUsage::BLAS_INPUT, false),
     (BufferUsage::TLAS_INPUT, false),
+    (BufferUsage::EXPORTABLE_DMA_BUF, false),
 ];
 
 fn is_refused(desc: &AllocationDescriptor) -> bool {
@@ -104,6 +105,11 @@ fn the_unified_memory_keys_have_fixed_names_and_order() {
     assert!(MEMORY_PLACEMENT != UNIFIED_MEMORY);
     assert!(!MANAGED_MEMORY_KEYS.contains(&MEMORY_PLACEMENT));
     assert!(!RESIDENCY_CAPABILITY_KEYS.contains(&MEMORY_PLACEMENT));
+    // TASK-1817 のポインタ。
+    assert_eq!(MEMORY_HEAP.0, "cap:MEMORY_HEAP");
+    assert!(MEMORY_HEAP != UNIFIED_MEMORY && MEMORY_HEAP != MEMORY_PLACEMENT);
+    assert!(!MANAGED_MEMORY_KEYS.contains(&MEMORY_HEAP));
+    assert!(!RESIDENCY_CAPABILITY_KEYS.contains(&MEMORY_HEAP));
     for key in RESIDENCY_CAPABILITY_KEYS {
         assert!(!MANAGED_MEMORY_KEYS.contains(key) && *key != UNIFIED_MEMORY);
     }

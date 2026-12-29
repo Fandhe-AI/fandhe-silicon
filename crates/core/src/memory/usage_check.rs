@@ -52,6 +52,8 @@ pub enum UsageRole {
     UploadDestination,
     /// 描画先からバッファへの写し（`copy_target_to_buffer`）の書き込み先のバッファ。
     CopyTargetToBufferDestination,
+    /// dma-buf の export の対象。
+    ExportDmaBuf,
 }
 
 impl UsageRole {
@@ -74,6 +76,7 @@ impl UsageRole {
         Self::ReadbackSource,
         Self::UploadDestination,
         Self::CopyTargetToBufferDestination,
+        Self::ExportDmaBuf,
     ];
 
     /// この役割に要る用途。常にちょうど 1 つのビットを持つ。
@@ -96,6 +99,7 @@ impl UsageRole {
             Self::BlasBuildInput => BufferUsage::BLAS_INPUT,
             Self::TlasBuildInput => BufferUsage::TLAS_INPUT,
             Self::Export => BufferUsage::EXPORTABLE,
+            Self::ExportDmaBuf => BufferUsage::EXPORTABLE_DMA_BUF,
         }
     }
 
@@ -119,6 +123,7 @@ impl UsageRole {
             Self::ReadbackSource => "readback-source",
             Self::UploadDestination => "upload-destination",
             Self::CopyTargetToBufferDestination => "copy-target-to-buffer-destination",
+            Self::ExportDmaBuf => "export-dma-buf",
         }
     }
 
@@ -142,6 +147,7 @@ impl UsageRole {
             Self::BlasBuildInput => "BLAS_INPUT",
             Self::TlasBuildInput => "TLAS_INPUT",
             Self::Export => "EXPORTABLE",
+            Self::ExportDmaBuf => "EXPORTABLE_DMA_BUF",
         }
     }
 }

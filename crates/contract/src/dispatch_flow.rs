@@ -726,6 +726,10 @@ mod pure_tests {
 
         placement_ops_forward!(self, self.inner.memory());
 
+        fn release_heap(&self, heap: fandhe_silicon_core::memory::HeapHandle) {
+            self.inner.memory().release_heap(heap)
+        }
+
         fn create_residency_set(
             &self,
         ) -> Result<fandhe_silicon_core::memory::ResidencySetHandle, ContractError> {

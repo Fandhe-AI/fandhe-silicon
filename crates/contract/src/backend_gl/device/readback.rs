@@ -47,7 +47,9 @@ impl GlDevice {
     ///   持たないバッファは GL を呼ばない。
     /// - `read` は表の錠を持ったまま呼ぶ。device の操作を呼ばないこと。呼ぶスレッドは、順番を持たないこと。
     /// - エラー: CPU 側のメモリを持たないバッファは `Unsupported`。表に無いハンドルは `InvalidArgument`。
-    ///   投入の失敗は `wait_submission` の値。待つ間にほかのスレッドが同じバッファを投入したら `Timeout`。
+    ///   投入の失敗は `wait_submission` の値。見るのは、呼んだ時点で完了を確かめていなかったこのバッファを使う投入の
+    ///   全部と、最後に使った投入（完了を確かめた後でも見る）。後の投入の成功は、先の投入の成功を意味しない。
+    ///   待つ間にほかのスレッドが同じバッファを投入したら `Timeout`。
     ///   読み戻しの GL のエラーは、続けられないものは `DeviceLost`、ほかは `BackendFailure`。
     ///   対応付けの null と `glUnmapBuffer` の偽は `DeviceLost`。
     pub(super) fn read_back<T>(
@@ -56,7 +58,9 @@ impl GlDevice {
         read: impl FnOnce(&[u8]) -> T,
     ) -> Result<T, ContractError> {
         self.check_not_lost()?;
-        let last_use = {
+        // 投入の表の錠は、バッファの表の錠の外で取る。
+        let confirmed = self.confirmed_submission();
+        let (last_use, earlier) = {
             let buffers = self.lock_buffers();
             let buffer = self.lookup(&buffers, handle)?;
             // 解決先は、呼び出し側が完了を確かめるまで読ませない。GL は呼ばない。
@@ -67,12 +71,20 @@ impl GlDevice {
             if buffer.name.is_none() {
                 return Ok(read(memory.bytes()?));
             }
-            buffer.last_use
+            let earlier = buffer
+                .uses
+                .iter()
+                .copied()
+                .filter(|&number| number > confirmed && number != buffer.last_use);
+            (buffer.last_use, earlier.collect::<Vec<u64>>())
         };
 
         // 順番を持つ前に、区切って待つ。`glGetBufferSubData` と対応付けは、GPU の終わりを中で待つため。
-        if last_use > 0 {
-            let token = SubmitToken::__backend_new(self.generation(), last_use, self.id);
+        for number in earlier
+            .into_iter()
+            .chain((last_use > 0).then_some(last_use))
+        {
+            let token = SubmitToken::__backend_new(self.generation(), number, self.id);
             self.wait_submission(token, None)?;
         }
         self.read_waited(handle, last_use, read)
@@ -130,9 +142,19 @@ impl GlDevice {
         gl.bind_buffer(Target::CopyRead, Some(name));
         let result = gl.read_buffer(0, memory, path);
         gl.bind_buffer(Target::CopyRead, None);
-        let errors = read_errors(gl);
+        self.settle_transfer(op, result, &read_errors(gl))?;
+        Ok(read(memory))
+    }
+
+    /// バッファの読み書きの結果と、その後に読んだ GL のエラーから、返す値を決める。
+    pub(super) fn settle_transfer(
+        &self,
+        op: &'static str,
+        result: Result<(), ReadFailure>,
+        errors: &[u32],
+    ) -> Result<(), ContractError> {
         match result {
-            Ok(()) if errors.is_empty() => Ok(read(memory)),
+            Ok(()) if errors.is_empty() => Ok(()),
             Err(ReadFailure::MissingFunction) if errors.is_empty() => Err(unsupported(op)),
             // 対応付けの失敗と、壊れた中身は、バッファの中身を当てにできない。
             Err(ReadFailure::NullMap | ReadFailure::Corrupted) => {
@@ -141,7 +163,7 @@ impl GlDevice {
                 }
                 Err(self.lose())
             }
-            Ok(()) | Err(ReadFailure::MissingFunction) => Err(self.allocation_failure(op, &errors)),
+            Ok(()) | Err(ReadFailure::MissingFunction) => Err(self.allocation_failure(op, errors)),
         }
     }
 
@@ -601,6 +623,51 @@ pub(super) mod tests {
         ));
         assert_eq!(seen, None);
         fixture.assert_all_used();
+    }
+
+    // GL-329
+    #[test]
+    fn a_failure_of_an_earlier_unfinished_submission_stops_the_read() {
+        let simulation = one_buffer()
+            .answering(Call::Gl(GlCall::FenceSync), &[81, 82])
+            .answering(WAIT, &[SATISFIED, SATISFIED])
+            // 2 つ目の投入の中の確かめでは、1 つ目はまだ終わっていない。
+            .answering(GET_SYNC, &[PENDING, SIGNALED, SIGNALED]);
+        // 確保 3 回の後の、1 つ目の投入の後に読むエラーで、1 つ目だけを失敗にする。
+        let errors = [0, 0, 0, 0x0502, 0, 0, 0, 0, 0];
+        let (_fixture, device) = Fixture::open(GL33, simulation, &errors);
+        let handle = device.allocate(4, READ).unwrap();
+        submit_using(&device, &handle);
+        submit_using(&device, &handle);
+        assert_eq!(device.confirmed_submission(), 0);
+        let (result, seen) = bytes_of(&device, &handle);
+        assert!(matches!(
+            result,
+            Err(ContractError::BackendFailure { op: "submit", .. })
+        ));
+        assert_eq!(seen, None);
+    }
+
+    // GL-329
+    #[test]
+    fn a_failed_submission_confirmed_before_the_read_is_not_seen_if_a_later_one_uses_the_buffer() {
+        let simulation = one_buffer()
+            .answering(Call::Gl(GlCall::FenceSync), &[81, 82])
+            .answering(GET_SYNC, &[PENDING, SIGNALED, SIGNALED])
+            .answering(GET_SUB_DATA, &[5]);
+        let errors = [0, 0, 0, 0x0502, 0, 0, 0, 0, 0, 0];
+        let (_fixture, device) = Fixture::open(GL33, simulation, &errors);
+        let handle = device.allocate(4, READ).unwrap();
+        let first = submit_using(&device, &handle);
+        let second = submit_using(&device, &handle);
+        device.poll(second);
+        device.poll(second);
+        assert_eq!(
+            device.submission_state(first),
+            CompletionStateEx::RuntimeError
+        );
+        assert_eq!(device.submission_state(second), CompletionStateEx::Complete);
+        assert_eq!(bytes_of(&device, &handle), (Ok(()), Some(vec![5; 4])));
     }
 
     // GL-336

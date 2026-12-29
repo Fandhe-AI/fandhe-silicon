@@ -75,3 +75,14 @@ make verify
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「読み戻しの元・upload の宛先・描画先からの写しの先の役割」の「背後実装からこの検査を呼ぶ配線は無く、背後実装の振る舞いは変えていない」 | 配線は無い → CUDA の背後実装（`crates/contract/src/backend_cuda.rs`）は `validate_usage_for_role` を `access_range` の中で呼ぶ（`:1254`）。`access_range` は `CudaDevice::range` から呼ばれ、`upload` は `UsageRole::UploadDestination`、読み出しは `UsageRole::ReadbackSource` を渡す。用途の拒否は操作名を前置した `InvalidArgument` で返る。Metal の背後実装（`backend_metal.rs`）は `validate_usage_for_role` を呼ばない（0 件） | `git grep -n 'validate_usage_for_role' -- crates/contract`、`grep -n 'fn access_range' -A12 crates/contract/src/backend_cuda.rs`、`git grep -c 'validate_usage_for_role' -- crates/contract/src/backend_metal.rs`（0 件で終了コード 1） |
+
+## dma-buf の export の用途の追加（TASK-2129 のポインタ）
+
+上の表と節は書き換えない。用途と役割を足した後の値は次のとおり。
+
+| 項目 | 今の値 |
+| ---- | ------ |
+| `BufferUsage` の追加分 | `EXPORTABLE_DMA_BUF`（`1<<13`）。`EXPORTABLE` とは独立で、上の層の用途の写しからは返らない |
+| `UsageRole` の追加分 | `ExportDmaBuf`（要る用途は `EXPORTABLE_DMA_BUF`、名前は `export-dma-buf`） |
+| `crates/core/tests/memory_usage_mapping.rs` | 14 値が重ならず和が `0x3FFF`、`the_dma_buf_usage_is_a_new_bit` |
+| `crates/core/tests/memory_usage_check.rs` | 14 値の 16384 通りの申告 × 18 役割の全網羅（通る・拒否が各 `8192 × 18`） |

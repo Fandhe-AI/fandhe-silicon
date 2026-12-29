@@ -63,7 +63,8 @@ pub(super) fn translate(
     bounds_checks: bool,
 ) -> Result<MslSource, &'static str> {
     let lengths = lengths_index(&bindings(validated))?;
-    let (source, entry_point) = translate_as(Dialect::Msl, validated, bounds_checks)?;
+    let header = ["#include <metal_stdlib>".to_string()];
+    let (source, entry_point) = translate_as(Dialect::Msl, &header, validated, bounds_checks)?;
     Ok(MslSource {
         source,
         entry_point,
@@ -139,7 +140,7 @@ impl Translator<'_, '_> {
             // 入口点から届くバッファの番号は重ならないので、見つかるのは 1 つ。
             let buffer = self.buffers.values().find(|b| b.binding == *n);
             let leaf = self.single_leaf(&buffer.ok_or(FAILED)?.ty);
-            let element = leaf.unwrap_or(Kind::U32).spelled();
+            let element = leaf.unwrap_or(Kind::U32).spelled(self.dialect);
             parameters.push(format!("device {element}* a{n} [[buffer({n})]]"));
         }
         if let Some(index) = lengths_index(&used)? {
@@ -162,7 +163,8 @@ impl Translator<'_, '_> {
         }
         self.out
             .line(&format!("kernel void {name}({}) {{", parameters.join(", ")))?;
-        let (bytes, wide) = (self.dialect.bytes(), self.dialect.wide());
+        let bytes = self.dialect.bytes().ok_or(FAILED)?;
+        let wide = self.dialect.wide();
         for n in &used {
             self.out.line(&format!("  {bytes} b{n} = ({bytes})a{n};"))?;
         }

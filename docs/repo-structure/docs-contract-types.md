@@ -79,6 +79,7 @@
 ├── docs/launch-failure-mark.md # 失敗した起動の印の表の所在と、本リポの現状の事実（TASK-1576）
 ├── docs/device-descriptor.md # device の記述子の所在と、本リポの現状の事実・記述子の型と値の検査（1/5）・申告を能力の問合せに当てる検査（2/5）・呼び出しの記録の書き出し（3/5）・操作の記録（4/5）・完了の条件の確かめ（5/5）（TASK-1422）
 ├── docs/memory-placement.md # バッファの置き場の口の所在と、本リポの現状の事実・値と記述子・能力の鍵・操作・Metal の確保と読み戻しの待ち・試験（TASK-1814）
+├── docs/memory-heap.md # 明示のヒープと大きさの問合せの口の所在と、本リポの現状の事実・型・能力の鍵・操作・実装ごとの返し・試験（TASK-1817）
 ├── docs/memory-residency.md # メモリの常駐の口の所在と、本リポの現状の事実・鍵・記述子の欄・操作・試験（TASK-1826）
 ├── docs/debug-labels.md # 記録先の名前の所在と、本リポの現状の事実・操作・包む型の転送・鍵・Metal の動き・ほかの背後実装・捕捉・試験・確かめ方（TASK-1918）
 ├── docs/capture-types.md # 投入の捕捉の操作と値の所在と、本リポの現状の事実・操作・型・包む型の転送・鍵・Metal の動き・試験・確かめ方（TASK-1918）
@@ -95,6 +96,7 @@
 ├── docs/shader-log-request.md  # シェーダーのログの受け取りの指定の所在・記述子の欄・device の要求・試験・確かめ方（TASK-1567）
 ├── docs/shader-log-capability.md  # シェーダーの中から出したログを受け取れるかを問う能力の鍵と CUDA の値の所在・値・失敗のログの観察・試験・確かめ方（TASK-1569）
 ├── docs/query-set-types.md   # 問合せの組の型・操作の口・確かめた解決先の台帳の所在・型の動き・台帳・試験用の device の動き・試験（TASK-609）
+├── docs/ray-tracing-types.md  # 加速構造の型の所在・型の動き・試験・確かめ方・完了の条件の確かめ（8/8）（TASK-684）
 ├── docs/native-kernel-port.md  # N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答えの所在・型の動き・試験・確かめ方・出力の見方（TASK-933）
 ├── docs/bundled-kernel-review.md  # 同梱のカーネルを足す・変えるときにレビューで照らす点（範囲・終わること・束縛・要る機能）・照らした結果の書き方・確かめ方（TASK-2968）
 ├── docs/metal-native-kernels.md  # Metal の N・G のカーネル 8 入口と投入の所在・束縛・動き・確かめ方（TASK-933）・出力の形の試験（4/5）・完了の条件の確かめ（5/5）・照らした結果（8 入口）

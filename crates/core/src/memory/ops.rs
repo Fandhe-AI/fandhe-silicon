@@ -4,9 +4,9 @@
 //! 引数の範囲の検査には `validate_buffer_range`・`validate_allocation_size`（TASK-309）を使える。
 
 use super::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryReport, ResidencyPriority,
-    ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
+    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
+    MemoryLocation, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
 };
 use crate::error::ContractError;
 use crate::execution::CommandEncoder;
@@ -644,4 +644,83 @@ pub trait MemoryOps {
     ///
     /// 下位の API から出来事を受けない device は `Unsupported`。
     fn take_memory_events(&self) -> Result<MemoryEvents, ContractError>;
+
+    /// 明示のヒープを `desc` の指定で作るよう求める口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn create_heap(&self, desc: &HeapDescriptor) -> Result<HeapHandle, ContractError>;
+
+    /// `heap` の `offset` の位置に、`byte_len` バイトのバッファを `usage` の用途で置くよう求める口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn place_buffer(
+        &self,
+        heap: &HeapHandle,
+        offset: u64,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError>;
+
+    /// ヒープを手放す。ハンドルは値で受けて消費する。戻り値は無い。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何もしない。
+    fn release_heap(&self, heap: HeapHandle);
+
+    /// `heap` に `alignment` の整列で置ける、続いた空きの最大の大きさを問う口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn heap_max_available(&self, heap: &HeapHandle, alignment: u64) -> Result<u64, ContractError>;
+
+    /// `heap` の purgeable の状態を問う口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn heap_purgeable_state(&self, heap: &HeapHandle) -> Result<PurgeableState, ContractError>;
+
+    /// `byte_len` バイトで `usage` の用途のバッファに要る大きさと整列を問う口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn buffer_requirements(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferRequirements, ContractError>;
+
+    /// `byte_len` バイトで `usage` の用途のバッファに、専用の確保が要るかを問う口。
+    ///
+    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
+    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    ///
+    /// # Errors
+    ///
+    /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    fn dedicated_requirement(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<DedicatedRequirement, ContractError>;
 }

@@ -14,6 +14,12 @@
 use crate::error::ContractError;
 use crate::execution::{ImportedSemaphoreHandle, SubmitToken};
 use crate::memory::{BufferHandle, BufferUsage};
+use crate::texture_format::TextureFormat;
+
+mod drm;
+pub use drm::{DrmDeviceNumber, DrmFormatModifier, DrmNode};
+#[cfg(unix)]
+pub use drm::{DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle};
 
 mod same_gpu;
 pub use same_gpu::{
@@ -427,6 +433,47 @@ pub trait ExternalInterop {
     ) -> Result<ImportedSemaphoreHandle, ContractError> {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "import_semaphore_timeline",
+        })
+    }
+
+    /// `format` で使える DRM の並べ方の一覧を返す。
+    /// 既定は `UnsupportedExtensionDefault { op: "drm_format_modifiers" }`。
+    fn drm_format_modifiers(
+        &self,
+        _format: TextureFormat,
+    ) -> Result<Vec<DrmFormatModifier>, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "drm_format_modifiers",
+        })
+    }
+
+    /// device に対応する DRM のノード番号を返す。既定は `UnsupportedExtensionDefault { op: "drm_node" }`。
+    fn drm_node(&self) -> Result<DrmNode, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault { op: "drm_node" })
+    }
+
+    /// `desc` の画像を、`candidates`（DRM の format modifier の値）のどれかの並べ方で作り、共有ハンドルにする。
+    /// 既定は `UnsupportedExtensionDefault { op: "export_image_drm" }`。
+    #[cfg(unix)]
+    fn export_image_drm(
+        &self,
+        _desc: &ExternalImageDescriptor,
+        _candidates: &[u64],
+    ) -> Result<ExternalDrmImageHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "export_image_drm",
+        })
+    }
+
+    /// `EXPORTABLE_DMA_BUF` を申告して確保したバッファを dma-buf のハンドルにする。
+    /// 既定は `UnsupportedExtensionDefault { op: "export_memory_dma_buf" }`。
+    #[cfg(unix)]
+    fn export_memory_dma_buf(
+        &self,
+        _buffer: &BufferHandle,
+    ) -> Result<ExternalDmaBufHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "export_memory_dma_buf",
         })
     }
 }

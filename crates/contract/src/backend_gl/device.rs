@@ -10,20 +10,26 @@
 //! （バッファ → テクスチャ → サンプラー → 問合せの組）、問合せの命令を記録する所（記録中の表 → 問合せの組）、通知先を選ぶ所（通知先 → 投入）で、
 //! この順に重ねて取る。対応付けでは、（バッファ → 対応付けの通知待ちの一覧）と、一覧を持ったまま投入の表を読む所がある。
 //! 対応付けの台帳の錠は葉で、表や一覧を持ったまま取り、取っている間にほかの錠は取らない。
+//! 対応付けの写しの読みと書き戻し（子の `map_copy`）は、順番を取ったままバッファの表の錠を持ち、その中で GL を呼ぶ。
+//! そこでロストへ移すことがある。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 mod bind_groups;
+mod map_copy;
 mod map_ops;
 mod query_sets;
 mod readback;
 mod samplers;
 mod submission;
+mod texture_copies;
 mod textures;
 mod transfers;
 mod transitions;
 mod views;
+
+pub(super) use texture_copies::TextureCopy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
@@ -47,9 +53,9 @@ use fandhe_silicon_core::execution::{
     ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport, ResidencyPriority,
-    ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
+    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
+    MemoryLocation, MemoryOps, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
 };
 use fandhe_silicon_core::query_set::{ResolveDestinationState, ResolveLedger};
 
@@ -68,6 +74,7 @@ use super::texture::Support;
 use super::version::ContextVersion;
 use crate::map_ledger::MapLedger;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
+use map_copy::HostCopy;
 use map_ops::MapWait;
 use query_sets::QuerySets;
 use samplers::Samplers;
@@ -290,6 +297,8 @@ struct LiveBuffer {
     name: Option<Buffer>,
     /// CPU 側のメモリ。`glBufferStorage` を使えない context の、map の read か write を含むバッファだけが持つ。
     memory: Option<HostMemory>,
+    /// 対応付けの間だけ持つ、対応付けた範囲の写し。CPU 側のメモリを持たないバッファだけが使う。
+    copy: Option<HostCopy>,
     /// 使う命令を送った最後の投入。無ければ 0。
     last_use: u64,
     /// 使う命令を送った投入のうち、次に使う投入を送った時点で完了を確かめていなかったもの。古い順で、末尾は `last_use`。
@@ -669,7 +678,7 @@ impl GlDevice {
         let mut done = 0;
         while done < size {
             let len = chunk.min(size - done);
-            gl.copy_to_buffer(target, offset + done, len);
+            gl.copy_to_buffer(target, 0, offset + done, len);
             done += len;
         }
         gl.bind_buffer(target, None);
@@ -963,6 +972,7 @@ impl MemoryOps for GlDevice {
             usage,
             name,
             memory,
+            copy: None,
             last_use: 0,
             uses: Vec::new(),
         };
@@ -1062,6 +1072,46 @@ impl MemoryOps for GlDevice {
 
     fn release_residency_set(&self, _: ResidencySetHandle) {}
 
+    fn create_heap(&self, _: &HeapDescriptor) -> Result<HeapHandle, ContractError> {
+        Err(self.refuse("create_heap"))
+    }
+
+    fn place_buffer(
+        &self,
+        _: &HeapHandle,
+        _: u64,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        Err(self.refuse("place_buffer"))
+    }
+
+    fn release_heap(&self, _: HeapHandle) {}
+
+    fn heap_max_available(&self, _: &HeapHandle, _: u64) -> Result<u64, ContractError> {
+        Err(self.refuse("heap_max_available"))
+    }
+
+    fn heap_purgeable_state(&self, _: &HeapHandle) -> Result<PurgeableState, ContractError> {
+        Err(self.refuse("heap_purgeable_state"))
+    }
+
+    fn buffer_requirements(
+        &self,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<BufferRequirements, ContractError> {
+        Err(self.refuse("buffer_requirements"))
+    }
+
+    fn dedicated_requirement(
+        &self,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<DedicatedRequirement, ContractError> {
+        Err(self.refuse("dedicated_requirement"))
+    }
+
     fn set_residency_priority(
         &self,
         _: &BufferHandle,
@@ -1142,37 +1192,39 @@ impl MemoryOps for GlDevice {
         Err(self.refuse("discard_and_prefetch_buffer"))
     }
 
+    /// 能力の問合せの `FEATURE_MAPPABLE_PRIMARY_BUFFERS` は持たないと答えるが、対応付けと転送の用途だけでできた
+    /// バッファは対応付ける。ほかの用途を含むバッファは、ここで `Unsupported`。
     fn map_async(
         &self,
-        _: &BufferHandle,
-        _: MapMode,
-        _: u64,
-        _: u64,
+        buffer: &BufferHandle,
+        mode: MapMode,
+        offset: u64,
+        len: u64,
         callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
     ) {
-        callback(Err(self.refuse("map_async")));
+        self.map_buffer_async(buffer, mode, offset, len, callback);
     }
 
-    fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {
-        Err(self.refuse("unmap"))
+    fn unmap(&self, buffer: &mut BufferHandle) -> Result<(), ContractError> {
+        self.unmap_buffer(buffer)
     }
 
     fn mapped_range<'a>(
         &'a self,
-        _: &'a BufferHandle,
-        _: u64,
-        _: u64,
+        buffer: &'a BufferHandle,
+        offset: u64,
+        len: u64,
     ) -> Result<MappedRange<'a>, ContractError> {
-        Err(self.refuse("mapped_range"))
+        self.lend_mapped_range(buffer, offset, len)
     }
 
     fn mapped_range_mut<'a>(
         &'a self,
-        _: &'a mut BufferHandle,
-        _: u64,
-        _: u64,
+        buffer: &'a mut BufferHandle,
+        offset: u64,
+        len: u64,
     ) -> Result<MappedRangeMut<'a>, ContractError> {
-        Err(self.refuse("mapped_range_mut"))
+        self.lend_mapped_range_mut(buffer, offset, len)
     }
 }
 
@@ -1299,8 +1351,8 @@ mod tests {
     use fandhe_silicon_core::allocator_report::{ResourceKind, check_allocator_report};
     use fandhe_silicon_core::device::NativeDeviceHandle;
     use fandhe_silicon_core::instance_flags::InstanceFlags;
-    use fandhe_silicon_core::memory::MemoryPlacement;
     use fandhe_silicon_core::memory::{HeldMemory, MapMode};
+    use fandhe_silicon_core::memory::{MEMORY_HEAP, MemoryPlacement};
 
     use super::super::checks::{Row, assert_calls};
     use super::super::context::MarkSource;
@@ -1893,6 +1945,7 @@ mod tests {
         let token = SubmitToken::__backend_new(1, 1, 1);
         let pipeline = PipelineHandle::__backend_new(1, 1);
         let set = || ResidencySetHandle::__backend_new(1, 1, 1);
+        let heap = || HeapHandle::__backend_new(1, 1, 1);
         let priority = ResidencyPriority::new(0.5).unwrap();
         let (memory, queue) = (device.memory(), device.queue());
         let placed =
@@ -1941,6 +1994,34 @@ mod tests {
             (memory.take_memory_events().err(), "take_memory_events"),
             (memory.allocate_placed(&placed).err(), "allocate_placed"),
             (
+                memory
+                    .create_heap(&HeapDescriptor::new(64, BufferUsage::STORAGE))
+                    .err(),
+                "create_heap",
+            ),
+            (
+                memory
+                    .place_buffer(&heap(), 0, 4, BufferUsage::STORAGE)
+                    .err(),
+                "place_buffer",
+            ),
+            (
+                memory.heap_max_available(&heap(), 16).err(),
+                "heap_max_available",
+            ),
+            (
+                memory.heap_purgeable_state(&heap()).err(),
+                "heap_purgeable_state",
+            ),
+            (
+                memory.buffer_requirements(4, BufferUsage::STORAGE).err(),
+                "buffer_requirements",
+            ),
+            (
+                memory.dedicated_requirement(4, BufferUsage::STORAGE).err(),
+                "dedicated_requirement",
+            ),
+            (
                 memory.is_write_combined(&buffer()).err(),
                 "is_write_combined",
             ),
@@ -1982,22 +2063,6 @@ mod tests {
             assert_eq!(error, Some(unsupported(op)));
         }
 
-        let mapped = Arc::new(Mutex::new(vec![]));
-        let sink = Arc::clone(&mapped);
-        let callback = move |result| sink.lock().unwrap().push(result);
-        memory.map_async(&buffer(), MapMode::Read, 0, 4, Box::new(callback));
-        assert_eq!(*mapped.lock().unwrap(), [Err(unsupported("map_async"))]);
-        let mut held = buffer();
-        assert_eq!(memory.unmap(&mut held), Err(unsupported("unmap")));
-        assert_eq!(
-            memory.mapped_range(&held, 0, 4).err(),
-            Some(unsupported("mapped_range"))
-        );
-        assert_eq!(
-            memory.mapped_range_mut(&mut held, 0, 4).err(),
-            Some(unsupported("mapped_range_mut"))
-        );
-
         let read = Arc::new(Mutex::new(vec![]));
         let sink = Arc::clone(&read);
         let callback = move |result| sink.lock().unwrap().push(result);
@@ -2015,6 +2080,7 @@ mod tests {
         memory.free(buffer());
         memory.destroy(buffer());
         memory.release_residency_set(set());
+        memory.release_heap(heap());
 
         // 上の操作のどれも数えられていない。
         assert_counts(device, [0; 6], &[], &[]);
@@ -2027,6 +2093,7 @@ mod tests {
         let key = fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
         assert_eq!(device.query(key), CapabilityLevel::Unsupported);
         assert_eq!(device.query_ex(key), NOT_SUPPORTED);
+        assert_eq!(device.query_ex(MEMORY_HEAP), NOT_SUPPORTED);
         assert_eq!(*device.limits(), LIMITS);
         assert!(device.compute().is_none());
         assert!(device.textures().is_none());
@@ -2546,6 +2613,20 @@ mod tests {
                     device.release_cached_memory().err(),
                     device.allocate_placed(&placed).err(),
                     device.is_write_combined(&second).err(),
+                    device
+                        .create_heap(&HeapDescriptor::new(4, BufferUsage::STORAGE))
+                        .err(),
+                    device
+                        .place_buffer(&HeapHandle::__backend_new(1, 1, 1), 0, 4, PLAIN)
+                        .err(),
+                    device
+                        .heap_max_available(&HeapHandle::__backend_new(1, 1, 1), 16)
+                        .err(),
+                    device
+                        .heap_purgeable_state(&HeapHandle::__backend_new(1, 1, 1))
+                        .err(),
+                    device.buffer_requirements(4, PLAIN).err(),
+                    device.dedicated_requirement(4, PLAIN).err(),
                     device
                         .prefetch_buffer(&second, 0, 4, MemoryLocation::Device)
                         .err(),

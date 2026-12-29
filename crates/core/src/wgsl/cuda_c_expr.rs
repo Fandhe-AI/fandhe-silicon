@@ -14,9 +14,9 @@ use super::ast::{
 use super::const_eval::{ConstValue, ScalarValue, size_len};
 use super::cuda_c::{
     FAILED, Translator, UNSUPPORTED_EXPRESSION, UNSUPPORTED_STATEMENT, UNSUPPORTED_TARGET,
-    UNSUPPORTED_TYPE, failed, layout_failed,
+    UNSUPPORTED_TYPE, failed, layout_failed, zero,
 };
-use super::dialect::Dialect;
+use super::dialect::{Aggregate, Dialect, Segment};
 use super::host_layout::HostLayout;
 use super::resolve::{Binding, LocalKind};
 use super::span::Span;
@@ -55,12 +55,12 @@ impl Kind {
         }
     }
 
-    /// CUDA C の型の綴り。
-    pub(super) fn spelled(self) -> &'static str {
+    /// 出力の型の綴り。
+    pub(super) fn spelled(self, dialect: Dialect) -> &'static str {
         match self {
             Self::F32 => "float",
             Self::I32 => "int",
-            Self::U32 => "unsigned int",
+            Self::U32 => dialect.unsigned(),
             Self::Bool => "bool",
         }
     }
@@ -69,15 +69,11 @@ impl Kind {
     pub(super) fn zero(self, dialect: Dialect) -> String {
         match self {
             Self::F32 => dialect.float_literal(0.0),
-            Self::I32 => int_literal(0),
+            Self::I32 => dialect.int_literal(0),
             Self::U32 => "0u".to_string(),
             Self::Bool => "false".to_string(),
         }
     }
-}
-
-fn int_literal(value: i32) -> String {
-    format!("(int){}u", u32::from_ne_bytes(value.to_ne_bytes()))
 }
 
 /// 値の字句（リテラルか、後で書き換わらない名前の道）と型。
@@ -117,14 +113,39 @@ pub(super) struct Buffer {
 
 /// 書き換わりうる場所の根。
 enum Root {
-    /// 局所の `var` と `var<private>` の道（`v3.m0.e[1]` の形）。
-    Named(String),
+    /// 局所の `var` と `var<private>` の道。
+    Named(NamedPath),
     /// バッファの番号とバイトの位置。`dynamic` は実行時の添字の項（` + t0 * 4ull` の並び）。
     Buffer {
         binding: u32,
         offset: u32,
         dynamic: String,
     },
+}
+
+/// 局所の `var` と `var<private>` の道。`length` は [`Dialect::named_read`] の字句の長さ。
+struct NamedPath {
+    segments: Vec<Segment>,
+    length: usize,
+}
+
+impl NamedPath {
+    fn new(name: String) -> Self {
+        Self {
+            length: name.len(),
+            segments: vec![Segment::Text(name)],
+        }
+    }
+
+    /// 字句 `part` を後ろへ足し、全体の長さを返す。
+    fn push(&mut self, part: &str) -> usize {
+        self.length = self.length.saturating_add(part.len());
+        match self.segments.last_mut() {
+            Some(Segment::Text(text)) => text.push_str(part),
+            _ => self.segments.push(Segment::Text(part.to_string())),
+        }
+        self.length
+    }
 }
 
 /// 読み書きする場所。
@@ -147,25 +168,6 @@ struct Step {
     ty: Type,
     /// 親の中のバイトの位置。求めないときは 0。
     offset: u32,
-}
-
-/// バッファのスカラー 1 つに触る字句。バッファに触る出力はここだけで作る。
-fn buffer_access(
-    dialect: Dialect,
-    binding: u32,
-    offset: u32,
-    dynamic: &str,
-    kind: Kind,
-    read_only: bool,
-) -> Result<String, &'static str> {
-    if kind == Kind::Bool {
-        return Err(FAILED);
-    }
-    Ok(format!(
-        "*({})(b{binding} + {offset}{}{dynamic})",
-        dialect.pointer(kind.spelled(), read_only),
-        dialect.suffix()
-    ))
 }
 
 fn scalar_type(kind: Kind) -> Type {
@@ -203,21 +205,6 @@ fn leaf_paths(ty: &Type) -> Vec<Vec<String>> {
             })
             .collect(),
         _ => vec![vec![String::new()]],
-    }
-}
-
-/// 列ごとの葉の字句から、ベクトルか行列の初期化の字句を作る。スカラーはその字句のまま。
-fn assembled(ty: &Type, columns: &[Vec<String>]) -> String {
-    if matches!(ty, Type::Scalar(_)) {
-        return columns.iter().flatten().map(String::as_str).collect();
-    }
-    let braced: Vec<String> = columns
-        .iter()
-        .map(|c| format!("{{{}}}", c.join(", ")))
-        .collect();
-    match ty {
-        Type::Matrix { .. } => format!("{{{}}}", braced.join(", ")),
-        _ => braced.concat(),
     }
 }
 
@@ -260,26 +247,40 @@ fn scalar_operation(
     // 割れない組の条件。
     let undivided = || {
         if signed {
-            format!("{b} == (int)0u || ({a} == (int)2147483648u && {b} == (int)4294967295u)")
+            format!(
+                "{b} == {} || ({a} == {} && {b} == {})",
+                dialect.int_literal(0),
+                dialect.int_literal(i32::MIN),
+                dialect.int_literal(-1),
+            )
         } else {
             format!("{b} == 0u")
         }
     };
+    // GLSL の `&`・`|` は整数だけ。
+    let logical = kind == Kind::Bool && dialect.is_glsl();
     let symbol = match operator {
         Op::Add => "+",
         Op::Subtract => "-",
         Op::Multiply => "*",
+        Op::And if logical => "&&",
+        Op::Or if logical => "||",
         Op::And => "&",
         Op::Or => "|",
         Op::Xor => "^",
-        Op::Divide if integer => return Ok(format!("{} ? {a} : {a} / {b}", undivided())),
+        Op::Divide if integer => {
+            let quotient = dialect.quotient(kind, a, b);
+            return Ok(format!("{} ? {a} : {quotient}", undivided()));
+        }
         Op::Divide if kind == Kind::F32 => "/",
         Op::Modulo if integer => {
             let zero = kind.zero(dialect);
-            return Ok(format!("{} ? {zero} : {a} % {b}", undivided()));
+            let remainder = dialect.remainder(kind, a, b);
+            return Ok(format!("{} ? {zero} : {remainder}", undivided()));
         }
         Op::ShiftLeft if signed => {
-            return Ok(format!("(int)((unsigned int){a} << ({b} & 31u))"));
+            let shifted = format!("({} << ({b} & 31u))", dialect.cast(Kind::U32, a));
+            return Ok(dialect.cast(Kind::I32, &shifted));
         }
         Op::ShiftLeft if integer => return Ok(format!("{a} << ({b} & 31u)")),
         Op::ShiftRight if integer => return Ok(format!("{a} >> ({b} & 31u)")),
@@ -287,7 +288,8 @@ fn scalar_operation(
     };
     Ok(
         if signed && matches!(operator, Op::Add | Op::Subtract | Op::Multiply) {
-            format!("(int)((unsigned int){a} {symbol} (unsigned int){b})")
+            let (a, b) = (dialect.cast(Kind::U32, a), dialect.cast(Kind::U32, b));
+            dialect.cast(Kind::I32, &format!("({a} {symbol} {b})"))
         } else {
             format!("{a} {symbol} {b}")
         },
@@ -306,17 +308,20 @@ fn right_leaf(operator: BinaryOperator, leaf: Scalar) -> Scalar {
 fn float_to_int(dialect: Dialect, x: &str, kind: Kind) -> Result<String, &'static str> {
     Ok(match kind {
         Kind::I32 => format!(
-            "{x} >= {} ? {} : {x} > {} ? (int){x} : {x} == {x} ? {} : {}",
+            "{x} >= {} ? {} : {x} > {} ? {} : {} ? {} : {}",
             dialect.float_literal(2_147_483_520.0),
-            int_literal(2_147_483_520),
+            dialect.int_literal(2_147_483_520),
             dialect.float_literal(-2_147_483_648.0),
-            int_literal(i32::MIN),
-            int_literal(0),
+            dialect.cast(Kind::I32, x),
+            dialect.not_nan(x),
+            dialect.int_literal(i32::MIN),
+            dialect.int_literal(0),
         ),
         Kind::U32 => format!(
-            "{x} >= {} ? 4294967040u : {x} > {} ? (unsigned int){x} : 0u",
+            "{x} >= {} ? 4294967040u : {x} > {} ? {} : 0u",
             dialect.float_literal(4_294_967_040.0),
             dialect.float_literal(0.0),
+            dialect.cast(Kind::U32, x),
         ),
         _ => return Err(UNSUPPORTED_EXPRESSION),
     })
@@ -328,15 +333,13 @@ fn converted(dialect: Dialect, from: Kind, to: Kind, x: &str) -> Result<String, 
     Ok(match (from, to) {
         _ if from == to => x.to_string(),
         (F32, I32 | U32) => return float_to_int(dialect, x, to),
-        (I32 | U32, F32) => format!("(float){x}"),
-        (U32, I32) => format!("(int){x}"),
-        (I32, U32) => format!("(unsigned int){x}"),
+        (I32 | U32, F32) | (U32, I32) | (I32, U32) => dialect.cast(to, x),
         (Bool, F32) => format!(
             "{x} ? {} : {}",
             dialect.float_literal(1.0),
             to.zero(dialect)
         ),
-        (Bool, I32) => format!("{x} ? {} : {}", int_literal(1), to.zero(dialect)),
+        (Bool, I32) => format!("{x} ? {} : {}", dialect.int_literal(1), to.zero(dialect)),
         (Bool, U32) => format!("{x} ? 1u : {}", to.zero(dialect)),
         (F32 | I32 | U32, Bool) => format!("{x} != {}", from.zero(dialect)),
         _ => return Err(UNSUPPORTED_EXPRESSION),
@@ -350,11 +353,10 @@ fn reinterpreted(dialect: Dialect, from: Kind, to: Kind, x: &str) -> Result<Stri
         (Bool, _) | (_, Bool) => return Err(UNSUPPORTED_EXPRESSION),
         _ if from == to => x.to_string(),
         (F32, U32) => dialect.float_to_bits(x),
-        (F32, I32) => format!("(int){}", dialect.float_to_bits(x)),
+        (F32, I32) => dialect.cast(I32, &dialect.float_to_bits(x)),
         (U32, F32) => dialect.float_from_bits(x),
-        (I32, F32) => dialect.float_from_bits(&format!("(unsigned int){x}")),
-        (U32, I32) => format!("(int){x}"),
-        (I32, U32) => format!("(unsigned int){x}"),
+        (I32, F32) => dialect.float_from_bits(&dialect.cast(U32, x)),
+        (U32, I32) | (I32, U32) => dialect.cast(to, x),
         _ => return Err(UNSUPPORTED_EXPRESSION),
     })
 }
@@ -376,10 +378,14 @@ fn builtin_leaf(
     };
     Ok(match (name, kind, args) {
         ("abs", F32, [x]) => dialect.math("fabs", x),
-        ("abs", I32, [x]) => format!(
-            "{x} < {} ? (int)(0u - (unsigned int){x}) : {x}",
-            int_literal(0)
-        ),
+        ("abs", I32, [x]) => {
+            let negated = format!("(0u - {})", dialect.cast(U32, x));
+            format!(
+                "{x} < {} ? {} : {x}",
+                dialect.int_literal(0),
+                dialect.cast(I32, &negated)
+            )
+        }
         ("abs", U32, [x]) => x.clone(),
         ("min", F32, [x, y]) => dialect.math("fmin", &format!("{x}, {y}")),
         ("min", I32 | U32, [x, y]) => format!("{x} < {y} ? {x} : {y}"),
@@ -395,11 +401,11 @@ fn builtin_leaf(
             dialect.float_literal(-1.0)
         ),
         ("sign", I32, [x]) => {
-            let zero = int_literal(0);
+            let zero = dialect.int_literal(0);
             format!(
                 "{x} > {zero} ? {} : {x} < {zero} ? {} : {zero}",
-                int_literal(1),
-                int_literal(-1)
+                dialect.int_literal(1),
+                dialect.int_literal(-1)
             )
         }
         ("saturate", F32, [x]) => clamped(x, &zero, &one),
@@ -420,7 +426,9 @@ fn builtin_leaf(
         ("cos", F32, [x]) => dialect.math("cos", x),
         ("tan", F32, [x]) => dialect.math("tan", x),
         ("tanh", F32, [x]) => dialect.math("tanh", x),
-        ("fma", F32, [x, y, z]) => dialect.math("fma", &format!("{x}, {y}, {z}")),
+        ("fma", F32, [x, y, z]) if dialect.has_fma() => {
+            dialect.math("fma", &format!("{x}, {y}, {z}"))
+        }
         ("mix", F32, [x, y, t]) => format!("{x} * ({one} - {t}) + {y} * {t}"),
         ("select", _, [otherwise, then, condition]) => {
             format!("{condition} ? {then} : {otherwise}")
@@ -454,7 +462,7 @@ enum Piece<'v> {
 fn scalar_literal(dialect: Dialect, value: &ScalarValue) -> Result<String, &'static str> {
     Ok(match value {
         ScalarValue::F32(v) => dialect.float_literal(*v),
-        ScalarValue::I32(v) => int_literal(*v),
+        ScalarValue::I32(v) => dialect.int_literal(*v),
         ScalarValue::U32(v) => format!("{v}u"),
         ScalarValue::Bool(v) => v.to_string(),
         _ => return Err(UNSUPPORTED_TYPE),
@@ -492,6 +500,39 @@ fn compare_operator(operator: BinaryOperator) -> Option<&'static str> {
 }
 
 impl Translator<'_, '_> {
+    /// 列ごとの葉の字句から、ベクトルか行列の初期化の字句を作る。スカラーはその字句のまま。
+    fn assembled(&mut self, ty: &Type, columns: &[Vec<String>]) -> Result<String, &'static str> {
+        if matches!(ty, Type::Scalar(_)) {
+            return Ok(columns.iter().flatten().map(String::as_str).collect());
+        }
+        let Type::Matrix { rows, scalar, .. } = ty else {
+            let parts: Vec<String> = columns.iter().map(|c| c.join(", ")).collect();
+            return self.composite(ty, &parts.join(", "));
+        };
+        let column = Type::Vector {
+            size: *rows,
+            scalar: *scalar,
+        };
+        let mut built = Vec::with_capacity(columns.len());
+        for parts in columns {
+            built.push(self.composite(&column, &parts.join(", "))?);
+        }
+        self.composite(ty, &built.join(", "))
+    }
+
+    /// `, ` で区切った字句 `list` から、型 `ty` のまとまりの値の字句を作る。
+    fn composite(&mut self, ty: &Type, list: &str) -> Result<String, &'static str> {
+        let form = if matches!(ty, Type::Array { .. }) {
+            Aggregate::Elements
+        } else {
+            Aggregate::Members
+        };
+        match self.dialect.composite(form, list) {
+            Some(text) => Ok(text),
+            None => self.constructed(ty, list),
+        }
+    }
+
     /// 式を書き、値の字句を返す。`target` は定数式の行き先の型。
     pub(super) fn value(
         &mut self,
@@ -555,10 +596,15 @@ impl Translator<'_, '_> {
             return Ok(Some(Value { text, ty }));
         }
         let spelled = self.type_name(&ty)?;
+        if self.dialect.is_glsl() {
+            let name = self.assigned_constant(&value, &ty, &spelled, expression.span)?;
+            return Ok(Some(Value { text: name, ty }));
+        }
         let literal = self.composite_literal(&value, expression.span)?;
         let name = self.temporary()?;
+        let constant = self.dialect.constant();
         self.out
-            .line(&format!("  const {spelled} {name} = {literal};"))?;
+            .line(&format!("  {constant}{spelled} {name} = {literal};"))?;
         Ok(Some(Value { text: name, ty }))
     }
 
@@ -585,6 +631,9 @@ impl Translator<'_, '_> {
         self.budget
             .tick(value.scalar_count(), span)
             .map_err(|_| super::cuda_c::TOO_MANY_STEPS)?;
+        let brackets = |form| self.dialect.brackets(form).ok_or(FAILED);
+        let (members_open, members_close) = brackets(Aggregate::Members)?;
+        let (elements_open, elements_close) = brackets(Aggregate::Elements)?;
         let mut text = String::new();
         let mut stack = vec![Piece::Value(value)];
         while let Some(piece) = stack.pop() {
@@ -595,29 +644,96 @@ impl Translator<'_, '_> {
                     text.push_str(&scalar_literal(self.dialect, v)?)
                 }
                 Piece::Value(ConstValue::Vector(items)) => {
-                    push_list(&mut stack, "{", "}", items.iter().map(Piece::Scalar));
+                    let items = items.iter().map(Piece::Scalar);
+                    push_list(&mut stack, members_open, members_close, items);
                 }
                 Piece::Value(ConstValue::Matrix(columns)) => {
-                    stack.push(Piece::Text("}"));
+                    stack.push(Piece::Text(members_close));
                     for (index, column) in columns.iter().enumerate().rev() {
-                        push_list(&mut stack, "{", "}", column.iter().map(Piece::Scalar));
+                        let column = column.iter().map(Piece::Scalar);
+                        push_list(&mut stack, members_open, members_close, column);
                         if index > 0 {
                             stack.push(Piece::Text(", "));
                         }
                     }
-                    stack.push(Piece::Text("{"));
+                    stack.push(Piece::Text(members_open));
                 }
                 Piece::Value(ConstValue::Array { items, .. }) => {
-                    push_list(&mut stack, "{{", "}}", items.iter().map(Piece::Value));
+                    let items = items.iter().map(Piece::Value);
+                    push_list(&mut stack, elements_open, elements_close, items);
                 }
                 Piece::Value(ConstValue::Struct { members, .. }) => {
-                    push_list(&mut stack, "{", "}", members.iter().map(Piece::Value));
+                    let members = members.iter().map(Piece::Value);
+                    push_list(&mut stack, members_open, members_close, members);
                 }
                 Piece::Value(ConstValue::BuiltinResult { .. }) => return Err(UNSUPPORTED_TYPE),
             }
             self.out.fits(text.len())?;
         }
         Ok(text)
+    }
+
+    /// まとまりの定数を、宣言と葉ごとの代入で一時の変数に作る（GLSL）。
+    /// GLSL ES 3.10 に初期化の並びは無い。
+    fn assigned_constant(
+        &mut self,
+        value: &ConstValue,
+        ty: &Type,
+        spelled: &str,
+        span: Span,
+    ) -> Result<String, &'static str> {
+        let mut literals = self.scalar_literals(value, span)?.into_iter();
+        let name = self.temporary()?;
+        self.out.line(&format!("  {spelled} {name};"))?;
+        self.leaves(ty, 0, false, |t, path, _, _| {
+            let literal = literals.next().ok_or(FAILED)?;
+            t.out.line(&format!("  {name}{path} = {literal};"))
+        })?;
+        // 葉と定数のスカラーは 1 対 1。
+        if literals.next().is_some() {
+            return Err(FAILED);
+        }
+        Ok(name)
+    }
+
+    /// まとまりの定数のスカラーの字句を、葉の順に並べる。明示のスタックでたどる。
+    fn scalar_literals(&self, value: &ConstValue, span: Span) -> Result<Vec<String>, &'static str> {
+        self.budget
+            .tick(value.scalar_count(), span)
+            .map_err(|_| super::cuda_c::TOO_MANY_STEPS)?;
+        let mut literals = Vec::new();
+        let mut length = 0usize;
+        let mut stack = vec![Piece::Value(value)];
+        while let Some(piece) = stack.pop() {
+            let scalar = match piece {
+                Piece::Scalar(v) | Piece::Value(ConstValue::Scalar(v)) => v,
+                Piece::Value(ConstValue::Vector(items)) => {
+                    stack.extend(items.iter().rev().map(Piece::Scalar));
+                    continue;
+                }
+                Piece::Value(ConstValue::Matrix(columns)) => {
+                    let scalars = columns.iter().rev().flat_map(|c| c.iter().rev());
+                    stack.extend(scalars.map(Piece::Scalar));
+                    continue;
+                }
+                Piece::Value(ConstValue::Array { items, .. }) => {
+                    stack.extend(items.iter().rev().map(Piece::Value));
+                    continue;
+                }
+                Piece::Value(ConstValue::Struct { members, .. }) => {
+                    stack.extend(members.iter().rev().map(Piece::Value));
+                    continue;
+                }
+                Piece::Value(ConstValue::BuiltinResult { .. }) | Piece::Text(_) => {
+                    return Err(UNSUPPORTED_TYPE);
+                }
+            };
+            let literal = scalar_literal(self.dialect, scalar)?;
+            length = length.saturating_add(literal.len());
+            self.out.fits(length)?;
+            literals.push(literal);
+        }
+        Ok(literals)
     }
 
     /// 新しい一時の変数の名前。
@@ -631,8 +747,9 @@ impl Translator<'_, '_> {
     fn bind(&mut self, ty: &Type, text: &str) -> Result<Value, &'static str> {
         let spelled = self.type_name(ty)?;
         let name = self.temporary()?;
+        let constant = self.dialect.constant();
         self.out
-            .line(&format!("  const {spelled} {name} = {text};"))?;
+            .line(&format!("  {constant}{spelled} {name} = {text};"))?;
         Ok(Value {
             text: name,
             ty: ty.clone(),
@@ -668,7 +785,7 @@ impl Translator<'_, '_> {
                     })
                 } else {
                     self.privates.get(&number).map(|(ty, _)| Place {
-                        root: Root::Named(format!("p{number}")),
+                        root: Root::Named(NamedPath::new(format!("p{number}"))),
                         ty: ty.clone(),
                         guard: String::new(),
                     })
@@ -678,7 +795,7 @@ impl Translator<'_, '_> {
                 if self.resolution.local(number).map(|d| d.kind()) == Some(LocalKind::Var) =>
             {
                 Some(Place {
-                    root: Root::Named(format!("v{number}")),
+                    root: Root::Named(NamedPath::new(format!("v{number}"))),
                     ty: self.local_type(number)?,
                     guard: String::new(),
                 })
@@ -719,7 +836,8 @@ impl Translator<'_, '_> {
             [one] => self.bind(&Type::Scalar(scalar), one),
             _ => {
                 let ty = vector_of(parts.len(), scalar)?;
-                self.bind(&ty, &format!("{{{}}}", parts.join(", ")))
+                let text = self.composite(&ty, &parts.join(", "))?;
+                self.bind(&ty, &text)
             }
         }
     }
@@ -847,8 +965,7 @@ impl Translator<'_, '_> {
         let step = self.descend(&place.ty, index, placed)?;
         let root = match place.root {
             Root::Named(mut path) => {
-                path.push_str(&step.suffix);
-                self.out.fits(path.len())?;
+                self.out.fits(path.push(&step.suffix))?;
                 Root::Named(path)
             }
             Root::Buffer {
@@ -899,17 +1016,18 @@ impl Translator<'_, '_> {
             .ok_or(UNSUPPORTED_EXPRESSION)
     }
 
-    /// 64 ビットの一時の変数へ受ける。
+    /// [`Dialect::wide`] の型の一時の変数へ受ける。
     fn wide(&mut self, text: &str) -> Result<String, &'static str> {
         let name = self.temporary()?;
+        let (constant, wide) = (self.dialect.constant(), self.dialect.wide());
         self.out
-            .line(&format!("  const {} {name} = {text};", self.dialect.wide()))?;
+            .line(&format!("  {constant}{wide} {name} = {text};"))?;
         Ok(name)
     }
 
-    /// 添字の値を 64 ビットの字句にする。実行時の値は 1 回だけ評価して一時の変数に受ける。
+    /// 添字の値を [`Dialect::wide`] の型の字句にする。実行時の値は 1 回だけ評価して一時の変数に受ける。
     ///
-    /// `i32` は符号を保って広げるので、負の値は 2^63 以上になり、範囲の外になる。
+    /// `i32` の負の値は範囲の外になる（[`Dialect::widened`]）。
     fn wide_index(&mut self, index: &Expression) -> Result<String, &'static str> {
         if self.stage(index)? != Stage::Runtime {
             return Ok(format!(
@@ -920,12 +1038,10 @@ impl Translator<'_, '_> {
         }
         let ty = self.value_type(index)?.concretize();
         let value = self.value(index, &ty)?;
-        let wide = self.dialect.wide();
-        let text = match Kind::of(&value.ty)? {
-            Kind::I32 => format!("({wide})({}){}", self.dialect.signed_wide(), value.text),
-            Kind::U32 => format!("({wide}){}", value.text),
-            _ => return Err(UNSUPPORTED_EXPRESSION),
-        };
+        let text = self
+            .dialect
+            .widened(Kind::of(&value.ty)?, &value.text)
+            .ok_or(UNSUPPORTED_EXPRESSION)?;
         self.wide(&text)
     }
 
@@ -1010,28 +1126,30 @@ impl Translator<'_, '_> {
         }
         match &mut root {
             Root::Buffer { dynamic, .. } => {
-                dynamic.push_str(&format!(" + {used} * {stride}{suffix}"));
+                dynamic.push_str(&self.dialect.index_term(&used, stride)?);
                 self.out.fits(dynamic.len())?;
             }
             Root::Named(path) => match (&ty, fixed) {
                 (Type::Array { .. }, _) => {
-                    path.push_str(&format!(".e[{used}]"));
-                    self.out.fits(path.len())?;
+                    self.out.fits(path.push(&format!(".e[{used}]")))?;
                 }
                 // ベクトルの成分と行列の列はメンバーなので、左辺値の 3 項の鎖にする。
                 (_, Some(count)) => {
                     let last = count.checked_sub(1).ok_or(FAILED)?;
-                    let mut chain = String::from("(");
+                    let current = self.dialect.named_read(&path.segments);
+                    let mut length = self.dialect.chain_open().len();
                     for position in 0..last {
                         self.step()?;
-                        chain.push_str(&format!(
-                            "{used} == {position}{suffix} ? {path}.m{position} : "
-                        ));
-                        self.out.fits(chain.len())?;
+                        let branch = self.dialect.chain_branch(&used, position, &current);
+                        length = length.saturating_add(branch.len());
+                        self.out.fits(length)?;
                     }
-                    chain.push_str(&format!("{path}.m{last})"));
-                    self.out.fits(chain.len())?;
-                    *path = chain;
+                    let tail = self.dialect.chain_last(&current, last);
+                    path.length = length.saturating_add(tail.len());
+                    self.out.fits(path.length)?;
+                    path.segments.push(Segment::Member { index: used, last });
+                    // ここの長さの数え方は `named_read` の組み立てと揃える。
+                    debug_assert_eq!(path.length, self.dialect.named_read(&path.segments).len());
                 }
                 _ => return Err(FAILED),
             },
@@ -1050,7 +1168,7 @@ impl Translator<'_, '_> {
             Operand::Place(place) => self.indexed(place, index).map(Operand::Place),
             Operand::Value(value) => {
                 let place = Place {
-                    root: Root::Named(value.text),
+                    root: Root::Named(NamedPath::new(value.text)),
                     ty: value.ty,
                     guard: String::new(),
                 };
@@ -1184,8 +1302,8 @@ impl Translator<'_, '_> {
             parts.push(format!("{}{}", base.text, step.suffix));
         }
         let ty = vector_of(picked.len(), scalar)?;
-        self.bind(&ty, &format!("{{{}}}", parts.join(", ")))
-            .map(Operand::Value)
+        let text = self.composite(&ty, &parts.join(", "))?;
+        self.bind(&ty, &text).map(Operand::Value)
     }
 
     #[inline(never)]
@@ -1207,7 +1325,14 @@ impl Translator<'_, '_> {
     /// まとまりの型のスカラーの葉を順にたどり、道・型・バイトの位置を `emit` へ渡す。
     ///
     /// 持つのは深さの分のスタックと道の文字列 1 本だけで、個数の分の一覧は作らない。
-    fn leaves<F>(&mut self, ty: &Type, offset: u32, mut emit: F) -> Result<(), &'static str>
+    /// `placed` でないときは、バイトの位置を求めない。
+    fn leaves<F>(
+        &mut self,
+        ty: &Type,
+        offset: u32,
+        placed: bool,
+        mut emit: F,
+    ) -> Result<(), &'static str>
     where
         F: FnMut(&mut Self, &str, Kind, u32) -> Result<(), &'static str>,
     {
@@ -1238,7 +1363,7 @@ impl Translator<'_, '_> {
                 path.truncate(stack.last().map_or(0, |f| f.3));
                 continue;
             }
-            let step = self.descend(ty, *next, true)?;
+            let step = self.descend(ty, *next, placed)?;
             *next = next.checked_add(1).ok_or(FAILED)?;
             let offset = offset.checked_add(step.offset).ok_or(FAILED)?;
             path.truncate(*length);
@@ -1253,15 +1378,17 @@ impl Translator<'_, '_> {
         let guarded = !place.guard.is_empty();
         if !guarded {
             match &place.root {
-                Root::Named(path) => return self.bind(&place.ty, path),
+                Root::Named(path) => {
+                    let read = self.dialect.named_read(&path.segments);
+                    return self.bind(&place.ty, &read);
+                }
                 Root::Buffer {
                     binding,
                     offset,
                     dynamic,
                 } => {
                     if let Ok(kind) = Kind::of(&place.ty) {
-                        let access =
-                            buffer_access(self.dialect, *binding, *offset, dynamic, kind, true)?;
+                        let access = self.dialect.buffer_load(*binding, *offset, dynamic, kind)?;
                         return self.bind(&place.ty, &access);
                     }
                 }
@@ -1270,22 +1397,23 @@ impl Translator<'_, '_> {
         let spelled = self.type_name(&place.ty)?;
         let name = self.temporary()?;
         let initial = if guarded {
-            let zero =
-                Kind::of(&place.ty).map_or_else(|_| "{}".to_string(), |k| k.zero(self.dialect));
-            format!(" = {zero}")
+            format!(" = {}", zero(self.dialect, &place.ty, &spelled))
         } else {
             String::new()
         };
         self.out.line(&format!("  {spelled} {name}{initial};"))?;
         self.open_guard(place)?;
         match &place.root {
-            Root::Named(path) => self.out.line(&format!("  {name} = {path};"))?,
+            Root::Named(path) => {
+                let read = self.dialect.named_read(&path.segments);
+                self.out.line(&format!("  {name} = {read};"))?;
+            }
             Root::Buffer {
                 binding,
                 offset,
                 dynamic,
-            } => self.leaves(&place.ty, *offset, |t, path, kind, offset| {
-                let access = buffer_access(t.dialect, *binding, offset, dynamic, kind, true)?;
+            } => self.leaves(&place.ty, *offset, true, |t, path, kind, offset| {
+                let access = t.dialect.buffer_load(*binding, offset, dynamic, kind)?;
                 t.out.line(&format!("  {name}{path} = {access};"))
             })?,
         }
@@ -1300,7 +1428,11 @@ impl Translator<'_, '_> {
     fn store(&mut self, place: &Place, text: &str) -> Result<(), &'static str> {
         self.open_guard(place)?;
         match &place.root {
-            Root::Named(path) => self.out.line(&format!("  {path} = {text};"))?,
+            Root::Named(path) => {
+                for line in self.dialect.named_write(&path.segments, text) {
+                    self.out.line(&format!("  {line}"))?;
+                }
+            }
             // バッファへは葉ごとに書き、詰め物には書かない。
             Root::Buffer {
                 binding,
@@ -1308,14 +1440,17 @@ impl Translator<'_, '_> {
                 dynamic,
             } => {
                 if let Ok(kind) = Kind::of(&place.ty) {
-                    let access =
-                        buffer_access(self.dialect, *binding, *offset, dynamic, kind, false)?;
-                    self.out.line(&format!("  {access} = {text};"))?;
+                    let statement = self
+                        .dialect
+                        .buffer_store(*binding, *offset, dynamic, kind, text)?;
+                    self.out.line(&format!("  {statement}"))?;
                 } else {
-                    self.leaves(&place.ty, *offset, |t, path, kind, offset| {
-                        let access =
-                            buffer_access(t.dialect, *binding, offset, dynamic, kind, false)?;
-                        t.out.line(&format!("  {access} = {text}{path};"))
+                    self.leaves(&place.ty, *offset, true, |t, path, kind, offset| {
+                        let value = format!("{text}{path}");
+                        let statement = t
+                            .dialect
+                            .buffer_store(*binding, offset, dynamic, kind, &value)?;
+                        t.out.line(&format!("  {statement}"))
                     })?;
                 }
             }
@@ -1349,7 +1484,8 @@ impl Translator<'_, '_> {
             let apply = |x: String| -> Result<String, &'static str> {
                 Ok(match (operation.operator, kind) {
                     (UnaryOperator::Negation, Kind::I32) => {
-                        format!("(int)(0u - (unsigned int){x})")
+                        let negated = format!("(0u - {})", self.dialect.cast(Kind::U32, &x));
+                        self.dialect.cast(Kind::I32, &negated)
                     }
                     (UnaryOperator::Negation, Kind::F32) => format!("-{x}"),
                     (UnaryOperator::LogicalNot, Kind::Bool) => format!("!{x}"),
@@ -1365,7 +1501,7 @@ impl Translator<'_, '_> {
                     self.step()?;
                     *path = apply(format!("{}{path}", current.text))?;
                 }
-                assembled(&current.ty, &columns)
+                self.assembled(&current.ty, &columns)?
             };
             current = self.bind(&current.ty, &text)?;
         }
@@ -1507,12 +1643,13 @@ impl Translator<'_, '_> {
             let (a, b) = (side(left, path), side(right, path));
             let text = scalar_operation(self.dialect, operator, kind, &a, &b)?;
             *path = if narrows {
-                format!("(bool)({text})")
+                self.dialect.cast(Kind::Bool, &format!("({text})"))
             } else {
                 text
             };
         }
-        self.bind(result, &assembled(result, &columns))
+        let text = self.assembled(result, &columns)?;
+        self.bind(result, &text)
     }
 
     /// 行列の積。列優先の並びで、成分ごとの積和を書く。
@@ -1561,7 +1698,8 @@ impl Translator<'_, '_> {
         if matches!(result, Type::Vector { .. }) {
             built = vec![built.into_iter().flatten().collect()];
         }
-        self.bind(result, &assembled(result, &built))
+        let text = self.assembled(result, &built)?;
+        self.bind(result, &text)
     }
 
     /// 呼ぶ先が利用者の関数なら、その宣言の添字。
@@ -1678,7 +1816,7 @@ impl Translator<'_, '_> {
             *path = builtin_leaf(self.dialect, name, kind, &parts)?;
             self.out.fits(path.len())?;
         }
-        Ok(assembled(result, &columns))
+        self.assembled(result, &columns)
     }
 
     /// 内積。`i32` は `unsigned int` で掛けて足してから戻す。
@@ -1693,13 +1831,16 @@ impl Translator<'_, '_> {
             let (x, y) = (side(a, path), side(b, path));
             terms.push(match kind {
                 Kind::F32 | Kind::U32 => format!("{x} * {y}"),
-                Kind::I32 => format!("(unsigned int){x} * (unsigned int){y}"),
+                Kind::I32 => {
+                    let x = self.dialect.cast(Kind::U32, &x);
+                    format!("{x} * {}", self.dialect.cast(Kind::U32, &y))
+                }
                 Kind::Bool => return Err(UNSUPPORTED_EXPRESSION),
             });
         }
         let sum = terms.join(" + ");
         Ok(if kind == Kind::I32 {
-            format!("(int)({sum})")
+            self.dialect.cast(Kind::I32, &format!("({sum})"))
         } else {
             sum
         })
@@ -1732,7 +1873,7 @@ impl Translator<'_, '_> {
             self.step()?;
             *path = reinterpreted(self.dialect, from, to, &side(value, path))?;
         }
-        Ok(assembled(result, &columns))
+        self.assembled(result, &columns)
     }
 
     /// 型を呼ぶ形。引数が仮引数の型を持てば並べて作り、持たなければ 1 つの値を変換する。
@@ -1769,7 +1910,8 @@ impl Translator<'_, '_> {
             self.step()?;
             *path = converted(self.dialect, from, to, &side(&value, path))?;
         }
-        self.bind(result, &assembled(result, &columns))
+        let text = self.assembled(result, &columns)?;
+        self.bind(result, &text)
     }
 
     /// 引数の並びから、ベクトル・行列・固定長の配列・構造体を作る。
@@ -1796,16 +1938,11 @@ impl Translator<'_, '_> {
                     _ => leaves.len().max(1),
                 };
                 let columns: Vec<Vec<String>> = leaves.chunks(height).map(<[_]>::to_vec).collect();
-                assembled(result, &columns)
+                self.assembled(result, &columns)?
             }
             Type::Array { .. } | Type::Struct(_) => {
                 let parts: Vec<&str> = args.iter().map(|a| a.text.as_str()).collect();
-                let list = parts.join(", ");
-                if matches!(result, Type::Array { .. }) {
-                    format!("{{{{{list}}}}}")
-                } else {
-                    format!("{{{list}}}")
-                }
+                self.composite(result, &parts.join(", "))?
             }
             _ => return Err(UNSUPPORTED_EXPRESSION),
         };
@@ -1899,7 +2036,7 @@ impl Translator<'_, '_> {
     ) -> Result<(), &'static str> {
         let place = self.typed_place(target)?;
         let one = match Kind::of(&place.ty)? {
-            Kind::I32 => int_literal(1),
+            Kind::I32 => self.dialect.int_literal(1),
             Kind::U32 => "1u".to_string(),
             _ => return Err(UNSUPPORTED_STATEMENT),
         };

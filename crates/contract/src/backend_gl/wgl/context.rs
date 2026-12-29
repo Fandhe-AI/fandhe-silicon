@@ -7,11 +7,21 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
+use std::ops::Deref;
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
+
+use super::super::gl::{Capability, Current, HoldsCurrent, StringName};
+use super::super::version::context_version;
+
+thread_local! {
+    /// このスレッドに `make_current` の値（`Binding`）が在るか。最初の context が current なことは数えない。
+    static BOUND_HERE: Cell<bool> = const { Cell::new(false) };
+}
 
 /// `WGL_CONTEXT_MAJOR_VERSION_ARB`。
 const CONTEXT_MAJOR_VERSION_ARB: i32 = 0x2091;
@@ -134,6 +144,20 @@ fn unavailable(step: &str, cause: String) -> ContractError {
     ContractError::DeviceUnavailable(format!("{step}: {cause}"))
 }
 
+/// このスレッドに `Binding` が在れば、`step` の失敗を返す。
+///
+/// 作成は current の context を置き換えて外すので、`Binding` が在る間に
+/// 進むと、その印を通す GL の呼び出しが、表を読み込んだ context の無い状態で行われる。
+fn refuse_while_bound(step: &str) -> Result<(), ContractError> {
+    match BOUND_HERE.get() {
+        true => Err(unavailable(
+            step,
+            "another GL context is already current on this thread".into(),
+        )),
+        false => Ok(()),
+    }
+}
+
 /// `dc` の pixel format を選び、現在のものと違うときだけ設定し、設定されたものを確かめる。
 fn set_up_pixel_format(calls: &impl ContextCalls, dc: NonZeroUsize) -> Result<(), ContractError> {
     let request = requested_format();
@@ -195,6 +219,7 @@ pub(super) fn create_initial_context<C: ContextCalls>(
     calls: C,
     dc: NonZeroUsize,
 ) -> Result<InitialContext<C>, ContractError> {
+    refuse_while_bound("unable to create initial OpenGL context")?;
     set_up_pixel_format(&calls, dc)?;
     let context = calls
         .create_context(dc)
@@ -263,7 +288,8 @@ fn core_attributes(flags: InstanceFlags, robust: bool) -> Vec<i32> {
 ///
 /// 拡張と関数の番地の両方が在れば core の profile の context を作り直し、最初の context を消す。
 /// どれかが無ければ最初の context を使う。robust access は拡張が在れば求め、その作成が失敗すれば無しで 1 回だけ作り直す。
-/// 使えたかは返さず、範囲外アクセスの守りとしては数えない。返す context は、どのスレッドでも current でない。
+/// 作り直しで外すのは robust access の旗だけで、版・profile・debug の旗は最初の作成と同じ。debug の旗が原因の失敗は
+/// 作り直しても残り、作成の失敗になる。使えたかは返さず、範囲外アクセスの守りとしては数えない。返す context は、どのスレッドでも current でない。
 /// 呼ぶ側は、`initial` を作ったのと同じ `dc` を渡し、戻り値より長く生かす。
 pub(super) fn settle_context<C: ExtensionCalls + Clone, T>(
     initial: InitialContext<C>,
@@ -272,6 +298,7 @@ pub(super) fn settle_context<C: ExtensionCalls + Clone, T>(
     load: impl FnOnce() -> Result<T, ContractError>,
 ) -> Result<(OwnedContext<C>, T), ContractError> {
     let InitialContext { owned: first, .. } = initial;
+    refuse_while_bound("unable to create OpenGL context")?;
     let calls = first.calls.clone();
     let listed = calls.extensions(dc);
     let lists = |wanted| listed.split_ascii_whitespace().any(|name| name == wanted);
@@ -303,12 +330,94 @@ pub(super) fn settle_context<C: ExtensionCalls + Clone, T>(
     Ok((owned, loaded))
 }
 
+/// デスクトップの GL の版が 3.0 以上なら `FRAMEBUFFER_SRGB` を有効にする。
+///
+/// 3.0 から core に在り、拡張の名前が並ばないこともあるので、版で決める。関数の表の読み込みは 3.3 未満を断るので、
+/// 読み込みの後ではデスクトップの GL の全部が当たる。有効にしないと、sRGB の描画先への書き込みは変換されない。
+pub(super) fn enable_framebuffer_srgb(gl: &Current<'_>) {
+    let version = gl.string(StringName::Version);
+    if let Some(((3.., _), true)) = version.as_deref().and_then(context_version) {
+        gl.enable(Capability::FramebufferSrgb);
+    }
+}
+
+/// 順番に並べて使う context と、current にする先の device context。
+///
+/// current にするのは `make_current` が返す値の間だけ。
+pub(super) struct PooledContext<C: ContextCalls> {
+    owned: OwnedContext<C>,
+    dc: NonZeroUsize,
+    /// 一度、current を外せなかったか。そのあとは current にしない。
+    broken: Cell<bool>,
+}
+
+impl<C: ContextCalls> PooledContext<C> {
+    /// どのスレッドでも current でない `owned` を受ける。呼ぶ側は、この値より長く `dc` を生かす。
+    pub(super) fn new(owned: OwnedContext<C>, dc: NonZeroUsize) -> Self {
+        Self {
+            owned,
+            dc,
+            broken: Cell::new(false),
+        }
+    }
+}
+
+/// このスレッドで current にした context。落とすと外す。
+///
+/// current はスレッドに属するので、`G` の型に依らず、この値はほかのスレッドへ渡せない。
+pub(super) struct Binding<G, C>(G, PhantomData<*const ()>)
+where
+    C: ExtensionCalls,
+    G: Deref<Target = PooledContext<C>>;
+
+/// `context` をこのスレッドで current にする。
+///
+/// このスレッドで別の context を current にしたままなら、呼び出しをせずに断る。
+pub(super) fn make_current<G, C>(context: G) -> Result<Binding<G, C>, String>
+where
+    C: ExtensionCalls,
+    G: Deref<Target = PooledContext<C>>,
+{
+    if BOUND_HERE.get() {
+        return Err("another GL context is already current on this thread".into());
+    }
+    if context.broken.get() {
+        return Err("the context was not released before and is not used again".into());
+    }
+    let owned = &context.owned;
+    owned.calls.make_current(context.dc, owned.context)?;
+    BOUND_HERE.set(true);
+    Ok(Binding(context, PhantomData))
+}
+
+impl<G, C> Drop for Binding<G, C>
+where
+    C: ExtensionCalls,
+    G: Deref<Target = PooledContext<C>>,
+{
+    fn drop(&mut self) {
+        BOUND_HERE.set(false);
+        if self.0.owned.calls.release_current().is_err() {
+            self.0.broken.set(true);
+        }
+    }
+}
+
+impl<G, C> HoldsCurrent for Binding<G, C>
+where
+    C: ExtensionCalls,
+    G: Deref<Target = PooledContext<C>>,
+{
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use super::*;
+    use crate::backend_gl::simulation::{Call, GlCall, NoContext};
+    use crate::backend_gl::values::{GlValues, SAMPLE};
 
     const DC: NonZeroUsize = NonZeroUsize::new(0x10).unwrap();
     const CHOSEN: NonZeroUsize = NonZeroUsize::new(7).unwrap();
@@ -570,6 +679,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn no_context_is_created_while_one_is_bound_on_the_thread() {
+        let pooled = Simulation::new("");
+        let owned = settle(&pooled, InstanceFlags::empty()).unwrap();
+        let pooled_context = PooledContext::new(owned, DC);
+        let simulation = Simulation::new("");
+        let started = initial(&simulation);
+        let binding = make_current(&pooled_context).map_err(drop).unwrap();
+
+        let second = Simulation::new("");
+        let failure = create_initial_context(Rc::clone(&second), DC)
+            .map(drop)
+            .unwrap_err();
+        assert!(failure.to_string().contains("already current"), "{failure}");
+        assert!(second.log.take().is_empty());
+
+        // 最初の context を作った後で current にされたときは、作り直さずに、最初の context を消す。
+        let failure = settle_context(started, DC, InstanceFlags::empty(), || Ok(()))
+            .map(drop)
+            .unwrap_err();
+        assert!(failure.to_string().contains("already current"), "{failure}");
+        assert_eq!(simulation.log.take(), ["delete"]);
+        drop(binding);
+        assert!(create_initial_context(second, DC).is_ok());
+    }
+
+    // GL-38
+    #[test]
+    fn framebuffer_srgb_is_enabled_by_the_version_of_a_desktop_context() {
+        for (version, enabled) in [
+            (Some("4.6.0 vendor"), true),
+            (Some("3.3"), true),
+            (Some("3.0"), true),
+            (Some("2.1"), false),
+            (Some("OpenGL ES 3.2"), false),
+            (None, false),
+        ] {
+            let values = GlValues {
+                version,
+                extensions: &[],
+                ..SAMPLE.gl
+            };
+            let simulation = crate::backend_gl::simulation::Simulation::new();
+            let current = Current::simulated(&simulation, &values, Box::new(NoContext));
+            enable_framebuffer_srgb(&current);
+            let calls: Vec<_> = simulation
+                .log()
+                .into_iter()
+                .filter(|logged| logged.call == Call::Gl(GlCall::Enable))
+                .map(|logged| logged.args)
+                .collect();
+            let expected: &[&str] = if enabled { &["0x8DB9"] } else { &[] };
+            assert_eq!(calls, expected, "{version:?}");
+        }
+    }
+
     // GL-37
     #[test]
     fn the_initial_context_is_kept_without_the_extension_or_the_function() {
@@ -627,6 +792,55 @@ mod tests {
             assert!(failure.to_string().contains(step), "{failure}");
             assert_eq!(simulation.log.take(), calls, "{fails}");
         }
+    }
+
+    /// 外し終えた context を、順番に並べて使う値にする。
+    fn pooled(simulation: &Rc<Simulation>) -> PooledContext<Rc<Simulation>> {
+        let owned = settle(simulation, InstanceFlags::empty()).unwrap();
+        simulation.log.take();
+        PooledContext::new(owned, DC)
+    }
+
+    // GL-39
+    #[test]
+    fn a_pooled_context_is_current_only_while_it_is_bound() {
+        let simulation = Simulation::new("");
+        let context = pooled(&simulation);
+        for _ in 0..2 {
+            let binding = make_current(&context).unwrap();
+            assert_eq!(simulation.log.take(), ["current"]);
+            assert!(simulation.bound.get().is_some());
+            drop(binding);
+            assert_eq!(simulation.log.take(), ["release"]);
+            assert_eq!(simulation.bound.get(), None);
+        }
+    }
+
+    #[test]
+    fn a_second_context_is_not_made_current_over_the_first() {
+        let simulation = Simulation::new("");
+        let (first, second) = (pooled(&simulation), pooled(&simulation));
+        let binding = make_current(&first).unwrap();
+        simulation.log.take();
+        assert!(make_current(&second).is_err());
+        assert!(simulation.log.take().is_empty());
+        drop(binding);
+        drop(make_current(&second).unwrap());
+    }
+
+    #[test]
+    fn a_context_that_is_not_made_current_or_released_is_reported() {
+        let simulation = Simulation::new("");
+        let context = pooled(&simulation);
+        simulation.fails.set("current");
+        assert!(make_current(&context).is_err());
+        simulation.fails.set("release");
+        drop(make_current(&context).unwrap());
+        simulation.fails.set("");
+        simulation.log.take();
+        // 外せなかった context は、以後 current にしない。
+        assert!(make_current(&context).is_err());
+        assert!(simulation.log.take().is_empty());
     }
 
     // GL-36

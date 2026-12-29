@@ -29,9 +29,10 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 
 | 実装 | 返し |
 | ---- | ---- |
-| Vulkan・GL の背後実装 | ロスト済みなら `DeviceLost`、違えば `Unsupported`（`op` は操作の名前）。引数は照らさない。`map_async` は呼び出しの中でコールバックに渡す |
+| Vulkan の背後実装 | ロスト済みなら `DeviceLost`、違えば `Unsupported`（`op` は操作の名前）。引数は照らさない。`map_async` は呼び出しの中でコールバックに渡す |
 | Metal の背後実装 | 下の「Metal の背後実装の動き」の節のとおり |
 | CUDA の背後実装 | 下の「CUDA の背後実装の動き」の節のとおり |
+| GL の背後実装 | [gl-buffer-map](gl-buffer-map.md) のとおり |
 | 試験用の device（`StubDevice`） | 下の「試験用の device の動き」の節のとおり |
 | `ScopedDevice`（`__backend_scoped` の包み） | 引数を変えずに中の device へ渡す。記録つきなら 1 行を書く。`map_async` の行は結果が届いた時点で書き、`write` は書き込みの向きなら 1 |
 | `ValidationLayer` | 引数を変えずに中の device へ渡す。`map_async` だけ、渡す前に用途を照らす（読み出しは `MAP_READ`、書き込みは `MAP_WRITE`）。食い違えばコールバックに `ValidationFailed` を渡し、中の device を呼ばない |
@@ -45,7 +46,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | 項目 | 動き |
 | ---- | ---- |
 | 対応付けられるバッファ | shared の storage のもの。取り込んだバッファ（`buffer_from_native`）は `map_async` が `Unsupported` |
-| `map_async` の完了 | そのバッファを使う投入が終わっていなければ、`download_async` と同じ駆動の点で 1 回渡す。終わっていれば呼び出しの中で渡す。待った投入が失敗なら `BackendFailure`、ロストなら `DeviceLost` で、対応付けは残らない |
+| `map_async` の完了 | そのバッファを使う投入が終わっていなければ、`download_async` と同じ駆動の点で 1 回渡す。終わっていれば呼び出しの中で渡す。待った投入が失敗なら `BackendFailure`、ロストなら `DeviceLost` で、対応付けは残らない。最後に使った投入が呼ぶ前に失敗して終わっていても `BackendFailure`（後の投入がそのバッファを使っているか、確保の全体を書く `upload` が成功した後は見ない） |
 | `map_async` の拒否 | 読み戻しが待っている間と、確かめていない解決先は `InvalidArgument` |
 | 対応付けの待ちの間と対応付け中 | `upload`・`download_*`・`map_async` と、そのバッファを使う記録と投入が `InvalidArgument` |
 | ビュー | バッファの共有のメモリをそのまま指す。読み取り用は同時に複数、書き込み用は 1 つだけ |
@@ -60,7 +61,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | 項目 | 動き |
 | ---- | ---- |
 | 貸すメモリ | 対応付けた範囲を写した host のメモリ。device のメモリは貸さない。写しは対応付け 1 つにつき 1 つで、長さは対応付けた範囲と同じ。写しを確保できなければ `map_async` が `AllocationFailed` |
-| `map_async` の完了 | そのバッファを使う投入が終わっていなければ、写しまで終えてから、`download_async` と同じ駆動の点で 1 回渡す。終わっていれば、写しまで呼び出しの中で終えて渡す（`download_async` と同じく、先に積んだほかのバッファの仕事の完了も待つ）。待った投入が失敗なら `BackendFailure`、ロストなら `DeviceLost` で、対応付けは残らない |
+| `map_async` の完了 | そのバッファを使う投入が終わっていなければ（呼んだ時点で終わっていなかった投入の全部と、最後に使った投入の成否を見る。呼ぶ前に終わって失敗した投入は、後の投入が使っていれば見ない。最後に使った投入が失敗していれば、対応付けの向きによらず `BackendFailure`。ただし、失敗の後に確保の全体を 1 回で書く `upload` が成功していれば見ない）、写しまで終えてから、`download_async` と同じ駆動の点で 1 回渡す。終わっていれば、写しまで呼び出しの中で終えて渡す（`download_async` と同じく、先に積んだほかのバッファの仕事の完了も待つ）。待った投入が失敗なら `BackendFailure`、ロストなら `DeviceLost` で、対応付けは残らない |
 | `map_async` の拒否 | 読み戻しが待っている間は `InvalidArgument` |
 | 対応付けの待ちの間と対応付け中 | `upload`・`download_*`・`map_async` と、そのバッファを使う記録と投入が `InvalidArgument` |
 | ビュー | 写しを指す。読み取り用は同時に複数、書き込み用は 1 つだけ |
@@ -112,7 +113,8 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | `crates/contract/src/backend_cuda/buffer_map.rs` の単体試験 | 写しの位置と中身、貸している間に写しが置き換わらず消えないこと、取り消しが 1 回だけであること（device は開かない） |
 | `crates/contract/src/backend_metal/imp/buffer_map_device_tests.rs` | Metal の上の節の動き（Metal の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_cuda/buffer_map_device_tests.rs` | CUDA の上の節の動き（CUDA の device が要る。`#[ignore]`） |
-| `crates/contract/src/backend_gl/device.rs` の単体試験 `every_other_operation_is_unsupported_and_calls_no_gl_function`・`a_missing_mark_loses_the_device_and_a_release_still_deletes_later` | GL の背後実装の返し（ロストの前は `Unsupported`、後は `DeviceLost`）。模擬の GL を使う |
+| `crates/contract/src/backend_gl/device.rs` の単体試験 | GL の背後実装の、ロストの後の返しが `DeviceLost` であること。模擬の GL を使う |
+| `crates/contract/src/backend_gl/device/views.rs` の単体試験 | GL の公開の操作での対応付け・ビュー・解除と、ほかの用途を含むバッファの拒み。模擬の GL を使う |
 
 ## 確かめ方
 

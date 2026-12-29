@@ -1219,7 +1219,7 @@ fn memory_type_for(
 /// 申告の用途から `vkCreateBuffer` に渡す旗を作る。1.0 core の旗だけを使う。
 ///
 /// `TRANSFER_SRC`・`TRANSFER_DST` は常に付ける。`STORAGE`・`UNIFORM`・`VERTEX`・`INDEX`・`INDIRECT` はそれぞれの
-/// バッファの旗に写し、ほかの用途（`UPLOAD`・`DOWNLOAD`・`MAP_*`・`QUERY_RESOLVE`・`EXPORTABLE`・`BLAS_INPUT`・`TLAS_INPUT`）は旗を足さない。
+/// バッファの旗に写し、ほかの用途（`UPLOAD`・`DOWNLOAD`・`MAP_*`・`QUERY_RESOLVE`・`EXPORTABLE`・`BLAS_INPUT`・`TLAS_INPUT`・`EXPORTABLE_DMA_BUF`）は旗を足さない。
 fn buffer_usage_flags(usage: BufferUsage) -> vk::BufferUsageFlags {
     const MAPPING: [(BufferUsage, vk::BufferUsageFlags); 5] = [
         (BufferUsage::STORAGE, vk::BufferUsageFlags::STORAGE_BUFFER),
@@ -1549,10 +1549,20 @@ impl InFlightUses {
     }
 
     /// 覚えている番号のうち最も新しいもの。
-    #[cfg(test)]
+    #[cfg(any(test, feature = "native-blocking-wait"))]
     fn newest(&self) -> Option<u64> {
         self.sequences.iter().copied().max()
     }
+}
+
+/// バッファを最後に使った投入が、失敗として回収されていれば真。呼ぶ前に `reclaim` しておく。
+///
+/// 失敗の記録は `Submissions::failed`（失敗した投入ごとに番号 1 つ。device の破棄で捨てる）で、新しい記録は持たない。
+/// 待ちの失敗の印の付いた番号は回収しないので、ここには当たらない（使用中のままで拒まれる）。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn last_use_failed<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> bool {
+    uses.newest()
+        .is_some_and(|sequence| submissions.failed.contains(&sequence))
 }
 
 /// 投入が通った後に、触ったバッファへ通し番号を足す。表に無い識別子は飛ばす。
@@ -3618,6 +3628,9 @@ struct VulkanDevice {
     /// 試験のビルドだけにある、下位の呼び出しの名前から差し込む結果コードへの表。
     #[cfg(test)]
     injected_results: Mutex<BTreeMap<&'static str, vk::Result>>,
+    /// 試験のビルドだけにある、`get_fence_status` の差し込みを当てずに通す残りの回数。
+    #[cfg(test)]
+    fence_status_passes: std::sync::atomic::AtomicU32,
     /// 試験用の門（feature `fault-injection` のビルドだけ）。錠の順は投入の表、次にこの錠。
     #[cfg(feature = "fault-injection")]
     gate: Arc<Mutex<GateInner>>,
@@ -4285,6 +4298,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         loss_seen: AtomicBool::new(false),
         #[cfg(test)]
         injected_results: Mutex::new(BTreeMap::new()),
+        #[cfg(test)]
+        fence_status_passes: std::sync::atomic::AtomicU32::new(0),
         #[cfg(feature = "fault-injection")]
         gate: Arc::new(Mutex::new(GateInner::default())),
         #[cfg(feature = "fault-injection")]
@@ -4319,6 +4334,9 @@ impl Capabilities for VulkanDevice {
             return q.query();
         }
         if let Some(q) = crate::placement_support::placement_query(false, feature) {
+            return q;
+        }
+        if let Some(q) = crate::placement_support::heap_query(false, feature) {
             return q;
         }
         // 統合メモリかを読む手段はつないでいないので、`UNIFIED_MEMORY` は `S0`。
@@ -4697,6 +4715,9 @@ impl MemoryOps for VulkanDevice {
     /// コピー・クリアで使った投入が 1 つでも終わっていなければ待たずに `InvalidArgument` で、終わっていれば投入の終わりの
     /// host へのバリアにより、GPU の書き込みが見える。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
+    /// バッファを最後に使った投入が呼ぶ前に失敗して終わっていた場合もこれに当たる（Vulkan で投入が失敗として終わるのは
+    /// device のロストだけで、入口の照らしが fence の状態を取得する）。入口の照らしの後、この呼び出しの中の回収で
+    /// その失敗が分かったときも、内容を返さずに `DeviceLost` を返す。長さ 0 の読み出しは回収の結果を見ない。
     #[cfg(feature = "native-blocking-wait")]
     fn download_blocking(
         &self,
@@ -4722,6 +4743,19 @@ impl MemoryOps for VulkanDevice {
             src_offset,
             byte_len,
         )?;
+        // 入口の照らしの後に device が失われると、上の使用中の照らしの回収で最後の使いの失敗が分かる。番号を持たない
+        // バッファでは錠を取らない。
+        if start != end
+            && entry.uses.newest().is_some()
+            && last_use_failed(&self.lock_submit().submissions, &entry.uses)
+        {
+            // ロストへ移る所は利用者の通知先を呼ぶので、錠を放してから。
+            drop(guard);
+            self.settle_observed_loss()?;
+            return Err(ContractError::DeviceLost {
+                generation: self.current_generation(),
+            });
+        }
         Ok(entry.raw.bytes_mut()[start..end].to_vec())
     }
 
@@ -4733,7 +4767,6 @@ impl MemoryOps for VulkanDevice {
     /// 登録して戻り、後の `submit`・`submit_many`・`poll`・`poll_ex`・`poll_device`・`allocate`・`on_complete`・
     /// `wait_blocking`・`wait_device`（`wait_*` は feature `native-blocking-wait` の下）の中で、その呼び出しのスレッドが
     /// 呼ぶ。待つ投入の完了を確かめられなければ、内容を渡さず `BackendFailure`、ロストなら `DeviceLost` を渡す。
-    /// 別のスレッドの `wait_blocking`・`wait_device` が待つ間は投入済みの表の錠を握るので、その間の呼び出しは待たされる。
     fn download_async(
         &self,
         src: &BufferHandle,
@@ -4887,6 +4920,8 @@ impl MemoryOps for VulkanDevice {
     refuse_placed_allocation!(BACKEND);
 
     refuse_managed_memory_ops!(BACKEND);
+
+    refuse_heap_ops!(BACKEND);
 
     /// 対応付けを持たないので、呼び出しの中で callback を 1 回呼んで拒む。値は `map_unsupported` が決める。
     fn map_async(
@@ -5108,8 +5143,15 @@ impl VulkanDevice {
     }
 
     /// 試験のビルドで、下位の呼び出し `call` に差し込んだ結果コードを返す。差し込みは消費しない。
+    /// `get_fence_status` は、`fence_status_passes` の回数だけ差し込みを当てずに通す。
     #[cfg(test)]
     fn injected_result(&self, call: &'static str) -> Option<vk::Result> {
+        // この device はスレッドをまたげないので、読んでから書き戻す。
+        let passes = self.fence_status_passes.load(Ordering::SeqCst);
+        if call == "get_fence_status" && passes > 0 {
+            self.fence_status_passes.store(passes - 1, Ordering::SeqCst);
+            return None;
+        }
         self.injected_results
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -5187,9 +5229,7 @@ impl VulkanDevice {
 
     /// 通し番号の投入が終わっていないか。投入済みの表を回収してから答える。
     ///
-    /// バッファの表の錠を握って呼ぶ（錠の順はバッファの表、次に投入済みの表）。`wait_blocking` が投入済みの表の錠を
-    /// 握って待つ間は、ここで錠を待つので、呼び出し側（`upload`・`download_blocking`・`free`）もバッファの表の錠を
-    /// 握ったまま待つ。
+    /// バッファの表の錠を握って呼ぶ（錠の順はバッファの表、次に投入済みの表）。
     fn submission_unfinished(&self, sequence: u64) -> bool {
         let mut state = self.lock_submit();
         self.reclaim_submitted(&mut state);
@@ -5926,8 +5966,7 @@ impl CommandQueue for VulkanDevice {
     /// `allocate`・`on_complete`・device の破棄の中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。値は `poll` と同じ判定で、別の device の印・世代違いの印・
     /// 払い出していない番号・ロストした device は、登録せずにその場で `Lost`。ロストへ移った時は、登録した世代の古い
     /// ものにも `Lost` を 1 回渡す。回収はしない。登録した通知先は device が持つので、通知先が同じ device を共有する強い参照
-    /// （`Arc` など）を持つと循環して破棄が走らない。通知先は device を強く参照しない。`wait_blocking` が待つ間は投入済みの表の錠を握るので、その間の
-    /// `on_complete`・`poll` は待たされる。
+    /// （`Arc` など）を持つと循環して破棄が走らない。通知先は device を強く参照しない。
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
         let _drive = self.drive_on_return();
         let mut first_panic = None;
@@ -6060,7 +6099,7 @@ impl CommandQueue for VulkanDevice {
         dispatch::check_binding_offsets(&buffer_args, self.min_storage_buffer_offset_alignment)?;
         let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
         dispatch::check_kernel_facts(facts, &record, threads_per_threadgroup, &memory)?;
-        // 上限の照らしと記録は、投入済みの表の同じ錠の中で行う（別スレッドが間に積まないように）。
+        // 上限の照らしと記録は、投入済みの表の同じ錠の中で行う。
         let recorded = {
             let mut state = self.lock_submit();
             check_set_limit(
@@ -8540,6 +8579,10 @@ mod tests {
             (BufferUsage::QUERY_RESOLVE, vk::BufferUsageFlags::empty()),
             (BufferUsage::BLAS_INPUT, vk::BufferUsageFlags::empty()),
             (BufferUsage::TLAS_INPUT, vk::BufferUsageFlags::empty()),
+            (
+                BufferUsage::EXPORTABLE_DMA_BUF,
+                vk::BufferUsageFlags::empty(),
+            ),
         ];
         assert_eq!(
             buffer_usage_flags(BufferUsage::empty()).as_raw(),
@@ -8552,7 +8595,7 @@ mod tests {
                 "{usage:?}"
             );
         }
-        for bits in 0..(1_u32 << 13) {
+        for bits in 0..(1_u32 << 14) {
             let usage = singles
                 .iter()
                 .enumerate()
@@ -8611,8 +8654,8 @@ mod tests {
         ));
     }
 
-    /// 共通の型の用途の 13 値。1 ビットずつ試すための一覧。
-    const ALL_USAGES: [BufferUsage; 13] = [
+    /// 共通の型の用途の 14 値。1 ビットずつ試すための一覧。
+    const ALL_USAGES: [BufferUsage; 14] = [
         BufferUsage::STORAGE,
         BufferUsage::UPLOAD,
         BufferUsage::DOWNLOAD,
@@ -8626,6 +8669,7 @@ mod tests {
         BufferUsage::QUERY_RESOLVE,
         BufferUsage::BLAS_INPUT,
         BufferUsage::TLAS_INPUT,
+        BufferUsage::EXPORTABLE_DMA_BUF,
     ];
 
     /// `access_range` を呼ぶ操作の組。操作の名前・役割・要る用途・文字列に含まれる用途の名前。
@@ -8665,11 +8709,11 @@ mod tests {
         }
     }
 
-    /// 要る 1 ビットだけと 13 値の和で通り、空と、要るビットを除く 12 値の 1 ビットだけは用途の拒否になる。
+    /// 要る 1 ビットだけと 14 値の和で通り、空と、要るビットを除く 13 値の 1 ビットだけは用途の拒否になる。
     #[test]
     fn access_range_accepts_the_required_bit_and_rejects_every_other_single_bit() {
         let all = all_usages_union();
-        assert_eq!(all.bits().count_ones(), 13);
+        assert_eq!(all.bits().count_ones(), 14);
         for (op, role, required, name) in ACCESS_OPS {
             assert_eq!(access_range(op, role, required, 16, 0, 16), Ok((0, 16)));
             assert_eq!(access_range(op, role, all, 16, 0, 16), Ok((0, 16)));
@@ -8683,7 +8727,7 @@ mod tests {
                 assert_usage_rejection(access_range(op, role, single, 16, 0, 16), op, name);
                 rejected += 1;
             }
-            assert_eq!(rejected, 12);
+            assert_eq!(rejected, 13);
         }
     }
 
@@ -11315,6 +11359,22 @@ mod in_flight_uses_tests {
         }
     }
 
+    /// 最後に使った投入の失敗だけを見る。後の使いは前の失敗を隠し、待ちの失敗の印の番号は使用中のままにする。
+    #[test]
+    fn only_a_reclaimed_failure_of_the_last_use_is_reported() {
+        let mut subs = Submissions::<GroupState>::new();
+        subs.issue(|| Ok(GroupState::Failed)).unwrap();
+        subs.issue(|| Ok(GroupState::Completed)).unwrap();
+        subs.issue(|| Ok(GroupState::Pending)).unwrap();
+        subs.mark_wait_failure(3, unsupported("wait_blocking"));
+        subs.reclaim(|state| *state, |_| {});
+        assert!(last_use_failed(&subs, &uses(&[1])));
+        assert!(!last_use_failed(&subs, &uses(&[1, 2])));
+        assert!(!last_use_failed(&subs, &uses(&[])));
+        assert!(!last_use_failed(&subs, &uses(&[1, 3])));
+        assert!(uses(&[1, 3]).in_use(|s| subs.is_unfinished(s)));
+    }
+
     #[test]
     fn every_unfinished_submission_is_remembered() {
         let uses = uses(&[1, 2, 2, 3]);
@@ -11874,6 +11934,12 @@ mod loss_detection_device_tests {
     /// 空の記録先を 1 つ投入し、その fence が signaled になるまで回収せずに待ってから印を返す（上限 30 秒）。
     fn prepared(device: &VulkanDevice) -> SubmitToken {
         let token = device.submit(device.create_encoder(), &[]).expect("submit");
+        wait_signaled(device, &token);
+        token
+    }
+
+    /// `token` の投入の fence が signaled になるまで、回収せずに待つ（上限 30 秒）。差し込みは signaled の結果にだけ当たる。
+    fn wait_signaled(device: &VulkanDevice, token: &SubmitToken) {
         let start = Instant::now();
         loop {
             let signaled = {
@@ -11886,7 +11952,7 @@ mod loss_detection_device_tests {
                 device.classify(submitted) == GroupState::Completed
             };
             if signaled {
-                return token;
+                return;
             }
             assert!(
                 start.elapsed() < Duration::from_secs(30),
@@ -11900,6 +11966,73 @@ mod loss_detection_device_tests {
         Err(ContractError::DeviceLost {
             generation: device.generation(),
         })
+    }
+
+    /// 最後に使った投入の失敗を、ほかの呼び出しがまだ見ていなくても、読み出しは内容を返さず `DeviceLost` になる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn reads_of_a_buffer_whose_last_use_failed_unobserved_are_lost() {
+        for asynchronous in [false, true] {
+            let device = open();
+            let usage = usage() | BufferUsage::STORAGE;
+            let src = device.allocate(64, usage).expect("allocate");
+            let dst = device.allocate(64, usage).expect("allocate");
+            let mut encoder = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut encoder, &src, 0, &dst, 0, 64)
+                .expect("copy");
+            let token = device.submit(encoder, &[]).expect("submit");
+            wait_signaled(&device, &token);
+            inject_result(&device, "get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+            let read = if asynchronous {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                device.download_async(
+                    &dst,
+                    0,
+                    64,
+                    Box::new(move |result| sender.send(result).expect("send")),
+                );
+                receiver.try_recv().expect("called in the call")
+            } else {
+                device.download_blocking(&dst, 0, 64)
+            };
+            assert_eq!(
+                read,
+                Err(ContractError::DeviceLost {
+                    generation: device.generation(),
+                })
+            );
+            clear_injected(&device);
+        }
+    }
+
+    /// 入口のロストの照らしを通った後、呼び出しの中の回収で最後に使った投入の失敗が分かれば、`download_blocking` は
+    /// 内容を返さない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_blocking_read_does_not_return_bytes_of_a_failure_found_inside_the_call() {
+        let device = open();
+        let usage = usage() | BufferUsage::STORAGE;
+        let src = device.allocate(64, usage).expect("allocate");
+        let dst = device.allocate(64, usage).expect("allocate");
+        let mut encoder = device.create_encoder();
+        device
+            .copy_buffer_to_buffer(&mut encoder, &src, 0, &dst, 0, 64)
+            .expect("copy");
+        let token = device.submit(encoder, &[]).expect("submit");
+        wait_signaled(&device, &token);
+        inject_result(&device, "get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+        // 入口の照らしの問合せ 1 回を通し、呼び出しの中の回収の問合せでロストを返す。
+        device.fence_status_passes.store(1, Ordering::SeqCst);
+        let read = device.download_blocking(&dst, 0, 64);
+        assert_eq!(device.fence_status_passes.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            read,
+            Err(ContractError::DeviceLost {
+                generation: device.generation(),
+            })
+        );
+        clear_injected(&device);
     }
 
     // DEV-145
