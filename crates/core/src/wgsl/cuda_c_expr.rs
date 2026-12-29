@@ -145,25 +145,6 @@ struct Step {
     offset: u32,
 }
 
-/// バッファのスカラー 1 つに触る字句。バッファに触る出力はここだけで作る。
-fn buffer_access(
-    dialect: Dialect,
-    binding: u32,
-    offset: u32,
-    dynamic: &str,
-    kind: Kind,
-    read_only: bool,
-) -> Result<String, &'static str> {
-    if kind == Kind::Bool {
-        return Err(FAILED);
-    }
-    Ok(format!(
-        "*({})(b{binding} + {offset}{}{dynamic})",
-        dialect.pointer(kind.spelled(), read_only),
-        dialect.suffix()
-    ))
-}
-
 fn scalar_type(kind: Kind) -> Type {
     Type::Scalar(Scalar::Concrete(kind.wgsl()))
 }
@@ -1275,8 +1256,7 @@ impl Translator<'_, '_> {
                     dynamic,
                 } => {
                     if let Ok(kind) = Kind::of(&place.ty) {
-                        let access =
-                            buffer_access(self.dialect, *binding, *offset, dynamic, kind, true)?;
+                        let access = self.dialect.buffer_load(*binding, *offset, dynamic, kind)?;
                         return self.bind(&place.ty, &access);
                     }
                 }
@@ -1298,7 +1278,7 @@ impl Translator<'_, '_> {
                 offset,
                 dynamic,
             } => self.leaves(&place.ty, *offset, |t, path, kind, offset| {
-                let access = buffer_access(t.dialect, *binding, offset, dynamic, kind, true)?;
+                let access = t.dialect.buffer_load(*binding, offset, dynamic, kind)?;
                 t.out.line(&format!("  {name}{path} = {access};"))
             })?,
         }
@@ -1321,14 +1301,17 @@ impl Translator<'_, '_> {
                 dynamic,
             } => {
                 if let Ok(kind) = Kind::of(&place.ty) {
-                    let access =
-                        buffer_access(self.dialect, *binding, *offset, dynamic, kind, false)?;
-                    self.out.line(&format!("  {access} = {text};"))?;
+                    let statement = self
+                        .dialect
+                        .buffer_store(*binding, *offset, dynamic, kind, text)?;
+                    self.out.line(&format!("  {statement}"))?;
                 } else {
                     self.leaves(&place.ty, *offset, |t, path, kind, offset| {
-                        let access =
-                            buffer_access(t.dialect, *binding, offset, dynamic, kind, false)?;
-                        t.out.line(&format!("  {access} = {text}{path};"))
+                        let value = format!("{text}{path}");
+                        let statement = t
+                            .dialect
+                            .buffer_store(*binding, offset, dynamic, kind, &value)?;
+                        t.out.line(&format!("  {statement}"))
                     })?;
                 }
             }

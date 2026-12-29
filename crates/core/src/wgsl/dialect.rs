@@ -2,6 +2,7 @@
 //!
 //! 文と式の組み立ては `cuda_c`・`cuda_c_expr` が持ち、言語で綴りが変わる所だけをここから引く。
 
+use super::cuda_c::FAILED;
 use super::cuda_c_expr::{Input, Kind};
 use super::msl::input_name;
 
@@ -163,12 +164,58 @@ impl Dialect {
     }
 
     /// バッファの中の `ty` 1 つを指すポインタの型。
-    pub(super) fn pointer(self, ty: &str, read_only: bool) -> String {
+    fn pointer(self, ty: &str, read_only: bool) -> String {
         let qualifier = if read_only { "const " } else { "" };
         match self {
             Self::CudaC => format!("{qualifier}{ty}*"),
             Self::Msl => format!("{qualifier}device {ty}*"),
         }
+    }
+
+    /// バッファ `binding` のスカラー 1 つを読む式。
+    ///
+    /// 位置はバイトで、`offset` と実行時の添字の項 `dynamic`（` + t0 * 4ull` の並び）の和。
+    /// `bool` はバッファに置けないので `Err`。
+    pub(super) fn buffer_load(
+        self,
+        binding: u32,
+        offset: u32,
+        dynamic: &str,
+        kind: Kind,
+    ) -> Result<String, &'static str> {
+        self.buffer_access(binding, offset, dynamic, kind, true)
+    }
+
+    /// [`Self::buffer_load`] と同じ場所へ `value` を書く文。
+    pub(super) fn buffer_store(
+        self,
+        binding: u32,
+        offset: u32,
+        dynamic: &str,
+        kind: Kind,
+        value: &str,
+    ) -> Result<String, &'static str> {
+        let access = self.buffer_access(binding, offset, dynamic, kind, false)?;
+        Ok(format!("{access} = {value};"))
+    }
+
+    /// バッファのスカラー 1 つに触る字句。バッファに触る出力はここだけで作る。
+    fn buffer_access(
+        self,
+        binding: u32,
+        offset: u32,
+        dynamic: &str,
+        kind: Kind,
+        read_only: bool,
+    ) -> Result<String, &'static str> {
+        if kind == Kind::Bool {
+            return Err(FAILED);
+        }
+        Ok(format!(
+            "*({})(b{binding} + {offset}{}{dynamic})",
+            self.pointer(kind.spelled(), read_only),
+            self.suffix()
+        ))
     }
 
     /// 呼び出し元の局所の変数への参照の型。
