@@ -19,7 +19,7 @@
 | 子 | 条件 | Windows | Windows 以外 | wasm32 |
 | -- | ---- | ------- | ------------ | ------ |
 | `egl` | `not(target_os = "windows")` | 無い | 在る | 無い（親のモジュールが無い） |
-| `wgl` | `target_os = "windows"` | 在る | 無い | 無い（同上） |
+| `wgl` | `any(target_os = "windows", test)` | 在る | 試験のビルドにだけ在る | 無い（同上） |
 | `adapter` | なし | 在る | 在る | 無い（同上） |
 | `binding` | なし | 在る | 在る | 無い（同上） |
 | `buffer` | なし | 在る | 在る | 無い（同上） |
@@ -168,6 +168,7 @@
 - [gl-command-encoder](gl-command-encoder.md)
 - [gl-pipeline-input](gl-pipeline-input.md)
 - [gl-simulation-completion](gl-simulation-completion.md)
+- [gl-wgl-context](gl-wgl-context.md)
 
 ## 完了の条件の確かめ（6/6）
 

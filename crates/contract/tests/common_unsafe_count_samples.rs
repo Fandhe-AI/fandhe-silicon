@@ -581,7 +581,7 @@ const METAL_EXTRA: [ExpectedFile; 14] = [
 ];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 37] = [
+const GL_EXTRA: [ExpectedFile; 38] = [
     ExpectedFile {
         path: "src/backend_gl/egl/creation.rs",
         source: include_str!("../src/backend_gl/egl/creation.rs"),
@@ -778,6 +778,11 @@ const GL_EXTRA: [ExpectedFile; 37] = [
     ExpectedFile {
         path: "src/backend_gl/wgl.rs",
         source: include_str!("../src/backend_gl/wgl.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/wgl/context.rs",
+        source: include_str!("../src/backend_gl/wgl/context.rs"),
         expected: UnsafeCounts::ZERO,
     },
 ];
