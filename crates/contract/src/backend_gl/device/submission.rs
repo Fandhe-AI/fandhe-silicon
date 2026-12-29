@@ -18,6 +18,7 @@ use fandhe_silicon_core::query_set::RecordedUse;
 use super::super::encoder::{Command, Used, open_query};
 use super::super::fence::{self, Fence, WaitOutcome};
 use super::super::gl::SyncObject;
+use super::map_ops::Payload;
 use super::transitions::send_barrier;
 use super::*;
 
@@ -73,10 +74,10 @@ pub(super) fn completion(state: CompletionStateEx) -> CompletionState {
 }
 
 /// 外した通知先を順に 1 回ずつ呼ぶ。1 つが panic しても残りを呼び切り、最初の panic をその後で伝える。
+/// `first` は、先に呼んだ対応付けの通知先の panic で、あればこれを伝える。
 ///
 /// 錠も GL の順番も持たずに呼ぶこと。ほかの panic で巻き戻している最中は、通知先の panic を伝えない。
-pub(super) fn run_callbacks(ready: Vec<(CompletionState, Callback)>) {
-    let mut first = None;
+pub(super) fn run_callbacks(mut first: Option<Payload>, ready: Vec<(CompletionState, Callback)>) {
     for (state, callback) in ready {
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback(state))) {
             match first {
@@ -202,6 +203,13 @@ impl Submissions {
                 CompletionStateEx::Complete
             }
         })
+    }
+
+    /// `number` の投入に控えた失敗。
+    pub(super) fn failure(&self, number: u64) -> Option<String> {
+        self.failed
+            .get(&number)
+            .map(|failure| failure.detail.clone())
     }
 
     /// `last` までの命令が全部終わるのを待ち、残っている sync を消す。
@@ -350,7 +358,10 @@ impl GlDevice {
         gl: &Current<'_>,
         recordings: &[Vec<Command>],
     ) -> Result<u64, ContractError> {
-        let last = self.lock_submissions().last;
+        let (last, confirmed) = {
+            let submissions = self.lock_submissions();
+            (submissions.last, submissions.confirmed)
+        };
         let number = last
             .checked_add(1)
             .ok_or_else(|| ContractError::BackendFailure {
@@ -375,6 +386,10 @@ impl GlDevice {
             };
             for used in used() {
                 tables.last_use(used)?;
+                // 対応付けの待ちの間と対応付け中のバッファは使わない。
+                if let Used::Buffer(id) = used {
+                    self.maps.check_not_mapped(id)?;
+                }
             }
             check_resolve_destinations(&tables.buffers, recordings)?;
             // GL へ送れない命令。捨てて実行すると、違う資源を読み書きし、問合せに時刻が入らない。
@@ -390,7 +405,14 @@ impl GlDevice {
                 return Err(unsupported(OP));
             }
             for used in used() {
-                *tables.last_use(used)? = number;
+                // 対応付けは、完了を確かめていない投入のどれが失敗しても通さないので、バッファは番号を全部控える。
+                if let Used::Buffer(id) = used
+                    && let Some(buffer) = tables.buffers.live.get_mut(&id)
+                {
+                    buffer.note_use(number, confirmed);
+                } else {
+                    *tables.last_use(used)? = number;
+                }
             }
             // 使用中にするのと同じ錠の中で控える。間に CPU 側から読まれない。
             for command in recordings.iter().flatten() {
@@ -568,9 +590,11 @@ impl GlDevice {
         self.drive_callbacks();
     }
 
-    /// 終わりが決まった投入の通知先を呼ぶ。錠も順番も持たずに呼ぶこと。GPU の完了も順番も待たない。
+    /// 終わりが決まった投入の、対応付けの通知先と `on_complete` の通知先を呼ぶ。錠も順番も持たずに呼ぶこと。
+    /// GPU の完了も順番も待たない。
     pub(super) fn drive_callbacks(&self) {
-        run_callbacks(self.take_ready_callbacks());
+        let first = self.drive_maps();
+        run_callbacks(first, self.take_ready_callbacks());
     }
 
     /// 終わりが決まった投入の通知先を、渡す値と一緒に外す。終わりを確かめていない投入があり、順番が空いていれば、先に確かめる。

@@ -222,17 +222,21 @@ impl GlDevice {
             (None, None) => {
                 // 元と先を同時に借りるため、先のメモリをいったん外す。錠を持ったままなので、外からは見えない。
                 let mut memory = buffers.held_mut(dst).memory.take();
+                // 対応付け中のバッファを使う投入は、番号を取る前に拒んでいる。ビューを貸していれば読み書きしない。
                 let written = (|| {
-                    let bytes = buffers.held(src).memory.as_ref()?.get(from)?;
-                    memory.as_mut()?.get_mut(to)?.copy_from_slice(bytes);
+                    let source = buffers.held(src).memory.as_ref()?;
+                    let bytes = source.bytes(&self.maps, src).ok()?.get(from)?;
+                    let destination = memory.as_mut()?.bytes_mut(&self.maps, dst).ok()?;
+                    destination.get_mut(to)?.copy_from_slice(bytes);
                     Some(())
                 })();
                 buffers.held_mut(dst).memory = memory;
                 written.ok_or(OP)
             }
             (None, Some(destination_name)) => {
-                let bytes = source.memory.as_ref().and_then(|memory| memory.get(from));
-                let bytes = bytes.ok_or(OP)?;
+                let memory = source.memory.as_ref().ok_or(OP)?;
+                let bytes = memory.bytes(&self.maps, src).map_err(|_| OP)?;
+                let bytes = bytes.get(from).ok_or(OP)?;
                 let (write_offset, _) = gl_span(&to).ok_or(OP)?;
                 // 先の target の束縛の扱いは、GL の buffer どうしと同じ。
                 let (_, write) =
@@ -298,11 +302,10 @@ impl GlDevice {
         let buffer = buffers.held_mut(id);
         let range = range_within(offset, size, buffer.byte_len).ok_or(OP)?;
         let Some(name) = &buffer.name else {
-            let memory = buffer.memory.as_mut();
-            memory
-                .and_then(|memory| memory.get_mut(range))
-                .ok_or(OP)?
-                .fill(0);
+            // 対応付け中のバッファを使う投入は、番号を取る前に拒んでいる。ビューを貸していれば書かない。
+            let memory = buffer.memory.as_mut().ok_or(OP)?;
+            let bytes = memory.bytes_mut(&self.maps, id).map_err(|_| OP)?;
+            bytes.get_mut(range).ok_or(OP)?.fill(0);
             return Ok(());
         };
         let (offset, size) = gl_span(&range).ok_or(OP)?;
@@ -400,18 +403,27 @@ mod tests {
     }
 
     fn memory_of(device: &GlDevice, handle: &BufferHandle) -> Vec<u8> {
+        memory_by_id(device, handle.__backend_id())
+    }
+
+    fn memory_by_id(device: &GlDevice, id: u64) -> Vec<u8> {
         let buffers = device.lock_buffers();
-        let memory = buffers.held(handle.__backend_id()).memory.clone();
-        memory.expect("the buffer has a CPU side")
+        let memory = buffers.held(id).memory.as_ref();
+        let memory = memory.expect("the buffer has a CPU side");
+        memory
+            .bytes(&device.maps, id)
+            .expect("no view is lent")
+            .to_vec()
     }
 
     fn fill_memory(device: &GlDevice, handle: &BufferHandle, byte: u8) {
         let mut buffers = device.lock_buffers();
-        let buffer = buffers.held_mut(handle.__backend_id());
-        buffer
-            .memory
-            .as_mut()
-            .expect("the buffer has a CPU side")
+        let id = handle.__backend_id();
+        let memory = buffers.held_mut(id).memory.as_mut();
+        let memory = memory.expect("the buffer has a CPU side");
+        memory
+            .bytes_mut(&device.maps, id)
+            .expect("no view is lent")
             .fill(byte);
     }
 
@@ -632,8 +644,7 @@ mod tests {
         device.free(buffer);
         assert_eq!(device.pending_release_count(), Some(1));
         assert_eq!(device.run(&gl, &recordings[0][0]), Ok(()));
-        let memory = device.lock_buffers().held(id).memory.clone();
-        assert_eq!(memory, Some([[0; 4], [7; 4]].concat()));
+        assert_eq!(memory_by_id(&device, id), [[0; 4], [7; 4]].concat());
     }
 
     // GL-268・GL-181
@@ -1003,7 +1014,15 @@ mod tests {
             let destination = device.allocate(16, usage).unwrap();
             let id = written.__backend_id();
             let contents = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-            device.lock_buffers().held_mut(id).memory = Some(contents.to_vec());
+            device
+                .lock_buffers()
+                .held_mut(id)
+                .memory
+                .as_mut()
+                .expect("the buffer has a CPU side")
+                .bytes_mut(&device.maps, id)
+                .expect("no view is lent")
+                .copy_from_slice(&contents);
             let mut encoder = device.create_encoder();
             device
                 .copy_buffer_to_buffer(&mut encoder, &written, 0, &staged, 0, 12)
