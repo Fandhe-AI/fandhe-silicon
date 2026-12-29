@@ -1200,8 +1200,12 @@ mod tests {
     }
 
     /// `eglGetProcAddress` の模擬。版と拡張を読む 3 つ以外の番地は、呼ばれない目印。
-    extern "system" fn proc_of(name: *const c_char) -> *const c_void {
-        // SAFETY: この模擬を呼ぶのは読み込みだけで、NUL 終端の名前を渡す。
+    ///
+    /// # Safety
+    ///
+    /// `name` は、読める NUL 終端の文字列を指すこと。
+    unsafe extern "system" fn proc_of(name: *const c_char) -> *const c_void {
+        // SAFETY: 呼び出し側が、NUL 終端の文字列を指すことを保証している。
         let name = unsafe { CStr::from_ptr(name) };
         match name.to_bytes() {
             b"glGetString" => gl_string_of as *const c_void,

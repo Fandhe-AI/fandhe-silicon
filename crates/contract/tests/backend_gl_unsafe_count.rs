@@ -99,7 +99,7 @@ const EXPECTED: &[ExpectedFile] = &[
         source: include_str!("../src/backend_gl/egl.rs"),
         expected: UnsafeCounts {
             block: 48,
-            func: 24,
+            func: 25,
             impl_: 1,
             ..UnsafeCounts::ZERO
         },
