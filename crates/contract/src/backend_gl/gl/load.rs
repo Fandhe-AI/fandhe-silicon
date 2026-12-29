@@ -182,6 +182,7 @@ pub(in super::super) unsafe fn load(
     let get_buffer_sub_data = when(!has.is_es(), c"glGetBufferSubData");
     let tex_image_2d_multisample = when(!has.is_es(), c"glTexImage2DMultisample");
     let query_counter = when(!has.is_es(), c"glQueryCounter");
+    let get_query_object_ui64v = when(!has.is_es(), c"glGetQueryObjectui64v");
     // SAFETY: 欄の型は、引く名前の GL の関数の宣言と同じ署名（`FunctionPointers` の欄の名前と型が対応する）。
     let pointers = unsafe {
         FunctionPointers {
@@ -248,6 +249,7 @@ pub(in super::super) unsafe fn load(
             begin_query: a.required(c"glBeginQuery")?,
             end_query: a.required(c"glEndQuery")?,
             query_counter: a.optional(query_counter),
+            get_query_object_ui64v: a.optional(get_query_object_ui64v),
         }
     };
     // デスクトップで必ず要る関数の番地が引けなければ、表を作らない。
@@ -258,6 +260,10 @@ pub(in super::super) unsafe fn load(
             pointers.tex_image_2d_multisample.is_some(),
         ),
         (query_counter, pointers.query_counter.is_some()),
+        (
+            get_query_object_ui64v,
+            pointers.get_query_object_ui64v.is_some(),
+        ),
     ];
     for (name, found) in desktop_only {
         if let (Some(name), false) = (name, found) {
@@ -408,6 +414,7 @@ mod tests {
             push_debug_group,
             pop_debug_group,
             query_counter,
+            get_query_object_ui64v,
         } = functions.0;
         vec![
             (Some(get_error as usize), "glGetError"),
@@ -482,6 +489,10 @@ mod tests {
             (push_debug_group.map(|f| f as usize), "glPushDebugGroup"),
             (pop_debug_group.map(|f| f as usize), "glPopDebugGroup"),
             (query_counter.map(|f| f as usize), "glQueryCounter"),
+            (
+                get_query_object_ui64v.map(|f| f as usize),
+                "glGetQueryObjectui64v",
+            ),
         ]
     }
 
@@ -522,6 +533,7 @@ mod tests {
             name(p.push_debug_group.map(|f| f as usize)),
             name(p.pop_debug_group.map(|f| f as usize)),
             name(p.query_counter.map(|f| f as usize)),
+            name(p.get_query_object_ui64v.map(|f| f as usize)),
         ]
         .join(" ")
     }
@@ -547,32 +559,33 @@ mod tests {
         const I: &str = "TexImage2DMultisample";
         const P: &str = "PushDebugGroup PopDebugGroup";
         const Q: &str = "QueryCounter";
+        const R: &str = "GetQueryObjectui64v";
         for (version, extensions, expected) in [
-            (c"3.3", &[][..], format!("- {G} - - - {I} - - {Q}")),
+            (c"3.3", &[][..], format!("- {G} - - - {I} - - {Q} {R}")),
             (
                 c"3.3",
                 ALL_DESKTOP,
-                format!("BufferStorage {G} ObjectLabel {T} {M} {I} {P} {Q}"),
+                format!("BufferStorage {G} ObjectLabel {T} {M} {I} {P} {Q} {R}"),
             ),
-            (c"4.2", &[], format!("- {G} - {T} - {I} - - {Q}")),
+            (c"4.2", &[], format!("- {G} - {T} - {I} - - {Q} {R}")),
             (
                 c"4.3",
                 &[],
-                format!("- {G} ObjectLabel {T} {M} {I} {P} {Q}"),
+                format!("- {G} ObjectLabel {T} {M} {I} {P} {Q} {R}"),
             ),
-            (c"OpenGL ES 3.0", &[], format!("- - - {T} - - - - -")),
+            (c"OpenGL ES 3.0", &[], format!("- - - {T} - - - - - -")),
             (
                 c"OpenGL ES 3.0",
                 ALL_ES,
                 format!(
-                    "BufferStorageEXT - ObjectLabelKHR {T} - - PushDebugGroupKHR PopDebugGroupKHR -"
+                    "BufferStorageEXT - ObjectLabelKHR {T} - - PushDebugGroupKHR PopDebugGroupKHR - -"
                 ),
             ),
-            (c"OpenGL ES 3.1", &[], format!("- - - {T} {M} - - - -")),
+            (c"OpenGL ES 3.1", &[], format!("- - - {T} {M} - - - - -")),
             (
                 c"OpenGL ES 3.2",
                 &[],
-                format!("- - ObjectLabel {T} {M} - {P} -"),
+                format!("- - ObjectLabel {T} {M} - {P} - -"),
             ),
         ] {
             assert_eq!(
@@ -610,6 +623,7 @@ mod tests {
                 c"glGetBufferSubData",
                 c"glTexImage2DMultisample",
                 c"glQueryCounter",
+                c"glGetQueryObjectui64v",
             ] {
                 let (result, _) = run(c"3.3", &[], &[name], null);
                 assert_eq!(

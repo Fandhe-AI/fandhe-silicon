@@ -29,6 +29,8 @@ pub(super) enum Target {
     CopyRead = 0x8F36,
     /// `GL_COPY_WRITE_BUFFER`。用途からは選ばない。同じ target のバッファどうしの写しの先にする。
     CopyWrite = 0x8F37,
+    /// `GL_QUERY_BUFFER`。用途からは選ばない。query の結果を書かせる間だけ束縛する。
+    Query = 0x9192,
 }
 
 /// `glBufferData` に渡す使い方の値。
