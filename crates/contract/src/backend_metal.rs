@@ -96,6 +96,7 @@
 //! `Unsupported`・`NoApi`・根拠なしを返す（TASK-1226 のポインタ）。
 //! 能力の表の `FEATURE_POLYGON_MODE_LINE` の行は、捕捉した値を読まずに `S1`・理由なし・`StaticVendorTable` を返す（TASK-1189 のポインタ）。
 //! `FEATURE_SHADER_EARLY_DEPTH_TEST` の行も、捕捉した値を読まずに同じ値を返す（TASK-1166 のポインタ）。
+//! `FEATURE_SHADER_BARYCENTRICS` の行は、捕捉した Apple の GPU family の世代と MSL の版で答える（TASK-1166 のポインタ）。
 //! compute の拡張の 16 の鍵の行は `METAL_COMPUTE_EXTENSION_TABLE` にあり、規則はどれも `MetalRule::NoApi`（TASK-2051 のポインタ）。
 //! 能力の表の `FEATURE_TEXTURE_ATOMIC` の行は、捕捉した Apple の GPU family の世代と MSL の版で答える（TASK-1951 のポインタ）。
 //! feature `artifact-inspection` のビルドでは `Device::artifact_hooks()` が `ArtifactHooks` の実装（binary archive の書き出しと読み込み、metallib からのパイプラインの生成）を返す（TASK-492 のポインタ）。
@@ -152,11 +153,11 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
     FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT,
-    FEATURE_SHADER_EARLY_DEPTH_TEST, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC,
-    FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE, FEATURE_TEXTURE_ATOMIC,
-    FEATURE_TEXTURE_COMPRESSION_ASTC_HDR, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
-    FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+    FEATURE_SHADER_BARYCENTRICS, FEATURE_SHADER_EARLY_DEPTH_TEST, FEATURE_SHADER_F16,
+    FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
+    FEATURE_TEXTURE_ATOMIC, FEATURE_TEXTURE_COMPRESSION_ASTC_HDR,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::{
@@ -9290,6 +9291,10 @@ const TEXTURE_ATOMIC_MIN_MSL: (u8, u8) = (3, 1);
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SHADER_LOG_MIN_MSL: (u8, u8) = (3, 2);
 
+/// 重心座標に要る MSL の版（主、副）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const BARYCENTRICS_MIN_MSL: (u8, u8) = (2, 3);
+
 /// macOS の版から、使える MSL の最も新しい版（主、副）を引く。表の下限に届かない版は `None`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn msl_version_for_macos(major: isize, minor: isize) -> Option<(u8, u8)> {
@@ -9435,7 +9440,7 @@ enum MetalRule {
 
 /// Metal の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 17] = [
+static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 18] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: MetalRule::AppleFamily {
@@ -9554,6 +9559,14 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 17] = [
         feature: FEATURE_SHADER_EARLY_DEPTH_TEST,
         rule: MetalRule::VendorTable,
         source: "Metal Shading Language Specification",
+    },
+    FeatureRow {
+        feature: FEATURE_SHADER_BARYCENTRICS,
+        rule: MetalRule::AppleFamilyAndMsl {
+            min: 7,
+            min_msl: BARYCENTRICS_MIN_MSL,
+        },
+        source: "Metal Feature Set Tables; Metal Shading Language Specification",
     },
 ];
 
@@ -14489,6 +14502,90 @@ mod shader_misc_feature_tests {
                     "{s:?}"
                 );
             }
+        }
+    }
+
+    // TASK-1166 のポインタ。
+    #[test]
+    fn barycentrics_has_one_family_and_msl_row() {
+        let rows: Vec<&FeatureRow<MetalRule>> = METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.feature == FEATURE_SHADER_BARYCENTRICS)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].rule,
+            MetalRule::AppleFamilyAndMsl {
+                min: 7,
+                min_msl: (2, 3),
+            }
+        );
+        assert_eq!(
+            rows[0].source,
+            "Metal Feature Set Tables; Metal Shading Language Specification"
+        );
+    }
+
+    // TASK-1166 のポインタ。
+    #[test]
+    fn barycentrics_need_apple7_and_the_msl_floor() {
+        let key = FEATURE_SHADER_BARYCENTRICS;
+        let none_passed = MetalProbeSnapshot {
+            passed: [false; METAL_PROBE_COUNT],
+        };
+        let all_passed = MetalProbeSnapshot {
+            passed: [true; METAL_PROBE_COUNT],
+        };
+        for family in [None, Some(6), Some(7), Some(9)] {
+            for version in [None, Some((2, 2)), Some((2, 3)), Some((2, 4))] {
+                let snapshot = MetalCapabilitySnapshot {
+                    apple_family: family,
+                    bc_texture_compression: false,
+                    msl_version: version,
+                };
+                let supported =
+                    matches!(family, Some(7 | 9)) && matches!(version, Some((2, 3 | 4)));
+                let (level, reason) = if supported {
+                    (CapabilityLevel::S2, None)
+                } else {
+                    (
+                        CapabilityLevel::Unsupported,
+                        Some(UnsupportedReason::NotSupported),
+                    )
+                };
+                let expected = CapabilityQuery {
+                    level,
+                    unsupported_reason: reason,
+                    evidence: Some(CapabilityEvidence::RuntimeApi),
+                };
+                assert_eq!(
+                    metal_capability_of(Some(&snapshot), key),
+                    expected,
+                    "{family:?} {version:?}"
+                );
+                for probe in [None, Some(&none_passed), Some(&all_passed)] {
+                    assert_eq!(
+                        metal_capability_with_probe(Some(&snapshot), probe, key),
+                        expected,
+                        "{family:?} {version:?}"
+                    );
+                    assert_eq!(
+                        metal_capability_with_ledger(Some(&snapshot), probe, key),
+                        expected,
+                        "{family:?} {version:?}"
+                    );
+                }
+            }
+        }
+        let uncaptured = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        };
+        assert_eq!(metal_capability_of(None, key), uncaptured);
+        for probe in [None, Some(&none_passed), Some(&all_passed)] {
+            assert_eq!(metal_capability_with_probe(None, probe, key), uncaptured);
+            assert_eq!(metal_capability_with_ledger(None, probe, key), uncaptured);
         }
     }
 }

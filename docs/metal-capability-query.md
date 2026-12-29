@@ -178,6 +178,8 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 | ------ | --------------- | -------------- |
 | 「所在」の表と「能力の表と問合せ（1/3）」の表の行数 | 13 行 → 14 行（`FEATURE_POLYGON_MODE_LINE` の 1 行を足した。規則は `MetalRule::VendorTable` で、捕捉した値を読まない。TASK-1189。[metal-polygon-line-query](metal-polygon-line-query.md)） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
 | `capability_tests::s3_is_returned_only_for_probed_keys_when_s2_holds` の、probe なし・全不通過の期待 | この鍵だけ `S1`・`StaticVendorTable` の完全一致に分かれた（ほかの鍵は変わらない） | `grep -n -A 12 'fn s3_is_returned_only_for_probed_keys_when_s2_holds' crates/contract/src/backend_metal.rs` |
+| 「所在」の表の「表」の行の行数（重心座標の行を足した後） | `METAL_FEATURE_TABLE` は 17 行 → 18 行（`FEATURE_SHADER_BARYCENTRICS` の 1 行を足した。規則は `MetalRule::AppleFamilyAndMsl`） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
+| `FEATURE_SHADER_BARYCENTRICS` の値 | `UNLISTED_FEATURE_QUERY` → Apple の GPU family の世代 7 以上かつ MSL 2.3 以上は `S2`・`RuntimeApi`、ほかは `Unsupported`・`NotSupported`・`RuntimeApi`、捕捉の失敗は `S0` | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::shader_misc_feature_tests` |
 
 ## 今の値の補い（base c11c5493）
 
