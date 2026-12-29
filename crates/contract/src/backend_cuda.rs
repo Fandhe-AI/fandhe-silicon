@@ -8931,7 +8931,11 @@ impl CudaDevice {
         self.check_not_lost()?;
         let started = self.begin_read(op, role, &buffers, src, offset, len)?;
         let id = src.__backend_id();
-        let entry = self.entry_of(&buffers.map, src)?;
+        // 世代は `begin_read` で照らし済み。ここで照らし直すと、並行したロストが `DeviceLost` でなく拒否の値になる。
+        let entry = buffers
+            .map
+            .get(&id)
+            .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
         let target = async_wait_target(len, entry.uses.newest(), |sequence| {
             subs.state_of(sequence, |e| self.classify_event(e))
         });
