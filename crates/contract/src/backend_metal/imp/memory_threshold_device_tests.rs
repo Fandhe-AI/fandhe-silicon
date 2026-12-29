@@ -165,3 +165,114 @@ fn a_thresholded_shared_request_does_not_take_the_shared_device() {
     assert_eq!(strict.memory().allocate(64, rw()).err(), Some(refused(64)));
     assert!(plain.memory().allocate(64, rw()).is_ok());
 }
+
+/// 喪失の閾値の試験。通知先の登録と門が feature `fault-injection` の下にある。
+#[cfg(feature = "fault-injection")]
+mod loss {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::super::super::GATE_EXPIRY;
+    use super::*;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+
+    /// 通知先を登録し、受けた理由の列を返す。
+    fn record_losses(device: &MetalDevice) -> Arc<Mutex<Vec<DeviceLostReason>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        device.set_lost_callback(Box::new(move |reason| {
+            sink.lock().unwrap().push(reason);
+        }));
+        seen
+    }
+
+    fn lost(device: &MetalDevice) -> ContractError {
+        ContractError::DeviceLost {
+            generation: device.current_generation(),
+        }
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn crossing_the_loss_threshold_loses_the_device_once() {
+        let mut device = new_device();
+        let seen = record_losses(&device);
+        let before = device.current_generation();
+        let usage = device.device.currentAllocatedSize() as u64;
+        device.thresholds.for_device_loss = Some(100);
+        device.budget_override = Some(usage + LIMIT);
+        let buffer = device.allocate(LIMIT, rw()).expect("allocate");
+        assert_eq!(*seen.lock().unwrap(), []);
+        // 作成で閾値を越えたので、次の操作がロストを返す。
+        let first = device.allocate(64, rw()).err();
+        assert_eq!(first, Some(lost(&device)));
+        assert_ne!(device.current_generation(), before);
+        let after = device.current_generation();
+        assert_eq!(
+            device.upload(&buffer, 0, &[0; 4]).err(),
+            Some(lost(&device))
+        );
+        assert_eq!(*seen.lock().unwrap(), [DeviceLostReason::Unknown]);
+        assert_eq!(device.current_generation(), after);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn no_loss_without_a_threshold_or_below_it() {
+        let mut device = new_device();
+        let seen = record_losses(&device);
+        device.budget_override = Some(1);
+        assert!(device.allocate(64, rw()).is_ok());
+        device.thresholds.for_device_loss = Some(255);
+        device.budget_override = Some(1 << 50);
+        assert!(device.allocate(64, rw()).is_ok());
+        assert_eq!(*seen.lock().unwrap(), []);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn a_requested_loss_threshold_reaches_the_device() {
+        let mut thresholds = MemoryBudgetThresholds::default();
+        thresholds.for_device_loss = Some(0);
+        let req = compute_request(DeviceOwnership::ProductIndependent);
+        let device = request_with_thresholds(req, thresholds).expect("request");
+        let error = device.memory().allocate(64, rw()).err();
+        assert_eq!(
+            error,
+            Some(ContractError::DeviceLost {
+                generation: device.generation()
+            })
+        );
+    }
+
+    /// 閾値で失った後に `free` したコピー元は、コピーが終わるまで `pending_release_count` が 1 のまま。
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn a_buffer_in_flight_stays_held_after_the_threshold_loss() {
+        let mut device = new_device();
+        let src = device.allocate(64, rw()).expect("allocate");
+        let dst = device.allocate(64, rw()).expect("allocate");
+        let started = Instant::now();
+        assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+        let mut enc = device.create_encoder();
+        device
+            .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, 64)
+            .expect("copy");
+        let token = device.submit(enc, &[]).expect("submit");
+        device.thresholds.for_device_loss = Some(0);
+        assert_eq!(device.poll(token), CompletionState::Lost);
+        device.free(src);
+        assert_eq!(device.pending_release_count(), Some(1));
+        assert_eq!(device.poll(token), CompletionState::Lost);
+        assert_eq!(device.pending_release_count(), Some(1));
+        // 門は `GATE_EXPIRY` で開くので、閉じている間に照らし終えたことを経過で確かめる。
+        assert!(started.elapsed() < GATE_EXPIRY / 2);
+        assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while device.pending_release_count() != Some(0) {
+            assert!(Instant::now() < deadline, "the backlog was not reclaimed");
+            assert_eq!(device.poll(token), CompletionState::Lost);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
