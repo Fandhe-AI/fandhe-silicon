@@ -1163,6 +1163,41 @@ impl ComputeOps for VulkanDevice {
         self.check_not_lost()?;
         Err(super::unsupported("pipeline_max_threads"))
     }
+
+    /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_with_validation(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        validation: fandhe_silicon_core::execution::PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        crate::no_pipeline_shader_validation::refuse_shader_validation(
+            BACKEND,
+            "create_pipeline_with_validation",
+            validation,
+            || self.check_not_lost(),
+        )?;
+        self.create_pipeline(input, layout)
+    }
+
+    /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_checked_with_validation(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[fandhe_silicon_core::execution::OperandSpec<'_>],
+        validation: fandhe_silicon_core::execution::PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        crate::no_pipeline_shader_validation::refuse_shader_validation(
+            BACKEND,
+            "create_pipeline_checked_with_validation",
+            validation,
+            || self.check_not_lost(),
+        )?;
+        self.create_pipeline_checked(input, layout, declared)
+    }
 }
 
 #[cfg(test)]

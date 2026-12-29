@@ -1,7 +1,7 @@
 //! 契約の crate の `default` feature と、テスト・診断専用 feature の関係の確認。
 //!
 //! `cargo metadata --no-deps` で契約の crate の features を読み（外部 crate なしの小さな JSON 読み取り）、
-//! `default` の中身の完全一致・既定で無効な feature の不在・テスト・診断専用の 5 つが
+//! `default` の中身の完全一致・既定で無効な feature の不在・テスト・診断専用の 6 つが
 //! `default` と本番の組の含意に入らないことを確かめる（spec TASK-226、BUILD-8・BUILD-65、本番の組は
 //! BUILD-1〜BUILD-4 のポインタ）。`feature_gate_scope.rs`（TASK-233）は別の範囲として残す。
 //! `cargo metadata` は有効な feature に左右されないので、どの feature の組で流しても結果は同じになる。
@@ -28,12 +28,13 @@ const OFF_BY_DEFAULT: [&str; 10] = [
     "native-handles",
     "sync-request",
 ];
-const TEST_ONLY: [&str; 5] = [
+const TEST_ONLY: [&str; 6] = [
     "test-support",
     "fault-injection",
     "artifact-inspection",
     "pvrtc-probe",
     "api-validation",
+    "shader-validation",
 ];
 /// `scripts/build-profiles.sh` の `NATIVE_SETS` の BUILD-1〜BUILD-4 の注記がある 4 行の写し。
 const PRODUCTION_SETS: [&str; 4] = [
@@ -582,6 +583,14 @@ fn control_test_only_feature_implied_through_production_sets() {
                 .push("api-validation".into())
         },
         "backend-vulkan -> api-validation",
+    );
+    assert_caught(
+        |m| {
+            m.get_mut("backend-metal")
+                .unwrap()
+                .push("shader-validation".into())
+        },
+        "backend-metal -> shader-validation",
     );
 }
 

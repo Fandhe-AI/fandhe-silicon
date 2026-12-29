@@ -1568,6 +1568,7 @@ const fn preset_unsupported(reason: UnsupportedReason) -> CapabilityQuery {
 ///
 /// 固定の値を持つ鍵ならその値、ほかの鍵は `None`。
 fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
+    use fandhe_silicon_core::debug_capability_key::PIPELINE_SHADER_VALIDATION;
     use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
     use fandhe_silicon_core::pipeline_cache::{
         PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES, PIPELINE_CREATION_REPORT,
@@ -1575,9 +1576,10 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
     };
 
     match feature {
-        PIPELINE_CACHE_HIT_REQUIRED | PIPELINE_FROM_IDENTIFIER | SHADER_LOG => {
-            Some(preset_unsupported(UnsupportedReason::NoApi))
-        }
+        PIPELINE_CACHE_HIT_REQUIRED
+        | PIPELINE_FROM_IDENTIFIER
+        | SHADER_LOG
+        | PIPELINE_SHADER_VALIDATION => Some(preset_unsupported(UnsupportedReason::NoApi)),
         PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES => {
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         }
@@ -10570,6 +10572,47 @@ impl ComputeOps for CudaDevice {
             PipelineOrigin::Caller,
             None,
         )
+    }
+
+    /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_with_validation(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        validation: fandhe_silicon_core::execution::PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        crate::no_pipeline_shader_validation::refuse_shader_validation(
+            BackendKind::Cuda,
+            "create_pipeline_with_validation",
+            validation,
+            || {
+                let _deliver = self.lost_delivery();
+                self.check_not_lost()
+            },
+        )?;
+        self.create_pipeline(input, layout)
+    }
+
+    /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_checked_with_validation(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+        validation: fandhe_silicon_core::execution::PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        crate::no_pipeline_shader_validation::refuse_shader_validation(
+            BackendKind::Cuda,
+            "create_pipeline_checked_with_validation",
+            validation,
+            || {
+                let _deliver = self.lost_delivery();
+                self.check_not_lost()
+            },
+        )?;
+        self.create_pipeline_checked(input, layout, declared)
     }
 
     /// 照らす順は、ロスト、宣言を使えるか（`CapabilityInsufficient`）、宣言が device の上限を超えるか（`InvalidArgument`）、
@@ -34224,6 +34267,7 @@ mod out_of_bounds_query_device_tests {
 #[cfg(test)]
 mod preset_query_tests {
     use fandhe_silicon_core::capability_table::{UNLISTED_FEATURE_QUERY, find_row};
+    use fandhe_silicon_core::debug_capability_key::PIPELINE_SHADER_VALIDATION;
     use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
     use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
     use fandhe_silicon_core::pipeline_cache::{
@@ -34287,13 +34331,30 @@ mod preset_query_tests {
         });
     }
 
+    /// パイプラインの検証の指定の鍵の理由は `NoApi`。
+    #[test]
+    fn the_shader_validation_key_answers_no_api_for_every_capture_and_probe() {
+        for_every_capture_and_probe(|snapshot, probe| {
+            let key = PIPELINE_SHADER_VALIDATION;
+            let q = cuda_capability_with_probe(snapshot, probe, key);
+            assert_eq!(q.level, CapabilityLevel::Unsupported);
+            assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
+            assert_eq!(q.evidence, None);
+            assert_eq!(cuda_query_level(snapshot, probe, key), q.level);
+        });
+    }
+
     /// 値は core の共通の規則を守る。
     #[cfg(feature = "test-support")]
     #[test]
     fn the_answers_pass_the_common_rules() {
         use fandhe_silicon_core::capability_rule::check_query;
 
-        for key in EXPECTED.map(|(key, _)| key).into_iter().chain([SHADER_LOG]) {
+        for key in EXPECTED
+            .map(|(key, _)| key)
+            .into_iter()
+            .chain([SHADER_LOG, PIPELINE_SHADER_VALIDATION])
+        {
             let q = preset_query(key).expect("fixed answer");
             assert_eq!(check_query(key, q), Ok(()), "{key:?}");
         }
@@ -34302,7 +34363,11 @@ mod preset_query_tests {
     /// 固定の値を持つ鍵は能力の表と probe の表に無く、`FEATURE_QUERY_KEYS` の鍵は固定の値を持たない。
     #[test]
     fn the_fixed_keys_and_the_tables_do_not_overlap() {
-        for key in EXPECTED.map(|(key, _)| key).into_iter().chain([SHADER_LOG]) {
+        for key in EXPECTED
+            .map(|(key, _)| key)
+            .into_iter()
+            .chain([SHADER_LOG, PIPELINE_SHADER_VALIDATION])
+        {
             assert!(find_row(&CUDA_FEATURE_TABLE, key).is_none(), "{key:?}");
             assert!(
                 CUDA_PROBE_TABLE.iter().all(|row| row.feature != key),

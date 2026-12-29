@@ -16,6 +16,7 @@
 //! `fault-injection`（core の `fault` モジュールと `Device::fault_hooks`。TASK-271）、`graphics`（core の `graphics` モジュールと `Device::graphics`。TASK-137）、
 //! `artifact-inspection`（core の `artifact` モジュールと `Device::artifact_hooks`。TASK-492）、
 //! `api-validation`（core の `validation_layer` モジュールの `ValidationLayer`。TASK-1563）、
+//! `shader-validation`（core の `execution::PipelineShaderValidation` と `ComputeOps` の 2 つの作成の口。TASK-1570）、
 //! `cpu-ops`（契約の crate の `cpu_ops` モジュールと、`UnaryElementwiseOp` の網羅の `match` が E0004 で落ちること。TASK-2457）。
 //! feature に依らず通る `download_async`・`on_complete` の doctest も置く。
 
@@ -150,6 +151,19 @@ pub struct DeviceArtifactHooksGate;
 #[doc = "```"]
 #[allow(dead_code)] // doctest を載せるためだけのアイテムで、実行時には使わない。
 pub struct ValidationLayerGate;
+
+/// `shader-validation` を有効にしない構成では指定の型と作成の口が無くコンパイルエラーになる
+/// （contract の feature が core の同名 feature へ転送されることの確かめ。TASK-1570）。
+#[cfg_attr(not(feature = "shader-validation"), doc = "```compile_fail")]
+#[cfg_attr(feature = "shader-validation", doc = "```")]
+#[doc = "use fandhe_silicon_core::execution::{ComputeOps, PipelineShaderValidation};"]
+#[doc = "fn probe(ops: &dyn ComputeOps) {"]
+#[doc = "    let _ = PipelineShaderValidation::Enabled;"]
+#[doc = "    let _ = |i, l| ops.create_pipeline_with_validation(i, l, Default::default());"]
+#[doc = "}"]
+#[doc = "```"]
+#[allow(dead_code)] // doctest を載せるためだけのアイテムで、実行時には使わない。
+pub struct ShaderValidationGate;
 
 /// `cpu-ops` を有効にしない構成では契約の crate の `cpu_ops` モジュールが無く、参照するとコンパイルエラーになる（CPU-28）。
 #[cfg_attr(not(feature = "cpu-ops"), doc = "```compile_fail")]
