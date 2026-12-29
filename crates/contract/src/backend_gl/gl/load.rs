@@ -20,6 +20,11 @@ pub(in super::super) enum LoadError {
     MissingFunction(&'static CStr),
 }
 
+/// `address` を関数の番地として扱えるか。0 のほか、1・2・3・-1 も、引けなかったことを表す値とする。
+pub(in super::super) fn is_function_address(address: *const c_void) -> bool {
+    !matches!(address.addr(), 0..=3 | usize::MAX)
+}
+
 /// 番地の引き方。名前は GL の関数の名前。
 struct Addresses<'a>(&'a mut dyn FnMut(&CStr) -> *const c_void);
 
@@ -32,8 +37,7 @@ impl Addresses<'_> {
     unsafe fn optional<F: Copy>(&mut self, name: Option<&CStr>) -> Option<F> {
         const { assert!(size_of::<F>() == size_of::<*const c_void>()) };
         let address = (self.0)(name?);
-        // 0 のほか、1・2・3・-1 も、有効な関数のアドレスとして扱わない。
-        if matches!(address.addr(), 0..=3 | usize::MAX) {
+        if !is_function_address(address) {
             return None;
         }
         // SAFETY: 番地は null でなく、`F` は呼び手が保証する署名の関数ポインタで、大きさはポインタと同じ。
