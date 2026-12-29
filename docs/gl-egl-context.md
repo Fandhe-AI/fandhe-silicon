@@ -43,7 +43,7 @@
 | ためるのは 64 件までで、超えた分は古い順に捨て、捨てた数を 1 件で伝える | `the_oldest_messages_are_dropped_and_counted` |
 | 写す長さの上限は、`command` と `message` のそれぞれの定数 | `a_received_message_reaches_the_enumeration_once_with_its_kind` |
 | 部品が置き場を列挙へ渡すのは、置き場を受け取ったときだけ。置き場を受け取るのは、受け取る関数を登録したときと、登録の呼び出しが失敗したとき | `a_part_hands_over_the_logs_only_when_it_is_given_a_store`・`a_refused_registration_is_tried_again_and_leaves_no_error_behind` |
-| 登録の失敗では display を得ず、部品を作らない。display の失敗の理由はそのまま返す | `a_failed_registration_opens_no_display_and_gives_its_reason`・`a_display_failure_is_returned_as_it_is` |
+| `eglDebugMessageControlKHR` を引けないときは display を得ず、部品を作らない（登録の呼び出しの失敗では部品を作る）。display の失敗の理由はそのまま返す | `a_failed_registration_opens_no_display_and_gives_its_reason`・`a_display_failure_is_returned_as_it_is` |
 | ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る。`request_adapter` は取り出さない | `a_received_message_reaches_the_enumeration_once_with_its_kind` |
 | display から作った部品は adapter を 1 件列挙し、adapter が在る間は context を壊さない | `a_display_becomes_a_part_that_lists_one_adapter` |
 | ライブラリを開けない・display を得られないとき、GL だけの束ねた instance の作成は、理由の文を載せた `DeviceUnavailable` | `a_failure_before_the_display_leaves_no_gl_only_instance` |
@@ -53,6 +53,122 @@
 メッセージの置き場と受け取る関数の登録は、プロセスで 1 つ。どの instance の列挙も置き場の全部を取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。
 登録は、このプロセスのほかの EGL の利用者の登録を置き換える。ほかの利用者が後で登録し直すと受け取りは止まり、この crate は気付かない。登録は解除しない。
 同じプロセスのほかの EGL の利用者の呼び出しのメッセージも受ける。
+受け取る関数の登録はプロセスが終わるまで残るので、この crate を含むライブラリを途中で外さないことを前提にする。
+
+## 完了の条件の確かめ（TASK-2599 の 8/8）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `849027b96882c6438df3f2abb9a48ee656b78c57`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| 段 | PR | squash |
+| - | -- | ------ |
+| 2/8 | #23400 | `ef8772a1` |
+| 3/8 | #23419 | `2925dd9d` |
+| 4/8 | #23427 | `ec6ea95f` |
+| 5/8 | #23430 | `d46de9fb` |
+| 6/8 | #23469 | `8181a314` |
+| 7/8 | #23446 | `5d119a34` |
+| 追加 | #23480 | `849027b9` |
+
+1/8 の PR は無い。表は段の番号の順で、7/8 は 6/8 より先に入った。追加は試験と事実の表だけを足した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------ | -- | -- |
+| (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
+| (2) | 試験 | 出力 (2) の 3 つの feature の組 | どれも 0 failed |
+| (3) | この頁の表の試験（時点のコミットの版の頁に限って数え、この節は入らない） | 表の試験の名前を、出力 (2) の 3 つの組の出力と照らす | 42 個がすべて出力にあり、ok |
+| (4) | 依存と CI の設定 | 7 つの squash の親との差と、時点のコミットの `make deps-check`（出力 (3)） | 差は無く、終了コード 0 |
+| (5) | 呼ぶ所と、利用者のビルドから届かないこと | 出力 (4) と、出力 (2) の `build_backends::tests::gl_is_never_enabled` | EGL の側の module の名前が出るのは、EGL の側の外では宣言の 1 行だけで、部品を作る口を呼ぶ所は無い。試験は ok |
+| (6) | CI | 時点のコミットの main の push の run（出力 (5)） | success |
+
+完了の条件に当たる動きと、それを照らす試験（出力 (2)）は次のとおり。
+
+| 確かめる動き | 試験 | 結果 |
+| ------ | -- | -- |
+| デスクトップの GL 3.3 を先に作り、作れなければ GLES 3（major 3）を作る | `desktop_gl_is_tried_first_and_gles_after_it_fails`・`gles_is_bound_when_the_display_has_no_desktop_gl` | ok |
+| robust access の方式ごとの作り直し。3 つのエラーのときだけ弱め、ほかのエラーは作り直さない（呼び出しの回数と失敗の番号を照らす） | `robust_access_falls_back_only_after_the_listed_errors`・`another_error_is_not_retried`・`desktop_gl_is_retried_without_robust_access_before_gles_is_tried` | ok |
+| `InstanceFlags::DEBUG` のときの debug の context（EGL の版と拡張ごと） | `a_debug_context_is_asked_for_in_the_way_the_display_offers` | ok |
+| デスクトップの GL・GLES のどちらも作れないときは失敗し、部品を作らない | `when_neither_api_gives_a_context_both_errors_are_reported`・`a_context_that_is_not_created_gives_its_reason_without_a_part` | ok |
+| GL の基本の関数の番地を引けると決まっていない display では、context を作らずに失敗する | `without_a_way_to_look_up_the_functions_nothing_is_called` | ok |
+| surface なしで current にできないときは 1×1 の pbuffer を作る。作れなければ失敗する | `a_pbuffer_is_needed_only_without_a_way_to_go_surfaceless`・`a_display_without_surfaceless_contexts_gets_a_pbuffer`・`a_pbuffer_that_is_not_created_destroys_the_context` | ok |
+| 検証の旗と `EGL_KHR_debug` があれば、4 種のメッセージを有効にして登録する | `debug_output_is_registered_once_with_all_four_types_enabled`・`debug_output_is_not_registered_without_the_flag_or_the_extension` | ok |
+| 受けたメッセージを種類ごとの重みで `enumerate_adapters` の `messages` に載せる | `the_message_type_decides_the_log_kind`・`a_received_message_reaches_the_enumeration_once_with_its_kind` | ok |
+| 登録の関数を引けなければ失敗する。登録の呼び出しが失敗したら、警告を 1 件ためて部品を作る | `a_missing_control_function_is_a_failure_with_its_reason`・`a_failed_registration_opens_no_display_and_gives_its_reason`・`a_refused_registration_is_tried_again_and_leaves_no_error_behind` | ok |
+| EGL のライブラリを開けない・display を得られないときは、GL を集合から外し（束ねた instance の試験は Apple の target で開かない例も含む）、列挙に GL の adapter は出ない。GL だけなら `DeviceUnavailable` | `a_failure_before_the_display_drops_gl_from_the_bundled_set`・`a_failure_before_the_display_leaves_no_gl_only_instance` | ok |
+| GL の関数の表を、版と拡張が持つ分だけ作る（`gl::load`） | `versions_and_extensions_choose_the_optional_functions`・`a_context_below_the_minimum_loads_nothing_but_the_version`・`a_required_function_without_an_address_is_named` | ok |
+
+この節の範囲は次のとおり。
+
+- 部品を作る口 `part` を呼ぶ製品のコードは無い。作成の失敗は、部品の口と、差し替えの口を束ねた instance で照らした
+- 束ねた instance の 2 本の試験は、`part` そのものではなく、`part` と同じ組み立ての関数に失敗を渡す口を使う
+- 受けたメッセージの重みは `Error`・`Warning`・`Verbose` の 3 つで、info とほかの種類はどちらも `Verbose`
+- 本物の EGL と GL は、どの OS でも流していない
+
+出力 (1):
+
+```text
+$ for c in ef8772a1 2925dd9d ec6ea95f d46de9fb 8181a314 5d119a34 849027b9; do git merge-base --is-ancestor $c 849027b96882c6438df3f2abb9a48ee656b78c57; echo "$c exit=$?"; done
+ef8772a1 exit=0
+2925dd9d exit=0
+ec6ea95f exit=0
+d46de9fb exit=0
+8181a314 exit=0
+5d119a34 exit=0
+849027b9 exit=0
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples
+running 745 tests
+test result: ok. 745 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics,native-blocking-wait,sync-request,test-support --lib
+running 843 tests
+test result: ok. 843 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,api-validation --lib
+running 748 tests
+test result: ok. 748 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in ef8772a1 2925dd9d ec6ea95f d46de9fb 8181a314 5d119a34 849027b9; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== ef8772a1
+== 2925dd9d
+== ec6ea95f
+== d46de9fb
+== 8181a314
+== 5d119a34
+== 849027b9
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ git grep -nE '\begl(::|;)' 849027b9 -- crates/contract/src ':!crates/contract/src/backend_gl/egl.rs' ':!crates/contract/src/backend_gl/egl'
+849027b9:crates/contract/src/backend_gl.rs:6:mod egl;
+```
+
+出力 (5):
+
+```text
+$ gh run view 52511951088 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+849027b96882c6438df3f2abb9a48ee656b78c57
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+```
+
+試験は模擬の関数だけを使う。本物の GL の context では流していない。
 
 ## 関連
 
