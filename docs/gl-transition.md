@@ -34,3 +34,116 @@ GL の背後実装が、バッファとテクスチャの用途の遷移を `glM
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
 本物の GL の context での結果は、この頁に無い。
+
+## 完了の条件の確かめ（TASK-2685 の 6/6）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `533382a31517df5397a4ef94b8ea9dd91729d345`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 2/6 | #23433 | `0a8acdff` |
+| 3/6 | #23436 | `c9aa674e` |
+| 4/6 | #23437 | `a3a74bce` |
+| 5/6 | #23440 | `ea343402` |
+
+1/6 の PR は無い。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
+| (2) | 試験 | 出力 (2) の 3 つの feature の組 | どれも 0 failed |
+| (3) | この頁の表の試験 | 「動き」の表の試験の名前を、出力 (2) の 1 つ目の出力と照らす | 23 個がすべて出力にあり、ok |
+| (4) | 依存と CI の設定 | 4 つの squash の親との差と、時点のコミットの `make deps-check`（出力 (3)） | 差は無く、終了コード 0 |
+| (5) | unsafe | 4 つの squash の親との差の `unsafe` を含む行と、個数の表の `gl.rs` の値（出力 (4)） | 足したのは 2/6 だけ。block は 64 から 65、fn は 58 から 59 |
+| (6) | 呼ぶ所と、利用者のビルドから届かないこと | 出力 (5) と、出力 (2) の `build_backends::tests::gl_is_never_enabled` | 記録の関数を呼ぶのは試験だけ。試験は ok |
+| (7) | CI | 時点のコミットの main の push の run（出力 (6)） | success |
+
+出力 (1):
+
+```text
+$ for c in 0a8acdff c9aa674e a3a74bce ea343402; do git merge-base --is-ancestor $c 533382a3; echo "$c exit=$?"; done
+0a8acdff exit=0
+c9aa674e exit=0
+a3a74bce exit=0
+ea343402 exit=0
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples
+running 624 tests
+test result: ok. 624 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics,native-blocking-wait,sync-request,test-support --lib
+running 722 tests
+test result: ok. 722 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,api-validation --lib
+running 626 tests
+test result: ok. 626 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in 0a8acdff c9aa674e a3a74bce ea343402; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== 0a8acdff
+== c9aa674e
+== a3a74bce
+== ea343402
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in 0a8acdff c9aa674e a3a74bce ea343402; do echo "$c +$(git diff -U0 $c^ $c -- crates | grep '^+' | grep -v -e '^+++ ' -e 'forbid(unsafe_code)' | grep -c unsafe) -$(git diff -U0 $c^ $c -- crates | grep '^-' | grep -v -e '^--- ' -e 'forbid(unsafe_code)' | grep -c unsafe)"; done
+0a8acdff +2 -0
+c9aa674e +0 -0
+a3a74bce +0 -0
+ea343402 +0 -0
+```
+
+```text
+$ git show 0a8acdff^:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 64,
+            func: 58,
+$ git show 0a8acdff:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 65,
+            func: 59,
+```
+
+出力 (5)（2 つ目は、`transitions.rs` の試験より前の行で呼ぶ所の数）:
+
+```text
+$ git grep -nE '\.record_(buffer|texture)_transitions\(' 533382a3 -- crates/contract/src/backend_gl ':!crates/contract/src/backend_gl/device/transitions.rs'; echo "exit=$?"
+exit=1
+$ git show 533382a3:crates/contract/src/backend_gl/device/transitions.rs | awk '/^#\[cfg\(test\)\]/{exit} {print}' | grep -cE '\.record_(buffer|texture)_transitions\('
+0
+```
+
+出力 (6):
+
+```text
+$ gh run view 52467695123 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+533382a31517df5397a4ef94b8ea9dd91729d345
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+```
+
+試験は模擬の関数だけを使う。本物の GL の context での結果は、この頁に無い。

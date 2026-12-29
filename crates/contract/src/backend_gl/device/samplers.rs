@@ -3,6 +3,8 @@
 //! 渡す値は、共通の検査（`check_sampler_descriptor`）を通ったもの。ここでは調べ直さない。
 //! 破棄する公開の操作は無い。device を落とすときに、残っている物を全部消す。
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 
