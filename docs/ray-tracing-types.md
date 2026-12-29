@@ -104,11 +104,13 @@ private spec 側の記録に従う（ポインタのみ）。
 | 頂点の形式 | `vertex_format_sizes_match_the_table`・`only_float32x3_needs_no_extra_capability` |
 | `Tlas`・`TlasInstance` の識別 | `the_tlas_returns_what_the_backend_gave`・`an_instance_copies_the_identity_of_its_blas` |
 | `get` | `a_new_tlas_has_only_empty_slots`（槽の数 0・1・3 で、返る並びの長さが同じで全部 `None`、並びの槽の数の位置は `None`）・`slots_keep_what_was_written` |
-| `get_mut_slice` | `a_range_is_taken_up_to_the_end_and_not_past_it`・`an_empty_range_raises_the_mark_to_its_end`・`a_reversed_range_is_refused_without_a_panic`・`an_empty_tlas_takes_only_the_empty_range`・`every_small_range_matches_the_plain_rule` |
-| `get_mut_single` | `one_slot_is_taken_up_to_the_last_and_not_past_it`・`an_empty_tlas_takes_only_the_empty_range` |
+| `get_mut_slice` | `a_range_is_taken_up_to_the_end_and_not_past_it`・`an_empty_range_raises_the_mark_to_its_end`・`a_reversed_range_is_refused_without_a_panic`・`an_empty_tlas_takes_only_the_empty_range`・`every_small_range_matches_the_plain_rule`・`a_position_past_the_end_changes_neither_the_slots_nor_the_mark` |
+| `get_mut_single` | `one_slot_is_taken_up_to_the_last_and_not_past_it`・`an_empty_tlas_takes_only_the_empty_range`・`a_position_past_the_end_changes_neither_the_slots_nor_the_mark` |
 | `lowest_unmodified` | `the_mark_never_goes_down` と、上の `get_mut_slice`・`get_mut_single` の試験 |
 | 槽の確保の失敗 | `slots_that_cannot_be_reserved_are_an_error`（単体試験） |
 | `BlasCompaction` | `only_an_unprepared_blas_can_begin`・`beginning_needs_a_build_that_allows_compaction`・`a_refused_begin_gives_the_callback_back`・`a_zero_size_is_not_ready`・`another_build_does_not_finish_the_preparation`・`a_new_build_cancels_and_forgets_the_size`・`the_size_is_given_only_for_the_build_it_was_read_from`・`a_blas_made_by_compaction_never_prepares`・`each_callback_comes_back_exactly_once` |
+
+`a_position_past_the_end_changes_neither_the_slots_nor_the_mark` は出力 (2) の後に足したので、上の試験の本数には入っていない。
 
 出力 (1):
 
