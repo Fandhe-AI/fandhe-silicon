@@ -63,8 +63,15 @@ fn used_indices(line: &str, branch: bool) -> Result<Vec<&str>, String> {
         if rest.len() < part.len()
             && let Some(inside) = rest.strip_prefix('[')
             && let Some((inside, _)) = inside.split_once(']')
+            // 宣言の `uint b<番号>[];` は位置を持たない。
+            && !(inside.is_empty() && line.starts_with("layout("))
         {
-            for term in inside.split(" + ").skip(1) {
+            let mut terms = inside.split(" + ");
+            let offset = terms.next().and_then(|t| t.strip_suffix('u'));
+            if !offset.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())) {
+                return Err(format!("unknown offset {inside}: {line}"));
+            }
+            for term in terms {
                 match term.split_once(" * ") {
                     Some((index, _)) if is_index(index) => used.push(index),
                     _ => return Err(format!("unknown term {term}: {line}")),
@@ -216,7 +223,14 @@ fn the_guard_check_rejects_a_missing_condition() {
         assert!(guarded(&broken).is_err(), "{broken}");
     }
     // 知らない形の位置は、数から落とさずに拒む。
-    for line in ["b0[0u + k * 1u] = 1u;", "v0.e[k] = 1u;"] {
+    for line in [
+        "b0[0u + k * 1u] = 1u;",
+        "b0[t1 * 1u] = 1u;",
+        "b0[k] = 1u;",
+        "b0[t1] = 1u;",
+        "b0[0u+t1*1u] = 1u;",
+        "v0.e[k] = 1u;",
+    ] {
         assert!(guarded(line).is_err(), "{line}");
     }
 }
@@ -631,9 +645,15 @@ fn indices_and_right_sides_are_evaluated_once_outside_the_condition() {
                 .filter(|&n| lines[n].ends_with(call))
                 .collect();
             assert_eq!(at.len(), 1, "{statement} {call}\n{out}");
+            // 呼び出しは、どのまとまりの中にも無い。
+            let before = &lines[..at[0]];
+            let opened = before.iter().filter(|l| l.ends_with('{')).count();
+            let closed = before.iter().filter(|l| l.starts_with('}')).count();
+            assert_eq!(opened, closed, "{statement} {call}\n{out}");
             // 複合の代入の右辺は、左辺の読み出しの後、書き込みの条件の前に出る。
             assert!(at[0] < ifs[ifs.len() - 1], "{statement}\n{out}");
-            assert!(*call == " = f2();" || at[0] < ifs[0], "{statement}\n{out}");
+            let after_read = *call == " = f2();" && conditions == 2;
+            assert_eq!(at[0] > ifs[0], after_read, "{statement} {call}\n{out}");
         }
     }
 }
@@ -843,9 +863,9 @@ fn fixed_places_stay_inside_the_minimum_size() {
     }
 }
 
-/// 出力の比較と、負の値の置き換え先から、境目の添字が範囲の中かを見る。
+/// 出力の条件の個数と、負の添字の置き換え先の値を見る。
 #[test]
-fn edge_values_of_an_index_compare_as_expected() {
+fn the_count_and_the_replacement_of_a_negative_index_are_read_from_the_output() {
     let body = "var k: i32; b0x[k] = 1u;";
     let out = desktop(&with_buffers("", &["array<u32, 4>"], body), "e");
     let lines = main_lines(&out);
@@ -865,20 +885,8 @@ fn edge_values_of_an_index_compare_as_expected() {
         .and_then(|p| p.0.parse().ok())
         .unwrap_or_else(|| panic!("{out}"));
     assert_eq!(count, 4);
-    // 符号なしの添字はそのまま、負の値は置き換え先の値で比べる。
-    for (value, inside) in [
-        (0, true),
-        (count - 1, true),
-        (count, false),
-        (u32::MAX, false),
-    ] {
-        assert_eq!(value < count, inside, "{value}");
-    }
-    for value in [-1, i32::MIN] {
-        let widened = u32::try_from(value).unwrap_or(replaced);
-        // 個数が最大でも範囲の外になる値。
-        assert_eq!(widened, u32::MAX, "{value}");
-    }
+    // 個数が最大でも範囲の外になる値。
+    assert_eq!(replaced, u32::MAX);
 }
 
 /// 個数か間隔を書き換えた出力は、境目の計算が範囲の外になる。
