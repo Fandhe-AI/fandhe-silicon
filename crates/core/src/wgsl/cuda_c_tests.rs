@@ -2703,3 +2703,17 @@ fn three_computations_are_translated_with_every_access_guarded() {
         }
     }
 }
+
+/// 入れ子の実行時の添字は、手前の道の全体を各枝に持つ 3 項の鎖になる。
+#[test]
+fn nested_run_time_indices_select_members_through_the_whole_path() {
+    let lines =
+        body("var i: u32; var j: u32; var m: mat2x2f; m[i][j] = 1.0; let x = m[i][j]; f = x;");
+    for line in [
+        "(t3 == 0ull ? (t1 == 0ull ? v2.m0 : v2.m1).m0 : (t1 == 0ull ? v2.m0 : v2.m1).m1) \
+        = __uint_as_float(0x3f800000u);",
+        "t8 = (t7 == 0ull ? (t5 == 0ull ? v2.m0 : v2.m1).m0 : (t5 == 0ull ? v2.m0 : v2.m1).m1);",
+    ] {
+        assert!(lines.iter().any(|l| l == line), "{line}\n{lines:#?}");
+    }
+}
