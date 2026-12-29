@@ -44,6 +44,14 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/shader_log.rs",
+        source: include_str!("../src/backend_metal/imp/shader_log.rs"),
+        expected: UnsafeCounts {
+            block: 3,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/transient_heap.rs",
         source: include_str!("../src/backend_metal/imp/transient_heap.rs"),
         expected: UnsafeCounts {

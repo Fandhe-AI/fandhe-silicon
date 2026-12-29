@@ -25,7 +25,8 @@
 | `request_with` | `enabled` を立てるか `buffer_bytes` を既定から変えたなら、名指した背後実装が `SHADER_LOG_BACKENDS` にある | `Unsupported`（`op` は `request(shader log)`）。部品は作らない |
 | adapter からの作成（`request_with` も通る） | 同じ指定なら、adapter の `SHADER_LOG` の段階が `S2` | 同じ `Unsupported`。部品は呼ばず、adapter の値は消費しない |
 
-- `SHADER_LOG_BACKENDS` は空で、`request_with` は、2 欄のどちらかを既定から変えた要求をビルドが持つどの背後実装でも `Unsupported` で断る
+- `SHADER_LOG_BACKENDS` は Metal だけを持つ。ほかの背後実装を名指した、2 欄のどちらかを既定から変えた要求は `Unsupported`
+- ビルドが持つどの背後実装も adapter の部品を持たず、Metal を名指した要求は、2 欄に依らず部品が無いときの値（`DeviceUnavailable`）を返す
 - `STRICT_WEBGPU_COMPLIANCE` を立てた記述子では `SHADER_LOG` が `Unsupported` になるので、2 欄のどちらかを既定から変えた要求は断る
 - 2 欄とも既定の要求は、`SHADER_LOG` の答えに依らず、この理由では断らない。ログを受け取れる device で `buffer_bytes` だけを変えた要求は通り、ログは受け取らない
 - `DeviceProvider::request` は記述子を受けないので、ログは受け取らない
@@ -42,7 +43,7 @@
 | 同じ | `the_strict_compliance_flag_refuses_a_shader_log_request` | `STRICT_WEBGPU_COMPLIANCE` と組むと断る |
 | 同じ | `a_shader_log_buffer_size_outside_the_range_builds_no_part` | 範囲の外は、旗の両方で部品を作らずに断る |
 | 同じ（`sync-request`） | `a_named_backend_that_cannot_receive_shader_logs_is_refused_before_its_part` | 集合に無い名指しは部品を作らずに断る |
-| `crates/contract/tests/bundled_instance.rs`（`sync-request`） | `a_shader_log_request_to_a_backend_that_cannot_receive_it_is_unsupported` | ビルドが持つ背後実装のどれでも `Unsupported`。大きさが範囲の外なら `InvalidArgument` が先 |
+| `crates/contract/tests/bundled_instance.rs`（`sync-request`） | `a_shader_log_request_to_a_backend_that_cannot_receive_it_is_unsupported` | ビルドが持つ Metal のほかの背後実装で `Unsupported`。Metal は既定の要求と同じ値。大きさが範囲の外なら `InvalidArgument` が先 |
 
 ## 確かめ方
 
