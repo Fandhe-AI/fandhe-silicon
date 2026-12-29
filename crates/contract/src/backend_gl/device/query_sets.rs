@@ -2,6 +2,8 @@
 //!
 //! 記録は GL を呼ばず、context の順番も取らない。query を初期化する命令は、GL に無いので記録しない。
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 
@@ -481,7 +483,8 @@ impl GlDevice {
         let Some(name) = &buffer.name else {
             let memory = buffer.memory.as_mut();
             memory
-                .and_then(|memory| memory.get_mut(range))
+                .and_then(|memory| memory.bytes_mut().ok())
+                .and_then(|bytes| bytes.get_mut(range))
                 .ok_or(RESOLVE_OP)?
                 .copy_from_slice(&bytes);
             return Ok(());
@@ -1553,13 +1556,19 @@ mod tests {
                 .allocate(512, RESOLVE | BufferUsage::MAP_WRITE)
                 .unwrap();
             let id = destination.__backend_id();
-            let memory = |device: &GlDevice| device.lock_buffers().held(id).memory.clone();
+            let memory = |device: &GlDevice| {
+                let buffers = device.lock_buffers();
+                let memory = buffers.held(id).memory.as_ref();
+                memory.map(|memory| memory.bytes().unwrap().to_vec())
+            };
             device
                 .lock_buffers()
                 .held_mut(id)
                 .memory
                 .as_mut()
                 .expect("the buffer has a CPU side")
+                .bytes_mut()
+                .unwrap()
                 .fill(7);
             let (result, calls) = fixture.during(|| {
                 submit(&device, |encoder| {
@@ -1702,6 +1711,35 @@ mod tests {
         );
         device.free(destination);
         assert_eq!(device.lock_buffers().resolves.state(id), None);
+    }
+
+    #[test]
+    fn an_unconfirmed_resolve_destination_is_not_mapped() {
+        let (_fixture, device, [occlusion, _]) =
+            open_for_resolve(with_result_buffer(), DESKTOP, &[61, 91], Simulation::new());
+        let destination = device
+            .allocate(16, RESOLVE | BufferUsage::MAP_READ)
+            .unwrap();
+        let token = submit(&device, |encoder| {
+            device
+                .resolve_query_set(encoder, &occlusion, 0, 1, &destination, 0)
+                .unwrap();
+        })
+        .unwrap();
+        let map = || {
+            let (sender, result) = std::sync::mpsc::channel();
+            let callback = Box::new(move |value| sender.send(value).unwrap());
+            device.map_buffer_async(&destination, MapMode::Read, 0, 16, callback);
+            result.try_recv().unwrap()
+        };
+        let refused = map();
+        assert!(
+            matches!(&refused, Err(ContractError::InvalidArgument(text)) if text.contains("resolve")),
+            "{refused:?}"
+        );
+        assert_eq!(device.poll_ex(token), CompletionStateEx::Complete);
+        // 確かめた後は、用途の制限で断る。
+        assert!(matches!(map(), Err(ContractError::Unsupported { .. })));
     }
 
     /// 解決を 1 つ投入して、印と解決先を返す。

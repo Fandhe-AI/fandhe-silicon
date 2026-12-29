@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
+use super::device::TextureCopy;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -44,6 +45,8 @@ pub(super) enum Command {
         buffer: u64,
         offset: u64,
     },
+    /// バッファの中身をテクスチャへ写す。
+    CopyBufferToTexture(TextureCopy),
     /// `buffer` を `to` の用途で使う前に、shader の書き込みを見えるようにする。
     BufferBarrier { buffer: u64, to: BufferUses },
     /// テクスチャを使う前に、shader の書き込みを見えるようにする。`bits` は `glMemoryBarrier` の旗。
@@ -96,6 +99,9 @@ impl Command {
             Self::TextureBarrier { .. } => None,
             Self::CopyBuffer { src, dst, .. } => {
                 return [Some(Used::Buffer(src)), Some(Used::Buffer(dst))];
+            }
+            Self::CopyBufferToTexture(copy) => {
+                return [Some(Used::Buffer(copy.src)), Some(Used::Texture(copy.dst))];
             }
             Self::ResolveQuerySet { set, buffer, .. } => {
                 return [Some(Used::QuerySet(set)), Some(Used::Buffer(buffer))];
