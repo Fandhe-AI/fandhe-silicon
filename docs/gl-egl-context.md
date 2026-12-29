@@ -25,7 +25,7 @@
 | どちらの API でも作れなければ、両方の `eglGetError` の番号を載せた `DeviceUnavailable` | `when_neither_api_gives_a_context_both_errors_are_reported` |
 | 選んだ config の上に、ほかの context と共有しない context を作り、落とすと context を破棄してから display を手放す | `a_context_is_created_on_the_chosen_config_and_destroyed_before_the_display`・`gles_is_bound_when_the_display_has_no_desktop_gl` |
 | 作れなければ display を手放す。破棄の失敗の番号は、後の呼び出しの失敗に混ぜない | `a_display_without_a_context_is_terminated_and_nothing_is_destroyed`・`a_failed_destruction_leaves_no_error_behind` |
-| context を落とすときの順は、current にする・debug の受け取りの解除・current から外す・surface の破棄・context の破棄・`eglTerminate` | `the_context_is_released_before_the_surface_the_context_and_the_display_are_destroyed` |
+| context を落とすときの順は、surface の破棄・context の破棄・`eglTerminate`。GL の debug の受け取りを登録した context では、その前に、current にする・受け取りの解除・current から外す | `the_context_is_released_before_the_surface_the_context_and_the_display_are_destroyed` |
 | surface・context の破棄と `eglTerminate` の失敗は返さず、番号を読んで、残りの破棄と終了を続ける | `a_failed_destruction_or_termination_is_warned_and_the_rest_still_runs` |
 | 検証の旗があれば、その失敗を番号つきの警告として EGL の置き場に積む。旗が無ければ積まない | `a_failed_destruction_or_termination_is_warned_and_the_rest_still_runs`・`a_failed_termination_is_warned_only_with_the_validation_flag_even_without_a_context` |
 | EGL が 1.5 未満で `EGL_KHR_surfaceless_context` が無ければ、1×1 の pbuffer の surface を作って current にする。作れなければ context を破棄して `DeviceUnavailable` | `a_pbuffer_is_needed_only_without_a_way_to_go_surfaceless`・`a_display_without_surfaceless_contexts_gets_a_pbuffer`・`a_pbuffer_that_is_not_created_destroys_the_context` |
@@ -62,6 +62,7 @@
 受け取る関数の登録はプロセスが終わるまで残るので、この crate を含むライブラリを途中で外さないことを前提にする。
 破棄と `eglTerminate` は instance の列挙より後に走ることがあるので、その警告は後の検証の旗の instance の列挙に出る。
 `eglTerminate` は最後の利用者が落ちるときに呼ぶので、その失敗を積むのは、最後に落ちた部品が検証の旗で作られたときだけ。
+EGL のメッセージの受け取りも登録してあれば、1 つの失敗について、EGL が渡すメッセージとこの警告の両方が載ることがある。
 
 ## 完了の条件の確かめ（TASK-2599 の 8/8）
 
