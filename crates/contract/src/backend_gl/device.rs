@@ -53,9 +53,9 @@ use fandhe_silicon_core::execution::{
     ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport, ResidencyPriority,
-    ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
+    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
+    MemoryLocation, MemoryOps, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
 };
 use fandhe_silicon_core::query_set::{ResolveDestinationState, ResolveLedger};
 
@@ -1072,6 +1072,46 @@ impl MemoryOps for GlDevice {
 
     fn release_residency_set(&self, _: ResidencySetHandle) {}
 
+    fn create_heap(&self, _: &HeapDescriptor) -> Result<HeapHandle, ContractError> {
+        Err(self.refuse("create_heap"))
+    }
+
+    fn place_buffer(
+        &self,
+        _: &HeapHandle,
+        _: u64,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        Err(self.refuse("place_buffer"))
+    }
+
+    fn release_heap(&self, _: HeapHandle) {}
+
+    fn heap_max_available(&self, _: &HeapHandle, _: u64) -> Result<u64, ContractError> {
+        Err(self.refuse("heap_max_available"))
+    }
+
+    fn heap_purgeable_state(&self, _: &HeapHandle) -> Result<PurgeableState, ContractError> {
+        Err(self.refuse("heap_purgeable_state"))
+    }
+
+    fn buffer_requirements(
+        &self,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<BufferRequirements, ContractError> {
+        Err(self.refuse("buffer_requirements"))
+    }
+
+    fn dedicated_requirement(
+        &self,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<DedicatedRequirement, ContractError> {
+        Err(self.refuse("dedicated_requirement"))
+    }
+
     fn set_residency_priority(
         &self,
         _: &BufferHandle,
@@ -1309,8 +1349,8 @@ mod tests {
     use fandhe_silicon_core::allocator_report::{ResourceKind, check_allocator_report};
     use fandhe_silicon_core::device::NativeDeviceHandle;
     use fandhe_silicon_core::instance_flags::InstanceFlags;
-    use fandhe_silicon_core::memory::MemoryPlacement;
     use fandhe_silicon_core::memory::{HeldMemory, MapMode};
+    use fandhe_silicon_core::memory::{MEMORY_HEAP, MemoryPlacement};
 
     use super::super::checks::{Row, assert_calls};
     use super::super::context::MarkSource;
@@ -1903,6 +1943,7 @@ mod tests {
         let token = SubmitToken::__backend_new(1, 1, 1);
         let pipeline = PipelineHandle::__backend_new(1, 1);
         let set = || ResidencySetHandle::__backend_new(1, 1, 1);
+        let heap = || HeapHandle::__backend_new(1, 1, 1);
         let priority = ResidencyPriority::new(0.5).unwrap();
         let (memory, queue) = (device.memory(), device.queue());
         let placed =
@@ -1950,6 +1991,34 @@ mod tests {
             ),
             (memory.take_memory_events().err(), "take_memory_events"),
             (memory.allocate_placed(&placed).err(), "allocate_placed"),
+            (
+                memory
+                    .create_heap(&HeapDescriptor::new(64, BufferUsage::STORAGE))
+                    .err(),
+                "create_heap",
+            ),
+            (
+                memory
+                    .place_buffer(&heap(), 0, 4, BufferUsage::STORAGE)
+                    .err(),
+                "place_buffer",
+            ),
+            (
+                memory.heap_max_available(&heap(), 16).err(),
+                "heap_max_available",
+            ),
+            (
+                memory.heap_purgeable_state(&heap()).err(),
+                "heap_purgeable_state",
+            ),
+            (
+                memory.buffer_requirements(4, BufferUsage::STORAGE).err(),
+                "buffer_requirements",
+            ),
+            (
+                memory.dedicated_requirement(4, BufferUsage::STORAGE).err(),
+                "dedicated_requirement",
+            ),
             (
                 memory.is_write_combined(&buffer()).err(),
                 "is_write_combined",
@@ -2025,6 +2094,7 @@ mod tests {
         memory.free(buffer());
         memory.destroy(buffer());
         memory.release_residency_set(set());
+        memory.release_heap(heap());
 
         // 上の操作のどれも数えられていない。
         assert_counts(device, [0; 6], &[], &[]);
@@ -2037,6 +2107,7 @@ mod tests {
         let key = fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
         assert_eq!(device.query(key), CapabilityLevel::Unsupported);
         assert_eq!(device.query_ex(key), NOT_SUPPORTED);
+        assert_eq!(device.query_ex(MEMORY_HEAP), NOT_SUPPORTED);
         assert_eq!(*device.limits(), LIMITS);
         assert!(device.compute().is_none());
         assert!(device.textures().is_none());
@@ -2556,6 +2627,20 @@ mod tests {
                     device.release_cached_memory().err(),
                     device.allocate_placed(&placed).err(),
                     device.is_write_combined(&second).err(),
+                    device
+                        .create_heap(&HeapDescriptor::new(4, BufferUsage::STORAGE))
+                        .err(),
+                    device
+                        .place_buffer(&HeapHandle::__backend_new(1, 1, 1), 0, 4, PLAIN)
+                        .err(),
+                    device
+                        .heap_max_available(&HeapHandle::__backend_new(1, 1, 1), 16)
+                        .err(),
+                    device
+                        .heap_purgeable_state(&HeapHandle::__backend_new(1, 1, 1))
+                        .err(),
+                    device.buffer_requirements(4, PLAIN).err(),
+                    device.dedicated_requirement(4, PLAIN).err(),
                     device
                         .prefetch_buffer(&second, 0, 4, MemoryLocation::Device)
                         .err(),

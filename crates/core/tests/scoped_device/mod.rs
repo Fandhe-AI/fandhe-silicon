@@ -50,9 +50,9 @@ use fandhe_silicon_core::interop::{
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryAdvice, MemoryLocation, MemoryOps, MemoryPlacement, ResidencyPriority,
-    ResidencySetHandle,
+    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
+    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryLocation,
+    MemoryOps, MemoryPlacement, PurgeableState, ResidencyPriority, ResidencySetHandle,
 };
 #[cfg(feature = "native-blocking-wait")]
 use fandhe_silicon_core::native_kernel::{
@@ -591,6 +591,75 @@ impl MemoryOps for Counted {
     ) -> Result<(), ContractError> {
         self.op("discard_and_prefetch_buffer");
         self.result(())
+    }
+
+    fn create_heap(&self, desc: &HeapDescriptor) -> Result<HeapHandle, ContractError> {
+        self.op("create_heap");
+        self.args
+            .borrow_mut()
+            .extend([desc.byte_len(), u64::from(desc.usage().bits())]);
+        self.result(heap_handle())
+    }
+
+    fn place_buffer(
+        &self,
+        heap: &HeapHandle,
+        offset: u64,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        self.op("place_buffer");
+        let args = [
+            heap.__backend_id(),
+            offset,
+            byte_len,
+            u64::from(usage.bits()),
+        ];
+        self.args.borrow_mut().extend(args);
+        self.result(BufferHandle::__backend_new(1, 13, 1, byte_len, usage))
+    }
+
+    fn release_heap(&self, heap: HeapHandle) {
+        self.op("release_heap");
+        self.args.borrow_mut().push(heap.__backend_id());
+    }
+
+    fn heap_max_available(&self, heap: &HeapHandle, alignment: u64) -> Result<u64, ContractError> {
+        self.op("heap_max_available");
+        self.args
+            .borrow_mut()
+            .extend([heap.__backend_id(), alignment]);
+        self.result(768)
+    }
+
+    fn heap_purgeable_state(&self, heap: &HeapHandle) -> Result<PurgeableState, ContractError> {
+        self.op("heap_purgeable_state");
+        self.args.borrow_mut().push(heap.__backend_id());
+        self.result(PurgeableState::Volatile)
+    }
+
+    fn buffer_requirements(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferRequirements, ContractError> {
+        self.op("buffer_requirements");
+        self.args
+            .borrow_mut()
+            .extend([byte_len, u64::from(usage.bits())]);
+        self.result(BufferRequirements::__backend_new(96, 32))
+    }
+
+    fn dedicated_requirement(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<DedicatedRequirement, ContractError> {
+        self.op("dedicated_requirement");
+        self.args
+            .borrow_mut()
+            .extend([byte_len, u64::from(usage.bits())]);
+        self.result(DedicatedRequirement::Preferred)
     }
 }
 
@@ -2876,6 +2945,45 @@ pub fn residency_set() -> ResidencySetHandle {
     ResidencySetHandle::__backend_new(1, 61, 1)
 }
 
+/// 試験用のヒープのハンドル。
+pub fn heap_handle() -> HeapHandle {
+    HeapHandle::__backend_new(1, 71, 1)
+}
+
+/// 包みのヒープの操作に渡した値と中の戻り値が、変わらずに届くこと。`args` は中の `Counted` の欄。
+pub fn check_heap_arguments(device: &dyn Device, args: &RefCell<Vec<u64>>) {
+    let memory = device.memory();
+    let storage = BufferUsage::STORAGE;
+    let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD;
+    let heap = memory
+        .create_heap(&HeapDescriptor::new(4096, usage))
+        .unwrap();
+    assert_eq!(heap.__backend_id(), 71);
+    let placed = memory.place_buffer(&heap, 256, 80, storage).unwrap();
+    assert_eq!((placed.size(), placed.usage()), (80, storage));
+    assert_eq!(memory.heap_max_available(&heap, 16), Ok(768));
+    assert_eq!(
+        memory.heap_purgeable_state(&heap),
+        Ok(PurgeableState::Volatile)
+    );
+    assert_eq!(
+        memory.buffer_requirements(72, usage),
+        Ok(BufferRequirements::__backend_new(96, 32))
+    );
+    assert_eq!(
+        memory.dedicated_requirement(88, storage),
+        Ok(DedicatedRequirement::Preferred)
+    );
+    memory.release_heap(heap);
+    let (all, one) = (u64::from(usage.bits()), u64::from(storage.bits()));
+    assert_eq!(
+        *args.borrow(),
+        [
+            4096, all, 71, 256, 80, one, 71, 16, 71, 72, all, 88, one, 71
+        ]
+    );
+}
+
 /// 試験用の常駐の優先度。
 pub fn residency_priority() -> ResidencyPriority {
     ResidencyPriority::new(0.5).expect("a value in the range")
@@ -2965,6 +3073,32 @@ fn base_failable() -> Vec<Failable> {
         }),
         ("set_residency_limit", |d| {
             d.memory().set_residency_limit(Some(64))
+        }),
+        ("create_heap", |d| {
+            d.memory()
+                .create_heap(&HeapDescriptor::new(64, BufferUsage::STORAGE))
+                .map(drop)
+        }),
+        ("place_buffer", |d| {
+            d.memory()
+                .place_buffer(&heap_handle(), 0, 8, BufferUsage::STORAGE)
+                .map(drop)
+        }),
+        ("heap_max_available", |d| {
+            d.memory().heap_max_available(&heap_handle(), 16).map(drop)
+        }),
+        ("heap_purgeable_state", |d| {
+            d.memory().heap_purgeable_state(&heap_handle()).map(drop)
+        }),
+        ("buffer_requirements", |d| {
+            d.memory()
+                .buffer_requirements(8, BufferUsage::STORAGE)
+                .map(drop)
+        }),
+        ("dedicated_requirement", |d| {
+            d.memory()
+                .dedicated_requirement(8, BufferUsage::STORAGE)
+                .map(drop)
         }),
         ("set_memory_limit", |d| d.memory().set_memory_limit(Some(4))),
         ("release_cached_memory", |d| {
@@ -3172,6 +3306,7 @@ fn base_others() -> Vec<Other> {
         ("release_residency_set", |d| {
             d.memory().release_residency_set(residency_set())
         }),
+        ("release_heap", |d| d.memory().release_heap(heap_handle())),
         ("pending_release_count", |d| {
             let _ = d.memory().pending_release_count();
         }),

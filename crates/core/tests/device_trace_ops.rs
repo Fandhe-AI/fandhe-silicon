@@ -18,7 +18,9 @@ use fandhe_silicon_core::execution::{
     DispatchOptions, ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput,
     ThreadgroupMemory,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode, ResidencyPriority};
+use fandhe_silicon_core::memory::{
+    BufferHandle, BufferUsage, HeapDescriptor, MapMode, ResidencyPriority,
+};
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::scoped_device::{
     __backend_scoped, __backend_scoped_with_trace, __backend_unscoped,
@@ -27,12 +29,13 @@ use fandhe_silicon_core::scoped_device::{
 use scoped_device::{Counted, Ports, failable, others, port_failable, timed};
 
 /// `Result` を返さない操作のうち、行を書くもの。
-const RECORDED_OTHERS: [&str; 12] = [
+const RECORDED_OTHERS: [&str; 13] = [
     "download_async",
     "map_async",
     "free",
     "MemoryOps::destroy",
     "release_residency_set",
+    "release_heap",
     "create_encoder",
     "destroy_texture",
     "destroy_view",
@@ -307,6 +310,37 @@ fn residency_operations_are_written_with_their_numbers() {
             "queue.submit_with_residency_sets ok encoder=42 after=7 set=61 set=61 sequence=105"
                 .to_string(),
             "memory.release_residency_set ok set=61".to_string(),
+        ]
+    );
+}
+
+/// TASK-1817 のポインタ。
+#[test]
+fn heap_operations_are_written_with_their_numbers() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let memory = device.memory();
+    let usage = BufferUsage::STORAGE;
+    let heap = memory
+        .create_heap(&HeapDescriptor::new(4096, usage))
+        .unwrap();
+    memory.place_buffer(&heap, 256, 80, usage).unwrap();
+    memory.heap_max_available(&heap, 16).unwrap();
+    memory.heap_purgeable_state(&heap).unwrap();
+    memory.buffer_requirements(72, usage).unwrap();
+    memory.dedicated_requirement(88, usage).unwrap();
+    memory.release_heap(heap);
+    let bits = usage.bits();
+    assert_eq!(
+        recording.take(),
+        [
+            format!("memory.create_heap ok bytes=4096 usage={bits} id=71"),
+            format!("memory.place_buffer ok heap=71 offset=256 bytes=80 usage={bits} id=13"),
+            "memory.heap_max_available ok heap=71 alignment=16 bytes=768".to_string(),
+            "memory.heap_purgeable_state ok heap=71".to_string(),
+            format!("memory.buffer_requirements ok bytes=72 usage={bits} size=96 alignment=32"),
+            format!("memory.dedicated_requirement ok bytes=88 usage={bits}"),
+            "memory.release_heap ok heap=71".to_string(),
         ]
     );
 }

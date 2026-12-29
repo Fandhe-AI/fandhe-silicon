@@ -1,4 +1,4 @@
-//! メモリの常駐の能力の鍵の定数と一覧（TASK-1826 のポインタ）と、統合メモリの能力の鍵の定数と一覧（TASK-1814 のポインタ）。
+//! メモリの常駐の能力の鍵の定数と一覧（TASK-1826 のポインタ）、統合メモリの能力の鍵の定数と一覧（TASK-1814 のポインタ）、ヒープの能力の鍵（TASK-1817 のポインタ）。
 //!
 //! 鍵は静的な定数（`FeatureId`）で、能力問合せの口（`capability` モジュール）へ渡して使う。
 //! 鍵があることは、その機能を使えることを意味しない。値は問合せの結果で決まる。
@@ -49,6 +49,11 @@ pub const RESIDENCY_CAPABILITY_KEYS: &[FeatureId] = &[
 /// WebGPU に無い操作の鍵で、`STRICT_WEBGPU_COMPLIANCE` を立てた device は、置き場を指定した確保と、
 /// それに続く操作をこの鍵で拒む。
 pub const MEMORY_PLACEMENT: FeatureId = FeatureId("cap:MEMORY_PLACEMENT");
+
+/// 明示のヒープと、大きさの問合せの操作（`MemoryOps::create_heap` ほか）を使えるかを問う鍵。
+///
+/// WebGPU に無い操作の鍵で、`STRICT_WEBGPU_COMPLIANCE` を立てた device は、それらの操作をこの鍵で拒む。
+pub const MEMORY_HEAP: FeatureId = FeatureId("cap:MEMORY_HEAP");
 
 /// device が統合メモリか（CPU と GPU が同じメモリを写しなしに使えるか）を問う鍵。
 pub const UNIFIED_MEMORY: FeatureId = FeatureId("cap:UNIFIED_MEMORY");

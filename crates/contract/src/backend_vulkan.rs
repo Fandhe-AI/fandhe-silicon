@@ -4321,6 +4321,9 @@ impl Capabilities for VulkanDevice {
         if let Some(q) = crate::placement_support::placement_query(false, feature) {
             return q;
         }
+        if let Some(q) = crate::placement_support::heap_query(false, feature) {
+            return q;
+        }
         // 統合メモリかを読む手段はつないでいないので、`UNIFIED_MEMORY` は `S0`。
         if let Some(q) = unified_memory_query(None, ManagedMemory::NoApi, feature) {
             return q;
@@ -4887,6 +4890,8 @@ impl MemoryOps for VulkanDevice {
     refuse_placed_allocation!(BACKEND);
 
     refuse_managed_memory_ops!(BACKEND);
+
+    refuse_heap_ops!(BACKEND);
 
     /// 対応付けを持たないので、呼び出しの中で callback を 1 回呼んで拒む。値は `map_unsupported` が決める。
     fn map_async(
