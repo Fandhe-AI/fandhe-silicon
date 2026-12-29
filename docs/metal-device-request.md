@@ -6,7 +6,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ## 記録の所在
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-158。ポインタのみ）。内容・理由・経緯は本書に置かない。
-依存の承認の記録は `deps-approved.toml`（`objc2`・`objc2-foundation`・`objc2-metal`・`objc2-core-graphics` の 4 件）。
+依存の承認の記録は `deps-approved.toml`（`objc2`・`objc2-foundation`・`objc2-metal`・`objc2-core-graphics`・`block2` の 5 件）。
 
 ## 所在
 
