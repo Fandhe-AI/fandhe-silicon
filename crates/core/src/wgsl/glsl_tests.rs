@@ -1,6 +1,7 @@
 //! GLSL への変換の試験（TASK-2657）。期待は手で書いた字句と照らす。GLSL のコンパイラは通さない。
 
 use super::cuda_c_tests::{Caps, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
+use super::glsl::HELPERS;
 use super::msl_tests::{BODIES, REFUSED, module};
 use super::{__backend_translate_glsl, ValidatedCompute, validate_compute_for_slots};
 use crate::capability::BackendKind;
@@ -217,8 +218,7 @@ fn the_whole_source_of_a_small_entry() {
             layout(std430) buffer B0 { uint b0[]; };\n\
             uniform uint n0;\n\
             layout(std430) buffer B3 { uint b3[]; };\n\
-            uniform uint n3;\n\
-            bool is_nan(float x) {\n",
+            uniform uint n3;\n",
         ),
         (
             310,
@@ -230,15 +230,14 @@ fn the_whole_source_of_a_small_entry() {
             layout(std430, binding = 7) buffer B0 { uint b0[]; };\n\
             uniform uint n0;\n\
             layout(std430, binding = 2) buffer B3 { uint b3[]; };\n\
-            uniform uint n3;\n\
-            bool is_nan(float x) {\n",
+            uniform uint n3;\n",
         ),
     ] {
         // デスクトップは番号の表を使わない。
         let (source, listed) =
             __backend_translate_glsl(&v, version, es, &[(3, 2), (0, 7)]).unwrap();
-        assert!(source.starts_with(head), "{source}");
-        assert!(source.ends_with(&format!("}}\n{ADD_ONE_MAIN}")), "{source}");
+        let expected = format!("{head}{}\n{ADD_ONE_MAIN}", HELPERS.join("\n"));
+        assert_eq!(source, expected);
         assert_eq!(listed, table);
     }
 }
@@ -343,6 +342,13 @@ fn integer_division_minimum_and_boolean_operators() {
     );
     assert!(out.contains("= v7 && v8;"), "{out}");
     assert!(out.contains(" || v7;"), "{out}");
+}
+
+/// 符号つきの添字は、負の値を個数より小さくならない値にする。
+#[test]
+fn a_negative_index_is_out_of_range() {
+    let out = desktop(&module("var k: i32; var a: array<u32, 4>; a[k] = 1u;"), "e");
+    assert!(out.contains(" < 0 ? 4294967295u : uint("), "{out}");
 }
 
 #[test]

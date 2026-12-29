@@ -20,7 +20,7 @@ const MIN_ES_VERSION: u16 = 310;
 const ES_FMA_VERSION: u16 = 320;
 
 /// 利用者の綴りを含まない補助の関数。
-const HELPERS: &[&str] = &[
+pub(super) const HELPERS: &[&str] = &[
     "bool is_nan(float x) {",
     "  return (floatBitsToUint(x) & 0x7fffffffu) > 0x7f800000u;",
     "}",
