@@ -163,6 +163,34 @@ impl QuerySets {
         }
         gl.write_results_to_buffer(into, &results)
     }
+
+    /// `id` の組の `first` 番から `count` 個の query の名前の写し。読まない場所は `None`。範囲が組の外なら `None`。
+    ///
+    /// 読まないのは、書いていない query と、始めたままの query。
+    fn readable(&self, id: u64, first: u32, count: u32) -> Option<Vec<Option<Query>>> {
+        let set = self.get(id);
+        let start = usize::try_from(first).ok()?;
+        let end = start.checked_add(usize::try_from(count).ok()?)?;
+        let names = set.names.get(start..end)?;
+        let written = set.written.get(start..end)?;
+        let readable = names.iter().zip(written);
+        Some(
+            readable
+                .map(|(query, &written)| written.then(|| query.copied()))
+                .collect(),
+        )
+    }
+}
+
+/// query の結果を CPU 側へ読み、1 件 8 バイトで並びの順に並べる。`None` の場所は 0。結果が出るまで戻らない。
+fn read_results(gl: &Current<'_>, queries: &[Option<Query>]) -> Vec<u8> {
+    queries
+        .iter()
+        .flat_map(|query| {
+            let value = query.as_ref().map_or(0, |query| gl.query_result(query));
+            value.to_ne_bytes()
+        })
+        .collect()
 }
 
 /// 1 つの組の query を全部消す。
@@ -423,11 +451,51 @@ impl GlDevice {
         })
     }
 
-    /// `ResolveQuerySet` の実行。0 で作った一時の buffer に結果を書かせ、解決先の範囲へ写す。
-    /// 書いていない query の場所は 0 になる。
+    /// `ResolveQuerySet` の実行。書いていない query の場所は 0 になる。
+    ///
+    /// - GL の buffer を持つ解決先で、query の結果を buffer へ書かせられる context では、0 で作った一時の buffer に
+    ///   書かせて写す。ほかは CPU 側へ読み、GL の buffer か CPU 側のメモリへ書く。読みは、結果が出るまで戻らない。
     ///
     /// `Err` は、解決先へ何も写さなかったときの操作の名前。
     pub(super) fn run_resolve(
+        &self,
+        gl: &Current<'_>,
+        set: u64,
+        first: u32,
+        count: u32,
+        id: u64,
+        offset: u64,
+    ) -> Result<(), &'static str> {
+        let has_name = self.lock_buffers().name(id).is_some();
+        if has_name && self.has_query_result_buffer(gl) {
+            return self.copy_results(gl, set, first, count, id, offset);
+        }
+        // 読みは結果を待つので、バッファの錠の外で行う。順番を持つ間は、解決先は消えない。
+        // 問合せの組の錠は名前を写す間だけ持つ。順番を持つ間は、写した名前の query は GL から消されない。
+        let queries = self.lock_query_sets().readable(set, first, count);
+        let bytes = read_results(gl, &queries.ok_or(RESOLVE_OP)?);
+        let mut buffers = self.lock_buffers();
+        let buffer = buffers.held_mut(id);
+        let size = u64::from(count) * QUERY_SIZE;
+        let range = range_within(offset, size, buffer.byte_len).ok_or(RESOLVE_OP)?;
+        let Some(name) = &buffer.name else {
+            let memory = buffer.memory.as_mut();
+            memory
+                .and_then(|memory| memory.get_mut(range))
+                .ok_or(RESOLVE_OP)?
+                .copy_from_slice(&bytes);
+            return Ok(());
+        };
+        let (offset, _) = gl_span(&range).ok_or(RESOLVE_OP)?;
+        let target = target_of(buffer.usage);
+        gl.bind_buffer(target, Some(name));
+        gl.write_buffer(target, offset, &bytes);
+        gl.bind_buffer(target, None);
+        Ok(())
+    }
+
+    /// 0 で作った一時の buffer に結果を書かせ、解決先の範囲へ写す。解決先は GL の buffer を持つこと。
+    fn copy_results(
         &self,
         gl: &Current<'_>,
         set: u64,
@@ -1248,7 +1316,9 @@ mod tests {
 
     /// 解決の実行で見る呼び出しだけを、名前と引数にする。
     fn resolve_calls(calls: &[Logged]) -> Vec<String> {
-        const SEEN: [GlCall; 5] = [
+        const SEEN: [GlCall; 7] = [
+            GlCall::BufferSubData,
+            GlCall::GetQueryObjectuiv,
             GlCall::BufferData,
             GlCall::GetQueryObjectui64v,
             GlCall::CopyBufferSubData,
@@ -1411,41 +1481,100 @@ mod tests {
         assert_eq!(result, Err(ContractError::DeviceMismatch));
     }
 
-    // GL-98・GL-314
+    // GL-98・GL-315
     #[test]
-    fn a_resolve_is_refused_at_the_submission_where_it_cannot_be_written() {
-        let cases = [
-            (SAMPLE.gl, DESKTOP, RESOLVE),
-            (with_result_buffer(), ES, RESOLVE),
-            // GL の buffer を持たない解決先。
-            (
-                with_result_buffer(),
-                DESKTOP,
-                RESOLVE | BufferUsage::MAP_WRITE,
-            ),
-        ];
-        for (values, context, usage) in cases {
+    fn a_resolve_without_the_extension_reads_the_results_and_updates_the_buffer() {
+        let value = 0x0102_0304_0506_0708_u64;
+        let simulation = Simulation::new().answering(UI64V, &[value]);
+        let (fixture, device, [_, timestamp]) =
+            open_for_resolve(SAMPLE.gl, DESKTOP, &[61], simulation);
+        let destination = device.allocate(512, RESOLVE).unwrap();
+        let (result, calls) = fixture.during(|| {
+            submit(&device, |encoder| {
+                device.write_timestamp(encoder, &timestamp, 1).unwrap();
+                device
+                    .resolve_query_set(encoder, &timestamp, 0, 2, &destination, 256)
+                    .unwrap();
+            })
+        });
+        let token = result.unwrap();
+        let bytes = [[0; 8], value.to_ne_bytes()].concat();
+        assert_eq!(
+            resolve_calls(&calls),
+            [
+                "glGetQueryObjectui64v(74)".to_owned(),
+                format!("glBufferSubData(0x8892 offset=256 {bytes:?})"),
+            ]
+        );
+        assert_eq!(device.poll_ex(token), CompletionStateEx::Complete);
+    }
+
+    // GL-315
+    #[test]
+    fn a_resolve_on_es_widens_the_32_bit_results() {
+        let uiv = Call::Gl(GlCall::GetQueryObjectuiv);
+        // ES では、拡張の名前があっても buffer へは書かせない。
+        let values = GlValues {
+            version: Some("OpenGL ES 3.0 Simulated"),
+            ..with_result_buffer()
+        };
+        let simulation = Simulation::new().answering(uiv, &[u64::from(u32::MAX)]);
+        let (fixture, device, [occlusion, _]) = open_for_resolve(values, ES, &[61], simulation);
+        let destination = device.allocate(16, RESOLVE).unwrap();
+        let (result, calls) = fixture.during(|| {
+            submit(&device, |encoder| {
+                device.begin_query(encoder, &occlusion, 0).unwrap();
+                device.end_query(encoder).unwrap();
+                device
+                    .resolve_query_set(encoder, &occlusion, 0, 2, &destination, 0)
+                    .unwrap();
+            })
+        });
+        result.unwrap();
+        let bytes = [u64::from(u32::MAX).to_ne_bytes(), [0; 8]].concat();
+        assert_eq!(
+            resolve_calls(&calls),
+            [
+                "glGetQueryObjectuiv(71)".to_owned(),
+                format!("glBufferSubData(0x8892 offset=0 {bytes:?})"),
+            ]
+        );
+    }
+
+    // GL-315
+    #[test]
+    fn a_resolve_into_a_cpu_only_buffer_writes_its_memory_at_the_offset() {
+        // 拡張があっても、GL の buffer の無い解決先は CPU 側へ読む。
+        for values in [SAMPLE.gl, with_result_buffer()] {
+            let simulation = Simulation::new().answering(UI64V, &[5]);
             let (fixture, device, [occlusion, _]) =
-                open_for_resolve(values, context, &[61], Simulation::new());
-            let destination = device.allocate(16, usage).unwrap();
-            let mut encoder = device.create_encoder();
-            device
-                .resolve_query_set(&mut encoder, &occlusion, 0, 1, &destination, 0)
+                open_for_resolve(values, DESKTOP, &[], simulation);
+            let destination = device
+                .allocate(512, RESOLVE | BufferUsage::MAP_WRITE)
                 .unwrap();
-            let (result, calls) =
-                fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
-            assert_eq!(
-                result,
-                Err(ContractError::Unsupported {
-                    op: "submit",
-                    backend: BACKEND,
-                }),
-                "{context:?} {usage:?}"
-            );
-            assert!(resolve_calls(&calls).is_empty(), "{calls:?}");
-            let buffers = device.lock_buffers();
-            assert_eq!(buffers.resolves.state(destination.__backend_id()), None);
-            assert_eq!(buffers.held(destination.__backend_id()).last_use, 0);
+            let id = destination.__backend_id();
+            let memory = |device: &GlDevice| device.lock_buffers().held(id).memory.clone();
+            device
+                .lock_buffers()
+                .held_mut(id)
+                .memory
+                .as_mut()
+                .expect("the buffer has a CPU side")
+                .fill(7);
+            let (result, calls) = fixture.during(|| {
+                submit(&device, |encoder| {
+                    device.begin_query(encoder, &occlusion, 1).unwrap();
+                    device.end_query(encoder).unwrap();
+                    device
+                        .resolve_query_set(encoder, &occlusion, 0, 2, &destination, 256)
+                        .unwrap();
+                })
+            });
+            result.unwrap();
+            assert_eq!(resolve_calls(&calls), ["glGetQueryObjectui64v(72)"]);
+            let mut expected = vec![7; 512];
+            expected[256..272].copy_from_slice(&[[0; 8], 5_u64.to_ne_bytes()].concat());
+            assert_eq!(memory(&device), Some(expected));
         }
     }
 
@@ -1686,6 +1815,52 @@ mod tests {
             matches!(state, Some(ResolveDestinationState::Unconfirmed { .. })),
             "{state:?}"
         );
+    }
+
+    // GL-315
+    #[test]
+    fn a_resolve_waiting_for_a_result_leaves_the_query_sets_unlocked() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc::channel;
+
+        let simulation = Simulation::new().answering(UI64V, &[5]);
+        let (fixture, device, [occlusion, _]) =
+            open_for_resolve(SAMPLE.gl, DESKTOP, &[61], simulation);
+        let destination = device.allocate(16, RESOLVE).unwrap();
+        let (reached, at_the_read) = channel();
+        let (finished, others) = channel();
+        let done_meanwhile = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&done_meanwhile);
+        fixture.source.simulation.before_next(UI64V, move || {
+            reached.send(()).ok();
+            let others = others.recv_timeout(Duration::from_secs(2));
+            seen.store(others.is_ok(), Ordering::Release);
+        });
+        let (result, calls) = std::thread::scope(|scope| {
+            let (device, occlusion) = (&device, &occlusion);
+            scope.spawn(move || {
+                at_the_read.recv_timeout(Duration::from_secs(5)).unwrap();
+                let mut encoder = device.create_encoder();
+                device.begin_query(&mut encoder, occlusion, 1).unwrap();
+                device.destroy_query_set(occlusion);
+                finished.send(()).ok();
+            });
+            fixture.during(|| {
+                submit(device, |encoder| {
+                    device.begin_query(encoder, occlusion, 0).unwrap();
+                    device.end_query(encoder).unwrap();
+                    device
+                        .resolve_query_set(encoder, occlusion, 0, 1, &destination, 0)
+                        .unwrap();
+                })
+            })
+        });
+        result.unwrap();
+        assert!(done_meanwhile.load(Ordering::Acquire));
+        // 消す側は順番を取るので、読む前には消えない。
+        let position = |call: GlCall| calls.iter().position(|seen| seen.call == Call::Gl(call));
+        let read = position(GlCall::GetQueryObjectui64v).expect("the result is read");
+        assert!(position(GlCall::DeleteQueries).is_none_or(|deleted| read < deleted));
     }
 
     // GL-314

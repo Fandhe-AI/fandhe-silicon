@@ -340,6 +340,13 @@ pub(super) struct Sampler(NonZeroU32);
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Query(NonZeroU32);
 
+impl Query {
+    /// 同じ名前を指す値。名前を消す側は context の順番を取るので、写しは順番を持つ間だけ使う。
+    pub(super) fn copied(&self) -> Self {
+        Self(self.0)
+    }
+}
+
 const GL_RENDERBUFFER: u32 = 0x8D41;
 const GL_MAP_READ_BIT: u32 = 0x0001;
 const GL_QUERY_RESULT: u32 = 0x8866;

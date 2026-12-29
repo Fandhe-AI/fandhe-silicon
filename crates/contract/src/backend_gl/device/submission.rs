@@ -357,12 +357,6 @@ impl GlDevice {
                 backend: BACKEND,
                 detail: "submission number space is exhausted".to_owned(),
             })?;
-        // 表の錠を取る前に、GL に聞く。解決の無い投入は聞かない。
-        let result_buffer = recordings
-            .iter()
-            .flatten()
-            .any(|command| matches!(command, Command::ResolveQuerySet { .. }))
-            && self.has_query_result_buffer(gl);
         {
             // 照らしてから書き終えるまで、どの表も放さない。間に解放されると、使用中にならずに消える。
             let mut tables = Tables {
@@ -386,10 +380,6 @@ impl GlDevice {
             let is_not_run = |command: &Command| match command {
                 Command::Bind { .. } => true,
                 Command::WriteTimestamp { .. } => !gl.has_query_counter(),
-                // 解決先が GL の buffer を持たないか、結果を buffer へ書かせられない context。
-                Command::ResolveQuerySet { buffer, .. } => {
-                    !result_buffer || tables.buffers.name(*buffer).is_none()
-                }
                 _ => false,
             };
             if recordings.iter().flatten().any(is_not_run) {

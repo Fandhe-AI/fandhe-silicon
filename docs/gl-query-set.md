@@ -8,7 +8,7 @@ GL の背後実装が、問合せの種類から GL の target を選ぶ関数�
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 選ぶ関数 | `crates/contract/src/backend_gl/query.rs` の `target`。`#![forbid(unsafe_code)]` で、GL を呼ばない | 同ファイル |
-| GL の呼び出し | `crates/contract/src/backend_gl/gl.rs` の `Current::create_query`・`delete_query`・`begin_query`・`end_query`・`write_timestamp`・`write_results_to_buffer`（[gl-backend-skeleton](gl-backend-skeleton.md)） | 同ファイル |
+| GL の呼び出し | `crates/contract/src/backend_gl/gl.rs` の `Current::create_query`・`delete_query`・`begin_query`・`end_query`・`write_timestamp`・`write_results_to_buffer`・`query_result`・`write_buffer`（[gl-backend-skeleton](gl-backend-skeleton.md)） | 同ファイル |
 | 作成と破棄 | `crates/contract/src/backend_gl/device/query_sets.rs` の `GlDevice::create_query_set`・`destroy_query_set` | 同ファイル |
 | 命令の記録 | 同じファイルの `GlDevice::begin_query`・`end_query`・`write_timestamp`。命令は `crates/contract/src/backend_gl/encoder.rs` の `Command`（[gl-command-encoder](gl-command-encoder.md)） | 同ファイル |
 | 命令の実行 | 同じファイルの `QuerySets::begin`・`end`・`write_timestamp`。投入（[gl-submit](gl-submit.md)）が順番の間に呼ぶ | 同ファイル |
@@ -82,7 +82,7 @@ GL の背後実装が、問合せの種類から GL の target を選ぶ関数�
 | 破棄した組を使う投入は `InvalidArgument` で、命令を 1 つも送らない | `a_submission_with_a_released_set_is_refused_without_calling_gl` |
 | 照らした後に別のスレッドが組を破棄しても、その投入は同じ query を使う | `a_set_destroyed_while_its_submission_runs_keeps_its_queries` |
 
-- 結果は CPU 側へ読み出さない。buffer へ書かせる動きは、下の「解決」。模擬は、問合せの値を持たない
+- 結果の読み出しと書き込みは、下の「解決」
 
 コマンドは、上の節のものと同じ。
 
@@ -93,10 +93,11 @@ GL の背後実装が、問合せの種類から GL の target を選ぶ関数�
 | 事実 | 試験 |
 | ---- | ---- |
 | 記録の時点に照らし、断ると列は変わらない。GL は呼ばない。個数 0 は何も足さない | `a_resolve_is_refused_at_the_record_without_gl` |
-| 実行は、0 で作った一時の buffer に結果を書かせ、`glCopyBufferSubData` で解決先の範囲へ写して、一時の buffer を消す | `a_resolve_reads_only_written_queries_into_a_zeroed_buffer_and_copies_it` |
-| 書いていない query と、始めたままの query は読まない。その場所には 0 が入り、待たない | `a_resolve_of_nothing_written_copies_zeros_without_reading`・`a_query_begun_again_is_read_after_it_is_ended` |
+| デスクトップの context で拡張 `GL_ARB_query_buffer_object`・`GL_AMD_query_buffer_object` のどちらかがあり、解決先が GL の buffer を持つときは、0 で作った一時の buffer に結果を書かせ、`glCopyBufferSubData` で解決先の範囲へ写して、一時の buffer を消す | `a_resolve_reads_only_written_queries_into_a_zeroed_buffer_and_copies_it` |
 | 結果の書き込み先は、`GL_QUERY_BUFFER` に束縛できたと GL が答えたときだけ使う | `driver_query_results_are_written_only_while_the_buffer_is_bound`・`simulated_query_results_need_one_of_the_extensions` |
-| 拡張 `GL_ARB_query_buffer_object`・`GL_AMD_query_buffer_object` のどちらも無い context、GLES、GL の buffer を持たない解決先では、投入が `Unsupported`。番号を使わず、どの物も使用中にしない | `a_resolve_is_refused_at_the_submission_where_it_cannot_be_written` |
+| ほかは結果を CPU 側へ読み（GLES は `glGetQueryObjectuiv` の値を 64 ビットに広げる）、`glBufferSubData` で解決先の範囲へ書く。GL の buffer を持たない解決先は CPU 側のメモリへ書く。読みは結果が出るまで戻らない | `a_resolve_without_the_extension_reads_the_results_and_updates_the_buffer`・`a_resolve_on_es_widens_the_32_bit_results`・`a_resolve_into_a_cpu_only_buffer_writes_its_memory_at_the_offset` |
+| 書いていない query と、始めたままの query は読まない。その場所には 0 が入り、待たない | `a_resolve_of_nothing_written_copies_zeros_without_reading`・`a_query_begun_again_is_read_after_it_is_ended` |
+| CPU 側へ読んで待つ間、問合せの組の錠は持たない。ほかのスレッドは問合せの記録と組の破棄ができ、query が GL から消えるのは読んだ後 | `a_resolve_waiting_for_a_result_leaves_the_query_sets_unlocked` |
 | 解決先は、呼び出し側がその投入の印の `poll`・`poll_ex`・`wait_blocking` で完了を確かめるまで、後の投入・解決の記録・CPU 側への読み出しで `InvalidArgument`。`poll_device`・`wait_device` は確かめた状態にしない | `a_destination_is_used_only_after_the_caller_confirms_its_submission`・`only_wait_blocking_confirms_a_destination_among_the_waits`・`an_unconfirmed_destination_is_not_read_by_the_host`・`a_token_of_another_device_does_not_confirm_a_destination`・`a_copy_from_an_unconfirmed_destination_is_refused` |
 | 同じ投入の中で、解決より後に解決先を使う記録は `InvalidArgument`。前の使用は断らない | `a_use_after_the_resolve_in_the_same_submission_is_refused` |
 | 書けなかった解決を含む投入は失敗になり、解決先は解放まで確かめていないまま | `a_failed_resolve_keeps_the_destination_unconfirmed_until_it_is_freed` |
