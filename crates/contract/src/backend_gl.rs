@@ -26,6 +26,7 @@ mod pipeline_input;
 mod query;
 mod sampler;
 mod texture;
+mod transition;
 mod version;
 
 #[cfg(test)]

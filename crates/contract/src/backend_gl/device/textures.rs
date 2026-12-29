@@ -329,6 +329,13 @@ impl GlDevice {
         Ok(TextureView::__backend_new(texture, generation, id, self.id))
     }
 
+    /// ハンドルがこの device の表に在るかを照らす。
+    ///
+    /// エラー: ほかの device のハンドルは `DeviceMismatch`、表に無いハンドルは `InvalidArgument`。
+    pub(super) fn check_texture(&self, handle: &TextureHandle) -> Result<(), ContractError> {
+        self.with_texture(handle, |_| ())
+    }
+
     /// view を破棄する。この device の表に無い view では何もしない。GL は呼ばない。
     ///
     /// 記録した命令はテクスチャを指すので、破棄した後も使える。

@@ -31,6 +31,12 @@ pub(super) enum Target {
     CopyWrite = 0x8F37,
     /// `GL_QUERY_BUFFER`。用途からは選ばない。query の結果を書かせる間だけ束縛する。
     Query = 0x9192,
+    /// `GL_DRAW_INDIRECT_BUFFER`。用途の遷移の barrier の間だけ束縛する。
+    DrawIndirect = 0x8F3F,
+    /// `GL_PIXEL_PACK_BUFFER`。扱いは `DrawIndirect` と同じ。
+    PixelPack = 0x88EB,
+    /// `GL_PIXEL_UNPACK_BUFFER`。扱いは `DrawIndirect` と同じ。
+    PixelUnpack = 0x88EC,
 }
 
 /// `glBufferData` に渡す使い方の値。

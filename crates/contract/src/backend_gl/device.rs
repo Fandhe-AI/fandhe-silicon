@@ -20,6 +20,7 @@ mod samplers;
 mod submission;
 mod textures;
 mod transfers;
+mod transitions;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
