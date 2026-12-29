@@ -1,10 +1,14 @@
-//! `ScopedDevice` の計算・テクスチャ・計測・パイプラインのキャッシュ・外部連携・ネイティブの操作（TASK-140 のポインタ）。
+//! `ScopedDevice` の計算・テクスチャ・束縛・計測・パイプラインのキャッシュ・外部連携・ネイティブの操作（TASK-140 のポインタ）。
 //!
 //! 各操作は中の device の同じ名前の method を 1 回だけ呼ぶ。`Result` を返す操作は `run` を通り、
 //! 中の口が無くなっていれば `Unsupported` を返す。`Result` を返さない操作は中へ渡すだけで、口が無ければ何も返さない・何もしない。
 //! 記録に書く欄は、識別子・大きさ・オフセット・個数だけで、外部のハンドルの値は書かない。呼び出し元は `Device` の口（`compute()` など）が返す包み。
 
 use super::ScopedDevice;
+use crate::binding::{
+    BindGroup, BindGroupDescriptor, BindGroupLayout, BindGroupLayoutDescriptor, BindingOps,
+    PipelineLayout, PipelineLayoutDescriptor,
+};
 use crate::capability_requirement::Requirement;
 use crate::compile_diagnostic::CompileDiagnostic;
 use crate::compute_extension::{
@@ -505,6 +509,61 @@ impl ComputeOps for ScopedDevice {
             Some(ops) => ops.build_parallelism(),
             None => NonZeroU32::MIN,
         }
+    }
+}
+
+impl BindingOps for ScopedDevice {
+    fn create_bind_group_layout(
+        &self,
+        desc: &BindGroupLayoutDescriptor<'_>,
+    ) -> Result<BindGroupLayout, ContractError> {
+        let fields = self.fields(|| vec![("entries", desc.entries.len() as u64)]);
+        self.run(
+            "bindings.create_bind_group_layout",
+            fields,
+            |d| match d.bindings() {
+                Some(ops) => ops.create_bind_group_layout(desc),
+                None => Err(self.unsupported("create_bind_group_layout")),
+            },
+            |_| vec![],
+        )
+    }
+
+    fn create_pipeline_layout(
+        &self,
+        desc: &PipelineLayoutDescriptor<'_>,
+    ) -> Result<PipelineLayout, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("layouts", desc.bind_group_layouts.len() as u64),
+                ("immediate_size", u64::from(desc.immediate_size)),
+            ]
+        });
+        self.run(
+            "bindings.create_pipeline_layout",
+            fields,
+            |d| match d.bindings() {
+                Some(ops) => ops.create_pipeline_layout(desc),
+                None => Err(self.unsupported("create_pipeline_layout")),
+            },
+            |_| vec![],
+        )
+    }
+
+    fn create_bind_group<'a>(
+        &self,
+        desc: &BindGroupDescriptor<'a>,
+    ) -> Result<BindGroup<'a>, ContractError> {
+        let fields = self.fields(|| vec![("entries", desc.entries.len() as u64)]);
+        self.run(
+            "bindings.create_bind_group",
+            fields,
+            |d| match d.bindings() {
+                Some(ops) => ops.create_bind_group(desc),
+                None => Err(self.unsupported("create_bind_group")),
+            },
+            |_| vec![],
+        )
     }
 }
 

@@ -40,9 +40,9 @@
 ├── docs/stub-device-checks.md  # 試験用の device の公開 API の検査（4/5）・完了の条件の確かめ（5/5）（TASK-156）
 ├── docs/stub-device-supplements.md  # 試験用の device の今の値の補い（TASK-156）
 ├── docs/contract-memory-types.md  # バッファ・メモリ操作の公開の型の所在と、本リポの現状の事実・現状の形（2/6）・試験（3/6）・試験（4/6）・試験（5/6）・完了の条件の確かめ（6/6）（TASK-308）・コールバックの `Send` 要求の型検査・今の値の補い（base 25d8dc2）・今の値の補い（base 3e32680）（TASK-240）
-├── docs/contract-binding-types.md  # 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-419）
+├── docs/contract-binding-types.md  # 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型と作る操作の口の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-419・152）
 ├── docs/binding-type-check.md  # 束縛の種類の型の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-1999）
-├── docs/bind-group-buffer-check.md  # 束縛の組の項目を照らす関数の所在・試験・確かめ方（TASK-2001）
+├── docs/bind-group-buffer-check.md  # 束縛の組の項目を照らす関数の所在・試験・確かめ方（TASK-2001・152）
 ├── docs/binding-layout-limits-check.md  # 配置の上限と動的なオフセットを照らす関数の所在・試験・確かめ方（TASK-2002）
 ├── docs/contract-compute-types.md  # compute の dispatch に渡す公開の型と簡易版 dispatch の既定の本体の所在と、本リポの現状の事実・対応するテスト・確かめ方・今の値の補い（base dd1a116）（TASK-769）・今の値の補い（base 70ab958）・今の値の補い（base 2847d3c）・今の値の補い（base c9eef53）
 ├── docs/checked-bindings.md  # 引数の宣言の照らしを通ったパイプライン・束縛・定数の組の型 `CheckedBindings` の所在・動き・試験・確かめ方（TASK-428）

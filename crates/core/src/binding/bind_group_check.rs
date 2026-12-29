@@ -28,7 +28,7 @@ pub struct BufferBindingLimits {
     pub max_storage_buffer_binding_size: u64,
 }
 
-/// [`validate_bind_group_buffers`] を通った項目 1 件の範囲。
+/// [`validate_bind_group_buffers`]・[`validate_bind_group_entries`] を通った項目 1 件の範囲。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResolvedBufferBinding {
     /// 束縛の番号。
@@ -85,8 +85,63 @@ pub struct ResolvedBufferBinding {
 pub fn validate_bind_group_buffers<F>(
     layout: &BindGroupLayout,
     entries: &[BindGroupEntry<'_>],
-    mut byte_len: F,
+    byte_len: F,
     limits: &BufferBindingLimits,
+) -> Result<Vec<ResolvedBufferBinding>, ContractError>
+where
+    F: FnMut(&BufferHandle) -> Result<u64, ContractError>,
+{
+    check_entries(layout, entries, byte_len, Some(limits))
+}
+
+/// 束縛の組の項目を、device の上限を受けずに照らし、項目の順に、解決した範囲を返す。
+///
+/// `byte_len` の扱いは [`validate_bind_group_buffers`] と同じ。
+/// `offset` の整列と、大きさの上限は照らさない。
+///
+/// ```
+/// use core::num::NonZeroU64;
+/// use fandhe_silicon_core::binding::*;
+/// use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+/// let declarations = [BindingDeclaration::new(
+///     0,
+///     ShaderStageSet::COMPUTE,
+///     BindingType::buffer(BufferBindingType::Uniform),
+/// )];
+/// let layout = BindGroupLayout::__backend_new(7, &BindGroupLayoutDescriptor::new(&declarations));
+/// let buffer = BufferHandle::__backend_new(0, 1, 7, 96, BufferUsage::UNIFORM);
+/// let resource = BindingResource::Buffer(BufferBinding::new(&buffer, 3, None));
+/// let entries = [BindGroupEntry::new(0, resource)];
+/// let resolved = validate_bind_group_entries(&layout, &entries, |_| Ok(96)).unwrap();
+/// assert_eq!(resolved[0].size, NonZeroU64::new(93).unwrap());
+/// ```
+///
+/// # Errors
+///
+/// 次のどれかに外れると `ContractError::InvalidArgument`。外れが 2 つ以上あるときに、どれを返すかは約束しない。
+///
+/// - 配置の宣言と項目の束縛の番号が、どちらも重ならず、1 対 1 に対応する。
+/// - 宣言がバッファで、配列でない。
+/// - `offset` と大きさの和があふれず、`byte_len` の返した長さ以下。
+/// - 解決した大きさが 0 でない。
+/// - storage では、解決した大きさが [`STORAGE_BINDING_SIZE_ALIGNMENT`] の倍数。
+pub fn validate_bind_group_entries<F>(
+    layout: &BindGroupLayout,
+    entries: &[BindGroupEntry<'_>],
+    byte_len: F,
+) -> Result<Vec<ResolvedBufferBinding>, ContractError>
+where
+    F: FnMut(&BufferHandle) -> Result<u64, ContractError>,
+{
+    check_entries(layout, entries, byte_len, None)
+}
+
+/// 2 つの照らしの本体。`limits` が `None` のとき、整列と上限を照らさない。
+fn check_entries<F>(
+    layout: &BindGroupLayout,
+    entries: &[BindGroupEntry<'_>],
+    mut byte_len: F,
+    limits: Option<&BufferBindingLimits>,
 ) -> Result<Vec<ResolvedBufferBinding>, ContractError>
 where
     F: FnMut(&BufferHandle) -> Result<u64, ContractError>,
@@ -150,13 +205,13 @@ fn single_buffer_kind(
     }
 }
 
-/// 1 件の範囲を解決し、長さ・整列・上限に照らす。
+/// 1 件の範囲を解決し、長さと storage の大きさの倍数に照らす。`limits` があれば整列と上限にも照らす。
 fn resolve(
     binding: u32,
     buffer: &BufferBinding<'_>,
     kind: &BufferBindingType,
     byte_len: u64,
-    limits: &BufferBindingLimits,
+    limits: Option<&BufferBindingLimits>,
 ) -> Result<ResolvedBufferBinding, ContractError> {
     let offset = buffer.offset;
     let rest = byte_len.checked_sub(offset).ok_or_else(|| {
@@ -175,16 +230,42 @@ fn resolve(
             &format!("needs {size} bytes from {offset}, but the buffer length is {byte_len}"),
         ));
     }
-    let (alignment, max_size, size_alignment) = match kind {
+    if let Some(limits) = limits {
+        check_limits(binding, offset, size, kind, limits)?;
+    }
+    let size_alignment = match kind {
+        BufferBindingType::Uniform => 1,
+        BufferBindingType::Storage { .. } => STORAGE_BINDING_SIZE_ALIGNMENT,
+    };
+    if !size.get().is_multiple_of(size_alignment) {
+        return Err(refused(
+            binding,
+            &format!("has a size {size} that is not a multiple of {size_alignment}"),
+        ));
+    }
+    Ok(ResolvedBufferBinding {
+        binding,
+        offset,
+        size,
+    })
+}
+
+/// `offset` の整列と大きさの上限を照らす。
+fn check_limits(
+    binding: u32,
+    offset: u64,
+    size: NonZeroU64,
+    kind: &BufferBindingType,
+    limits: &BufferBindingLimits,
+) -> Result<(), ContractError> {
+    let (alignment, max_size) = match kind {
         BufferBindingType::Uniform => (
             limits.min_uniform_buffer_offset_alignment,
             limits.max_uniform_buffer_binding_size,
-            1,
         ),
         BufferBindingType::Storage { .. } => (
             limits.min_storage_buffer_offset_alignment,
             limits.max_storage_buffer_binding_size,
-            STORAGE_BINDING_SIZE_ALIGNMENT,
         ),
     };
     if !offset.is_multiple_of(alignment) {
@@ -199,15 +280,5 @@ fn resolve(
             &format!("has a size {size} that exceeds the limit {max_size}"),
         ));
     }
-    if !size.get().is_multiple_of(size_alignment) {
-        return Err(refused(
-            binding,
-            &format!("has a size {size} that is not a multiple of {size_alignment}"),
-        ));
-    }
-    Ok(ResolvedBufferBinding {
-        binding,
-        offset,
-        size,
-    })
+    Ok(())
 }

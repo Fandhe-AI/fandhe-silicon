@@ -353,6 +353,13 @@ pub trait Device: Capabilities + Any {
         None
     }
 
+    /// 束縛の組と 2 つの配置を作る操作の口。既定は `None`（持たない）。
+    ///
+    /// 持つ実装だけが上書きする。対応するタスクのポインタ: TASK-152。
+    fn bindings(&self) -> Option<&dyn crate::binding::BindingOps> {
+        None
+    }
+
     /// 診断メッセージの登録と取り出しの口。既定は `None`（持たない）。
     ///
     /// 持つ実装だけが上書きする。`None` の device は診断メッセージを届けず、溜めもしない。

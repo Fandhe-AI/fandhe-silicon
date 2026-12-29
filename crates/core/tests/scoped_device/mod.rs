@@ -11,8 +11,10 @@ use std::rc::Rc;
 use fandhe_silicon_core::allocator_report::{
     AllocationReport, AllocatorReport, InternalCounters, MemoryBlockReport, ResourceKind,
 };
-#[cfg(feature = "graphics")]
-use fandhe_silicon_core::binding::{BindGroup, BindGroupLayout, BindGroupLayoutDescriptor};
+use fandhe_silicon_core::binding::{
+    BindGroup, BindGroupDescriptor, BindGroupLayout, BindGroupLayoutDescriptor, BindingOps,
+    PipelineLayout, PipelineLayoutDescriptor,
+};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
@@ -187,6 +189,13 @@ impl Counted {
         let queue = self.errors.report_queue();
         for error in reports {
             queue.push(error);
+        }
+    }
+
+    /// 名前を受けた操作が、その長さを `args` に記録する。
+    fn label_length(&self, label: Option<&str>) {
+        if let Some(label) = label {
+            self.args.borrow_mut().push(label.len() as u64);
         }
     }
 
@@ -1519,6 +1528,35 @@ pub fn diagnostics() -> Vec<CompileDiagnostic> {
     vec![CompileDiagnostic::new(DiagnosticSeverity::Warning, "w")]
 }
 
+impl BindingOps for Counted {
+    fn create_bind_group_layout(
+        &self,
+        desc: &BindGroupLayoutDescriptor<'_>,
+    ) -> Result<BindGroupLayout, ContractError> {
+        self.op("create_bind_group_layout");
+        self.label_length(desc.label);
+        self.result(BindGroupLayout::__backend_new(11, desc))
+    }
+
+    fn create_pipeline_layout(
+        &self,
+        desc: &PipelineLayoutDescriptor<'_>,
+    ) -> Result<PipelineLayout, ContractError> {
+        self.op("create_pipeline_layout");
+        self.label_length(desc.label);
+        self.result(PipelineLayout::__backend_new(11, desc))
+    }
+
+    fn create_bind_group<'a>(
+        &self,
+        desc: &BindGroupDescriptor<'a>,
+    ) -> Result<BindGroup<'a>, ContractError> {
+        self.op("create_bind_group");
+        self.label_length(desc.label);
+        self.result(BindGroup::__backend_new(11, desc.layout, desc.entries))
+    }
+}
+
 impl TextureOps for Counted {
     fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Result<TextureHandle, ContractError> {
         self.op("create_texture");
@@ -2303,6 +2341,10 @@ impl Device for Counted {
         self.port("textures").then_some(self)
     }
 
+    fn bindings(&self) -> Option<&dyn BindingOps> {
+        self.port("bindings").then_some(self)
+    }
+
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         self.port("query_sets").then_some(self)
     }
@@ -2691,6 +2733,25 @@ pub fn port_failable() -> Vec<Failable> {
             d.textures()
                 .unwrap()
                 .create_sampler(&SamplerDescriptor::default())
+                .map(drop)
+        }),
+        ("create_bind_group_layout", |d| {
+            d.bindings()
+                .unwrap()
+                .create_bind_group_layout(&BindGroupLayoutDescriptor::new(&[]))
+                .map(drop)
+        }),
+        ("create_pipeline_layout", |d| {
+            d.bindings()
+                .unwrap()
+                .create_pipeline_layout(&PipelineLayoutDescriptor::new(&[], 0))
+                .map(drop)
+        }),
+        ("create_bind_group", |d| {
+            let layout = BindGroupLayout::__backend_new(11, &BindGroupLayoutDescriptor::new(&[]));
+            d.bindings()
+                .unwrap()
+                .create_bind_group(&BindGroupDescriptor::new(&layout, &[]))
                 .map(drop)
         }),
         ("create_query_set", |d| {

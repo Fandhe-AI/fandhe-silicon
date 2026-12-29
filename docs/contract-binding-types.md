@@ -18,13 +18,14 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | `BufferBindingType` | enum（`#[non_exhaustive]`。`Uniform`・`Storage { read_only }`） |
 | `ShaderStageSet` | 構造体（内部のビットは非公開。`NONE`・単独の 9 値・`VERTEX_FRAGMENT` の定数、`is_empty`・`contains`・`BitOr`・`BitOrAssign`） |
 | `BindGroupLayoutFlags` | 構造体（内部のビットは非公開。`NONE`・`NON_UNIFORM_INDEXING` の定数、`is_empty`・`contains`・`BitOr`・`BitOrAssign`） |
-| `BindGroupLayoutDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`entries`・`flags` が `pub`。`new` で作り、`with_flags` で旗を置き換える） |
+| `BindGroupLayoutDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`label`・`entries`・`flags` が `pub`。`new` で作り、`with_flags` で旗を置き換える） |
 | `BindGroupLayout` | 構造体（欄は非公開。`entries()`・`flags()` で読む） |
-| `PipelineLayoutDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`bind_group_layouts`・`immediate_size` が `pub`。`new` で作る） |
+| `PipelineLayoutDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`label`・`bind_group_layouts`・`immediate_size` が `pub`。`new` で作る） |
 | `PipelineLayout` | 構造体（欄は非公開。`bind_group_layouts()`・`immediate_size()` で読む。寿命の引数を持たない） |
 | `BindingResource<'a>` | enum（`#[non_exhaustive]`。変種は `Buffer` だけ） |
 | `BufferBinding<'a>` | 構造体（`#[non_exhaustive]`。`buffer`・`offset`・`size` が `pub`。`size` は `Option<NonZeroU64>`。`new` で作る） |
 | `BindGroupEntry<'a>` | 構造体（`#[non_exhaustive]`。`binding`・`resource` が `pub`。`new` で作る） |
+| `BindGroupDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`label`・`layout`・`entries` が `pub`。`new` で作る。TASK-152） |
 | `BindGroup<'a>` | 構造体（欄は非公開。`Clone`・`Copy` なし。`layout()`・`entries()` で読む） |
 | `__backend_new`・`__backend_device_id` | `BindGroupLayout`・`PipelineLayout`・`BindGroup` の `#[doc(hidden)]` の口（背後実装向け） |
 
@@ -38,10 +39,10 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | 構築の口 | 外の crate は `#[non_exhaustive]` の型を構造体式で作れず、`new`・`BindingDeclaration::array` と、`BindingType` の 6 種の組み立て関数（`buffer`・`sampler`・`texture`・`storage_texture`・`acceleration_structure`・`external_texture`）を使う | rustdoc の `compile_fail,E0639` |
 | 網羅の `match` | `BindingType`・`BufferBindingType`・`BindingResource` の `match` は `_` の腕が要る | `crates/core/tests/binding_non_exhaustive.rs`、rustdoc の `compile_fail,E0004` |
 | 純粋なデータ | `BindGroupLayout`・`PipelineLayout` は宣言・配置の写しを持ち、作った元の値を落としても読める。`Clone` と `PartialEq` を持つ | `binding_types.rs` |
-| 組の借用 | `BindGroup` は配置と資源を借用し、`Clone` を持たない。組が生きている間は資源・配置を手放せない | rustdoc の `compile_fail,E0599`・`E0505`・`E0597` |
+| 組の借用 | `BindGroup` は配置と資源を借用し、`Clone` を持たない。組が生きている間は資源・配置を手放せない。`create_bind_group` で作った組は、記述子の寿命 `'a` により項目の並びと `label` も手放せない | rustdoc の `compile_fail,E0599`・`E0505`・`E0597`（`binding.rs`・`binding/ops.rs`） |
 | 項目の写し | `BindGroup::__backend_new` は項目を複製して持ち、呼び手の配列を借用し続けない | `binding_types.rs` |
 | 検査 | `__backend_new` は番号の重なり・`immediate_size`・種類と資源の食い違いなどを検査せず、渡された値をそのまま写す。読み出しも渡された値を返すだけで失敗しない | `binding_types.rs`（渡した値が読めること・重なる番号や 4 の倍数でない `immediate_size` などもそのまま写すこと） |
-| 範囲の外 | 値を作る操作・作成時の検査・下位の API へ渡す口は無い（`bits`・`empty` と可視性の照らしの関数、それが返す `Result` は TASK-2000 の節） | `crates/core/src/binding.rs` |
+| 作る操作と下位の API | 値を作る操作の口は `BindingOps`（下の節）。`binding` モジュールに下位の API へ渡す口は無い（`bits`・`empty` と可視性の照らしの関数、それが返す `Result` は TASK-2000 の節） | `crates/core/src/binding.rs`・`binding/ops.rs` |
 | 外部依存 | 足していない（`Cargo.lock`・`deps-approved.toml` は変更なし）。`unsafe` は無い | `make deps-check` |
 
 ## 対応するテスト
@@ -51,7 +52,7 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | `crates/core/tests/binding_types.rs` | 宣言の欄と複製、種類の区別と `match`、可視性の重ならない定数と和、2 つの配置の写しと空き、組の配置の借用と項目の写し |
 | `crates/core/tests/binding_array_declaration.rs` | 配列の宣言の欄と等価性、旗の集合、記述子と配置の旗、パイプラインの配置への写し、配列の宣言での可視性の照らし（TASK-1147） |
 | `crates/core/tests/binding_non_exhaustive.rs` | 5 つの列挙（`BindingType`・`SamplerBindingType`・`TextureSampleType`・`BufferBindingType`・`BindingResource`）が別の crate から `_` の腕つきでだけ `match` できること |
-| `binding.rs` の rustdoc（`compile_fail,E0639`） | 宣言・種類の変種・2 つの記述子・`BufferBinding`・`BindGroupEntry` の構造体式が拒まれること。それぞれ通る書き方の陽性対照つき |
+| `binding.rs` の rustdoc（`compile_fail,E0639`） | 宣言・種類の変種・3 つの記述子・`BufferBinding`・`BindGroupEntry` の構造体式が拒まれること。それぞれ通る書き方の陽性対照つき |
 | 同（`compile_fail,E0004`・`E0423`） | `_` の腕のない `match`、`ShaderStageSet(1)`・`BindGroupLayoutFlags(1)` が拒まれること |
 | 同（`compile_fail,E0451`） | `BindGroupLayout`・`PipelineLayout`・`BindGroup` の構造体式が拒まれること |
 | 同（`compile_fail,E0599`・`E0505`・`E0597`） | `BindGroup` の `clone`、組が生きている間の資源・配置の手放しが拒まれること。資源を組の後に手放す書き方の陽性対照つき |
@@ -64,6 +65,18 @@ cargo test -p fandhe-silicon-core --doc binding
 make verify && make check && make deny
 make public-api-check && make public-name-check && make public-api-webgpu-check && make wasm-verify
 ```
+
+## 値を作る操作の口（TASK-152）
+
+`binding::BindingOps`（`crates/core/src/binding/ops.rs`）は `create_bind_group_layout`・`create_pipeline_layout`・`create_bind_group` を持ち、`Device::bindings` が返す。feature の条件はなく、`Device::bindings` の既定は `None`。
+
+- 包む型: `ScopedDevice` は中の口へ渡し、エラーを範囲に記録し、記録には個数と `immediate_size` だけを書く（`label` は書かない）。`ValidationLayer`・`SharedDevice`・`CallProbe` は中の口を返す。
+- `StubDevice`: `CpuOnly` は `None`。ほかは `Some` で、記述子を照らさず値を作る。
+- `label`: 3 つの記述子が持つ。作る値は持たないので、配置の `==` に影響しない。組の記述子の `label` は組と同じ寿命 `'a` で借りるので、組より長く生きる必要がある。
+- 能力の問合せの鍵: `capability::API_DEVICE_CREATE_BIND_GROUP`・`API_DEVICE_CREATE_BIND_GROUP_LAYOUT`・`API_DEVICE_CREATE_PIPELINE_LAYOUT`。
+- 試験: `binding_device_default.rs`・`stub_device_bindings.rs`・`scoped_device_forward.rs`・`validation_layer_forward.rs`・`device_trace_ops.rs` の `binding_labels_are_not_written`。
+
+確かめ方は `cargo test -p fandhe-silicon-core --features test-support --test stub_device_bindings --test binding_device_default`。
 
 ## 可視性の値の口と照らしの関数（TASK-2000）
 

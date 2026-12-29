@@ -433,6 +433,18 @@ pub const API_DEVICE_CREATE_TEXTURE: FeatureId =
 pub const API_DEVICE_CREATE_SAMPLER: FeatureId =
     FeatureId("api:wgpu/src/api/device.rs:create_sampler:489");
 
+/// 束縛の組を作る操作の行の能力の問合せの鍵（TASK-152 のポインタ）。
+pub const API_DEVICE_CREATE_BIND_GROUP: FeatureId =
+    FeatureId("api:wgpu/src/api/device.rs:create_bind_group:232");
+
+/// 束縛の組の配置を作る操作の行の能力の問合せの鍵（TASK-152 のポインタ）。
+pub const API_DEVICE_CREATE_BIND_GROUP_LAYOUT: FeatureId =
+    FeatureId("api:wgpu/src/api/device.rs:create_bind_group_layout:239");
+
+/// パイプラインの配置を作る操作の行の能力の問合せの鍵（TASK-152 のポインタ）。
+pub const API_DEVICE_CREATE_PIPELINE_LAYOUT: FeatureId =
+    FeatureId("api:wgpu/src/api/device.rs:create_pipeline_layout:249");
+
 /// device を利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
 ///
 /// この鍵に `CUSTOM_PORT_AVAILABLE` を求める規則を、`check_custom_ports` が確かめる。鍵の一覧には入れない。
