@@ -28,6 +28,19 @@
 | 登録・ウィンドウ・device context の失敗は、段の名前を載せた `DeviceUnavailable`。作ったウィンドウは壊す | `each_failure_is_reported_under_its_step_and_leaves_no_window` |
 | クラスの名前は番地を含み、NUL で終わる | `the_class_name_holds_the_address_and_ends_with_nul` |
 
+## Win32 と WGL の宣言
+
+`crates/contract/src/backend_gl/wgl/system.rs` にある。Windows の target だけでコンパイルし、試験は無い（`make gl-windows-clippy` は型検査だけ）。次は、コードの形の説明。
+
+- ライブラリはリンクせず、`libloading` の `load_with_flags` に `LOAD_LIBRARY_SEARCH_SYSTEM32` を渡して開く。実行ファイルの横・`PATH`・作業ディレクトリからは探さないので、横に置いた別の実装の GL を使う形は取れない。
+- 同じ名前のモジュールがプロセスに読み込み済みなら、OS は探さずにそれを返す。
+- 番地が全部そろったら、ライブラリを閉じずに番地を控える。途中で失敗したら、開いたライブラリを閉じる。
+
+| 事実 | 確かめ方 |
+| ---- | -------- |
+| `PIXELFORMATDESCRIPTOR` と `WNDCLASSEXW` の大きさと欄の位置は、`const` の表明で確かめる | `make gl-windows-clippy`（前者は `wgl/context.rs` にあり、どの target の試験のビルドでも評価する） |
+| `unsafe` の個数 | `backend_gl_unsafe_count`・`common_unsafe_count_samples` |
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
