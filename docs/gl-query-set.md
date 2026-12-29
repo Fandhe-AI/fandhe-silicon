@@ -85,6 +85,142 @@ GL の背後実装が、問合せの種類から GL の target を選ぶ関数�
 
 コマンドは、上の節のものと同じ。
 
+## 完了の条件の確かめ（TASK-2695 の 5/5）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `efa656bc661d8f6a52e10ab48bb9f94bb29377bd`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/4 | #23222 | `cb4ed49f` |
+| 2/4 | #23335 | `3edd1bef` |
+| 3/4 | #23371 | `4e7ae725` |
+| 4/5 | #23384 | `2e3e4129` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
+| (2) | この段の差のファイル | 出力 (2) の 1 つ目 | 終了コード 0。3 件 |
+| (3) | 差の `unsafe`・`allow`・`#[ignore` の行 | 出力 (2) の 2 つ目 | 終了コード 1。0 行 |
+| (4) | 依存・CI・scripts・core の差 | 出力 (2) の 3 つ目 | 終了コード 0。出力は空 |
+| (5) | 足した公開の項目の行 | 出力 (2) の 4 つ目 | 終了コード 1。0 行 |
+| (6) | GL の関数と模擬の差 | 出力 (2) の 5 つ目 | 終了コード 0。出力は空 |
+| (7) | 公開の口の実装 | 出力 (2) の 6 つ目 | 終了コード 1。出力は空 |
+| (8) | 待たずに消す呼び出し | 出力 (2) の 7 つ目 | 終了コード 1。出力は空 |
+| (9) | 足した行の項目 ID | 出力 (2) の 8 つ目 | 終了コード 1。0 行 |
+| (10) | 試験 | 出力 (3) | どれも 0 failed |
+| (11) | この頁の表の試験 | この頁の表の試験の名前を、出力 (3) の 1 つ目の出力と照らす | 25 個がすべて出力にあり、ok |
+| (12) | 依存と CI の設定 | 4 つの squash の親との差と、時点のコミットの `make deps-check`（出力 (4)） | 差は無く、終了コード 0 |
+| (13) | unsafe | 4 つの squash の親との差の `unsafe` を含む行と、個数の表の `gl.rs` の値（出力 (5)） | 足したのは 4/5 の 6 行だけ。block は 50 から 53、fn は 46 から 49 |
+| (14) | CI | 4/5 の squash を含む main の push の run（出力 (6)） | success |
+
+時点のコミットでは、`Device::query_sets()` は `None` で、公開の `submit` は `Unsupported`。`glQueryCounter` の無い context では、時刻の書き込みを含む投入は `Unsupported`。
+
+出力 (1):
+
+```text
+$ for c in cb4ed49f 3edd1bef 4e7ae725 2e3e4129; do git merge-base --is-ancestor $c efa656bc; echo "$c exit=$?"; done
+cb4ed49f exit=0
+3edd1bef exit=0
+4e7ae725 exit=0
+2e3e4129 exit=0
+```
+
+出力 (2)（この段の差。`B` は分かれた元のコミット）:
+
+```text
+$ B=$(git merge-base HEAD origin/main); S=crates/contract/src/backend_gl
+$ git diff --name-only "$B"; echo "exit=$?"
+README.md
+docs/gl-query-set.md
+docs/repo-structure/docs-vulkan-metal-procedure.md
+exit=0
+$ git diff "$B" -- crates | grep '^+' | grep -v '^+++\|forbid(unsafe_code)' | grep -cE '\bunsafe\b|allow\(|#\[ignore'; echo "exit=$?"
+0
+exit=1
+$ git diff --name-only "$B" -- '*.lock' '*.toml' .github scripts crates/core; echo "exit=$?"
+exit=0
+$ git diff "$B" -- crates/contract/src | grep '^+' | grep -cE '^\+ *pub (fn|struct|enum|trait|mod|use|const|type|static)'; echo "exit=$?"
+0
+exit=1
+$ git diff --name-only "$B" -- $S/gl.rs $S/simulation.rs; echo "exit=$?"
+exit=0
+$ git grep -nE 'fn query_sets\(&self\)|impl QuerySetOps' -- $S crates/contract/src/backend_gl.rs; echo "exit=$?"
+exit=1
+$ git grep -nE 'delete_doomed\(gl\)' -- $S; echo "exit=$?"
+exit=1
+$ git diff "$B" -- docs README.md | grep '^+' | grep -cE 'GL-[0-9]+'; echo "exit=$?"
+0
+exit=1
+```
+
+出力 (3)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples
+running 483 tests
+test result: ok. 483 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics,native-blocking-wait,sync-request,test-support --lib
+running 574 tests
+test result: ok. 574 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,api-validation --lib
+running 485 tests
+test result: ok. 485 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (4):
+
+```text
+$ for c in cb4ed49f 3edd1bef 4e7ae725 2e3e4129; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== cb4ed49f
+== 3edd1bef
+== 4e7ae725
+== 2e3e4129
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (5):
+
+```text
+$ for c in cb4ed49f 3edd1bef 4e7ae725 2e3e4129; do echo "$c +$(git diff -U0 $c^ $c -- crates | grep '^+' | grep -v -e '^+++ ' -e 'forbid(unsafe_code)' | grep -c unsafe) -$(git diff -U0 $c^ $c -- crates | grep '^-' | grep -v -e '^--- ' -e 'forbid(unsafe_code)' | grep -c unsafe)"; done
+cb4ed49f +0 -0
+3edd1bef +0 -0
+4e7ae725 +0 -0
+2e3e4129 +6 -0
+$ git show 2e3e4129^:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 50,
+            func: 46,
+$ git show 2e3e4129:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 53,
+            func: 49,
+```
+
+出力 (6):
+
+```text
+$ gh run view 52330799944 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+efa656bc661d8f6a52e10ab48bb9f94bb29377bd
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+```
+
+試験は模擬の関数だけを使う。本物の GL の context での結果は、この頁に無い。
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)
