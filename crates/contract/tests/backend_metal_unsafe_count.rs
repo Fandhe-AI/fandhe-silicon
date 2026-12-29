@@ -34,6 +34,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/memory_threshold_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/memory_threshold_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/placement_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/placement_device_tests.rs"),
         expected: UnsafeCounts::ZERO,

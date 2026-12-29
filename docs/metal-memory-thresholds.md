@@ -62,3 +62,25 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test b
 | 試験（どの OS でも流れる） | 確かめること |
 | ------------------------- | ------------ |
 | `the_loss_threshold_is_observed_before_the_lost_state_is_answered` | ロストを照らす所が、値を返す前に閾値を読み、同じ印を使うこと（ソースの字句） |
+
+## device の要る試験: 作成の閾値（4/6）
+
+`crates/contract/src/backend_metal/imp/memory_threshold_device_tests.rs`。どれも `#[ignore]` で、流していない。
+閾値を超える状態は、照らしに使う予算を試験専用の欄 `budget_override` で小さくするか、割合を 0 にして作る。閾値を指定した要求は、試験専用の `request_with_thresholds` を通る。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `each_buffer_operation_is_refused_before_the_allocation` | 3 つのバッファの作成が要求の長さの `AllocationFailed` で、Metal の確保を呼ばず、使用中の量が増えない |
+| `the_current_usage_is_added_to_the_requested_size` | 持っているバッファの分を足して比べる |
+| `no_threshold_refuses_nothing` | 閾値が無ければ、小さい予算でも断らない |
+| `a_reused_buffer_is_counted_like_a_new_one` | 再利用の一覧にある大きさでも同じに断る |
+| `textures_and_targets_are_refused`（`graphics`） | テクスチャと描画先の作成を断る |
+| `query_sets_are_refused` | 問合せの組の作成を断る |
+| `a_requested_threshold_reaches_the_device` | 要求した閾値が device に届く（割合 0 は断り、255 は通す） |
+| `a_thresholded_shared_request_does_not_take_the_shared_device` | 閾値を指定した `Shared` の要求は、指定の無い共有の device を受け取らない |
+
+確保の大きさは、再利用の一覧にあるバッファを使う場合も、要求の長さで数える。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib memory_threshold_device_tests -- --ignored --test-threads=1
+```

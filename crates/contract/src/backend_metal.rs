@@ -22961,6 +22961,15 @@ mod imp {
         Shared(Rc<MetalDevice>),
     }
 
+    /// 試験専用。閾値を指定して、本物の `request` と同じ本体で device を作る。
+    #[cfg(test)]
+    fn request_with_thresholds(
+        req: DeviceRequest,
+        thresholds: MemoryBudgetThresholds,
+    ) -> Result<Box<dyn Device>, ContractError> {
+        request_inner(req, Faults::default(), true, thresholds)
+    }
+
     /// `request_with` の本体。`use_table` が真で閾値の指定が無いときだけ、`Shared` で共有の表を読み書きする。
     fn request_inner(
         req: DeviceRequest,
@@ -25116,6 +25125,9 @@ mod imp {
         ownership: DeviceOwnership,
         /// 作るときに指定されたメモリの予算の閾値。既定はどちらも無し。
         thresholds: MemoryBudgetThresholds,
+        /// 試験専用。閾値の照らしに使う予算を差し替える。製品のビルドには存在しない。
+        #[cfg(test)]
+        budget_override: Option<u64>,
         /// `MTLDevice::name` の文字列。
         adapter_name: String,
         /// 作るときに計算した上限の表。
@@ -27583,6 +27595,8 @@ mod imp {
                 shader_log: None,
                 ownership: DeviceOwnership::ProductIndependent,
                 thresholds: MemoryBudgetThresholds::default(),
+                #[cfg(test)]
+                budget_override: None,
                 adapter_name,
                 limits,
                 capabilities: Some(capture_capabilities(&device)),
@@ -34115,6 +34129,10 @@ mod imp {
 
         /// 閾値の照らしに使う予算。`recommendedMaxWorkingSetSize` のこの時点の値。
         fn threshold_budget(&self) -> u64 {
+            #[cfg(test)]
+            if let Some(budget) = self.budget_override {
+                return budget;
+            }
             self.device.recommendedMaxWorkingSetSize()
         }
 
@@ -34361,6 +34379,8 @@ mod imp {
     // グループの数をバッファから読む dispatch の、device の要る試験（TASK-777 のポインタ）。
     #[cfg(test)]
     mod indirect_dispatch_device_tests;
+    #[cfg(test)]
+    mod memory_threshold_device_tests;
     #[cfg(test)]
     mod placement_device_tests;
     #[cfg(test)]
