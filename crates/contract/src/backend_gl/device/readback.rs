@@ -1,7 +1,7 @@
 //! GL の device の、CPU 側のメモリと読み戻し（TASK-2647 のポインタ）。
 //!
 //! `zeroed` は `MemoryOps::allocate` が呼ぶ。`require_gl_buffer`・`read_back`・`lookup` は、公開の操作からは呼ばない。
-//! CPU 側のメモリの中身は `GlDevice::read_back` だけが渡し、読み戻しに失敗したときは渡さない。
+//! CPU 側のメモリの中身を呼び出し元へ返すのは `GlDevice::read_back` だけで、読み戻しに失敗したときは返さない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]

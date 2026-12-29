@@ -131,7 +131,7 @@ impl GlDevice {
     ///
     /// - 照らす順は、ロスト（`DeviceLost`）、記録先、device（`DeviceMismatch`）、世代と表と大きさ、用途（元は
     ///   `DOWNLOAD`、先は `UPLOAD`）、範囲、整列、同じバッファ（後ろはどれも `InvalidArgument`）。各段は元、先の順。
-    /// - 片方だけが GL の buffer を持つ組は `Unsupported`。
+    /// - 元だけが GL の buffer を持つ組は `Unsupported`。
     pub(super) fn record_copy(
         &self,
         encoder: &mut CommandEncoder,
@@ -164,7 +164,7 @@ impl GlDevice {
         if size == 0 {
             return Ok(());
         }
-        if src.gl_buffer != dst.gl_buffer {
+        if src.gl_buffer && !dst.gl_buffer {
             return Err(unsupported(OP));
         }
         let command = Command::CopyBuffer {
@@ -180,6 +180,7 @@ impl GlDevice {
     }
 
     /// `CopyBuffer` の実行。どちらも GL の buffer なら GL に写させ、どちらも持たなければ CPU 側のメモリを写す。
+    /// 元だけが持たなければ、この時点の CPU 側のメモリを GL の buffer へ書く。
     ///
     /// `Err` は、範囲が表の長さに収まらず、何も書かなかったときの操作の名前。
     pub(super) fn run_copy(
@@ -220,7 +221,19 @@ impl GlDevice {
                 buffers.held_mut(dst).memory = memory;
                 written.ok_or(OP)
             }
-            _ => Err(OP),
+            (None, Some(destination_name)) => {
+                let bytes = source.memory.as_ref().and_then(|memory| memory.get(from));
+                let bytes = bytes.ok_or(OP)?;
+                let (write_offset, _) = gl_span(&to).ok_or(OP)?;
+                // 先の target の束縛の扱いは、GL の buffer どうしと同じ。
+                let (_, write) =
+                    copy_targets(target_of(source.usage), target_of(destination.usage));
+                gl.bind_buffer(write, Some(destination_name));
+                gl.write_buffer(write, write_offset, bytes);
+                gl.bind_buffer(write, None);
+                Ok(())
+            }
+            (Some(_), None) => Err(OP),
         }
     }
 
@@ -807,12 +820,10 @@ mod tests {
                 copy(&source, 0, &other, 0, 4),
                 Err(ContractError::DeviceMismatch)
             );
-            for (src, dst) in [(&source, &cpu), (&cpu, &destination)] {
-                assert_eq!(
-                    copy(src, 0, dst, 0, 4),
-                    Err(unsupported("copy_buffer_to_buffer"))
-                );
-            }
+            assert_eq!(
+                copy(&source, 0, &cpu, 0, 4),
+                Err(unsupported("copy_buffer_to_buffer"))
+            );
             // 違反が 2 つ重なれば、先に照らす方を返す。
             let next = generation + 1;
             let stale = BufferHandle::__backend_new(next, id, device.id, 16, usage);
@@ -867,11 +878,12 @@ mod tests {
     // GL-344・GL-181
     #[test]
     fn a_submission_with_a_released_copy_operand_is_refused() {
-        for usage in [DOWNLOAD | UPLOAD, WRITE | DOWNLOAD | UPLOAD] {
+        let (gl, cpu) = (DOWNLOAD | UPLOAD, WRITE | DOWNLOAD | UPLOAD);
+        for (from, to) in [(gl, gl), (cpu, cpu), (cpu, gl)] {
             for release_source in [true, false] {
                 let (fixture, device) = Fixture::open(Simulation::new());
-                let source = device.allocate(16, usage).unwrap();
-                let destination = device.allocate(16, usage).unwrap();
+                let source = device.allocate(16, from).unwrap();
+                let destination = device.allocate(16, to).unwrap();
                 let mut encoder = device.create_encoder();
                 device
                     .copy_buffer_to_buffer(&mut encoder, &source, 0, &destination, 0, 4)
@@ -893,14 +905,14 @@ mod tests {
     // GL-344
     #[test]
     fn a_copy_whose_range_does_not_fit_writes_nothing_and_fails_its_submission() {
-        let (fixture, device) = Fixture::open(Simulation::new());
         let cpu = WRITE | DOWNLOAD | UPLOAD;
-        let source = device.allocate(16, cpu).unwrap();
-        let destination = device.allocate(8, cpu).unwrap();
-        fill_memory(&device, &source, 7);
-        let gl_source = device.allocate(16, DOWNLOAD).unwrap();
-        let gl_destination = device.allocate(8, UPLOAD).unwrap();
-        for (src, dst) in [(&source, &destination), (&gl_source, &gl_destination)] {
+        for (from, to) in [(cpu, cpu), (DOWNLOAD, UPLOAD), (cpu, UPLOAD)] {
+            let (fixture, device) = Fixture::open(Simulation::new());
+            let src = device.allocate(16, from).unwrap();
+            let dst = device.allocate(8, to).unwrap();
+            if from == cpu {
+                fill_memory(&device, &src, 7);
+            }
             for (src_offset, dst_offset, size) in [(12, 0, 8), (0, 4, 8), (u64::MAX, 0, 4)] {
                 // 記録の照らしは通さない値なので、命令を直接積む。
                 let (token, calls) = fixture.during(|| {
@@ -917,8 +929,11 @@ mod tests {
                     })
                 });
                 // 直前の投入の完了の確かめがあるので、写しの呼び出しが無いことだけを見る。
-                let copy = Call::Gl(GlCall::CopyBufferSubData);
-                assert!(calls.iter().all(|logged| logged.call != copy), "{calls:?}");
+                let writes = [GlCall::CopyBufferSubData, GlCall::BufferSubData].map(Call::Gl);
+                assert!(
+                    calls.iter().all(|logged| !writes.contains(&logged.call)),
+                    "{calls:?}"
+                );
                 let failure = device.wait_submission(token.unwrap(), None);
                 assert!(
                     matches!(
@@ -931,9 +946,13 @@ mod tests {
                     "{failure:?}"
                 );
             }
+            if from == cpu {
+                assert_eq!(memory_of(&device, &src), [7; 16]);
+            }
+            if to == cpu {
+                assert_eq!(memory_of(&device, &dst), [0; 8]);
+            }
         }
-        assert_eq!(memory_of(&device, &destination), [0; 8]);
-        assert_eq!(memory_of(&device, &source), [7; 16]);
     }
 
     // GL-344・GL-181
@@ -957,5 +976,88 @@ mod tests {
         device.free(source);
         assert_eq!(device.run(&gl, &recordings[0][0]), Ok(()));
         assert_eq!(memory_of(&device, &destination), [[0; 4], [7; 4]].concat());
+    }
+
+    // GL-179・GL-269
+    #[test]
+    fn contents_on_the_cpu_side_reach_a_gl_buffer_at_the_position_of_the_copy() {
+        let cpu = WRITE | DOWNLOAD | UPLOAD;
+        for (staged_usage, usage, target) in [
+            (cpu, UPLOAD, "0x8F37"),
+            (cpu, UPLOAD | INDEX, "0x8893"),
+            (cpu, UPLOAD | BufferUsage::MAP_READ, "0x8F37"),
+            (cpu | INDEX, UPLOAD, "0x8893"),
+        ] {
+            let (fixture, device) = Fixture::open(Simulation::new());
+            let written = device.allocate(12, cpu).unwrap();
+            let staged = device.allocate(12, staged_usage).unwrap();
+            let destination = device.allocate(16, usage).unwrap();
+            let id = written.__backend_id();
+            let contents = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+            device.lock_buffers().held_mut(id).memory = Some(contents.to_vec());
+            let mut encoder = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut encoder, &written, 0, &staged, 0, 12)
+                .unwrap();
+            device
+                .copy_buffer_to_buffer(&mut encoder, &staged, 4, &destination, 8, 8)
+                .unwrap();
+            // 後の 0 クリアは、先に積んだ書き込みの内容を変えない。
+            device.clear_buffer(&mut encoder, &staged, 0, 12).unwrap();
+            let (result, calls) =
+                fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+            result.unwrap();
+            let bind = Call::Gl(GlCall::BindBuffer);
+            let [bound, unbound] = [61, 0].map(|name| format!("{target} {name}"));
+            let data = format!("{target} offset=8 [5, 6, 7, 8, 9, 10, 11, 12]");
+            assert_calls(
+                &calls,
+                &[
+                    MARK,
+                    RESTORE,
+                    Row::passes(bind, &bound),
+                    Row::passes(Call::Gl(GlCall::BufferSubData), &data),
+                    Row::passes(bind, &unbound),
+                    SYNC,
+                    FLUSH,
+                    READ_ERROR,
+                ],
+            );
+        }
+    }
+
+    // GL-307・GL-269
+    #[test]
+    fn a_later_submission_reads_what_an_unfinished_one_wrote_to_the_cpu_side() {
+        let (fixture, device) = Fixture::open(Simulation::new());
+        let source = device.allocate(8, WRITE | DOWNLOAD | UPLOAD).unwrap();
+        let staged = device.allocate(8, WRITE | DOWNLOAD | UPLOAD).unwrap();
+        let destination = device.allocate(8, UPLOAD).unwrap();
+        fill_memory(&device, &source, 7);
+        submit(&device, |encoder| {
+            device
+                .copy_buffer_to_buffer(encoder, &source, 0, &staged, 0, 8)
+                .unwrap();
+        })
+        .unwrap();
+        // 先の投入の sync は、まだ終わっていないと答える。
+        fixture
+            .source
+            .simulation
+            .answer_next(Call::Gl(GlCall::GetSynciv), 0x9118);
+        let (result, calls) = fixture.during(|| {
+            submit(&device, |encoder| {
+                device
+                    .copy_buffer_to_buffer(encoder, &staged, 0, &destination, 0, 8)
+                    .unwrap();
+            })
+        });
+        result.unwrap();
+        assert_eq!(device.confirmed_submission(), 0);
+        let written = calls
+            .iter()
+            .find(|logged| logged.call == Call::Gl(GlCall::BufferSubData));
+        let written = written.expect("the second submission writes to GL");
+        assert_eq!(written.args, "0x8F37 offset=0 [7, 7, 7, 7, 7, 7, 7, 7]");
     }
 }
