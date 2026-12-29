@@ -257,3 +257,13 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「所在」の表の「表」の行の行数 | `METAL_FEATURE_TABLE` は 15 行 → 16 行（`SHADER_LOG` の 1 行を足した。規則は `MetalRule::AppleFamilyAndMsl`。TASK-1567。[shader-log-capability](shader-log-capability.md)） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
+
+## 今の値の補い（TASK-1166）
+
+記録時点の表と既存の節は書き換えない。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の表の「表」の行の行数 | `METAL_FEATURE_TABLE` は 16 行 → 17 行（`FEATURE_SHADER_EARLY_DEPTH_TEST` の 1 行を足した。規則は `MetalRule::VendorTable`） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
+| `FEATURE_SHADER_EARLY_DEPTH_TEST` の値 | `UNLISTED_FEATURE_QUERY` → `S1`・理由なし・`StaticVendorTable`（捕捉の失敗でも同じ） | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::shader_misc_feature_tests` |
+| `capability_tests::s3_is_returned_only_for_probed_keys_when_s2_holds` の、probe なし・全不通過で `S1`・`StaticVendorTable` の完全一致を期待する鍵 | `FEATURE_POLYGON_MODE_LINE` の 1 つ → `FEATURE_SHADER_EARLY_DEPTH_TEST` を足した 2 つ | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::capability_tests` |
