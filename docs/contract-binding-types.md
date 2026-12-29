@@ -39,7 +39,7 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | 構築の口 | 外の crate は `#[non_exhaustive]` の型を構造体式で作れず、`new`・`BindingDeclaration::array` と、`BindingType` の 6 種の組み立て関数（`buffer`・`sampler`・`texture`・`storage_texture`・`acceleration_structure`・`external_texture`）を使う | rustdoc の `compile_fail,E0639` |
 | 網羅の `match` | `BindingType`・`BufferBindingType`・`BindingResource` の `match` は `_` の腕が要る | `crates/core/tests/binding_non_exhaustive.rs`、rustdoc の `compile_fail,E0004` |
 | 純粋なデータ | `BindGroupLayout`・`PipelineLayout` は宣言・配置の写しを持ち、作った元の値を落としても読める。`Clone` と `PartialEq` を持つ | `binding_types.rs` |
-| 組の借用 | `BindGroup` は配置と資源を借用し、`Clone` を持たない。組が生きている間は資源・配置を手放せない | rustdoc の `compile_fail,E0599`・`E0505`・`E0597` |
+| 組の借用 | `BindGroup` は配置と資源を借用し、`Clone` を持たない。組が生きている間は資源・配置を手放せない。`create_bind_group` で作った組は、記述子の寿命 `'a` により項目の並びと `label` も手放せない | rustdoc の `compile_fail,E0599`・`E0505`・`E0597`（`binding.rs`・`binding/ops.rs`） |
 | 項目の写し | `BindGroup::__backend_new` は項目を複製して持ち、呼び手の配列を借用し続けない | `binding_types.rs` |
 | 検査 | `__backend_new` は番号の重なり・`immediate_size`・種類と資源の食い違いなどを検査せず、渡された値をそのまま写す。読み出しも渡された値を返すだけで失敗しない | `binding_types.rs`（渡した値が読めること・重なる番号や 4 の倍数でない `immediate_size` などもそのまま写すこと） |
 | 作る操作と下位の API | 値を作る操作の口は `BindingOps`（下の節）。`binding` モジュールに下位の API へ渡す口は無い（`bits`・`empty` と可視性の照らしの関数、それが返す `Result` は TASK-2000 の節） | `crates/core/src/binding.rs`・`binding/ops.rs` |
@@ -72,7 +72,7 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 - 包む型: `ScopedDevice` は中の口へ渡し、エラーを範囲に記録し、記録には個数と `immediate_size` だけを書く（`label` は書かない）。`ValidationLayer`・`SharedDevice`・`CallProbe` は中の口を返す。
 - `StubDevice`: `CpuOnly` は `None`。ほかは `Some` で、記述子を照らさず値を作る。
-- `label`: 3 つの記述子が持つ。作る値は持たないので、配置の `==` に影響しない。
+- `label`: 3 つの記述子が持つ。作る値は持たないので、配置の `==` に影響しない。組の記述子の `label` は組と同じ寿命 `'a` で借りるので、組より長く生きる必要がある。
 - 能力の問合せの鍵: `capability::API_DEVICE_CREATE_BIND_GROUP`・`API_DEVICE_CREATE_BIND_GROUP_LAYOUT`・`API_DEVICE_CREATE_PIPELINE_LAYOUT`。
 - 試験: `binding_device_default.rs`・`stub_device_bindings.rs`・`scoped_device_forward.rs`・`validation_layer_forward.rs`・`device_trace_ops.rs` の `binding_labels_are_not_written`。
 

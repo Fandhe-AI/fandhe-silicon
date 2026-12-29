@@ -11,7 +11,7 @@ use crate::error::ContractError;
 
 /// device から届く、束縛の組・束縛の組の配置・パイプラインの配置を作る操作の集まり。
 ///
-/// 返す値は純粋なデータ。組は配置と資源を借りるので、借りた物より長くは使えない。
+/// 返す値は純粋なデータ。組の寿命は記述子の `'a` なので、配置・資源・項目の並び・名前より長くは使えない。
 ///
 /// ```
 /// use fandhe_silicon_core::binding::*;
@@ -54,6 +54,66 @@ use crate::error::ContractError;
 ///     {
 ///         let layout = ops.create_bind_group_layout(&BindGroupLayoutDescriptor::new(&[]))?;
 ///         group = ops.create_bind_group(&BindGroupDescriptor::new(&layout, &[]))?;
+///     }
+///     let _ = group.entries();
+///     Ok(())
+/// }
+/// ```
+///
+/// 名前と項目の並びが組より長く生きる書き方は通る。
+///
+/// ```
+/// use fandhe_silicon_core::binding::*;
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+/// fn f(ops: &dyn BindingOps) -> Result<(), ContractError> {
+///     let layout = ops.create_bind_group_layout(&BindGroupLayoutDescriptor::new(&[]))?;
+///     let h = BufferHandle::__backend_new(0, 1, 7, 64, BufferUsage::STORAGE);
+///     let name = String::from("group");
+///     let entries = [BindGroupEntry::new(0, BindingResource::Buffer(BufferBinding::new(&h, 0, None)))];
+///     let group;
+///     {
+///         let mut desc = BindGroupDescriptor::new(&layout, &entries);
+///         desc.label = Some(&name);
+///         group = ops.create_bind_group(&desc)?;
+///     }
+///     let _ = group.entries();
+///     Ok(())
+/// }
+/// ```
+///
+/// 作った組は、名前より長く生きられない。
+///
+/// ```compile_fail,E0597
+/// use fandhe_silicon_core::binding::*;
+/// use fandhe_silicon_core::error::ContractError;
+/// fn f(ops: &dyn BindingOps) -> Result<(), ContractError> {
+///     let layout = ops.create_bind_group_layout(&BindGroupLayoutDescriptor::new(&[]))?;
+///     let group;
+///     {
+///         let name = String::from("group");
+///         let mut desc = BindGroupDescriptor::new(&layout, &[]);
+///         desc.label = Some(&name);
+///         group = ops.create_bind_group(&desc)?;
+///     }
+///     let _ = group.entries();
+///     Ok(())
+/// }
+/// ```
+///
+/// 作った組は、項目の並びより長く生きられない。
+///
+/// ```compile_fail,E0597
+/// use fandhe_silicon_core::binding::*;
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+/// fn f(ops: &dyn BindingOps) -> Result<(), ContractError> {
+///     let layout = ops.create_bind_group_layout(&BindGroupLayoutDescriptor::new(&[]))?;
+///     let h = BufferHandle::__backend_new(0, 1, 7, 64, BufferUsage::STORAGE);
+///     let group;
+///     {
+///         let entries = [BindGroupEntry::new(0, BindingResource::Buffer(BufferBinding::new(&h, 0, None)))];
+///         group = ops.create_bind_group(&BindGroupDescriptor::new(&layout, &entries))?;
 ///     }
 ///     let _ = group.entries();
 ///     Ok(())

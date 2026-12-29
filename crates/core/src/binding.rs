@@ -754,9 +754,10 @@ impl<'a> BindGroupEntry<'a> {
     }
 }
 
-/// 束縛の組を作る操作に渡す記述子。配置と項目の並びを借りる。
+/// 束縛の組を作る操作に渡す記述子。名前・配置・項目の並びを借りる。
 ///
-/// 配置・項目の並び・資源は同じ寿命 `'a` で借りる。この記述子から作った組を使う間は、項目の並びも生きている必要がある。
+/// 名前・配置・項目の並び・資源は同じ寿命 `'a` で借りる。この記述子から作った組を使う間は、
+/// 名前と項目の並びも生きている必要がある（例は `BindingOps`）。
 ///
 /// ```
 /// use fandhe_silicon_core::binding::*;
@@ -779,7 +780,7 @@ impl<'a> BindGroupEntry<'a> {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct BindGroupDescriptor<'a> {
-    /// 作る組の名前。`None` は名前なし。組の値は名前を持たない。
+    /// 作る組の名前。`None` は名前なし。組の値は名前を持たないが、寿命 `'a` は組と同じ。
     pub label: Option<&'a str>,
     /// 組の配置。
     pub layout: &'a BindGroupLayout,
