@@ -270,6 +270,14 @@ fn residency_arguments_reach_the_inner_device() {
     scoped_device::check_residency_arguments(&ValidationLayer::new(Box::new(inner)), &args);
 }
 
+/// TASK-1817 のポインタ。
+#[test]
+fn heap_arguments_reach_the_inner_device() {
+    let (inner, _, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    scoped_device::check_heap_arguments(&ValidationLayer::new(Box::new(inner)), &args);
+}
+
 // DEV-173
 #[test]
 fn values_are_returned_unchanged() {
@@ -359,6 +367,23 @@ fn an_encoder_label_passes_through_the_layer_unchanged() {
     assert_eq!(device.queue().set_encoder_label(&mut encoder, "ab"), Ok(()));
     assert_eq!(*ops.borrow(), ["set_encoder_label"]);
     assert_eq!(*args.borrow(), [77, 97, 98]);
+}
+
+/// 検証の層は、ヒープに置いたバッファの用途を覚え、用途に無い書き込みを中へ渡さずに拒む（TASK-1817 のポインタ）。
+#[test]
+fn the_layer_remembers_the_usage_of_a_heap_placed_buffer() {
+    let (inner, ops, _) = Counted::new(None);
+    let device = ValidationLayer::new(Box::new(inner));
+    let heap = scoped_device::heap_handle();
+    let buffer = device
+        .memory()
+        .place_buffer(&heap, 0, 8, BufferUsage::DOWNLOAD)
+        .unwrap();
+    assert!(matches!(
+        device.memory().upload(&buffer, 0, &[1]),
+        Err(ContractError::ValidationFailed { .. })
+    ));
+    assert_eq!(*ops.borrow(), ["place_buffer"]);
 }
 
 /// 中の device が作った組はそのまま返り、`dispatch_prechecked` の組と大きさは変わらずに中へ届く。
@@ -628,7 +653,7 @@ fn interop_and_graphics_ports_that_disappear_return_unsupported() {
     let (inner, ops, gets) = Counted::with_ports(None, Ports::FirstOnly);
     let device = ValidationLayer::new(Box::new(inner));
     let rows = interop_and_graphics_failable();
-    let expected_rows = 8 * usize::from(cfg!(feature = "ext-interop"))
+    let expected_rows = 10 * usize::from(cfg!(feature = "ext-interop"))
         + 29 * usize::from(cfg!(feature = "graphics"));
     assert_eq!(rows.len(), expected_rows);
     for (name, call) in rows {
@@ -705,4 +730,11 @@ fn diagnostic_ports_reach_the_inner_device() {
             "dropped_log_count"
         ]
     );
+}
+
+#[cfg(feature = "ext-interop")]
+#[test]
+fn drm_queries_reach_the_wrapped_device() {
+    let (inner, _, _) = Counted::new(None);
+    scoped_device::check_drm_queries(&ValidationLayer::new(Box::new(inner)));
 }

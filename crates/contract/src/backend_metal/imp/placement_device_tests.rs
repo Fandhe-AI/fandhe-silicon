@@ -376,3 +376,10 @@ fn a_gpu_only_buffer_is_never_touched_by_the_cpu() {
     refused(device.read_range("read", &buffer, 0, 4).map(drop));
     device.free(buffer);
 }
+
+// TASK-1817 のポインタ。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn heap_operations_are_unsupported() {
+    crate::placement_support::assert_heap_is_refused(&new_device(), BACKEND);
+}

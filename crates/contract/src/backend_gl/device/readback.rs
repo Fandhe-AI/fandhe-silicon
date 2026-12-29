@@ -130,9 +130,19 @@ impl GlDevice {
         gl.bind_buffer(Target::CopyRead, Some(name));
         let result = gl.read_buffer(0, memory, path);
         gl.bind_buffer(Target::CopyRead, None);
-        let errors = read_errors(gl);
+        self.settle_transfer(op, result, &read_errors(gl))?;
+        Ok(read(memory))
+    }
+
+    /// バッファの読み書きの結果と、その後に読んだ GL のエラーから、返す値を決める。
+    pub(super) fn settle_transfer(
+        &self,
+        op: &'static str,
+        result: Result<(), ReadFailure>,
+        errors: &[u32],
+    ) -> Result<(), ContractError> {
         match result {
-            Ok(()) if errors.is_empty() => Ok(read(memory)),
+            Ok(()) if errors.is_empty() => Ok(()),
             Err(ReadFailure::MissingFunction) if errors.is_empty() => Err(unsupported(op)),
             // 対応付けの失敗と、壊れた中身は、バッファの中身を当てにできない。
             Err(ReadFailure::NullMap | ReadFailure::Corrupted) => {
@@ -141,7 +151,7 @@ impl GlDevice {
                 }
                 Err(self.lose())
             }
-            Ok(()) | Err(ReadFailure::MissingFunction) => Err(self.allocation_failure(op, &errors)),
+            Ok(()) | Err(ReadFailure::MissingFunction) => Err(self.allocation_failure(op, errors)),
         }
     }
 

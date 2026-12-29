@@ -30,9 +30,11 @@ use crate::instance_flags::InstanceFlags;
 use crate::launch_attributes::{LaunchAttributes, launch_attribute_feature};
 use crate::limit_value::LimitValueQuery;
 use crate::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MEMORY_PLACEMENT, MapMode, MappedRange,
+    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
+    HeapDescriptor, HeapHandle, MEMORY_HEAP, MEMORY_PLACEMENT, MapMode, MappedRange,
     MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport,
-    RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET, ResidencyPriority, ResidencySetHandle,
+    PurgeableState, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET, ResidencyPriority,
+    ResidencySetHandle,
 };
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
@@ -860,6 +862,118 @@ impl MemoryOps for ScopedDevice {
             self.fields(Vec::new),
             |d| d.memory().take_memory_events(),
             |events| vec![("events", events.events().len() as u64)],
+        )
+    }
+
+    fn create_heap(&self, desc: &HeapDescriptor) -> Result<HeapHandle, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("bytes", desc.byte_len()),
+                ("usage", u64::from(desc.usage().bits())),
+            ]
+        });
+        self.run(
+            "memory.create_heap",
+            fields,
+            |d| {
+                self.gate("create_heap", MEMORY_HEAP)?;
+                self.gate_usage("create_heap", desc.usage())?;
+                d.memory().create_heap(desc)
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn place_buffer(
+        &self,
+        heap: &HeapHandle,
+        offset: u64,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("heap", heap.__backend_id()),
+                ("offset", offset),
+                ("bytes", byte_len),
+                ("usage", u64::from(usage.bits())),
+            ]
+        });
+        self.run(
+            "memory.place_buffer",
+            fields,
+            |d| {
+                self.gate("place_buffer", MEMORY_HEAP)?;
+                self.gate_usage("place_buffer", usage)?;
+                d.memory().place_buffer(heap, offset, byte_len, usage)
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn release_heap(&self, heap: HeapHandle) {
+        let fields = self.fields(|| vec![("heap", heap.__backend_id())]);
+        self.inner.memory().release_heap(heap);
+        self.record("memory.release_heap", Ok(()), fields);
+    }
+
+    fn heap_max_available(&self, heap: &HeapHandle, alignment: u64) -> Result<u64, ContractError> {
+        let fields = self.fields(|| vec![("heap", heap.__backend_id()), ("alignment", alignment)]);
+        self.run(
+            "memory.heap_max_available",
+            fields,
+            |d| {
+                self.gate("heap_max_available", MEMORY_HEAP)?;
+                d.memory().heap_max_available(heap, alignment)
+            },
+            |v| vec![("bytes", *v)],
+        )
+    }
+
+    fn heap_purgeable_state(&self, heap: &HeapHandle) -> Result<PurgeableState, ContractError> {
+        let fields = self.fields(|| vec![("heap", heap.__backend_id())]);
+        self.run(
+            "memory.heap_purgeable_state",
+            fields,
+            |d| {
+                self.gate("heap_purgeable_state", MEMORY_HEAP)?;
+                d.memory().heap_purgeable_state(heap)
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn buffer_requirements(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferRequirements, ContractError> {
+        let fields = self.fields(|| vec![("bytes", byte_len), ("usage", u64::from(usage.bits()))]);
+        self.run(
+            "memory.buffer_requirements",
+            fields,
+            |d| {
+                self.gate("buffer_requirements", MEMORY_HEAP)?;
+                d.memory().buffer_requirements(byte_len, usage)
+            },
+            |v| vec![("size", v.size()), ("alignment", v.alignment())],
+        )
+    }
+
+    fn dedicated_requirement(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<DedicatedRequirement, ContractError> {
+        let fields = self.fields(|| vec![("bytes", byte_len), ("usage", u64::from(usage.bits()))]);
+        self.run(
+            "memory.dedicated_requirement",
+            fields,
+            |d| {
+                self.gate("dedicated_requirement", MEMORY_HEAP)?;
+                d.memory().dedicated_requirement(byte_len, usage)
+            },
+            |_| Vec::new(),
         )
     }
 }

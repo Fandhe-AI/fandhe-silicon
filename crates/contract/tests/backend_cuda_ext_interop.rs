@@ -18,6 +18,7 @@ use fandhe_silicon_core::interop::{
     ExternalMemoryHandle, ExternalSemaphoreHandle, check_same_physical_gpu,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::texture_format::TextureFormat;
 
 fn new_device() -> Box<dyn Device> {
     CudaDeviceProvider::request(DeviceRequest {
@@ -68,6 +69,21 @@ fn required_interop_ops_are_unsupported() {
             .unwrap_err(),
         unsupported("import_semaphore")
     );
+}
+
+/// DRM の並べ方とノードの問合せは、呼んだ操作の名前つきの `Unsupported` を返す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn drm_queries_are_unsupported() {
+    let device = new_device();
+    let interop = device.external_interop().expect("external_interop");
+    assert_eq!(
+        interop
+            .drm_format_modifiers(TextureFormat::Rgba8Unorm)
+            .unwrap_err(),
+        unsupported("drm_format_modifiers")
+    );
+    assert_eq!(interop.drm_node().unwrap_err(), unsupported("drm_node"));
 }
 
 /// `export_semaphore_timeline` は trait の既定の本体の `UnsupportedExtensionDefault`。

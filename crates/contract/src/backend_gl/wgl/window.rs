@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::io;
 use std::num::NonZeroUsize;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, PoisonError};
@@ -83,26 +84,37 @@ impl HiddenWindow {
         class: &'static WindowClass,
         name: Vec<u16>,
     ) -> Result<Self, ContractError> {
+        Self::create_with(calls, class, name, |builder, body| builder.spawn(body))
+    }
+
+    /// `create` の中身。専用のスレッドは `spawn` で作る。試験は、作れない場合をここから起こす。
+    fn create_with(
+        calls: impl WindowCalls,
+        class: &'static WindowClass,
+        name: Vec<u16>,
+        spawn: impl FnOnce(thread::Builder, Box<dyn FnOnce() + Send>) -> io::Result<JoinHandle<()>>,
+    ) -> Result<Self, ContractError> {
         let (report, created) = mpsc::channel();
         let (stop, stopped) = mpsc::channel::<()>();
-        let thread = thread::Builder::new()
+        let body = move || {
+            let window = match Self::open(&calls, class, &name) {
+                Ok(window) => window,
+                Err(failure) => {
+                    // 受け手は、返事を受けるまで残っている。
+                    let _ = report.send(Err(failure));
+                    return;
+                }
+            };
+            let _ = report.send(Ok(window.1));
+            // 送り手が落ちるまで待つ。
+            let _ = stopped.recv();
+            calls.release_device_context(window.0, window.1);
+            calls.destroy_window(window.0);
+        };
+        let builder = thread::Builder::new()
             .name("fandhe-gl-wgl-window".into())
-            .stack_size(STACK_SIZE)
-            .spawn(move || {
-                let window = match Self::open(&calls, class, &name) {
-                    Ok(window) => window,
-                    Err(failure) => {
-                        // 受け手は、返事を受けるまで残っている。
-                        let _ = report.send(Err(failure));
-                        return;
-                    }
-                };
-                let _ = report.send(Ok(window.1));
-                // 送り手が落ちるまで待つ。
-                let _ = stopped.recv();
-                calls.release_device_context(window.0, window.1);
-                calls.destroy_window(window.0);
-            })
+            .stack_size(STACK_SIZE);
+        let thread = spawn(builder, Box::new(body))
             .map_err(|error| unavailable("unable to create instance thread", error.to_string()))?;
         let dc = created.recv().unwrap_or_else(|_| {
             Err(unavailable(
@@ -292,6 +304,41 @@ mod tests {
             assert!(text.starts_with(step), "{text}");
             assert_eq!(names(&log), log_after);
         }
+    }
+
+    // GL-33
+    #[test]
+    fn a_thread_that_is_not_created_is_reported_and_nothing_is_called() {
+        let (calls, log) = Simulation::new("");
+        let failure = HiddenWindow::create_with(calls, class(), class_name(1), |_, _| {
+            Err(io::Error::other("no more threads"))
+        })
+        .map(drop)
+        .unwrap_err();
+        let ContractError::DeviceUnavailable(text) = failure else {
+            panic!("{failure:?}");
+        };
+        assert_eq!(text, "unable to create instance thread: no more threads");
+        assert_eq!(names(&log), [""; 0]);
+    }
+
+    #[test]
+    fn a_thread_that_ends_without_a_result_is_reported() {
+        let (calls, log) = Simulation::new("");
+        let failure = HiddenWindow::create_with(calls, class(), class_name(1), |builder, body| {
+            drop(body);
+            builder.spawn(|| ())
+        })
+        .map(drop)
+        .unwrap_err();
+        let ContractError::DeviceUnavailable(text) = failure else {
+            panic!("{failure:?}");
+        };
+        assert_eq!(
+            text,
+            "unable to create instance thread: the thread ended without a result"
+        );
+        assert_eq!(names(&log), [""; 0]);
     }
 
     #[test]

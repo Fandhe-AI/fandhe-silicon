@@ -1,6 +1,6 @@
 //! GL の device の、対応付けた範囲のビュー（TASK-2648 のポインタ）。公開の操作からは呼ばない。
 //!
-//! バッファの表から CPU 側のメモリを引いて、`HostMemory` に貸させる。GL は呼ばず、順番も取らない。
+//! バッファの表から CPU 側のメモリ（バッファの全体か、対応付けた範囲の写し）を引いて、`HostMemory` に貸させる。GL は呼ばず、順番も取らない。
 
 #![forbid(unsafe_code)]
 
@@ -10,12 +10,15 @@ use super::*;
 
 /// `id` のバッファの CPU 側のメモリと、その先頭のバッファの中の位置。
 fn mapped_memory(buffers: &mut Buffers, id: u64) -> Result<(&mut HostMemory, u64), ContractError> {
-    let memory = buffers
+    let found = buffers
         .live
         .get_mut(&id)
-        .and_then(|buffer| buffer.memory.as_mut());
-    memory
-        .map(|memory| (memory, 0))
+        .and_then(|buffer| match &mut buffer.copy {
+            // 写しは対応付けた範囲だけを持つ。
+            Some(copy) => Some((&mut copy.memory, copy.offset)),
+            None => buffer.memory.as_mut().map(|memory| (memory, 0)),
+        });
+    found
         .ok_or_else(|| ContractError::InvalidArgument("the buffer has no mapped memory".to_owned()))
 }
 

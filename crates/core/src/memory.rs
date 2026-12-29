@@ -18,11 +18,13 @@
 //! 統合メモリの能力の鍵も置く（TASK-1814 のポインタ）。
 //! 常駐の集合のハンドル（`ResidencySetHandle`）と常駐の優先度の値（`ResidencyPriority`）も置く（TASK-1826 のポインタ）。
 //! 常駐の集合の帳簿（`ResidencyLedger`）も置く（TASK-1824 のポインタ）。
+//! 明示のヒープと大きさの問合せの型（`HeapHandle` ほか）と、ヒープの能力の鍵も置く（TASK-1817 のポインタ）。
 
 mod alignment;
 mod buffer;
 mod buffer_check;
 mod capability_key;
+mod heap;
 mod mapped_range;
 mod ops;
 mod placement;
@@ -43,9 +45,12 @@ pub use buffer::{BufferHandle, BufferUsage};
 pub use buffer_check::{validate_allocation_size, validate_buffer_range};
 pub use capability_key::{
     MANAGED_MEMORY_EXPLICIT_ONLY, MANAGED_MEMORY_HARDWARE_COHERENT, MANAGED_MEMORY_KEYS,
-    MANAGED_MEMORY_LIMITED, MANAGED_MEMORY_SOFTWARE_COHERENT, MEMORY_PLACEMENT,
+    MANAGED_MEMORY_LIMITED, MANAGED_MEMORY_SOFTWARE_COHERENT, MEMORY_HEAP, MEMORY_PLACEMENT,
     PAGEABLE_DEVICE_MEMORY, RESIDENCY_CAPABILITY_KEYS, RESIDENCY_LIMIT, RESIDENCY_PRIORITY,
     RESIDENCY_SET, UNIFIED_MEMORY,
+};
+pub use heap::{
+    BufferRequirements, DedicatedRequirement, HeapDescriptor, HeapHandle, PurgeableState,
 };
 pub use mapped_range::{
     __BackendMapLender, MappedByteMut, MappedRange, MappedRangeMut, MappedRangeMutIter,

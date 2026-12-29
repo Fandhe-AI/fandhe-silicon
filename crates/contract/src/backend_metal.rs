@@ -28697,6 +28697,9 @@ mod imp {
             if let Some(q) = crate::placement_support::placement_query(true, feature) {
                 return q;
             }
+            if let Some(q) = crate::placement_support::heap_query(false, feature) {
+                return q;
+            }
             if let Some(q) = crate::placement_support::unified_memory_query(
                 self.unified_memory(),
                 crate::placement_support::ManagedMemory::NoApi,
@@ -33852,6 +33855,8 @@ mod imp {
         }
 
         refuse_managed_memory_ops!(BACKEND);
+
+        refuse_heap_ops!(BACKEND);
 
         /// 空の常駐の集合を作る。
         ///

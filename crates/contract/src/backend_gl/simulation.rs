@@ -58,6 +58,7 @@ calls! {
         GetBufferSubData = "glGetBufferSubData",
         MapBufferRange = "glMapBufferRange",
         UnmapBuffer = "glUnmapBuffer",
+        FlushMappedBufferRange = "glFlushMappedBufferRange",
         GenFramebuffers = "glGenFramebuffers",
         DeleteFramebuffers = "glDeleteFramebuffers",
         CreateShader = "glCreateShader",
