@@ -19,7 +19,7 @@ pub struct HeapDescriptor {
 }
 
 impl HeapDescriptor {
-    /// 大きさと、置くバッファの用途の集合から作る。
+    /// 大きさと用途から作る。
     pub const fn new(byte_len: u64, usage: BufferUsage) -> Self {
         Self { byte_len, usage }
     }
@@ -29,7 +29,7 @@ impl HeapDescriptor {
         self.byte_len
     }
 
-    /// 作ったときの用途の集合。
+    /// 作ったときの用途。
     pub const fn usage(&self) -> BufferUsage {
         self.usage
     }

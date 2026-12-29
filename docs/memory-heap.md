@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 型 | 中身 |
 | -- | ---- |
-| `HeapDescriptor` | 大きさと用途の集合を `new` で受ける。欄は非公開で、読む口を持つ。値は検査しない |
+| `HeapDescriptor` | 大きさと用途を `new` で受ける。欄は非公開で、読む口を持つ。値は検査しない |
 | `HeapHandle` | ヒープのハンドル。`Clone`・`Copy` を持たない。欄は非公開 |
 | `BufferRequirements` | 大きさ（`size`）と整列（`alignment`） |
 | `PurgeableState` | `NonVolatile`・`Volatile`・`Empty` |
