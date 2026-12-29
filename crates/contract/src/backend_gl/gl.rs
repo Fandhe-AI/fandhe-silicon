@@ -66,6 +66,8 @@ type GetBufferSubData =
     unsafe extern "system" fn(target: u32, offset: isize, size: isize, data: *mut c_void);
 /// `glGetQueryObjectui64v`。デスクトップの GL だけにある。
 type GetQueryObjectui64v = unsafe extern "system" fn(name: u32, parameter: u32, values: *mut u64);
+/// `glGetQueryObjectuiv`。
+type GetQueryObjectuiv = unsafe extern "system" fn(name: u32, parameter: u32, values: *mut u32);
 /// `glMapBufferRange`。
 type MapBufferRange = unsafe extern "system" fn(
     target: u32,
@@ -575,6 +577,8 @@ pub(super) struct FunctionPointers {
     pub(super) query_counter: Option<QueryCounter>,
     /// `glGetQueryObjectui64v`。GLES の context では `None`。
     pub(super) get_query_object_ui64v: Option<GetQueryObjectui64v>,
+    /// `glGetQueryObjectuiv`。
+    pub(super) get_query_object_uiv: GetQueryObjectuiv,
 }
 
 impl FunctionPointers {
@@ -1405,6 +1409,54 @@ impl<'c> Current<'c> {
         }
         self.bind_buffer(Target::Query, None);
         if bound { Ok(()) } else { Err(NoResultBuffer) }
+    }
+
+    /// `object` の結果を CPU 側へ読む。結果が出るまで戻らない。
+    ///
+    /// - 64 ビットで読む関数の無い context では、32 ビットの値を広げる。
+    /// - GL がエラーにした query は 0 で、理由は `error` にだけ出る。
+    /// - `GL_QUERY_BUFFER` に束縛していないこと。束縛があると、値を読めず 0 になる。
+    pub(super) fn query_result(&self, object: &Query) -> u64 {
+        let name = object.0.get();
+        match &self.calls {
+            Calls::Driver(functions) => {
+                if let Some(read) = functions.0.get_query_object_ui64v {
+                    let mut value = 0_u64;
+                    // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                    // `value` は呼び出しの間だけ書かれる 1 つの `u64`。`GL_QUERY_BUFFER` に束縛があるときは、GL は
+                    // ポインタをバッファの中の offset とし、範囲の外のエラーになるだけで、ホストのメモリには書かない。
+                    unsafe { read(name, GL_QUERY_RESULT, &raw mut value) };
+                    value
+                } else {
+                    let mut value = 0_u32;
+                    // SAFETY: context は current（`Current::new` の条件）。`value` は呼び出しの間だけ書かれる 1 つの
+                    // `u32`。束縛があるときの扱いは、上と同じ。
+                    unsafe {
+                        (functions.0.get_query_object_uiv)(name, GL_QUERY_RESULT, &raw mut value)
+                    };
+                    u64::from(value)
+                }
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, values } => {
+                let es = values
+                    .version
+                    .is_some_and(|version| version.starts_with("OpenGL ES"));
+                let call = if es {
+                    GlCall::GetQueryObjectuiv
+                } else {
+                    GlCall::GetQueryObjectui64v
+                };
+                let value = simulation
+                    .answer(Call::Gl(call), name.to_string())
+                    .unwrap_or(0);
+                if es {
+                    u64::from(simulated_u32(value))
+                } else {
+                    value
+                }
+            }
+        }
     }
 
     /// 束縛した renderbuffer を確保する。`samples` が在れば、その標本数にする。
@@ -2336,6 +2388,17 @@ mod tests {
         receive(format!("query counter {name} {target:#06X}"));
     }
 
+    /// `glGetQueryObjectuiv` の模擬。値は `u32` の最大。
+    ///
+    /// # Safety
+    ///
+    /// `values` は、書き込める `u32` を 1 つ指すこと。
+    unsafe extern "system" fn query_uint_of(name: u32, parameter: u32, values: *mut u32) {
+        receive(format!("query uint {name} {parameter:#06X}"));
+        // SAFETY: `Current::query_result` だけが呼び、生きている `u32` 1 つを渡す。
+        unsafe { values.write(u32::MAX) };
+    }
+
     extern "system" fn query_result_of(name: u32, parameter: u32, values: *mut u64) {
         // 束縛がある間、`values` は番地でなくバッファの中の offset。
         receive(format!(
@@ -2553,6 +2616,7 @@ mod tests {
                 end_query: end_query_of,
                 query_counter: Some(query_counter_of),
                 get_query_object_ui64v: Some(query_result_of),
+                get_query_object_uiv: query_uint_of,
             })
         }
     }
@@ -3197,6 +3261,46 @@ mod tests {
             simulation.during(|| gl.write_results_to_buffer(&buffer, &[(&query, 0)]));
         assert_eq!(result, Err(NoResultBuffer));
         assert_eq!(calls.len(), 0);
+    }
+
+    // GL-315
+    #[test]
+    fn driver_query_results_pass_their_arguments() {
+        let mut functions = functions();
+        NAME.set(10);
+        let query = driver(&functions).create_query().unwrap();
+        RECEIVED.take();
+        // 64 ビットの模擬は値を書かない。
+        assert_eq!(driver(&functions).query_result(&query), 0);
+        functions.0.get_query_object_ui64v = None;
+        let gl = driver(&functions);
+        assert_eq!(gl.query_result(&query), u64::from(u32::MAX));
+        let received = RECEIVED.take();
+        assert_eq!(received.len(), 2, "{received:?}");
+        assert!(
+            received[0].starts_with("query result 17 0x8866 "),
+            "{received:?}"
+        );
+        assert_eq!(received[1], "query uint 17 0x8866");
+    }
+
+    // GL-315
+    #[test]
+    fn simulated_query_results_are_widened_on_es() {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::GenQueries), &[7])
+            .answering(Call::Gl(GlCall::GetQueryObjectui64v), &[u64::MAX])
+            .answering(Call::Gl(GlCall::GetQueryObjectuiv), &[1]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let query = gl.create_query().unwrap();
+        assert_eq!(gl.query_result(&query), u64::MAX);
+        let values = GlValues {
+            version: Some("OpenGL ES 3.0 Simulated"),
+            ..SAMPLE.gl
+        };
+        let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+        assert_eq!(gl.query_result(&query), 1);
+        assert_eq!(simulation.unused_answers(), []);
     }
 
     #[test]

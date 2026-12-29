@@ -250,6 +250,7 @@ pub(in super::super) unsafe fn load(
             end_query: a.required(c"glEndQuery")?,
             query_counter: a.optional(query_counter),
             get_query_object_ui64v: a.optional(get_query_object_ui64v),
+            get_query_object_uiv: a.required(c"glGetQueryObjectuiv")?,
         }
     };
     // デスクトップで必ず要る関数の番地が引けなければ、表を作らない。
@@ -415,6 +416,7 @@ mod tests {
             pop_debug_group,
             query_counter,
             get_query_object_ui64v,
+            get_query_object_uiv,
         } = functions.0;
         vec![
             (Some(get_error as usize), "glGetError"),
@@ -470,6 +472,7 @@ mod tests {
             (Some(delete_queries as usize), "glDeleteQueries"),
             (Some(begin_query as usize), "glBeginQuery"),
             (Some(end_query as usize), "glEndQuery"),
+            (Some(get_query_object_uiv as usize), "glGetQueryObjectuiv"),
             (buffer_storage.map(|f| f as usize), "glBufferStorage"),
             (
                 get_buffer_sub_data.map(|f| f as usize),
