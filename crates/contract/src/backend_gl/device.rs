@@ -20,10 +20,13 @@ mod query_sets;
 mod readback;
 mod samplers;
 mod submission;
+mod texture_copies;
 mod textures;
 mod transfers;
 mod transitions;
 mod views;
+
+pub(super) use texture_copies::TextureCopy;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};

@@ -59,6 +59,17 @@ pub(super) struct GlFormat {
 }
 
 impl Pixels {
+    /// `context` の版で、この並びの画素をテクスチャへ書けるか。
+    ///
+    /// GLES に `GL_BGRA` の並びは無い。`GL_STENCIL_INDEX` の並びは、GL 4.4 からだけ書けるとする。
+    pub(super) fn is_uploadable(self, context: ContextVersion) -> bool {
+        match (self.external, context) {
+            (GL_BGRA, ContextVersion::Es(_)) | (GL_STENCIL_INDEX, ContextVersion::Es(_)) => false,
+            (GL_STENCIL_INDEX, ContextVersion::Desktop(version, _)) => version >= (4, 4),
+            _ => true,
+        }
+    }
+
     /// 画素 1 つのバイト数。並びと成分の型が下の表の組でなければ `None`。
     pub(super) fn texel_bytes(self) -> Option<u32> {
         // 成分の数。`GL_DEPTH_STENCIL` は、詰めた型でしか渡せないので、数を持たない。

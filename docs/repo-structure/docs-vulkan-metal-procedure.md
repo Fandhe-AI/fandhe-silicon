@@ -53,6 +53,7 @@
 ├── docs/gl-device.md  # GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）・sRGB のクリアのプログラム（TASK-2608）・名前を送るかの門（TASK-2610）・GL の関数の読み込み（TASK-2599）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2607 の 4/4・TASK-2610 の 4/4）
 ├── docs/gl-submit.md  # GL の背後実装の投入と完了の確かめ・待ち・使用中のバッファの解放（TASK-2694）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2694 の 6/6）
 ├── docs/gl-buffer-transfer.md  # GL の背後実装のバッファの 0 クリアとコピー（TASK-2680）の所在と、模擬で確かめた動き・完了の条件の確かめ
+├── docs/gl-buffer-to-texture.md  # GL の背後実装のバッファからテクスチャへのコピー（TASK-2681）の所在と、模擬で確かめた動き・完了の条件の確かめ
 ├── docs/gl-egl-context.md  # GL の背後実装の EGL の context の作成（TASK-2599）の所在と動き
 ├── docs/gl-pipeline-input.md  # GL の背後実装が受けるパイプラインの入力の種類の照らし（TASK-2656）の所在と動き・完了の条件の確かめ
 ├── docs/gl-egl-setup.md  # GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8）

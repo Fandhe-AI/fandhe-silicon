@@ -1,0 +1,606 @@
+//! GL の device の、バッファからテクスチャへのコピーの記録と実行（TASK-2681 のポインタ）。
+//!
+//! 記録の関数は GL を呼ばない。実行の関数は投入が、context の順番を持ったまま記録の順に呼ぶ。CPU 側のメモリを持つ
+//! バッファは、実行の時点の中身を書く。
+
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+
+use fandhe_silicon_core::texture::{
+    TextureAspect, TextureCopySpec, TextureDataLayout, TextureDescriptor, TextureExtent,
+    TextureHandle, TextureOrigin, validate_buffer_to_texture_copy,
+};
+
+use super::super::encoder::Command;
+use super::super::format::{self, Pixels};
+use super::super::gl::{Region, Strides, Unpack};
+use super::super::texture::{self, GL_TEXTURE_CUBE_MAP_POSITIVE_X};
+use super::*;
+
+const OP: &str = "copy_buffer_to_texture";
+
+/// 記録した、バッファからテクスチャへのコピー。値は記録の時に照らしたもの。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::backend_gl) struct TextureCopy {
+    /// 元のバッファの識別子。
+    pub(in crate::backend_gl) src: u64,
+    /// 元の中の並び。
+    pub(super) layout: TextureDataLayout,
+    /// 先のテクスチャの識別子。
+    pub(in crate::backend_gl) dst: u64,
+    pub(super) mip_level: u32,
+    pub(super) origin: TextureOrigin,
+    pub(super) size: TextureExtent,
+}
+
+/// 層を持つ target の、z の offset。配列と cube 配列は層の番号、3 次元は原点の z。ほかの target は `None`。
+fn layer_offset(target: texture::Target, z: u32) -> Option<i32> {
+    use texture::Target as T;
+    match target {
+        T::D2Array | T::CubeMapArray | T::D3 => i32::try_from(z).ok(),
+        T::D2 | T::CubeMap | T::D2Multisample => None,
+    }
+}
+
+/// 元の中のブロックの並び。単位はバイトと、ブロックの行。
+#[derive(Debug, Clone, Copy)]
+struct Blocks {
+    /// 1 ブロックのバイト数。
+    block: u64,
+    /// ブロックの行の、中身のバイト数。
+    row: u64,
+    /// 1 枚の、ブロックの行の数。
+    rows: u64,
+    /// 行の先頭どうしの間。
+    pitch: u64,
+    /// 枚の先頭どうしの間。
+    image: u64,
+    /// 層の数。
+    layers: u64,
+}
+
+impl Blocks {
+    /// `layout` と大きさから数える。数が `u64` に収まらなければ `None`。
+    fn new(layout: TextureDataLayout, [wide, rows, layers]: [u32; 3], block: u32) -> Option<Self> {
+        let block = u64::from(block);
+        let row = u64::from(wide).checked_mul(block)?;
+        let pitch = layout.bytes_per_row.map_or(row, u64::from);
+        let image = pitch.checked_mul(u64::from(layout.rows_per_image.unwrap_or(rows)))?;
+        Some(Self {
+            block,
+            row,
+            rows: u64::from(rows),
+            pitch,
+            image,
+            layers: u64::from(layers),
+        })
+    }
+
+    /// 先頭から、最後の中身のバイトの次まで。大きさは 0 でないこと。
+    fn len(&self) -> Option<u64> {
+        let images = self.layers.checked_sub(1)?.checked_mul(self.image)?;
+        let lines = self.rows.checked_sub(1)?.checked_mul(self.pitch)?;
+        images.checked_add(lines)?.checked_add(self.row)
+    }
+
+    /// 行の間に詰め物が無いか。
+    fn rows_packed(&self) -> bool {
+        self.rows < 2 || self.pitch == self.row
+    }
+}
+
+/// 元のバッファ。`offset` を進めて、何回かに分けて読む。
+#[derive(Clone, Copy)]
+struct Source<'a>(&'a LiveBuffer);
+
+impl<'a> Source<'a> {
+    /// `offset` バイト目から読ませる元。GL の buffer も読める CPU 側のメモリも無ければ `None`。
+    fn at(self, offset: u64) -> Option<Unpack<'a>> {
+        match &self.0.name {
+            Some(buffer) => Some(Unpack::Buffer {
+                buffer,
+                len: self.0.byte_len,
+                offset,
+            }),
+            None => {
+                let start = usize::try_from(offset).ok()?;
+                // 対応付け中のバッファを使う投入は、番号を取る前に拒んでいる。ビューを貸していれば読まない。
+                let bytes = self.0.memory.as_ref()?.bytes().ok()?;
+                Some(Unpack::Memory(bytes.get(start..)?))
+            }
+        }
+    }
+}
+
+impl GlDevice {
+    /// `encoder` の記録に、`src` の中身を `dst` のテクスチャへ写す命令を足す。
+    ///
+    /// - 照らす順は、ロスト（`DeviceLost`）、記録先、device（`DeviceMismatch`）、表に在るか、共通の検査
+    ///   （`validate_buffer_to_texture_copy`。後ろはどれも `InvalidArgument`）、この context で書けるか
+    ///   （`Unsupported`）。大きさが 0 なら、全部を通した後に何も足さない。
+    /// - 書けないのは、深度とステンシルを持つ形式のステンシル、GL 4.4 より前の context の `Stencil8`、GLES の
+    ///   context の `Bgra8*`。
+    /// - 拒んだときは、記録を変えない。
+    pub(super) fn record_buffer_to_texture(
+        &self,
+        encoder: &mut CommandEncoder,
+        src: &BufferHandle,
+        layout: TextureDataLayout,
+        dst: TextureCopySpec<&TextureHandle>,
+        size: TextureExtent,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        self.encoders.check_open(encoder.__backend_id())?;
+        if dst.texture.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let (src, byte_len, usage) = {
+            let buffers = self.lock_buffers();
+            let id = self.checked_buffer(&buffers, src)?;
+            let buffer = buffers.held(id);
+            (id, buffer.byte_len, buffer.usage)
+        };
+        let desc = self.texture_descriptor(dst.texture)?;
+        let mut checked = TextureCopySpec::new(&desc, dst.mip_level, dst.origin);
+        checked.aspect = dst.aspect;
+        validate_buffer_to_texture_copy(byte_len, usage, layout, checked, size)?;
+
+        let format = format::describe(desc.format).ok_or_else(|| unsupported(OP))?;
+        // 深度とステンシルを持つ形式で、ここまで通るのはステンシルだけの指定。画素の並びは 2 つの面の組なので、渡せない。
+        if desc.format.is_combined_depth_stencil_format()
+            || !format
+                .pixels
+                .is_none_or(|pixels| Pixels::is_uploadable(pixels, self.context))
+        {
+            return Err(unsupported(OP));
+        }
+        if size.width == 0 || size.height == 0 || size.depth_or_array_layers == 0 {
+            return Ok(());
+        }
+        let copy = TextureCopy {
+            src,
+            layout,
+            dst: dst.texture.__backend_id(),
+            mip_level: dst.mip_level,
+            origin: dst.origin,
+            size,
+        };
+        let command = Command::CopyBufferToTexture(copy);
+        self.encoders.record(encoder.__backend_id(), command)?;
+        encoder.__backend_record();
+        Ok(())
+    }
+
+    /// `CopyBufferToTexture` の実行。テクスチャを束縛して書き、束縛を解く。
+    ///
+    /// `Err` は、元が足りないか、書き込み先が受けないときの操作の名前。それより後ろの分は書かない。
+    pub(super) fn run_buffer_to_texture(
+        &self,
+        gl: &Current<'_>,
+        copy: TextureCopy,
+    ) -> Result<(), &'static str> {
+        // 表の錠は、バッファ、テクスチャの順に取る。
+        let buffers = self.lock_buffers();
+        let textures = self.lock_textures();
+        let (name, target, desc) = textures.held(copy.dst).ok_or(OP)?;
+        gl.bind_texture(target, Some(name));
+        let written = write(gl, buffers.held(copy.src), target, desc, copy);
+        gl.bind_texture(target, None);
+        written.ok_or(OP)
+    }
+}
+
+/// 束縛したテクスチャへ、元の中身を書く。書けなければ `None`。
+fn write(
+    gl: &Current<'_>,
+    buffer: &LiveBuffer,
+    target: texture::Target,
+    desc: &TextureDescriptor<'_>,
+    copy: TextureCopy,
+) -> Option<()> {
+    let TextureCopy {
+        layout,
+        mip_level,
+        origin,
+        size,
+        ..
+    } = copy;
+    let format = format::describe(desc.format)?;
+    let (block_width, block_height) = desc.format.block_dimensions();
+    let block = desc.format.block_copy_size(TextureAspect::All)?;
+    let counts = [
+        size.width / block_width,
+        size.height / block_height,
+        size.depth_or_array_layers,
+    ];
+    let blocks = Blocks::new(layout, counts, block)?;
+    // 渡す直前にも、読む長さがバッファに収まることを照らす。
+    let end = layout.offset.checked_add(blocks.len()?)?;
+    if end > buffer.byte_len {
+        return None;
+    }
+    // GL が受けるのは、mip の段の大きさまで。共通の検査は、ブロックの倍数へ切り上げた大きさまで通す。
+    let level_size = |base: u32| base.checked_shr(mip_level).unwrap_or(0).max(1);
+    let width = size
+        .width
+        .min(level_size(desc.size.width).saturating_sub(origin.x));
+    let height = size
+        .height
+        .min(level_size(desc.size.height).saturating_sub(origin.y));
+    let int = |value: u32| i32::try_from(value).ok();
+    let region = Region {
+        target: target as u32,
+        level: int(mip_level)?,
+        origin: [int(origin.x)?, int(origin.y)?],
+        size: [int(width)?, int(height)?],
+        layers: None,
+    };
+    // 書く画像の組と、その元の先頭。cube は面ごと、ほかは 1 つ。
+    let images = match target {
+        texture::Target::D2 => vec![(region, layout.offset, blocks)],
+        texture::Target::CubeMap => (0..size.depth_or_array_layers)
+            .map(|face| {
+                let index = origin.z.checked_add(face).filter(|index| *index < 6)?;
+                let region = Region {
+                    target: GL_TEXTURE_CUBE_MAP_POSITIVE_X + index,
+                    ..region
+                };
+                let start = u64::from(face).checked_mul(blocks.image)?;
+                let start = start.checked_add(layout.offset)?;
+                Some((
+                    region,
+                    start,
+                    Blocks {
+                        layers: 1,
+                        ..blocks
+                    },
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?,
+        layered => {
+            let layers = [
+                layer_offset(layered, origin.z)?,
+                int(size.depth_or_array_layers)?,
+            ];
+            let region = Region {
+                layers: Some(layers),
+                ..region
+            };
+            vec![(region, layout.offset, blocks)]
+        }
+    };
+    let source = Source(buffer);
+    for (region, start, blocks) in images {
+        match format.pixels {
+            Some(pixels) => write_pixels(gl, source, region, pixels, start, blocks)?,
+            None => write_blocks(
+                gl,
+                source,
+                region,
+                format.internal,
+                block_height,
+                start,
+                blocks,
+            )?,
+        }
+    }
+    Some(())
+}
+
+/// `region` の `layer` 番の層だけの範囲。層を持たない範囲はそのまま。
+fn one_layer(region: Region, layer: u64) -> Option<Region> {
+    let index = i32::try_from(layer).ok()?;
+    let layers = match region.layers {
+        Some([z, _]) => Some([z.checked_add(index)?, 1]),
+        None => None,
+    };
+    Some(Region { layers, ..region })
+}
+
+/// `start` から `stride` ずつの `index` 番目の位置。
+fn advanced(start: u64, index: u64, stride: u64) -> Option<u64> {
+    index.checked_mul(stride)?.checked_add(start)
+}
+
+/// 非圧縮の画素を 1 回で書く。行と枚の間は、`UNPACK_*` で飛ばす。
+fn write_pixels(
+    gl: &Current<'_>,
+    source: Source<'_>,
+    region: Region,
+    pixels: Pixels,
+    start: u64,
+    blocks: Blocks,
+) -> Option<()> {
+    // 行も枚も 1 つなら、間は読まれないので、詰まっているとする。複数なら、行ピッチは 256 の倍数で、画素の倍数。
+    let row_length = if blocks.rows < 2 && blocks.layers < 2 {
+        0
+    } else if blocks.pitch.is_multiple_of(blocks.block) {
+        i32::try_from(blocks.pitch / blocks.block).ok()?
+    } else {
+        return None;
+    };
+    let image_height = if blocks.layers < 2 {
+        0
+    } else {
+        i32::try_from(blocks.image.checked_div(blocks.pitch)?).ok()?
+    };
+    let strides = Strides {
+        row_length,
+        image_height,
+    };
+    gl.write_texture_pixels(region, pixels, source.at(start)?, strides)
+        .ok()
+}
+
+/// 圧縮のブロックを書く。GL に渡すのは中身だけで、詰め物があれば分けて書く。
+///
+/// - 行も枚も詰まっていれば、1 回。
+/// - 行は詰まっていて枚の間に詰め物があれば、層ごと。
+/// - 行の間に詰め物があれば、層のブロックの行ごと。
+fn write_blocks(
+    gl: &Current<'_>,
+    source: Source<'_>,
+    region: Region,
+    internal: u32,
+    block_height: u32,
+    start: u64,
+    blocks: Blocks,
+) -> Option<()> {
+    let send = |region: Region, offset: u64, size: u64| {
+        let size = i32::try_from(size).ok()?;
+        gl.write_compressed_texture(region, internal, source.at(offset)?, size)
+            .ok()
+    };
+    let image_bytes = blocks.row.checked_mul(blocks.rows)?;
+    let rows_packed = blocks.rows_packed();
+    if rows_packed && (blocks.layers < 2 || blocks.image == image_bytes) {
+        return send(region, start, image_bytes.checked_mul(blocks.layers)?);
+    }
+    let block_height = i32::try_from(block_height).ok()?;
+    for layer in 0..blocks.layers {
+        let region = one_layer(region, layer)?;
+        let base = advanced(start, layer, blocks.image)?;
+        if rows_packed {
+            send(region, base, image_bytes)?;
+            continue;
+        }
+        for line in 0..blocks.rows {
+            let above = i32::try_from(line).ok()?.checked_mul(block_height)?;
+            let [x, y] = region.origin;
+            let [width, height] = region.size;
+            // 渡す高さが残っていない行は、書かずに失敗にする。
+            let rest = height.checked_sub(above).filter(|rest| *rest > 0)?;
+            let region = Region {
+                origin: [x, y.checked_add(above)?],
+                size: [width, block_height.min(rest)],
+                ..region
+            };
+            send(region, advanced(base, line, blocks.pitch)?, blocks.row)?;
+        }
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use fandhe_silicon_core::instance_flags::InstanceFlags;
+    use fandhe_silicon_core::texture::{TextureDimension, TextureUsage};
+    use fandhe_silicon_core::texture_format::TextureFormat;
+
+    use super::super::super::context::MarkSource;
+    use super::super::super::debug::DebugChoice;
+    use super::super::super::simulation::{Call, GlCall, Logged, SimulatedMarks, Simulation};
+    use super::super::super::values::{GlValues, SAMPLE};
+    use super::*;
+
+    const ES30: ContextVersion = ContextVersion::Es((3, 0));
+    const DOWNLOAD: BufferUsage = BufferUsage::DOWNLOAD;
+    const UPLOAD: BufferUsage = BufferUsage::UPLOAD;
+    const WRITE: BufferUsage = BufferUsage::MAP_WRITE;
+
+    struct Fixture {
+        source: Arc<SimulatedMarks>,
+    }
+
+    impl Fixture {
+        /// `glBufferStorage` を使えない GLES 3.0 の device を開く。
+        fn open() -> (Self, GlDevice) {
+            Self::open_as(ES30)
+        }
+
+        /// バッファの名前は 61 から、テクスチャの名前は 71 から。
+        fn open_as(context: ContextVersion) -> (Self, GlDevice) {
+            let simulation = Simulation::new()
+                .answering(Call::Gl(GlCall::GenVertexArrays), &[11])
+                .answering(Call::Gl(GlCall::GenBuffers), &[22, 61, 62, 63])
+                .answering(Call::Gl(GlCall::GenFramebuffers), &[33, 44])
+                .answering(Call::Gl(GlCall::GenTextures), &[71, 72, 73])
+                .answering(Call::Gl(GlCall::FenceSync), &[81, 82, 83, 84])
+                .answering(Call::Gl(GlCall::GetError), &[0; 64])
+                .answering(Call::Gl(GlCall::ClientWaitSync), &[0x911C; 8])
+                .answering(Call::Gl(GlCall::GetSynciv), &[0x9119; 16]);
+            let values: GlValues = SAMPLE.gl;
+            let source = Arc::new(SimulatedMarks { simulation, values });
+            let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
+            let part = Arc::new(GlPart {
+                context: marks.with_limit(Duration::from_millis(20)),
+            });
+            let request = DeviceRequest {
+                backend: BACKEND,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            };
+            let labels = Labels::new(DebugChoice::Skip, InstanceFlags::empty());
+            let device =
+                GlDevice::open(part, String::new(), None, labels, context, request).unwrap();
+            (Self { source }, device)
+        }
+
+        fn during<T>(&self, operation: impl FnOnce() -> T) -> (T, Vec<Logged>) {
+            self.source.simulation.during(operation)
+        }
+    }
+
+    /// 1 段の、標本が 1 つのテクスチャ。大きさは幅・高さ・層数。
+    fn texture(
+        device: &GlDevice,
+        dimension: TextureDimension,
+        format: TextureFormat,
+        [width, height, layers]: [u32; 3],
+    ) -> TextureHandle {
+        let size = extent([width, height, layers]);
+        let usage = TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
+        let desc = TextureDescriptor::new(dimension, size, format, usage);
+        device.create_texture(&desc).unwrap()
+    }
+
+    fn rgba(device: &GlDevice, size: [u32; 3]) -> TextureHandle {
+        let format = TextureFormat::Rgba8Unorm;
+        texture(device, TextureDimension::D2, format, size)
+    }
+
+    fn extent([width, height, layers]: [u32; 3]) -> TextureExtent {
+        TextureExtent {
+            width,
+            height,
+            depth_or_array_layers: layers,
+        }
+    }
+
+    fn layout(offset: u64, bytes_per_row: Option<u32>, rows: Option<u32>) -> TextureDataLayout {
+        TextureDataLayout {
+            offset,
+            bytes_per_row,
+            rows_per_image: rows,
+        }
+    }
+
+    /// mip 0 の、`origin` から。
+    fn at(texture: &TextureHandle, origin: [u32; 3]) -> TextureCopySpec<&TextureHandle> {
+        let [x, y, z] = origin;
+        let at = TextureOrigin { x, y, z };
+        TextureCopySpec::new(texture, 0, at)
+    }
+
+    /// CPU 側のメモリを持つ、`bytes` を入れたバッファ。
+    fn memory_buffer(device: &GlDevice, bytes: &[u8], usage: BufferUsage) -> BufferHandle {
+        let buffer = device
+            .allocate(bytes.len() as u64, WRITE | DOWNLOAD | usage)
+            .unwrap();
+        put(device, &buffer, bytes);
+        buffer
+    }
+
+    fn put(device: &GlDevice, buffer: &BufferHandle, bytes: &[u8]) {
+        let mut buffers = device.lock_buffers();
+        let buffer = buffers.held_mut(buffer.__backend_id());
+        let memory = buffer.memory.as_mut().expect("the buffer has a CPU side");
+        memory
+            .bytes_mut()
+            .expect("no view is lent")
+            .copy_from_slice(bytes);
+    }
+
+    /// 1 つの記録先に `record` で積んで投入する。
+    fn submit(
+        device: &GlDevice,
+        record: impl FnOnce(&mut CommandEncoder),
+    ) -> Result<SubmitToken, ContractError> {
+        let mut encoder = device.create_encoder();
+        record(&mut encoder);
+        device.submit_recorded(vec![encoder], &[], &[])
+    }
+
+    /// 束縛と `glPixelStorei` と書き込みの呼び出し。
+    fn uploads(calls: &[Logged]) -> Vec<String> {
+        let kept = |logged: &&Logged| {
+            let name = match logged.call {
+                Call::Gl(call) => call,
+                _ => return false,
+            };
+            matches!(
+                name,
+                GlCall::BindTexture
+                    | GlCall::BindBuffer
+                    | GlCall::PixelStorei
+                    | GlCall::TexSubImage2D
+                    | GlCall::TexSubImage3D
+            )
+        };
+        let line = |logged: &Logged| match logged.call {
+            Call::Gl(call) => format!("{} {}", call.function(), logged.args),
+            _ => String::new(),
+        };
+        calls.iter().filter(kept).map(line).collect()
+    }
+
+    // GL-270
+    #[test]
+    fn a_copy_from_a_cpu_buffer_writes_its_bytes_at_the_submission() {
+        let (fixture, device) = Fixture::open();
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = memory_buffer(&device, &[1, 2, 3, 4, 5, 6, 7, 8], UPLOAD);
+        let mut encoder = device.create_encoder();
+        let ((), calls) = fixture.during(|| {
+            let layout = layout(0, None, None);
+            let size = extent([2, 1, 1]);
+            let target = at(&texture, [1, 2, 0]);
+            device
+                .record_buffer_to_texture(&mut encoder, &source, layout, target, size)
+                .unwrap();
+        });
+        assert_eq!(uploads(&calls), [""; 0]);
+        let (result, calls) = fixture.during(|| device.submit_recorded(vec![encoder], &[], &[]));
+        result.unwrap();
+        assert_eq!(
+            uploads(&calls),
+            [
+                "glBindTexture 0x0DE1 71",
+                "glBindBuffer 0x88EC 0",
+                "glPixelStorei Unpack=1",
+                "glPixelStorei RowLength=0",
+                "glPixelStorei ImageHeight=0",
+                "glTexSubImage2D 0x0DE1 0 1,2 2x1 0x1908 0x1401 [1, 2, 3, 4, 5, 6, 7, 8]",
+                "glPixelStorei RowLength=0",
+                "glPixelStorei ImageHeight=0",
+                "glBindTexture 0x0DE1 0",
+            ]
+        );
+    }
+
+    // GL-270
+    #[test]
+    fn a_copy_from_a_gl_buffer_binds_it_for_unpacking_and_passes_the_offset() {
+        let (fixture, device) = Fixture::open();
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = device.allocate(1024, DOWNLOAD).unwrap();
+        let (result, calls) = fixture.during(|| {
+            submit(&device, |encoder| {
+                let layout = layout(8, Some(256), None);
+                let size = extent([3, 2, 1]);
+                let target = at(&texture, [0, 0, 0]);
+                device
+                    .record_buffer_to_texture(encoder, &source, layout, target, size)
+                    .unwrap();
+            })
+        });
+        result.unwrap();
+        assert_eq!(
+            uploads(&calls),
+            [
+                "glBindTexture 0x0DE1 71",
+                "glBindBuffer 0x88EC 61",
+                "glPixelStorei Unpack=1",
+                "glPixelStorei RowLength=64",
+                "glPixelStorei ImageHeight=0",
+                "glTexSubImage2D 0x0DE1 0 0,0 3x2 0x1908 0x1401 offset=8",
+                "glPixelStorei RowLength=0",
+                "glPixelStorei ImageHeight=0",
+                "glBindBuffer 0x88EC 0",
+                "glBindTexture 0x0DE1 0",
+            ]
+        );
+    }
+}

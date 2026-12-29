@@ -131,7 +131,7 @@ pub(super) fn insufficient(feature: FeatureId) -> ContractError {
 /// GLES 3.1 で cube の配列を足す拡張。
 const CUBE_ARRAY_EXTENSION: &str = "GL_EXT_texture_cube_map_array";
 /// `GL_TEXTURE_CUBE_MAP_POSITIVE_X`。残りの 5 面は続きの番号。
-const GL_TEXTURE_CUBE_MAP_POSITIVE_X: u32 = 0x8515;
+pub(super) const GL_TEXTURE_CUBE_MAP_POSITIVE_X: u32 = 0x8515;
 
 /// 標本数が 2 以上のテクスチャを確保する関数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

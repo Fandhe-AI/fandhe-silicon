@@ -102,6 +102,7 @@ pub(super) fn run_callbacks(mut first: Option<Payload>, ready: Vec<(CompletionSt
 fn unrun_reason(op: &str) -> &'static str {
     match op {
         "resolve_query_set" => "the query results were not written to the buffer",
+        "copy_buffer_to_texture" => "the buffer contents were not written to the texture",
         _ => "a recorded range does not fit the buffer",
     }
 }
@@ -467,6 +468,7 @@ impl GlDevice {
                 buffer,
                 offset,
             } => return self.run_resolve(gl, set, first, count, buffer, offset),
+            Command::CopyBufferToTexture(copy) => return self.run_buffer_to_texture(gl, copy),
             Command::BufferBarrier { buffer, to } => self.run_buffer_barrier(gl, buffer, to),
             Command::TextureBarrier { bits } => send_barrier(gl, bits),
             #[cfg(test)]
