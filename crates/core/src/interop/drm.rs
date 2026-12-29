@@ -66,7 +66,7 @@ impl DrmNode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DrmPlaneLayout {
-    /// fd の指すメモリの先頭から plane までの位置（バイト）。
+    /// plane の先頭の位置（バイト）。
     pub offset: u64,
     /// 行の間隔（バイト）。
     pub row_pitch: u64,
