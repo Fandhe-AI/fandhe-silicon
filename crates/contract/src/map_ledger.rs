@@ -112,7 +112,6 @@ impl MapLedger {
         any(feature = "backend-gl", feature = "backend-cuda"),
         not(target_arch = "wasm32")
     ))]
-    #[cfg_attr(not(any(test, feature = "backend-cuda")), allow(dead_code))]
     pub(crate) fn is_waiting(&self, slot: u64, ticket: u64) -> bool {
         self.lock()
             .mappings
