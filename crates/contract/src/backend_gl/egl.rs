@@ -3,20 +3,30 @@
 //! EGL のライブラリを実行時に開き、関数の表（`Functions`）を持つ。開いたライブラリは、プロセスが終わるまで手放さない。
 //! どの display を得るかは `display` が、得た display の config の選択と使っている数は `setup` が、context の作り方は
 //! `creation` が受け持ち、このモジュールは呼び出しを行う（TASK-2597・TASK-2598・TASK-2599 のポインタ）。
+//! 作った context は `EglSource` に入れ、順番（`SharedContext`）を取った側だけが current にする。
 
 #![expect(dead_code, reason = "the entry point has no caller")]
 
+use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
+use std::fmt;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::ops::Deref;
 use std::ptr::{self, NonNull};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use libloading::Library;
 
-use self::creation::{ClientApi, ContextCalls, Created, DisplayFacts, create_context};
+use super::context::{Held, MarkSource, SharedContext};
+use super::gl::{self, Current, HoldsCurrent};
+
+use self::creation::{
+    ClientApi, ContextCalls, Created, DisplayFacts, PBUFFER_ATTRIBUTES, create_context,
+    needs_pbuffer,
+};
 use self::display::{DisplayCalls, OpenFailure, Route, WindowSystem, open_display, open_library};
 use self::setup::{DisplayUses, Setup, SetupCalls, SetupFailure, TierRules, set_up};
 
@@ -74,6 +84,29 @@ type CreateContext = unsafe extern "system" fn(
 /// `eglDestroyContext`。
 type DestroyContext = unsafe extern "system" fn(display: *mut c_void, context: *mut c_void) -> u32;
 
+/// `eglCreatePbufferSurface`。
+type CreatePbufferSurface = unsafe extern "system" fn(
+    display: *mut c_void,
+    config: *mut c_void,
+    attributes: *const i32,
+) -> *mut c_void;
+/// `eglDestroySurface`。
+type DestroySurface = unsafe extern "system" fn(display: *mut c_void, surface: *mut c_void) -> u32;
+/// `eglMakeCurrent`。
+type MakeCurrent = unsafe extern "system" fn(
+    display: *mut c_void,
+    draw: *mut c_void,
+    read: *mut c_void,
+    context: *mut c_void,
+) -> u32;
+/// `eglGetProcAddress`。
+type GetProcAddress = unsafe extern "system" fn(name: *const c_char) -> *const c_void;
+
+thread_local! {
+    /// このスレッドで、このモジュールが context を current にしたままか。
+    static BOUND_HERE: Cell<bool> = const { Cell::new(false) };
+}
+
 const EGL_BAD_PARAMETER: i32 = 0x300C;
 const EGL_CLIENT_APIS: i32 = 0x308D;
 const EGL_OPENGL_ES_API: u32 = 0x30A0;
@@ -97,6 +130,10 @@ struct FunctionPointers {
     bind_api: BindApi,
     create_context: CreateContext,
     destroy_context: DestroyContext,
+    create_pbuffer_surface: CreatePbufferSurface,
+    destroy_surface: DestroySurface,
+    make_current: MakeCurrent,
+    get_proc_address: GetProcAddress,
 }
 
 /// 呼べることが保証された EGL の関数の表。
@@ -178,6 +215,21 @@ impl Functions {
         // SAFETY: `DestroyContext` は、EGL の宣言 `EGLBoolean eglDestroyContext(EGLDisplay, EGLContext)` と同じ署名。
         let destroy_context =
             unsafe { function::<Option<DestroyContext>>(&library, c"eglDestroyContext") }?;
+        // SAFETY: `CreatePbufferSurface` は、EGL の宣言
+        // `EGLSurface eglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint *)` と同じ署名。
+        let create_pbuffer_surface = unsafe {
+            function::<Option<CreatePbufferSurface>>(&library, c"eglCreatePbufferSurface")
+        }?;
+        // SAFETY: `DestroySurface` は、EGL の宣言 `EGLBoolean eglDestroySurface(EGLDisplay, EGLSurface)` と同じ署名。
+        let destroy_surface =
+            unsafe { function::<Option<DestroySurface>>(&library, c"eglDestroySurface") }?;
+        // SAFETY: `MakeCurrent` は、EGL の宣言
+        // `EGLBoolean eglMakeCurrent(EGLDisplay, EGLSurface, EGLSurface, EGLContext)` と同じ署名。
+        let make_current = unsafe { function::<Option<MakeCurrent>>(&library, c"eglMakeCurrent") }?;
+        // SAFETY: `GetProcAddress` は、EGL の宣言
+        // `__eglMustCastToProperFunctionPointerType eglGetProcAddress(const char *)` と同じ呼び方で、戻り値はポインタの大きさ。
+        let get_proc_address =
+            unsafe { function::<Option<GetProcAddress>>(&library, c"eglGetProcAddress") }?;
         let pointers = FunctionPointers {
             get_error: get_error.ok_or(LoadError::NullFunction)?,
             query_string: query_string.ok_or(LoadError::NullFunction)?,
@@ -189,8 +241,12 @@ impl Functions {
             bind_api: bind_api.ok_or(LoadError::NullFunction)?,
             create_context: create_context.ok_or(LoadError::NullFunction)?,
             destroy_context: destroy_context.ok_or(LoadError::NullFunction)?,
+            create_pbuffer_surface: create_pbuffer_surface.ok_or(LoadError::NullFunction)?,
+            destroy_surface: destroy_surface.ok_or(LoadError::NullFunction)?,
+            make_current: make_current.ok_or(LoadError::NullFunction)?,
+            get_proc_address: get_proc_address.ok_or(LoadError::NullFunction)?,
         };
-        // SAFETY: 10 個とも、欄の名前で引いた番地で、ライブラリを閉じない。
+        // SAFETY: 14 個とも、欄の名前で引いた番地で、ライブラリを閉じない。
         Ok(unsafe { Self::new(pointers) })
     }
 
@@ -272,10 +328,38 @@ impl NativeDisplay<'_> {
     }
 }
 
+/// EGL の display・config・context・surface のハンドル。このクレートは参照先をたどらず、EGL へ値として渡すだけ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Handle(NonNull<c_void>);
+
+impl Handle {
+    fn new(raw: *mut c_void) -> Option<Self> {
+        NonNull::new(raw).map(Self)
+    }
+
+    fn as_ptr(self) -> *mut c_void {
+        self.0.as_ptr()
+    }
+
+    /// 番地。同じ display かを見分ける鍵に使う。
+    fn addr(self) -> usize {
+        self.0.addr().get()
+    }
+}
+
+// SAFETY: 中身は EGL のハンドルで、参照先をたどらない。EGL はどのスレッドからも呼べて、current はスレッドごとの状態
+// （EGL 1.5 の 3.7）。別のスレッドで current の context を current にしようとすると、EGL は `EGL_BAD_ACCESS` を返す
+// （3.7.3）。context を current にするのは `into_shared`（関数の読み込みの間）と `mark` の 2 つで、どちらも値を落とすと
+// 外す。外せなかったとき（`EglContext::release`）や `Binding` を `mem::forget` したときは、current のまま context の値が
+// 落ちうるが、EGL は surface と context の破棄と終了を、current でなくなるまで遅らせる（3.5・3.7.2・3.2）。
+// display を得た接続を別のスレッドから
+// 使うときのウィンドウシステムの側の同期は、`NativeDisplay::new` の呼び手の約束。`Sync` は持たせない。
+unsafe impl Send for Handle {}
+
 /// EGL の display。得ただけで、初期化していない。もとの接続より長く生きない。
 #[derive(Debug)]
 pub(super) struct Display<'w> {
-    raw: NonNull<c_void>,
+    raw: Handle,
     _connection: PhantomData<&'w ()>,
 }
 
@@ -335,7 +419,7 @@ impl<'w> DisplayCalls for Driver<'_, 'w> {
             // SAFETY: `EGL_DEFAULT_DISPLAY` は、いつも渡せる値。
             unsafe { (self.functions.0.get_display)(DEFAULT_DISPLAY) }
         };
-        let raw = NonNull::new(raw).ok_or_else(|| OpenFailure::Display {
+        let raw = Handle::new(raw).ok_or_else(|| OpenFailure::Display {
             route,
             code: self.functions.error(),
         })?;
@@ -361,7 +445,7 @@ impl<'f, 'w> Initialized<'f, 'w> {
         uses: &'f DisplayUses,
         display: Display<'w>,
     ) -> Result<(Self, (i32, i32)), SetupFailure> {
-        let version = uses.enter(display.raw.addr().get(), || {
+        let version = uses.enter(display.raw.addr(), || {
             let (mut major, mut minor) = (0, 0);
             // SAFETY: `display` は得た display で、もとの接続は開いている（`NativeDisplay::new` の条件）。
             // 2 つのポインタは、呼び出しの間だけ書かれる `i32` を指す。
@@ -385,7 +469,7 @@ impl<'f, 'w> Initialized<'f, 'w> {
 
 impl Drop for Initialized<'_, '_> {
     fn drop(&mut self) {
-        self.uses.leave(self.display.raw.addr().get(), || {
+        self.uses.leave(self.display.raw.addr(), || {
             // SAFETY: `display` は得た display で、もとの接続は開いている（`NativeDisplay::new` の条件）。
             // この crate の中に、同じ display の初期化した値はもう無い。
             let done = unsafe { (self.functions.0.terminate)(self.display.raw.as_ptr()) };
@@ -399,7 +483,7 @@ impl Drop for Initialized<'_, '_> {
 
 /// framebuffer の config。もとの display が初期化されている間だけ使える。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Config(NonNull<c_void>);
+pub(super) struct Config(Handle);
 
 impl SetupCalls for Initialized<'_, '_> {
     type Config = Config;
@@ -428,7 +512,7 @@ impl SetupCalls for Initialized<'_, '_> {
             return Err(self.functions.error());
         }
         // null は `EGL_NO_CONFIG_KHR` と同じ値なので、config として使わない。
-        Ok(NonNull::new(config).filter(|_| count > 0).map(Config))
+        Ok(Handle::new(config).filter(|_| count > 0).map(Config))
     }
 }
 
@@ -442,13 +526,17 @@ pub(super) struct EglDisplay<'f, 'w> {
     pub(super) setup: Setup<Config>,
 }
 
-/// 作った context と、もとの display。drop で context を破棄し、その後に display を手放す。
+/// 作った context と、もとの display。drop で surface と context を破棄し、その後に display を手放す。
 ///
-/// どのスレッドでも current にしていない。
+/// current にするのは `make_current` が返す値の間だけ。外せなかったときは `broken` が真で、そのスレッドで current のまま残りうる。
 #[derive(Debug)]
 pub(super) struct EglContext<'f, 'w> {
     /// context と、その作り方。
-    created: Created<NonNull<c_void>>,
+    created: Created<Handle>,
+    /// surface を持たずに current にできない display の、1×1 の pbuffer。
+    surface: Option<Handle>,
+    /// 一度、current を外せなかったか。そのあとは current にしない。
+    broken: Cell<bool>,
     display: EglDisplay<'f, 'w>,
 }
 
@@ -456,6 +544,15 @@ impl Drop for EglContext<'_, '_> {
     fn drop(&mut self) {
         let initialized = &self.display.initialized;
         let functions = initialized.functions;
+        if let Some(surface) = self.surface {
+            // SAFETY: surface はこの display で作り、破棄はここだけ。display はまだ初期化されている。
+            let done = unsafe {
+                (functions.0.destroy_surface)(initialized.display.raw.as_ptr(), surface.as_ptr())
+            };
+            if done == 0 {
+                functions.error();
+            }
+        }
         // SAFETY: context はこの display で作り、破棄はここだけ。`display` の欄はこの後に落ちるので、まだ初期化されている。
         let done = unsafe {
             (functions.0.destroy_context)(
@@ -470,6 +567,183 @@ impl Drop for EglContext<'_, '_> {
     }
 }
 
+/// context を current にできなかった理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BindFailure {
+    /// このスレッドで、このモジュールの context がまだ current。
+    Nested,
+    /// 前に current を外せなかった。
+    Unusable,
+    /// EGL の呼び出しの失敗。中は `eglGetError` の番号。
+    Egl(i32),
+}
+
+impl fmt::Display for BindFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Nested => f.write_str("another GL context is current on this thread"),
+            Self::Unusable => f.write_str("the context could not be released earlier"),
+            Self::Egl(code) => write!(f, "eglGetError {code:#06X}"),
+        }
+    }
+}
+
+/// `context` をこのスレッドで current にする。返す値を落とすと外す。
+///
+/// このスレッドで、返した値がまだ在る間は、EGL を呼ばずに断る。重ねると、内側の context への切り替えや内側の値を
+/// 落とすことで、外側の値の間の current が崩れるため。
+fn make_current<'f, 'w, C>(context: C) -> Result<Binding<'f, 'w, C>, BindFailure>
+where
+    C: Deref<Target = EglContext<'f, 'w>>,
+{
+    if BOUND_HERE.get() {
+        return Err(BindFailure::Nested);
+    }
+    context.bind()?;
+    BOUND_HERE.set(true);
+    Ok(Binding(context, PhantomData))
+}
+
+impl EglContext<'_, '_> {
+    fn driver(&self) -> ContextDriver<'_, '_, '_> {
+        ContextDriver {
+            initialized: &self.display.initialized,
+            config: self.display.setup.config,
+        }
+    }
+
+    fn bind(&self) -> Result<(), BindFailure> {
+        if self.broken.get() {
+            return Err(BindFailure::Unusable);
+        }
+        self.driver()
+            .bind_api(self.created.api)
+            .map_err(BindFailure::Egl)?;
+        let initialized = &self.display.initialized;
+        let functions = initialized.functions;
+        let surface = self.surface.map_or(ptr::null_mut(), Handle::as_ptr);
+        // SAFETY: display は初期化していて、context と surface はこの display で作り、`self` を借りている間は破棄しない。
+        // surface が null なのは、surface を持たずに current にできる display だけ（`needs_pbuffer`）。ほかのスレッドで
+        // current の context を渡すと、EGL は失敗を返す。
+        let done = unsafe {
+            (functions.0.make_current)(
+                initialized.display.raw.as_ptr(),
+                surface,
+                surface,
+                self.created.context.as_ptr(),
+            )
+        };
+        if done == 0 {
+            return Err(BindFailure::Egl(functions.error()));
+        }
+        Ok(())
+    }
+
+    /// このスレッドの current を外す。外せなければ、この context を以後使わない。
+    fn release(&self) {
+        // 外すのは、いまの client API の context。印の間に替わっていても、この context の API を選び直す。
+        // 選べなければ、ほかの API の context を外しうるので、外す呼び出しをしない。失敗の番号は `bind_api` が読み切る。
+        if self.driver().bind_api(self.created.api).is_err() {
+            self.broken.set(true);
+            return;
+        }
+        let initialized = &self.display.initialized;
+        let functions = initialized.functions;
+        // SAFETY: display は初期化していて、surface と context を渡さず、このスレッドの current を外す。
+        let done = unsafe {
+            (functions.0.make_current)(
+                initialized.display.raw.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        };
+        if done == 0 {
+            functions.error();
+            self.broken.set(true);
+        }
+    }
+}
+
+impl EglContext<'static, 'static> {
+    /// GL の関数の表を読み込み、順番に並べて使う値にする。
+    ///
+    /// 読み込みの間だけ、このスレッドで context を current にする。失敗したら context と display を手放す。
+    pub(super) fn into_shared(self) -> Result<SharedContext, ContractError> {
+        let unusable = |cause: String| {
+            ContractError::DeviceUnavailable(format!(
+                "unable to create OpenGL or GLES 3.x context: {cause}"
+            ))
+        };
+        let binding = make_current(&self)
+            .map_err(|failure| unusable(format!("eglMakeCurrent failed: {failure}")))?;
+        let get_proc_address = self.display.initialized.functions.0.get_proc_address;
+        let mut address = |name: &CStr| {
+            // SAFETY: `name` は NUL 終端で、呼び出しの間は生きている。
+            unsafe { get_proc_address(name.as_ptr()) }
+        };
+        // SAFETY: context は `binding` が落ちるまで、このスレッドで current。context は、EGL 1.5 以上か
+        // `get_all_proc_addresses` の拡張のある display でだけ作る（`create_context`）。番地は、閉じないライブラリと EGL の実装のもの。
+        // 表は、この context を持つ `EglSource` だけが使う。
+        let functions = unsafe { gl::load::load(&mut address) };
+        drop(binding);
+        let functions = functions.map_err(|error| {
+            unusable(match error {
+                gl::load::LoadError::Version(rejection) => rejection.to_string(),
+                other => format!("{other:?}"),
+            })
+        })?;
+        if self.broken.get() {
+            return Err(unusable(
+                "eglMakeCurrent failed to release the context".into(),
+            ));
+        }
+        let source = EglSource {
+            context: Mutex::new(self),
+            functions,
+        };
+        Ok(SharedContext::new(Arc::new(source)))
+    }
+}
+
+/// このスレッドで current にした context。落とすと外す。
+///
+/// current はスレッドに属するので、`C` の型に依らず、この値はほかのスレッドへ渡せない。
+struct Binding<'f, 'w, C>(C, PhantomData<*const ()>)
+where
+    C: Deref<Target = EglContext<'f, 'w>>;
+
+impl<'f, 'w, C> Drop for Binding<'f, 'w, C>
+where
+    C: Deref<Target = EglContext<'f, 'w>>,
+{
+    fn drop(&mut self) {
+        BOUND_HERE.set(false);
+        self.0.release();
+    }
+}
+
+impl<'f, 'w, C> HoldsCurrent for Binding<'f, 'w, C> where C: Deref<Target = EglContext<'f, 'w>> {}
+
+/// 基盤が作った EGL の context と、その GL の関数の表。`into_shared` だけが作り、`SharedContext` 1 つに渡す。
+///
+/// 鍵は `Sync` を得るためのもので、順番（`Held`）を取った側だけが取るので待たない。
+struct EglSource {
+    context: Mutex<EglContext<'static, 'static>>,
+    functions: gl::Functions,
+}
+
+impl MarkSource for EglSource {
+    fn mark(&self, _turn: &Held<'_>) -> Result<Current<'_>, String> {
+        let context = self.context.lock().unwrap_or_else(PoisonError::into_inner);
+        let binding = make_current(context)
+            .map_err(|failure| format!("failed to make the GL context current: {failure}"))?;
+        // SAFETY: `functions` はこの context で読み込んだ表で、ほかの context には使わない。`binding` が在る間、context は
+        // このスレッドで current で、順番があるのでほかのスレッドは current にしない。
+        Ok(unsafe { Current::new(&self.functions, Box::new(binding)) })
+    }
+}
+
 /// 初期化した display の config の上で context を作る呼び出し。
 struct ContextDriver<'a, 'f, 'w> {
     initialized: &'a Initialized<'f, 'w>,
@@ -477,7 +751,7 @@ struct ContextDriver<'a, 'f, 'w> {
 }
 
 impl ContextCalls for ContextDriver<'_, '_, '_> {
-    type Context = NonNull<c_void>;
+    type Context = Handle;
 
     fn bind_api(&self, api: ClientApi) -> Result<(), i32> {
         let api = match api {
@@ -492,7 +766,7 @@ impl ContextCalls for ContextDriver<'_, '_, '_> {
         Ok(())
     }
 
-    fn create_context(&self, attributes: &[i32]) -> Result<NonNull<c_void>, i32> {
+    fn create_context(&self, attributes: &[i32]) -> Result<Handle, i32> {
         // EGL は名前と値の組で読む。終わりの `EGL_NONE` が値の位置にあると、並びの先を読む。
         assert!(attributes.len() % 2 == 1 && attributes.last() == Some(&EGL_CONFIG_NONE));
         let functions = self.initialized.functions;
@@ -507,7 +781,7 @@ impl ContextCalls for ContextDriver<'_, '_, '_> {
                 attributes.as_ptr(),
             )
         };
-        NonNull::new(context).ok_or_else(|| functions.error())
+        Handle::new(context).ok_or_else(|| functions.error())
     }
 }
 
@@ -537,9 +811,39 @@ impl<'f, 'w> EglDisplay<'f, 'w> {
             config: self.setup.config,
         };
         let created = create_context(&calls, facts, flags)?;
-        Ok(EglContext {
+        // この後の失敗では、値を落として context と display を手放す。
+        let mut context = EglContext {
             created,
+            surface: None,
+            broken: Cell::new(false),
             display: self,
+        };
+        if needs_pbuffer(
+            context.display.setup.version,
+            &context.display.setup.extensions,
+        ) {
+            context.surface = Some(context.display.pbuffer()?);
+        }
+        Ok(context)
+    }
+
+    /// 1×1 の pbuffer の surface を作る。
+    fn pbuffer(&self) -> Result<Handle, ContractError> {
+        let functions = self.initialized.functions;
+        // SAFETY: display は初期化していて、config はその display で選んだもの。pbuffer に使えない config なら、EGL は
+        // 失敗を返す。属性の並びは名前と値の組の後に `EGL_NONE` で終わる定数。
+        let surface = unsafe {
+            (functions.0.create_pbuffer_surface)(
+                self.initialized.display.raw.as_ptr(),
+                self.setup.config.0.as_ptr(),
+                PBUFFER_ATTRIBUTES.as_ptr(),
+            )
+        };
+        Handle::new(surface).ok_or_else(|| {
+            ContractError::DeviceUnavailable(format!(
+                "error in create_pbuffer_surface: eglGetError {:#06X}",
+                functions.error()
+            ))
         })
     }
 }
@@ -586,8 +890,10 @@ fn open_with<'w>(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
+    use std::thread::{self, ThreadId};
 
+    use super::super::context::EnterError;
     use super::*;
 
     const EGL_SUCCESS: i32 = 0x3000;
@@ -625,6 +931,15 @@ mod tests {
         static CLIENT_APIS: Cell<&'static CStr> = const { Cell::new(c"OpenGL OpenGL_ES") };
         /// `destroy_of` を失敗させるか。ほかの呼び出しの成否は `DONE` が決める。
         static DESTROY_FAILS: Cell<bool> = const { Cell::new(false) };
+        /// `pbuffer_of` が返す surface。
+        static SURFACE: Cell<*mut c_void> = const { Cell::new(ptr::null_mut()) };
+        /// `current_of` が受けた draw と read の surface の番地。
+        static DRAWN: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+        static CURRENT_FAILS: Cell<bool> = const { Cell::new(false) };
+        static BIND_FAILS: Cell<bool> = const { Cell::new(false) };
+        static RELEASE_FAILS: Cell<bool> = const { Cell::new(false) };
+        static SURFACE_DESTROY_FAILS: Cell<bool> = const { Cell::new(false) };
+        static GL_VERSION_TEXT: Cell<&'static CStr> = const { Cell::new(c"3.3") };
     }
 
     /// `DONE` を返す。失敗なら `EGL_BAD_ALLOC` を立てる。
@@ -758,6 +1073,10 @@ mod tests {
 
     extern "system" fn bind_of(api: u32) -> u32 {
         BOUND.with_borrow_mut(|bound| bound.push(api));
+        if BIND_FAILS.get() {
+            ERROR.set(EGL_BAD_ALLOC);
+            return 0;
+        }
         done()
     }
 
@@ -796,6 +1115,102 @@ mod tests {
         done()
     }
 
+    const SURFACE_AT: NonNull<c_void> = NonNull::<u128>::dangling().cast();
+
+    /// `eglCreatePbufferSurface` の模擬。
+    ///
+    /// # Safety
+    ///
+    /// `attributes` は `EGL_NONE` で終わる並びを指すこと。
+    unsafe extern "system" fn pbuffer_of(
+        display: *mut c_void,
+        config: *mut c_void,
+        attributes: *const i32,
+    ) -> *mut c_void {
+        assert_eq!((display, config), (DISPLAY.as_ptr(), CONFIG.as_ptr()));
+        let mut values = vec![];
+        while values.last() != Some(&EGL_CONFIG_NONE) {
+            // SAFETY: `EGL_NONE` を読んだら止まるので、並びの中だけを読む。
+            values.push(unsafe { attributes.add(values.len()).read() });
+        }
+        assert_eq!(values, [0x3057, 1, 0x3056, 1, EGL_CONFIG_NONE]);
+        LIFE.with_borrow_mut(|life| life.push("pbuffer"));
+        if SURFACE.get().is_null() {
+            ERROR.set(EGL_BAD_ALLOC);
+        }
+        SURFACE.get()
+    }
+
+    extern "system" fn destroy_surface_of(display: *mut c_void, surface: *mut c_void) -> u32 {
+        assert_eq!((display, surface), (DISPLAY.as_ptr(), SURFACE.get()));
+        LIFE.with_borrow_mut(|life| life.push("destroy surface"));
+        if SURFACE_DESTROY_FAILS.get() {
+            ERROR.set(EGL_BAD_ALLOC);
+            return 0;
+        }
+        done()
+    }
+
+    extern "system" fn current_of(
+        display: *mut c_void,
+        draw: *mut c_void,
+        read: *mut c_void,
+        context: *mut c_void,
+    ) -> u32 {
+        assert_eq!(display, DISPLAY.as_ptr());
+        if context.is_null() {
+            assert!(draw.is_null() && read.is_null());
+            LIFE.with_borrow_mut(|life| life.push("release"));
+            if RELEASE_FAILS.get() {
+                ERROR.set(EGL_BAD_ALLOC);
+                return 0;
+            }
+            return done();
+        }
+        assert_eq!(context, CONTEXT.get());
+        DRAWN.with_borrow_mut(|drawn| drawn.push((draw.addr(), read.addr())));
+        LIFE.with_borrow_mut(|life| life.push("current"));
+        if CURRENT_FAILS.get() {
+            ERROR.set(EGL_BAD_ALLOC);
+            return 0;
+        }
+        done()
+    }
+
+    /// `glGetString` の模擬。版だけを答える。
+    extern "system" fn gl_string_of(name: u32) -> *const u8 {
+        match name {
+            0x1F02 => GL_VERSION_TEXT.get().as_ptr().cast(),
+            _ => ptr::null(),
+        }
+    }
+
+    extern "system" fn gl_stringi_of(_: u32, _: u32) -> *const u8 {
+        ptr::null()
+    }
+
+    /// `glGetIntegerv` の模擬。拡張の数を 0 と答える。
+    ///
+    /// # Safety
+    ///
+    /// `data` は、書き込める `i32` を指すこと。
+    unsafe extern "system" fn gl_integer_of(_: u32, data: *mut i32) {
+        // SAFETY: 呼び出し側が、書き込めることを保証している。
+        unsafe { data.write(0) };
+    }
+
+    /// `eglGetProcAddress` の模擬。版と拡張を読む 3 つ以外の番地は、呼ばれない目印。
+    extern "system" fn proc_of(name: *const c_char) -> *const c_void {
+        // SAFETY: この模擬を呼ぶのは読み込みだけで、NUL 終端の名前を渡す。
+        let name = unsafe { CStr::from_ptr(name) };
+        match name.to_bytes() {
+            b"glGetString" => gl_string_of as *const c_void,
+            b"glGetStringi" => gl_stringi_of as *const c_void,
+            b"glGetIntegerv" => gl_integer_of as *const c_void,
+            _ => ptr::without_provenance(0x1000),
+        }
+    }
+
     fn functions(get_platform_display: Option<GetPlatformDisplay>) -> Functions {
         // SAFETY: どれも同じ署名の、プロセスが終わるまで在る関数。
         unsafe {
@@ -810,6 +1225,10 @@ mod tests {
                 bind_api: bind_of,
                 create_context: create_of,
                 destroy_context: destroy_of,
+                create_pbuffer_surface: pbuffer_of,
+                destroy_surface: destroy_surface_of,
+                make_current: current_of,
+                get_proc_address: proc_of,
             })
         }
     }
@@ -834,7 +1253,7 @@ mod tests {
             InstanceFlags::VALIDATION,
         );
         let route = opened.map(|(route, display)| {
-            assert_eq!(display.raw, DISPLAY);
+            assert_eq!(display.raw, Handle(DISPLAY));
             route
         });
         (route, RECEIVED.take())
@@ -946,7 +1365,7 @@ mod tests {
         uses: &'f DisplayUses,
     ) -> Result<EglDisplay<'f, 'static>, SetupFailure> {
         let display = Display {
-            raw: DISPLAY,
+            raw: Handle(DISPLAY),
             _connection: PhantomData,
         };
         prepare(functions, uses, Route::Default, display, DESKTOP)
@@ -960,7 +1379,7 @@ mod tests {
         let second = prepared(&functions, &uses).unwrap();
         assert_eq!(first.setup.version, (1, 4));
         assert_eq!(first.setup.vendor, "vendor");
-        assert_eq!(first.setup.config, Config(CONFIG));
+        assert_eq!(first.setup.config, Config(Handle(CONFIG)));
         assert_eq!(LIFE.take(), ["initialize", "initialize"]);
         drop(first);
         assert_eq!(LIFE.take(), Vec::<&str>::new());
@@ -1001,12 +1420,12 @@ mod tests {
     fn only_a_counted_config_that_is_not_null_is_used() {
         let (functions, uses) = (functions(None), DisplayUses::new());
         let display = Display {
-            raw: DISPLAY,
+            raw: Handle(DISPLAY),
             _connection: PhantomData,
         };
         let (egl, _) = Initialized::new(&functions, &uses, display).unwrap();
         for (chosen, expected) in [
-            ((CONFIG.as_ptr(), 1), Some(Config(CONFIG))),
+            ((CONFIG.as_ptr(), 1), Some(Config(Handle(CONFIG)))),
             ((CONFIG.as_ptr(), 0), None),
             ((ptr::null_mut(), 1), None),
         ] {
@@ -1022,7 +1441,7 @@ mod tests {
     fn attributes_that_end_in_the_place_of_a_value_are_not_passed() {
         let (functions, uses) = (functions(None), DisplayUses::new());
         let display = Display {
-            raw: DISPLAY,
+            raw: Handle(DISPLAY),
             _connection: PhantomData,
         };
         let (egl, _) = Initialized::new(&functions, &uses, display).unwrap();
@@ -1034,7 +1453,7 @@ mod tests {
     fn attributes_that_do_not_end_in_egl_none_are_not_passed() {
         let (functions, uses) = (functions(None), DisplayUses::new());
         let display = Display {
-            raw: DISPLAY,
+            raw: Handle(DISPLAY),
             _connection: PhantomData,
         };
         let (egl, _) = Initialized::new(&functions, &uses, display).unwrap();
@@ -1058,7 +1477,8 @@ mod tests {
         display
     }
 
-    const LOOKUP: &CStr = c"EGL_KHR_get_all_proc_addresses";
+    /// 関数の番地を引けて、surface を持たずに current にできる display の拡張。
+    const LOOKUP: &CStr = c"EGL_KHR_get_all_proc_addresses EGL_KHR_surfaceless_context";
 
     // GL-21
     #[test]
@@ -1066,7 +1486,7 @@ mod tests {
         let (functions, uses) = (functions(None), DisplayUses::new());
         let display = ready(&functions, &uses, LOOKUP);
         let context = display.into_context(InstanceFlags::empty()).unwrap();
-        assert_eq!(context.created.context, CONTEXT_AT);
+        assert_eq!(context.created.context, Handle(CONTEXT_AT));
         assert_eq!(context.created.api, ClientApi::Desktop);
         assert_eq!(BOUND.take(), [EGL_OPENGL_API]);
         assert_eq!(
@@ -1109,6 +1529,7 @@ mod tests {
     #[test]
     fn the_client_extensions_decide_whether_a_context_is_asked_for() {
         let (functions, uses) = (functions(None), DisplayUses::new());
+        let surfaceless = c"EGL_KHR_surfaceless_context";
         for (client, lives) in [
             (c"", &["terminate"][..]),
             (
@@ -1117,7 +1538,7 @@ mod tests {
             ),
         ] {
             EXTENSIONS.set(Some(client));
-            let display = ready(&functions, &uses, c"");
+            let display = ready(&functions, &uses, surfaceless);
             let made = display.into_context(InstanceFlags::empty());
             assert_eq!(made.is_ok(), lives.len() > 1);
             drop(made);
@@ -1148,6 +1569,269 @@ mod tests {
         };
         // 長さは偶数で、末尾は `EGL_NONE`。
         let _ = driver.create_context(&[0x3098, EGL_CONFIG_NONE]);
+    }
+
+    /// pbuffer が要る display の拡張。
+    const NEEDS_SURFACE: &CStr = c"EGL_KHR_get_all_proc_addresses";
+
+    // GL-26
+    #[test]
+    fn a_display_without_surfaceless_contexts_gets_a_pbuffer() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        SURFACE.set(SURFACE_AT.as_ptr());
+        let display = ready(&functions, &uses, NEEDS_SURFACE);
+        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        assert_eq!(LIFE.take(), ["create", "pbuffer"]);
+        drop(make_current(&context).unwrap());
+        let at = SURFACE_AT.addr().get();
+        assert_eq!(DRAWN.take(), [(at, at)]);
+        assert_eq!(LIFE.take(), ["current", "release"]);
+        drop(context);
+        assert_eq!(LIFE.take(), ["destroy surface", "destroy", "terminate"]);
+    }
+
+    // GL-26
+    #[test]
+    fn a_pbuffer_that_is_not_created_destroys_the_context() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        SURFACE.set(ptr::null_mut());
+        let display = ready(&functions, &uses, NEEDS_SURFACE);
+        let failure = display.into_context(InstanceFlags::empty()).unwrap_err();
+        assert!(matches!(failure, ContractError::DeviceUnavailable(_)));
+        let text = failure.to_string();
+        assert!(text.contains("error in create_pbuffer_surface"), "{text}");
+        assert!(text.contains("0x3003"), "{text}");
+        assert_eq!(LIFE.take(), ["create", "pbuffer", "destroy", "terminate"]);
+    }
+
+    /// `Send` の型には 2 つ目の実装も当たり、下の名前の解決が 1 つに決まらずコンパイルできない。
+    trait NotSend<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> NotSend<()> for T {}
+    impl<T: ?Sized + Send> NotSend<u8> for T {}
+
+    // `C` が `Send` でも、current を持つ値は `Send` にならない。
+    const _: fn() = || {
+        fn send<T: Send>() {}
+        type Owned = Box<EglContext<'static, 'static>>;
+        send::<Owned>();
+        let _ = <Binding<'static, 'static, Owned> as NotSend<_>>::check;
+    };
+
+    /// 終了まで残る関数の表と使っている数で、context を作る。
+    fn lasting_context() -> EglContext<'static, 'static> {
+        let functions = Box::leak(Box::new(functions(None)));
+        let uses = Box::leak(Box::new(DisplayUses::new()));
+        let context = ready(functions, uses, LOOKUP)
+            .into_context(InstanceFlags::empty())
+            .unwrap();
+        LIFE.take();
+        BOUND.take();
+        context
+    }
+
+    // GL-30
+    #[test]
+    fn a_mark_makes_the_context_current_and_releases_it_when_dropped() {
+        let shared = lasting_context().into_shared().unwrap();
+        // 読み込みの間だけ current にする。
+        assert_eq!(LIFE.take(), ["current", "release"]);
+        assert_eq!(DRAWN.take(), [(0, 0)]);
+        for _ in 0..2 {
+            BOUND.take();
+            let entered = shared.enter().unwrap();
+            assert_eq!(LIFE.take(), ["current"]);
+            assert_eq!(BOUND.take(), [EGL_OPENGL_API]);
+            drop(entered);
+            assert_eq!(LIFE.take(), ["release"]);
+            assert_eq!(BOUND.take(), [EGL_OPENGL_API]);
+        }
+        drop(shared);
+        assert_eq!(LIFE.take(), ["destroy", "terminate"]);
+    }
+
+    #[test]
+    fn a_context_that_cannot_be_made_current_gives_no_mark() {
+        let shared = lasting_context().into_shared().unwrap();
+        LIFE.take();
+        CURRENT_FAILS.set(true);
+        let failure = shared.enter().map(drop).unwrap_err();
+        assert!(failure.contains("0x3003"), "{failure}");
+        assert_eq!(LIFE.take(), ["current"]);
+        assert_eq!(ERROR.get(), EGL_SUCCESS);
+        // 順番は放している。
+        CURRENT_FAILS.set(false);
+        drop(shared.enter().unwrap());
+        assert_eq!(LIFE.take(), ["current", "release"]);
+
+        CURRENT_FAILS.set(true);
+        let failure = lasting_context().into_shared().map(drop).unwrap_err();
+        assert!(matches!(failure, ContractError::DeviceUnavailable(_)));
+        assert!(failure.to_string().contains("eglMakeCurrent"), "{failure}");
+        assert_eq!(LIFE.take(), ["current", "destroy", "terminate"]);
+    }
+
+    // GL-30
+    #[test]
+    fn a_second_context_is_not_made_current_over_the_first() {
+        let first = lasting_context().into_shared().unwrap();
+        let second = lasting_context().into_shared().unwrap();
+        let third = lasting_context();
+        LIFE.take();
+        let entered = first.enter().unwrap();
+        assert_eq!(LIFE.take(), ["current"]);
+        let failure = second.enter().map(drop).unwrap_err();
+        assert!(failure.contains("another GL context"), "{failure}");
+        assert_eq!(LIFE.take(), Vec::<&str>::new());
+        let failure = third.into_shared().map(drop).unwrap_err();
+        assert!(matches!(failure, ContractError::DeviceUnavailable(_)));
+        assert!(
+            failure.to_string().contains("another GL context"),
+            "{failure}"
+        );
+        assert_eq!(LIFE.take(), ["destroy", "terminate"]);
+        drop(entered);
+        drop(second.enter().unwrap());
+        assert_eq!(LIFE.take(), ["release", "current", "release"]);
+    }
+
+    /// 外すときの失敗の 2 通り。`fail` を立てると、次の外しが失敗し、`calls` が呼ばれる。
+    fn a_context_that_is_not_released_is_not_used_again(
+        fail: &'static std::thread::LocalKey<Cell<bool>>,
+        calls: &[&str],
+    ) {
+        let shared = lasting_context().into_shared().unwrap();
+        LIFE.take();
+        let entered = shared.enter().unwrap();
+        fail.set(true);
+        drop(entered);
+        fail.set(false);
+        assert_eq!(LIFE.take(), calls);
+        assert_eq!(ERROR.get(), EGL_SUCCESS);
+        let failure = shared.try_enter().map(drop).unwrap_err();
+        assert!(matches!(&failure, EnterError::NoMark(reason) if reason.contains("released")));
+        assert_eq!(LIFE.take(), Vec::<&str>::new());
+        // このスレッドの控えは残さないので、ほかの context は使える。
+        drop(lasting_context().into_shared().unwrap().enter().unwrap());
+    }
+
+    // GL-30
+    #[test]
+    fn a_failed_release_retires_the_context() {
+        a_context_that_is_not_released_is_not_used_again(&RELEASE_FAILS, &["current", "release"]);
+    }
+
+    // GL-30
+    #[test]
+    fn the_release_is_not_called_when_the_api_cannot_be_bound() {
+        a_context_that_is_not_released_is_not_used_again(&BIND_FAILS, &["current"]);
+    }
+
+    // GL-30
+    #[test]
+    fn a_context_is_not_made_current_when_the_api_cannot_be_bound() {
+        let shared = lasting_context().into_shared().unwrap();
+        LIFE.take();
+        BIND_FAILS.set(true);
+        let failure = shared.enter().map(drop).unwrap_err();
+        assert!(failure.contains("0x3003"), "{failure}");
+        assert_eq!(LIFE.take(), Vec::<&str>::new());
+        BIND_FAILS.set(false);
+        drop(shared.enter().unwrap());
+        assert_eq!(LIFE.take(), ["current", "release"]);
+    }
+
+    // GL-30
+    #[test]
+    fn a_context_that_is_not_released_after_loading_is_not_shared() {
+        let context = lasting_context();
+        RELEASE_FAILS.set(true);
+        let failure = context.into_shared().map(drop).unwrap_err();
+        assert!(matches!(failure, ContractError::DeviceUnavailable(_)));
+        assert!(failure.to_string().contains("release"), "{failure}");
+        assert_eq!(LIFE.take(), ["current", "release", "destroy", "terminate"]);
+    }
+
+    // GL-30
+    #[test]
+    fn a_surface_that_is_not_destroyed_leaves_the_context_destroyed_and_no_error() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        SURFACE.set(SURFACE_AT.as_ptr());
+        let display = ready(&functions, &uses, NEEDS_SURFACE);
+        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        LIFE.take();
+        SURFACE_DESTROY_FAILS.set(true);
+        drop(context);
+        assert_eq!(LIFE.take(), ["destroy surface", "destroy", "terminate"]);
+        assert_eq!(ERROR.get(), EGL_SUCCESS);
+    }
+
+    /// `owned_current` の模擬で、context を current にしているスレッド。
+    static OWNER: Mutex<Option<ThreadId>> = Mutex::new(None);
+
+    /// EGL と同じに、ほかのスレッドで current の context は渡さない `eglMakeCurrent` の模擬。
+    extern "system" fn owned_current(
+        _: *mut c_void,
+        _: *mut c_void,
+        _: *mut c_void,
+        context: *mut c_void,
+    ) -> u32 {
+        let mut owner = OWNER.lock().unwrap();
+        let me = thread::current().id();
+        if owner.is_some_and(|owner| owner != me) {
+            ERROR.set(0x3002);
+            return 0;
+        }
+        *owner = (!context.is_null()).then_some(me);
+        1
+    }
+
+    // GL-30
+    #[test]
+    fn threads_take_turns_making_the_context_current() {
+        let mut table = functions(None);
+        table.0.make_current = owned_current;
+        let functions = Box::leak(Box::new(table));
+        let uses = Box::leak(Box::new(DisplayUses::new()));
+        let context = ready(functions, uses, LOOKUP)
+            .into_context(InstanceFlags::empty())
+            .unwrap();
+        // 別のスレッドへ渡して、そこで読み込む。
+        let shared = thread::spawn(move || context.into_shared().unwrap())
+            .join()
+            .unwrap();
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        let entered = shared.enter().unwrap();
+                        assert_eq!(*OWNER.lock().unwrap(), Some(thread::current().id()));
+                        thread::yield_now();
+                        drop(entered);
+                    }
+                });
+            }
+        });
+        assert_eq!(*OWNER.lock().unwrap(), None);
+    }
+
+    // GL-25
+    #[test]
+    fn a_context_whose_functions_are_not_loaded_is_released_and_destroyed() {
+        let context = lasting_context();
+        GL_VERSION_TEXT.set(c"3.2");
+        let failure = context.into_shared().map(drop).unwrap_err();
+        assert!(matches!(failure, ContractError::DeviceUnavailable(_)));
+        let text = failure.to_string();
+        assert!(
+            text.contains("unable to create OpenGL or GLES 3.x context"),
+            "{text}"
+        );
+        // 版の失敗は、値の形でなく文で載せる。
+        assert!(text.contains("3.3+"), "{text}");
+        assert!(!text.contains("TooOld"), "{text}");
+        assert_eq!(LIFE.take(), ["current", "release", "destroy", "terminate"]);
     }
 
     #[test]

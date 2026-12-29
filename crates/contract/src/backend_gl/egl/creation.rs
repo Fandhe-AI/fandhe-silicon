@@ -12,6 +12,8 @@ const EGL_BAD_ATTRIBUTE: i32 = 0x3004;
 const EGL_BAD_CONFIG: i32 = 0x3005;
 const EGL_BAD_MATCH: i32 = 0x3009;
 const EGL_NONE: i32 = 0x3038;
+const EGL_HEIGHT: i32 = 0x3056;
+const EGL_WIDTH: i32 = 0x3057;
 /// `EGL_CONTEXT_MAJOR_VERSION`。GLES では `EGL_CONTEXT_CLIENT_VERSION` と同じ番号。
 const EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098;
 const EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB;
@@ -21,6 +23,14 @@ const EGL_CONTEXT_OPENGL_DEBUG: i32 = 0x31B0;
 const EGL_CONTEXT_FLAGS_KHR: i32 = 0x30FC;
 const EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR: i32 = 0x1;
 const EGL_TRUE: i32 = 1;
+
+/// surface を持たずに current にできない display で作る、1×1 の pbuffer の属性。
+pub(super) const PBUFFER_ATTRIBUTES: [i32; 5] = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
+
+/// EGL の版と display の拡張から、context を current にするのに pbuffer の surface が要るかを決める。
+pub(super) fn needs_pbuffer(version: (i32, i32), display_extensions: &str) -> bool {
+    version < (1, 5) && !has(display_extensions, "EGL_KHR_surfaceless_context")
+}
 
 /// context を作る client API。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,6 +322,15 @@ mod tests {
         created: Result<Created<()>, ContextFailure>,
     ) -> Result<(ClientApi, Robustness, bool), ContextFailure> {
         created.map(|created| (created.api, created.robustness, created.debug))
+    }
+
+    // GL-26
+    #[test]
+    fn a_pbuffer_is_needed_only_without_a_way_to_go_surfaceless() {
+        assert!(needs_pbuffer((1, 4), ""));
+        assert!(needs_pbuffer((1, 4), "EGL_KHR_surfaceless_context_x"));
+        assert!(!needs_pbuffer((1, 4), "EGL_KHR_surfaceless_context"));
+        assert!(!needs_pbuffer((1, 5), ""));
     }
 
     // GL-25
