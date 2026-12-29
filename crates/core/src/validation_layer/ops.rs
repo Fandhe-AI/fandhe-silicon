@@ -1,7 +1,7 @@
 //! `ValidationLayer` のメモリ・キュー・問合せの組の操作（TASK-1563 のポインタ）。
 //!
 //! 用途を照らす操作は、食い違えば中を呼ばずに `ValidationFailed` を返す。ほかの操作は中の同じ名前の method を 1 回呼ぶ。
-//! 外部連携の操作（feature `ext-interop`）も同じ形で、`export_memory`・`export_memory_dma_buf` は用途を照らし、`import_memory` は `Ok` のとき用途を覚える。
+//! 外部連携の操作（feature `ext-interop`）も同じ形で、`export_memory`・`export_memory_dma_buf`・`export_memory_shareable` は用途を照らし、`import_memory` は `Ok` のとき用途を覚える。
 //! 呼び元は `Device` の口（`memory()`・`queue()`・`query_sets()`・`external_interop()`）が返す層自身。
 
 use super::ValidationLayer;
@@ -14,10 +14,10 @@ use crate::execution::{
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
     DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageHandle, ExternalInterop,
-    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle, IpcEventHandle,
 };
 #[cfg(all(feature = "ext-interop", unix))]
-use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle};
+use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle, ShareableMemoryHandle};
 use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{
     AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
@@ -1275,6 +1275,13 @@ impl ExternalInterop for ValidationLayer {
         })
     }
 
+    fn export_ipc_event(&self, token: &SubmitToken) -> Result<IpcEventHandle, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.export_ipc_event(token),
+            None => Err(self.missing("export_ipc_event")),
+        })
+    }
+
     #[cfg(unix)]
     fn export_image_drm(
         &self,
@@ -1298,6 +1305,21 @@ impl ExternalInterop for ValidationLayer {
             |d| match d.external_interop() {
                 Some(ops) => ops.export_memory_dma_buf(buffer),
                 None => Err(self.missing("export_memory_dma_buf")),
+            },
+        )
+    }
+
+    #[cfg(unix)]
+    fn export_memory_shareable(
+        &self,
+        buffer: &BufferHandle,
+    ) -> Result<ShareableMemoryHandle, ContractError> {
+        self.checked(
+            "export_memory_shareable",
+            [(buffer, UsageRole::Export)],
+            |d| match d.external_interop() {
+                Some(ops) => ops.export_memory_shareable(buffer),
+                None => Err(self.missing("export_memory_shareable")),
             },
         )
     }

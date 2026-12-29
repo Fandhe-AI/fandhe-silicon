@@ -278,11 +278,11 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
     DrmFormatModifier, DrmNode, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
-    PhysicalGpuId,
+    IpcEventHandle, PhysicalGpuId,
 };
 #[cfg(all(feature = "ext-interop", unix))]
 use fandhe_silicon_core::interop::{
-    ExternalDmaBufHandle, ExternalDrmImageHandle, ExternalImageDescriptor,
+    ExternalDmaBufHandle, ExternalDrmImageHandle, ExternalImageDescriptor, ShareableMemoryHandle,
 };
 use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
@@ -9571,7 +9571,7 @@ impl Device for CudaDevice {
     }
 }
 
-/// 相互運用の操作。必須の 4 操作と、DRM の問合せ、DRM の画像と dma-buf の export は `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
+/// 相互運用の操作。必須の 4 操作と、DRM の問合せ、DRM の画像と dma-buf の export、イベントとメモリの export は `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
 #[cfg(feature = "ext-interop")]
 impl ExternalInterop for CudaDevice {
     fn export_memory(&self, _buffer: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
@@ -9639,6 +9639,13 @@ impl ExternalInterop for CudaDevice {
             backend: BACKEND,
         })
     }
+
+    fn export_ipc_event(&self, _token: &SubmitToken) -> Result<IpcEventHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "export_ipc_event",
+            backend: BACKEND,
+        })
+    }
     #[cfg(unix)]
     fn export_image_drm(
         &self,
@@ -9657,6 +9664,16 @@ impl ExternalInterop for CudaDevice {
     ) -> Result<ExternalDmaBufHandle, ContractError> {
         Err(ContractError::Unsupported {
             op: "export_memory_dma_buf",
+            backend: BACKEND,
+        })
+    }
+    #[cfg(unix)]
+    fn export_memory_shareable(
+        &self,
+        _buffer: &BufferHandle,
+    ) -> Result<ShareableMemoryHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "export_memory_shareable",
             backend: BACKEND,
         })
     }

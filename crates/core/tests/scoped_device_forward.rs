@@ -31,16 +31,16 @@ use scoped_device::{
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
     101 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
-        + 11 * usize::from(cfg!(feature = "ext-interop"))
-        + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
+        + 12 * usize::from(cfg!(feature = "ext-interop"))
+        + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
     70 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
-        + 11 * usize::from(cfg!(feature = "ext-interop"))
-        + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
+        + 12 * usize::from(cfg!(feature = "ext-interop"))
+        + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 29 * usize::from(cfg!(feature = "graphics"))
 }
 
@@ -1248,4 +1248,12 @@ fn dma_buf_exports_reach_the_wrapped_device() {
     let (inner, _, _) = Counted::new(None);
     let buffer = BufferHandle::__backend_new(0, 7, 1, 8, BufferUsage::EXPORTABLE_DMA_BUF);
     scoped_device::check_dma_buf_exports(&*__backend_scoped(Box::new(inner)), &buffer);
+}
+
+#[cfg(feature = "ext-interop")]
+#[test]
+fn process_exports_reach_the_wrapped_device() {
+    let (inner, _, _) = Counted::new(None);
+    let buffer = BufferHandle::__backend_new(0, 7, 1, 8, BufferUsage::EXPORTABLE);
+    scoped_device::check_process_exports(&*__backend_scoped(Box::new(inner)), &buffer);
 }
