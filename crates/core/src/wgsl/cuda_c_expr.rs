@@ -16,7 +16,7 @@ use super::cuda_c::{
     FAILED, Translator, UNSUPPORTED_EXPRESSION, UNSUPPORTED_STATEMENT, UNSUPPORTED_TARGET,
     UNSUPPORTED_TYPE, failed, layout_failed, zero,
 };
-use super::dialect::{Aggregate, Dialect};
+use super::dialect::{Aggregate, Dialect, Segment};
 use super::host_layout::HostLayout;
 use super::resolve::{Binding, LocalKind};
 use super::span::Span;
@@ -113,14 +113,39 @@ pub(super) struct Buffer {
 
 /// 書き換わりうる場所の根。
 enum Root {
-    /// 局所の `var` と `var<private>` の道（`v3.m0.e[1]` の形）。
-    Named(String),
+    /// 局所の `var` と `var<private>` の道。
+    Named(NamedPath),
     /// バッファの番号とバイトの位置。`dynamic` は実行時の添字の項（` + t0 * 4ull` の並び）。
     Buffer {
         binding: u32,
         offset: u32,
         dynamic: String,
     },
+}
+
+/// 局所の `var` と `var<private>` の道。`length` は [`Dialect::named_read`] の字句の長さ。
+struct NamedPath {
+    segments: Vec<Segment>,
+    length: usize,
+}
+
+impl NamedPath {
+    fn new(name: String) -> Self {
+        Self {
+            length: name.len(),
+            segments: vec![Segment::Text(name)],
+        }
+    }
+
+    /// 字句 `part` を後ろへ足し、全体の長さを返す。
+    fn push(&mut self, part: &str) -> usize {
+        self.length = self.length.saturating_add(part.len());
+        match self.segments.last_mut() {
+            Some(Segment::Text(text)) => text.push_str(part),
+            _ => self.segments.push(Segment::Text(part.to_string())),
+        }
+        self.length
+    }
 }
 
 /// 読み書きする場所。
@@ -661,7 +686,7 @@ impl Translator<'_, '_> {
                     })
                 } else {
                     self.privates.get(&number).map(|(ty, _)| Place {
-                        root: Root::Named(format!("p{number}")),
+                        root: Root::Named(NamedPath::new(format!("p{number}"))),
                         ty: ty.clone(),
                         guard: String::new(),
                     })
@@ -671,7 +696,7 @@ impl Translator<'_, '_> {
                 if self.resolution.local(number).map(|d| d.kind()) == Some(LocalKind::Var) =>
             {
                 Some(Place {
-                    root: Root::Named(format!("v{number}")),
+                    root: Root::Named(NamedPath::new(format!("v{number}"))),
                     ty: self.local_type(number)?,
                     guard: String::new(),
                 })
@@ -843,8 +868,7 @@ impl Translator<'_, '_> {
         let step = self.descend(&place.ty, index, placed)?;
         let root = match place.root {
             Root::Named(mut path) => {
-                path.push_str(&step.suffix);
-                self.out.fits(path.len())?;
+                self.out.fits(path.push(&step.suffix))?;
                 Root::Named(path)
             }
             Root::Buffer {
@@ -1009,23 +1033,23 @@ impl Translator<'_, '_> {
             }
             Root::Named(path) => match (&ty, fixed) {
                 (Type::Array { .. }, _) => {
-                    path.push_str(&format!(".e[{used}]"));
-                    self.out.fits(path.len())?;
+                    self.out.fits(path.push(&format!(".e[{used}]")))?;
                 }
                 // ベクトルの成分と行列の列はメンバーなので、左辺値の 3 項の鎖にする。
                 (_, Some(count)) => {
                     let last = count.checked_sub(1).ok_or(FAILED)?;
-                    let mut chain = String::from("(");
+                    let current = self.dialect.named_read(&path.segments);
+                    let mut length = self.dialect.chain_open().len();
                     for position in 0..last {
                         self.step()?;
-                        chain.push_str(&format!(
-                            "{used} == {position}{suffix} ? {path}.m{position} : "
-                        ));
-                        self.out.fits(chain.len())?;
+                        let branch = self.dialect.chain_branch(&used, position, &current);
+                        length = length.saturating_add(branch.len());
+                        self.out.fits(length)?;
                     }
-                    chain.push_str(&format!("{path}.m{last})"));
-                    self.out.fits(chain.len())?;
-                    *path = chain;
+                    let tail = self.dialect.chain_last(&current, last);
+                    path.length = length.saturating_add(tail.len());
+                    self.out.fits(path.length)?;
+                    path.segments.push(Segment::Member { index: used, last });
                 }
                 _ => return Err(FAILED),
             },
@@ -1044,7 +1068,7 @@ impl Translator<'_, '_> {
             Operand::Place(place) => self.indexed(place, index).map(Operand::Place),
             Operand::Value(value) => {
                 let place = Place {
-                    root: Root::Named(value.text),
+                    root: Root::Named(NamedPath::new(value.text)),
                     ty: value.ty,
                     guard: String::new(),
                 };
@@ -1249,7 +1273,10 @@ impl Translator<'_, '_> {
         let guarded = !place.guard.is_empty();
         if !guarded {
             match &place.root {
-                Root::Named(path) => return self.bind(&place.ty, path),
+                Root::Named(path) => {
+                    let read = self.dialect.named_read(&path.segments);
+                    return self.bind(&place.ty, &read);
+                }
                 Root::Buffer {
                     binding,
                     offset,
@@ -1272,7 +1299,10 @@ impl Translator<'_, '_> {
         self.out.line(&format!("  {spelled} {name}{initial};"))?;
         self.open_guard(place)?;
         match &place.root {
-            Root::Named(path) => self.out.line(&format!("  {name} = {path};"))?,
+            Root::Named(path) => {
+                let read = self.dialect.named_read(&path.segments);
+                self.out.line(&format!("  {name} = {read};"))?;
+            }
             Root::Buffer {
                 binding,
                 offset,
@@ -1293,7 +1323,10 @@ impl Translator<'_, '_> {
     fn store(&mut self, place: &Place, text: &str) -> Result<(), &'static str> {
         self.open_guard(place)?;
         match &place.root {
-            Root::Named(path) => self.out.line(&format!("  {path} = {text};"))?,
+            Root::Named(path) => {
+                let statement = self.dialect.named_write(&path.segments, text);
+                self.out.line(&format!("  {statement}"))?;
+            }
             // バッファへは葉ごとに書き、詰め物には書かない。
             Root::Buffer {
                 binding,

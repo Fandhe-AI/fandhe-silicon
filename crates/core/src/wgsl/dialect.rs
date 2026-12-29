@@ -15,6 +15,14 @@ pub(super) enum Aggregate {
     Elements,
 }
 
+/// 局所の `var` と `var<private>` の中の道の区切り。
+pub(super) enum Segment {
+    /// 名前・`.m0`・`.e[t1]` の字句。
+    Text(String),
+    /// 実行時の添字 `index` で、手前までの道のメンバー `m0`〜`m<last>` の 1 つを選ぶ。
+    Member { index: String, last: u32 },
+}
+
 /// 出力の言語。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dialect {
@@ -113,6 +121,48 @@ impl Dialect {
     /// 残りの回数 `name` を 1 減らす文。
     pub(super) fn counter_step(self, name: &str) -> String {
         format!("{name} = {name} - 1{};", self.suffix())
+    }
+
+    /// 道 `path` を読む式。メンバーの選択は、左辺にも置ける 3 項の鎖にする。
+    pub(super) fn named_read(self, path: &[Segment]) -> String {
+        let mut text = String::new();
+        for segment in path {
+            match segment {
+                Segment::Text(part) => text.push_str(part),
+                Segment::Member { index, last } => {
+                    let mut chain = String::from(self.chain_open());
+                    for position in 0..*last {
+                        chain.push_str(&self.chain_branch(index, position, &text));
+                    }
+                    chain.push_str(&self.chain_last(&text, *last));
+                    text = chain;
+                }
+            }
+        }
+        text
+    }
+
+    /// 道 `path` へ `value` を書く文。
+    pub(super) fn named_write(self, path: &[Segment], value: &str) -> String {
+        format!("{} = {value};", self.named_read(path))
+    }
+
+    /// 3 項の鎖の開き。
+    pub(super) fn chain_open(self) -> &'static str {
+        "("
+    }
+
+    /// 3 項の鎖のうち、`index` が `position` のときの枝。
+    pub(super) fn chain_branch(self, index: &str, position: u32, path: &str) -> String {
+        format!(
+            "{index} == {position}{} ? {path}.m{position} : ",
+            self.suffix()
+        )
+    }
+
+    /// 3 項の鎖の最後の枝と閉じ。
+    pub(super) fn chain_last(self, path: &str, last: u32) -> String {
+        format!("{path}.m{last})")
     }
 
     /// `unsigned int` の字句 `x` のビットの並びを `float` にする字句。
