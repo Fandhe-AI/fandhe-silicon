@@ -10,9 +10,13 @@ use crate::compile_diagnostic::CompileDiagnostic;
 use crate::compute_extension::{
     ComputeExtensionValues, DYNAMIC_SHARED_MEMORY_OPT_IN, PipelineExtensionValues,
 };
+#[cfg(feature = "shader-validation")]
+use crate::debug_capability_key::PIPELINE_SHADER_VALIDATION;
 #[cfg(feature = "ext-interop")]
 use crate::device_trace::Fields;
 use crate::error::ContractError;
+#[cfg(feature = "shader-validation")]
+use crate::execution::PipelineShaderValidation;
 use crate::execution::{
     BindingLayout, CacheKey, CommandEncoder, ComputeOps, ComputePipelineOptions, OperandSpec,
     PipelineHandle, PipelineInput, ThreadgroupMemory,
@@ -304,6 +308,78 @@ impl ComputeOps for ScopedDevice {
                         ops.create_pipeline_checked_with_options(input, layout, declared, options)
                     }
                     None => Err(self.unsupported("create_pipeline_checked_with_options")),
+                }
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_with_validation(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        validation: PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        let enabled = validation != PipelineShaderValidation::Default;
+        let fields = self.fields(|| {
+            vec![
+                ("slots", layout.slots.len() as u64),
+                ("shader_validation", u64::from(enabled)),
+            ]
+        });
+        self.run(
+            "compute.create_pipeline_with_validation",
+            fields,
+            |d| {
+                self.gate_input("create_pipeline_with_validation", &input)?;
+                if enabled {
+                    self.gate(
+                        "create_pipeline_with_validation",
+                        PIPELINE_SHADER_VALIDATION,
+                    )?;
+                }
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline_with_validation(input, layout, validation),
+                    None => Err(self.unsupported("create_pipeline_with_validation")),
+                }
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    #[cfg(feature = "shader-validation")]
+    fn create_pipeline_checked_with_validation(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+        validation: PipelineShaderValidation,
+    ) -> Result<PipelineHandle, ContractError> {
+        let enabled = validation != PipelineShaderValidation::Default;
+        let fields = self.fields(|| {
+            vec![
+                ("slots", layout.slots.len() as u64),
+                ("declared", declared.len() as u64),
+                ("shader_validation", u64::from(enabled)),
+            ]
+        });
+        self.run(
+            "compute.create_pipeline_checked_with_validation",
+            fields,
+            |d| {
+                self.gate_input("create_pipeline_checked_with_validation", &input)?;
+                if enabled {
+                    self.gate(
+                        "create_pipeline_checked_with_validation",
+                        PIPELINE_SHADER_VALIDATION,
+                    )?;
+                }
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline_checked_with_validation(
+                        input, layout, declared, validation,
+                    ),
+                    None => Err(self.unsupported("create_pipeline_checked_with_validation")),
                 }
             },
             |v| vec![("id", v.__backend_id())],

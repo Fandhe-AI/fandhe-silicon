@@ -198,6 +198,45 @@ fn compute_threads_operations_are_refused() {
     }
 }
 
+/// 検証の指定を受ける 2 つの作成は、`Default` だけが通る。
+#[cfg(feature = "shader-validation")]
+#[test]
+fn shader_validation_is_refused_only_when_enabled() {
+    use fandhe_silicon_core::execution::PipelineShaderValidation::{Default, Enabled};
+
+    for backend in BACKENDS {
+        let d = device_for(backend);
+        let compute = d.compute().expect("compute");
+        let input = || PipelineInput::Msl {
+            source: "",
+            entry_point: "main",
+        };
+        let layout = BindingLayout::new(vec![]);
+        assert!(
+            compute
+                .create_pipeline_with_validation(input(), &layout, Default)
+                .is_ok()
+        );
+        assert!(
+            compute
+                .create_pipeline_checked_with_validation(input(), &layout, &[], Default)
+                .is_ok()
+        );
+        assert_refused(
+            "create_pipeline_with_validation",
+            compute
+                .create_pipeline_with_validation(input(), &layout, Enabled)
+                .map(drop),
+        );
+        assert_refused(
+            "create_pipeline_checked_with_validation",
+            compute
+                .create_pipeline_checked_with_validation(input(), &layout, &[], Enabled)
+                .map(drop),
+        );
+    }
+}
+
 /// 指定を受ける 5 つの操作は、試験用の device でも既定の本体の返し（TASK-2040）。
 #[test]
 fn operations_with_options_are_refused() {

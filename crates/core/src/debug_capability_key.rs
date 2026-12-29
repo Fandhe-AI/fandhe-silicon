@@ -14,7 +14,10 @@ pub const CAPTURE_REGION: FeatureId = FeatureId("cap:CAPTURE_REGION");
 /// device 全体の投入を捕捉できるかを問う鍵。
 pub const CAPTURE_DEVICE: FeatureId = FeatureId("cap:CAPTURE_DEVICE");
 
-/// デバッグ向けの操作の能力の鍵の一覧。長さは 3 で、定数の宣言の順に並ぶ。
+/// パイプラインにだけシェーダーの検証を効かせる指定を使えるかを問う鍵。
+pub const PIPELINE_SHADER_VALIDATION: FeatureId = FeatureId("cap:PIPELINE_SHADER_VALIDATION");
+
+/// デバッグ向けの操作の能力の鍵の一覧。長さは 4 で、定数の宣言の順に並ぶ。
 ///
 /// 行の無い表を引くと、どの鍵も `UNLISTED_FEATURE_QUERY` を返す。
 ///
@@ -26,10 +29,15 @@ pub const CAPTURE_DEVICE: FeatureId = FeatureId("cap:CAPTURE_DEVICE");
 /// use fandhe_silicon_core::debug_capability_key::DEBUG_CAPABILITY_KEYS;
 ///
 /// static TABLE: [FeatureRow<CapabilityLevel>; 0] = [];
-/// assert_eq!(DEBUG_CAPABILITY_KEYS.len(), 3);
+/// assert_eq!(DEBUG_CAPABILITY_KEYS.len(), 4);
 /// for key in DEBUG_CAPABILITY_KEYS {
 ///     let q = query_from_table(&TABLE, *key, |_| panic!("not called"));
 ///     assert_eq!(q, UNLISTED_FEATURE_QUERY);
 /// }
 /// ```
-pub const DEBUG_CAPABILITY_KEYS: &[FeatureId] = &[LABEL_DELIVERY, CAPTURE_REGION, CAPTURE_DEVICE];
+pub const DEBUG_CAPABILITY_KEYS: &[FeatureId] = &[
+    LABEL_DELIVERY,
+    CAPTURE_REGION,
+    CAPTURE_DEVICE,
+    PIPELINE_SHADER_VALIDATION,
+];

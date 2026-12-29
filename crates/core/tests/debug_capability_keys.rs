@@ -8,6 +8,7 @@ use fandhe_silicon_core::capability_extension_key::{CAPABILITY_EXTENSION_KEYS, S
 use fandhe_silicon_core::compute_extension::COMPUTE_EXTENSION_KEYS;
 use fandhe_silicon_core::debug_capability_key::{
     CAPTURE_DEVICE, CAPTURE_REGION, DEBUG_CAPABILITY_KEYS, LABEL_DELIVERY,
+    PIPELINE_SHADER_VALIDATION,
 };
 use fandhe_silicon_core::limit_value::LIMIT_CAPABILITY_KEYS;
 use fandhe_silicon_core::memory::{MANAGED_MEMORY_KEYS, RESIDENCY_CAPABILITY_KEYS};
@@ -18,7 +19,12 @@ use fandhe_silicon_core::texture_extension_key::{SAMPLER_EXTENSION_KEYS, TEXTURE
 
 #[test]
 fn the_keys_have_fixed_names_and_order() {
-    let named = [LABEL_DELIVERY, CAPTURE_REGION, CAPTURE_DEVICE];
+    let named = [
+        LABEL_DELIVERY,
+        CAPTURE_REGION,
+        CAPTURE_DEVICE,
+        PIPELINE_SHADER_VALIDATION,
+    ];
     assert_eq!(DEBUG_CAPABILITY_KEYS, named);
     assert_eq!(
         named.map(|key| key.0),
@@ -26,6 +32,7 @@ fn the_keys_have_fixed_names_and_order() {
             "cap:LABEL_DELIVERY",
             "cap:CAPTURE_REGION",
             "cap:CAPTURE_DEVICE",
+            "cap:PIPELINE_SHADER_VALIDATION",
         ]
     );
 }
