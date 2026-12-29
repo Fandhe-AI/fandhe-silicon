@@ -107,6 +107,9 @@ fn other_types_construct_and_clone() {
         UnsupportedReason::ProvidedBySameGpu {
             backend: BackendKind::Vulkan,
         },
+        UnsupportedReason::ProvidedByAlternative {
+            feature: FeatureId("cap:ALTERNATIVE"),
+        },
     ] {
         assert_eq!(v, v.clone());
     }
@@ -122,7 +125,7 @@ fn other_types_construct_and_clone() {
     assert_ne!(CapabilityLevel::S0, CapabilityLevel::Unsupported);
 }
 
-/// `backend` だけが違う `ProvidedBySameGpu` を含めて、理由の値はどの 2 つも等しくない（TASK-1227 のポインタ）。
+/// `backend` だけが違う `ProvidedBySameGpu`、`feature` だけが違う `ProvidedByAlternative` を含めて、理由の値はどの 2 つも等しくない（TASK-1227 のポインタ）。
 #[test]
 fn unsupported_reasons_are_distinct() {
     let provided = |backend| UnsupportedReason::ProvidedBySameGpu { backend };
@@ -135,6 +138,12 @@ fn unsupported_reasons_are_distinct() {
         provided(BackendKind::Cuda),
         provided(BackendKind::Dx12Compute),
         provided(BackendKind::Gl),
+        UnsupportedReason::ProvidedByAlternative {
+            feature: FeatureId("cap:ALTERNATIVE"),
+        },
+        UnsupportedReason::ProvidedByAlternative {
+            feature: FeatureId("cap:OTHER"),
+        },
     ];
     for (i, a) in all.iter().enumerate() {
         for (j, b) in all.iter().enumerate() {

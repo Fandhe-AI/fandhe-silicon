@@ -16,6 +16,7 @@ use fandhe_silicon_core::compute_extension::COMPUTE_EXTENSION_KEYS;
 use fandhe_silicon_core::debug_capability_key::DEBUG_CAPABILITY_KEYS;
 use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
+use fandhe_silicon_core::external_sync_key::EXTERNAL_SYNC_KEYS;
 use fandhe_silicon_core::feature_key::{
     FEATURE_QUERY_KEYS, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SURFACE,
 };
@@ -347,7 +348,7 @@ fn already_unsupported_keys_become_not_supported() {
     );
 }
 
-/// 公開の 13 の鍵の一覧と `UNIFIED_MEMORY`・`MEMORY_PLACEMENT`・`MEMORY_HEAP` を、重なりを除いてつなぐ。
+/// 公開の 14 の鍵の一覧と `UNIFIED_MEMORY`・`MEMORY_PLACEMENT`・`MEMORY_HEAP` を、重なりを除いてつなぐ。
 fn extension_keys() -> Vec<FeatureId> {
     let lists = [
         CAPABILITY_EXTENSION_KEYS,
@@ -364,6 +365,7 @@ fn extension_keys() -> Vec<FeatureId> {
         &[UNIFIED_MEMORY, MEMORY_PLACEMENT, MEMORY_HEAP],
         SAMPLER_EXTENSION_KEYS,
         TEXTURE_EXTENSION_KEYS,
+        EXTERNAL_SYNC_KEYS,
     ];
     let mut keys = Vec::new();
     for &key in lists.into_iter().flatten() {
@@ -404,9 +406,9 @@ fn assert_entries_and_answers_as_inner<C: Capabilities>(
 #[test]
 fn strict_gates_every_extension_key() {
     let keys = extension_keys();
-    assert_eq!(keys.len(), 172);
+    assert_eq!(keys.len(), 182);
     let count = |prefix: &str| keys.iter().filter(|k| k.0.starts_with(prefix)).count();
-    assert_eq!((count("cap:"), count("feature:SUBGROUP.")), (165, 7));
+    assert_eq!((count("cap:"), count("feature:SUBGROUP.")), (175, 7));
     assert_all_gated(&StrictFeatureGate::new(open_table(), STRICT), &keys);
     assert_all_gated(&StrictFeatureGate::new(stub(), STRICT), &keys);
 }

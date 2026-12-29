@@ -385,6 +385,13 @@ pub enum UnsupportedReason {
         /// 理由が名指す背後実装。
         backend: BackendKind,
     },
+    /// 問い合わせた機能は使えず、理由が代わりの機能の鍵 `feature` を指す。
+    ///
+    /// `backend` を持つ 2 値と違い、背後実装は指さない。
+    ProvidedByAlternative {
+        /// 代わりになる機能の鍵。
+        feature: FeatureId,
+    },
 }
 
 #[cfg(test)]
@@ -416,9 +423,9 @@ mod tests {
         assert!(seen.iter().all(|b| *b));
     }
 
-    /// `UnsupportedReason` の 5 値の一覧を固定する。値を足すときはこの試験も直す。
+    /// `UnsupportedReason` の 6 値の一覧を固定する。値を足すときはこの試験も直す。
     #[test]
-    fn unsupported_reason_has_five_values() {
+    fn unsupported_reason_has_six_values() {
         let all = [
             UnsupportedReason::NoApi,
             UnsupportedReason::NotSupported,
@@ -429,8 +436,11 @@ mod tests {
             UnsupportedReason::RequiresBackend {
                 backend: BackendKind::Gl,
             },
+            UnsupportedReason::ProvidedByAlternative {
+                feature: FeatureId("cap:ALTERNATIVE"),
+            },
         ];
-        let mut seen = [false; 5];
+        let mut seen = [false; 6];
         for v in all {
             let i = match v {
                 UnsupportedReason::NoApi => 0,
@@ -438,6 +448,7 @@ mod tests {
                 UnsupportedReason::UnknownFeature => 2,
                 UnsupportedReason::ProvidedBySameGpu { backend: _ } => 3,
                 UnsupportedReason::RequiresBackend { backend: _ } => 4,
+                UnsupportedReason::ProvidedByAlternative { feature: _ } => 5,
             };
             seen[i] = true;
         }
