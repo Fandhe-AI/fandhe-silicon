@@ -16,7 +16,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | MSL の版の下限 | 同じファイルの `BARYCENTRICS_MIN_MSL`・`PER_VERTEX_MIN_MSL` | `grep -n 'const BARYCENTRICS_MIN_MSL\|const PER_VERTEX_MIN_MSL' crates/contract/src/backend_metal.rs` |
 | 捕捉 | 同じファイルの `highest_apple_family`・`msl_version_for_macos` | `grep -n 'fn highest_apple_family\|fn msl_version_for_macos' crates/contract/src/backend_metal.rs` |
 | device に触らない試験 | `backend_metal.rs` の `shader_misc_feature_tests` module | 下の「確かめ方」 |
-| device の要る試験 | `crates/contract/src/backend_metal/imp/shader_misc_device_tests.rs` | 下の「device の要る試験（5/8）」 |
+| device の要る試験 | `crates/contract/src/backend_metal/imp/shader_misc_device_tests.rs` | 下の「device の要る試験（5/8・7/8）」 |
 
 ## 3 機能の行（2/8〜4/8）
 
@@ -67,18 +67,19 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::shader
 
 1 本目は `8 passed; 0 failed; 0 ignored`。2 本目と 3 本目は `9 passed; 0 failed; 0 ignored`。
 
-## device の要る試験（5/8）
+## device の要る試験（5/8・7/8）
 
 `crates/contract/src/backend_metal/imp/shader_misc_device_tests.rs` に置く。macOS で、feature `graphics`・`native-blocking-wait`・`test-support` のある単体試験のビルドにだけ入る。
-3 本とも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` が付き、既定では流れない。
+4 本とも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` が付き、既定では流れない。
 
 | 試験 | 照らす値 |
 | ---- | -------- |
 | `the_three_features_answer_as_the_table_says` | `ComputeOnly`・`Graphics` で開いた device の `query_ex`・`query` が、device に直接問うた GPU family と OS の版から引いた MSL の版による期待と一致する。鍵とプロファイルごとに 1 行出す |
 | `barycentric_coordinates_match_the_cpu_reference` | 64×32 の描画先を覆う三角形の重心座標の色が、CPU の計算と `compare_pixels`・`T3` で一致する。重心座標が `S2` でない device では失敗になる |
 | `an_early_test_with_a_depth_output_is_observed_at_creation` | 早い深度の試験の指定と深度の出力の片方だけを持つ関数はどちらも作れる。併せ持つ関数は、作られても、`msl` か `render-pipeline` の `ArtifactRejected` で拒まれても通り（ほかのエラーは失敗）、結果を 1 行出す |
+| `a_fragment_behind_the_depth_does_not_write_with_early_tests` | 左半分に手前の深度を書いた描画先の全面の奥へ描き、早い深度の試験を指定した関数がバッファに書く印が、左半分は 0、右半分は全部印になる（`compare_pixels_exact`）。指定の無い関数の結果は 1 行出すだけ |
 
-件数は行頭の `#[ignore` の数で 3 になる。
+件数は行頭の `#[ignore` の数で 4 になる。
 
 ```bash
 grep -c '^#\[ignore' crates/contract/src/backend_metal/imp/shader_misc_device_tests.rs
@@ -93,3 +94,4 @@ grep -c '^#\[ignore' crates/contract/src/backend_metal/imp/shader_misc_device_te
 | 4/8 | #15299 |
 | 5/8 | #15300 |
 | 6/8 | #15301 |
+| 7/8 | #15302 |
