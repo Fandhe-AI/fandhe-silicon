@@ -512,14 +512,14 @@ fn open_shared_context(flags: InstanceFlags) -> Result<SharedContext, ContractEr
     let window = HiddenWindow::create(calls, &CLASS, name)?;
     let dc = window.device_context();
     let initial = create_initial_context(calls, dc)?;
-    let load = |extensions: &str| {
+    let load = || {
         // SAFETY: `settle_context` は、使う context が current の間に読み込みを呼ぶ。表はその context の値と組にする。
         let functions = unsafe { calls.load_table() }?;
         // SAFETY: `functions` は、このスレッドで current の context で今読み込んだ表。`gl` を落とすまで context は
         // current のままで、この context はまだほかのスレッドへ渡っていない。
         let gl = unsafe { Current::new(&functions, Box::new(Loading)) };
         // 有効にした状態は context に残る。外す前に済ませるので、外せなければ作成は失敗になる。
-        enable_framebuffer_srgb(&gl, extensions);
+        enable_framebuffer_srgb(&gl);
         drop(gl);
         Ok(functions)
     };
