@@ -1,7 +1,7 @@
-# GL の背後実装の device（TASK-2607・TASK-2608・TASK-2610）
+# GL の背後実装の device（TASK-2599・TASK-2607・TASK-2608・TASK-2610）
 
-GL の背後実装の context の順番と、device を開く処理・落とすときの片付け・sRGB のクリアのプログラム・名前を送るかの門の所在と、模擬で確かめた動きを置く。
-対応は TASK-2607・TASK-2608・TASK-2610（private spec 側の記録に従う。ポインタのみ）。
+GL の背後実装の context の順番と、device を開く処理・落とすときの片付け・sRGB のクリアのプログラム・名前を送るかの門・GL の関数の読み込みの所在と、模擬で確かめた動きを置く。
+対応は TASK-2599・TASK-2607・TASK-2608・TASK-2610（private spec 側の記録に従う。ポインタのみ）。
 
 ## context の順番
 
@@ -111,6 +111,33 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 - 記録先の名前を debug の組にする動きは [gl-submit](gl-submit.md) の「記録先の名前」
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
+
+## GL の関数の読み込み
+
+`crates/contract/src/backend_gl/gl/load.rs` の `load` にある（TASK-2599 のポインタ）。GL の名前から番地を返す口を呼び手から受け取り、関数の表を作る。このスレッドで context が current であることは呼び手の条件で、`load` は `unsafe fn`。
+
+版と拡張で分かれる欄は次のとおり。ほかの欄は、下限の版（GL 3.3・GLES 3.0）の関数で、引けなければ表を作らない。
+
+| 関数 | デスクトップの GL で入れる条件 | GLES で入れる条件（名前） |
+| ---- | ---- | ---- |
+| `glBufferStorage` | 拡張 `GL_ARB_buffer_storage` か `GL_EXT_buffer_storage` | 同じ（`glBufferStorageEXT`） |
+| `glGetBufferSubData` | 常に（引けなければ表を作らない） | 入れない |
+| `glObjectLabel` | 4.3 以上か `GL_KHR_debug` | 3.2 以上（`glObjectLabel`）か `GL_KHR_debug`（`glObjectLabelKHR`） |
+| `glPushDebugGroup`・`glPopDebugGroup` | 4.3 以上か `GL_KHR_debug` | 3.2 以上か `GL_KHR_debug`（名前に `KHR` が付く） |
+| `glTexStorage2D`・`glTexStorage3D` | 4.2 以上か `GL_ARB_texture_storage` | 常に |
+| `glTexStorage2DMultisample` | 4.3 以上か `GL_ARB_texture_storage_multisample` | 3.1 以上 |
+| `glTexImage2DMultisample` | 常に（引けなければ表を作らない） | 入れない |
+| `glQueryCounter` | 常に（引けなければ表を作らない） | 入れない |
+
+| 事実 | 試験（`backend_gl::gl::load::tests`） |
+| ---- | ---- |
+| どの欄にも、欄の名前で引いた番地が入る | `each_field_holds_the_address_of_its_own_name` |
+| 版と拡張で、上の表のとおりに分かれる | `versions_and_extensions_choose_the_optional_functions` |
+| 版が下限に満たないときと読めないときは、`glGetString` だけを引いて版の理由を返す | `a_context_below_the_minimum_loads_nothing_but_the_version`・`an_old_context_without_the_newer_queries_is_reported_by_its_version` |
+| 無くては動かない関数の番地が null か 1・2・3・-1 なら、その名前を返す | `a_required_function_without_an_address_is_named` |
+| 版か拡張が持つはずで番地の引けない、無くても動く欄は、空のままにする | `an_optional_function_without_an_address_is_left_out` |
+
+- `load` を呼ぶ製品のコードは無い。試験は模擬の口だけを使い、本物の GL を呼ばない
 
 ## 完了の条件の確かめ（TASK-2607 の 4/4）
 

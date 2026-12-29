@@ -120,6 +120,24 @@ pub(super) fn examine(gl: &Current<'_>) -> Result<Supported, Rejection> {
     }
 }
 
+/// `GL_VERSION` の値から、下限を満たす context の種類と版を読む。profile は問い合わせず、デスクトップは `Legacy`。
+pub(super) fn required_version(text: Option<String>) -> Result<ContextVersion, Rejection> {
+    let context = match text.as_deref().and_then(context_version) {
+        Some((version, true)) => ContextVersion::Desktop(version, ContextProfile::Legacy),
+        Some((version, false)) => ContextVersion::Es(version),
+        None => return Err(Rejection::Version(text)),
+    };
+    let supported = match context {
+        ContextVersion::Desktop(version, _) => version >= DESKTOP_MINIMUM,
+        ContextVersion::Es(version) => version >= ES_MINIMUM,
+    };
+    if supported {
+        Ok(context)
+    } else {
+        Err(Rejection::TooOld(context))
+    }
+}
+
 /// `version` のデスクトップの context の profile。
 fn profile(gl: &Current<'_>, version: Version) -> ContextProfile {
     if version < PROFILE_MINIMUM {
