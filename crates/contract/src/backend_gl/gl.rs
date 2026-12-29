@@ -123,6 +123,8 @@ type BeginQuery = unsafe extern "system" fn(target: u32, name: u32);
 type EndQuery = unsafe extern "system" fn(target: u32);
 /// `glQueryCounter`。引数の順は `glBeginQuery` と逆。
 type QueryCounter = unsafe extern "system" fn(name: u32, target: u32);
+/// `glEnable`。
+type Enable = unsafe extern "system" fn(capability: u32);
 /// `glMemoryBarrier`。
 type MemoryBarrier = unsafe extern "system" fn(barriers: u32);
 /// `glTexParameteri`・`glSamplerParameteri`（`target` は sampler の名前）。
@@ -235,6 +237,14 @@ type CompressedTexSubImage3d = unsafe extern "system" fn(
 
 const GL_EXTENSIONS: u32 = 0x1F03;
 const GL_STATIC_DRAW: u32 = 0x88E4;
+
+/// `glEnable` で有効にする機能の名前。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum Capability {
+    /// `GL_FRAMEBUFFER_SRGB`。
+    FramebufferSrgb = 0x8DB9,
+}
 
 /// 文字列の問い合わせの名前。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -698,6 +708,8 @@ pub(super) struct FunctionPointers {
     pub(super) push_debug_group: Option<PushDebugGroup>,
     /// `glPopDebugGroup`（拡張では `glPopDebugGroupKHR`）。在る版は `glPushDebugGroup` と同じ。
     pub(super) pop_debug_group: Option<WithoutArguments>,
+    /// `glEnable`。
+    pub(super) enable: Enable,
     /// `glFlush`。
     pub(super) flush: WithoutArguments,
     /// `glFinish`。
@@ -1757,6 +1769,25 @@ impl<'c> Current<'c> {
             #[cfg(test)]
             Calls::Simulated { values, .. } => required_version(values.version.map(str::to_owned))
                 .is_ok_and(ContextVersion::has_memory_barriers),
+        }
+    }
+
+    /// `capability` を有効にする。context の状態なので、外すまで残る。
+    pub(super) fn enable(&self, capability: Capability) {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                // SAFETY: context は current（`Current::new` の条件）。渡すのは `Capability` の値だけで、GL はホストの
+                // メモリを読み書きしない。
+                unsafe { (functions.0.enable)(capability as u32) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                simulated_call(
+                    simulation,
+                    GlCall::Enable,
+                    format!("{:#06X}", capability as u32),
+                );
+            }
         }
     }
 
@@ -2913,6 +2944,10 @@ mod tests {
         ));
     }
 
+    extern "system" fn enable_of(capability: u32) {
+        receive(format!("enable {capability:#06X}"));
+    }
+
     extern "system" fn memory_barrier_of(barriers: u32) {
         receive(format!("memory barrier {barriers:#06X}"));
     }
@@ -3172,6 +3207,7 @@ mod tests {
                 object_label: Some(object_label_of),
                 push_debug_group: Some(push_debug_group_of),
                 pop_debug_group: Some(without_arguments_of::<3>),
+                enable: enable_of,
                 flush: without_arguments_of::<1>,
                 finish: without_arguments_of::<2>,
                 gen_textures: generate_of::<4>,
@@ -3528,6 +3564,13 @@ mod tests {
         let result = gl.read_buffer(0, &mut [0; 2], ReadPath::GetSubData);
         assert_eq!(result, Err(ReadFailure::MissingFunction));
         assert_eq!(RECEIVED.take(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn driver_enable_passes_the_capability() {
+        let functions = functions();
+        driver(&functions).enable(Capability::FramebufferSrgb);
+        assert_eq!(RECEIVED.take(), ["enable 0x8DB9"]);
     }
 
     #[test]

@@ -25,6 +25,7 @@
 | `WGL_ARB_create_context_profile` と `wglCreateContextAttribsARB` が在れば版 3.3 の core の profile の context を作り直して最初の context を消し、current の間に読み込みを行ってから外す。`InstanceFlags::DEBUG` のときは debug の旗の属性を足す | `a_core_context_replaces_the_initial_one_and_is_released` |
 | 作り直すとき、`WGL_ARB_create_context_robustness` が在れば robust access の旗を足す。範囲外アクセスの守りとしては数えない | `robust_access_is_asked_for_only_when_the_extension_is_listed` |
 | robust access を求めた作成が失敗したら、無しで 1 回だけ作り直す。作り直しで外すのは robust access の旗だけで、版・profile・debug の旗は最初の作成と同じ。debug の旗が原因の失敗は作り直しても残り、作成の失敗になる | `a_context_refused_with_robust_access_is_created_without_it` |
+| デスクトップの GL の版が 3.0 以上なら、拡張の名前を見ずに `FRAMEBUFFER_SRGB` を有効にする。関数の表の読み込みが 3.3 未満を断るので、作った部品では常に有効 | `framebuffer_srgb_is_enabled_by_the_version_of_a_desktop_context` |
 | どちらかが無ければ、最初の context を使う | `the_initial_context_is_kept_without_the_extension_or_the_function` |
 | 作成・読み込み・外しの失敗では、作った context を全部消す。失敗は段の名前を載せた `DeviceUnavailable` | `a_failure_while_settling_deletes_every_context`・`a_core_context_that_cannot_be_made_current_is_deleted_with_the_initial_one` |
 

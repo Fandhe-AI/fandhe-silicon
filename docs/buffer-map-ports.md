@@ -46,7 +46,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | 項目 | 動き |
 | ---- | ---- |
 | 対応付けられるバッファ | shared の storage のもの。取り込んだバッファ（`buffer_from_native`）は `map_async` が `Unsupported` |
-| `map_async` の完了 | そのバッファを使う投入が終わっていなければ、`download_async` と同じ駆動の点で 1 回渡す。終わっていれば呼び出しの中で渡す。待った投入が失敗なら `BackendFailure`、ロストなら `DeviceLost` で、対応付けは残らない |
+| `map_async` の完了 | そのバッファを使う投入が終わっていなければ、`download_async` と同じ駆動の点で 1 回渡す。終わっていれば呼び出しの中で渡す。待った投入が失敗なら `BackendFailure`、ロストなら `DeviceLost` で、対応付けは残らない。最後に使った投入が呼ぶ前に失敗して終わっていても `BackendFailure`（後の投入がそのバッファを使っているか、確保の全体を書く `upload` が成功した後は見ない） |
 | `map_async` の拒否 | 読み戻しが待っている間と、確かめていない解決先は `InvalidArgument` |
 | 対応付けの待ちの間と対応付け中 | `upload`・`download_*`・`map_async` と、そのバッファを使う記録と投入が `InvalidArgument` |
 | ビュー | バッファの共有のメモリをそのまま指す。読み取り用は同時に複数、書き込み用は 1 つだけ |

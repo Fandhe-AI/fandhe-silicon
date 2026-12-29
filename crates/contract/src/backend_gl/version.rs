@@ -160,7 +160,7 @@ fn profile(gl: &Current<'_>, version: Version) -> ContextProfile {
 }
 
 /// `GL_VERSION` の値から、版と、デスクトップの GL かを読む。デスクトップの形で読めなければ GLES として読み直す。
-fn context_version(text: &str) -> Option<(Version, bool)> {
+pub(super) fn context_version(text: &str) -> Option<(Version, bool)> {
     let desktop = major_minor(text).map(|version| (version, true));
     desktop.or_else(|| es_version(text).map(|version| (version, false)))
 }
