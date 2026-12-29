@@ -368,3 +368,16 @@ fn entry_names_are_kept_or_replaced() {
         );
     }
 }
+
+#[test]
+fn nested_run_time_indices_select_members_through_the_whole_path() {
+    let body = "var i: u32; var j: u32; var m: mat2x2f; m[i][j] = 1.0; let x = m[i][j]; f = x;";
+    let out = translated(&module(body), "e").source;
+    for line in [
+        "(t3 == 0ul ? (t1 == 0ul ? v9.m0 : v9.m1).m0 : (t1 == 0ul ? v9.m0 : v9.m1).m1) \
+        = as_type<float>(0x3f800000u);",
+        "t8 = (t7 == 0ul ? (t5 == 0ul ? v9.m0 : v9.m1).m0 : (t5 == 0ul ? v9.m0 : v9.m1).m1);",
+    ] {
+        assert!(out.lines().any(|l| l.trim() == line), "{line}\n{out}");
+    }
+}
