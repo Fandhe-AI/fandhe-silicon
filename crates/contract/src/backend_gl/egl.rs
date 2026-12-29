@@ -27,6 +27,7 @@ use crate::instance::part::BackendPart;
 use super::adapter::GlPart;
 use super::context::{Held, MarkSource, SharedContext};
 use super::gl::{self, Current, HoldsCurrent};
+use super::version::enable_framebuffer_srgb;
 
 use self::creation::{
     ClientApi, ContextCalls, Created, DisplayFacts, PBUFFER_ATTRIBUTES, create_context,
@@ -34,7 +35,9 @@ use self::creation::{
 };
 use self::display::{DisplayCalls, OpenFailure, Route, WindowSystem, open_display, open_library};
 use self::messages::{COMMAND_BYTES, CONTROL_ATTRIBUTES, LoggedPart, MessageStore, TEXT_BYTES};
-use self::setup::{DisplayUses, Setup, SetupCalls, SetupFailure, TierRules, set_up};
+use self::setup::{
+    DisplayUses, Setup, SetupCalls, SetupFailure, SrgbFramebuffer, TierRules, set_up,
+};
 
 mod creation;
 mod display;
@@ -695,7 +698,10 @@ impl EglContext<'_, '_> {
 impl EglContext<'static, 'static> {
     /// GL の関数の表を読み込み、順番に並べて使う値にする。
     ///
-    /// 読み込みの間だけ、このスレッドで context を current にする。失敗したら context と display を手放す。
+    /// このスレッドで context を current にするのは、読み込みと下の設定の間だけ。失敗したら context と display を手放す。
+    ///
+    /// sRGB の描画先を持つ display のデスクトップの GL は、もう一度 current にして `FRAMEBUFFER_SRGB` を有効にする。
+    /// GLES には無い切り替えなので呼ばない。
     pub(super) fn into_shared(self) -> Result<SharedContext, ContractError> {
         let unusable = |cause: String| {
             ContractError::DeviceUnavailable(format!(
@@ -720,11 +726,30 @@ impl EglContext<'static, 'static> {
                 "eglMakeCurrent failed to release the context".into(),
             ));
         }
-        let source = EglSource {
+        let srgb = self.display.setup.srgb != SrgbFramebuffer::Unavailable
+            && self.created.api == ClientApi::Desktop;
+        let source = Arc::new(EglSource {
             context: Mutex::new(self),
             functions,
-        };
-        Ok(SharedContext::new(Arc::new(source)))
+        });
+        let shared = SharedContext::new(source.clone());
+        if srgb {
+            // 読み込みの印は `unsafe` を足さずには作れないので、順番を取り直して current にする。有効にした状態は context に残る。
+            let entered = shared.enter().map_err(unusable)?;
+            enable_framebuffer_srgb(&entered);
+            drop(entered);
+            // 外せなければ、読み込みの後と同じく作成を失敗にする。
+            let context = source
+                .context
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if context.broken.get() {
+                return Err(unusable(
+                    "eglMakeCurrent failed to release the context".into(),
+                ));
+            }
+        }
+        Ok(shared)
     }
 }
 
@@ -1137,6 +1162,9 @@ mod tests {
         static RELEASE_FAILS: Cell<bool> = const { Cell::new(false) };
         static SURFACE_DESTROY_FAILS: Cell<bool> = const { Cell::new(false) };
         static GL_VERSION_TEXT: Cell<&'static CStr> = const { Cell::new(c"3.3") };
+        static ENABLED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+        static ENABLE_BREAKS_RELEASE: Cell<bool> = const { Cell::new(false) };
+        static CURRENT_FAILS_AFTER_RELEASE: Cell<bool> = const { Cell::new(false) };
     }
 
     /// `DONE` を返す。失敗なら `EGL_BAD_ALLOC` を立てる。
@@ -1358,6 +1386,9 @@ mod tests {
         if context.is_null() {
             assert!(draw.is_null() && read.is_null());
             LIFE.with_borrow_mut(|life| life.push("release"));
+            if CURRENT_FAILS_AFTER_RELEASE.get() {
+                CURRENT_FAILS.set(true);
+            }
             if RELEASE_FAILS.get() {
                 ERROR.set(EGL_BAD_ALLOC);
                 return 0;
@@ -1380,6 +1411,14 @@ mod tests {
             0x1F02 => GL_VERSION_TEXT.get().as_ptr().cast(),
             0x8B8C => c"3.30".as_ptr().cast(),
             _ => ptr::null(),
+        }
+    }
+
+    /// `glEnable` の模擬。受けた値を記録する。
+    extern "system" fn enable_of(capability: u32) {
+        ENABLED.with_borrow_mut(|enabled| enabled.push(capability));
+        if ENABLE_BREAKS_RELEASE.get() {
+            RELEASE_FAILS.set(true);
         }
     }
 
@@ -1409,6 +1448,7 @@ mod tests {
             b"glGetString" => gl_string_of as *const c_void,
             b"glGetStringi" => gl_stringi_of as *const c_void,
             b"glGetIntegerv" => gl_integer_of as *const c_void,
+            b"glEnable" => enable_of as *const c_void,
             b"eglDebugMessageControlKHR" => control_of as *const c_void,
             _ => ptr::without_provenance(0x1000),
         }
@@ -1832,6 +1872,89 @@ mod tests {
         LIFE.take();
         BOUND.take();
         context
+    }
+
+    /// sRGB の描画先を持つ display の拡張（`LOOKUP` に色空間の拡張を足す）。
+    const SRGB_LOOKUP: &CStr =
+        c"EGL_KHR_get_all_proc_addresses EGL_KHR_surfaceless_context EGL_KHR_gl_colorspace";
+
+    /// `extensions` の display の context を `into_shared` に渡し、結果と呼び出しの記録を返す。
+    fn shared_on(extensions: &'static CStr) -> (Result<(), String>, Vec<&'static str>, Vec<u32>) {
+        let functions = Box::leak(Box::new(functions(None)));
+        let uses = Box::leak(Box::new(DisplayUses::new()));
+        let context = ready(functions, uses, extensions)
+            .into_context(InstanceFlags::empty())
+            .unwrap();
+        LIFE.take();
+        let shared = context.into_shared();
+        let life = LIFE.take();
+        let result = shared.map(drop).map_err(|error| error.to_string());
+        (result, life, ENABLED.take())
+    }
+
+    // GL-28
+    #[test]
+    fn framebuffer_srgb_is_enabled_for_a_desktop_context_on_an_srgb_display() {
+        let (result, life, enabled) = shared_on(SRGB_LOOKUP);
+        assert_eq!(result, Ok(()));
+        // 読み込みと有効化で、current にして外すのを 2 回。
+        assert_eq!(life, ["current", "release", "current", "release"]);
+        assert_eq!(enabled, [0x8DB9]);
+    }
+
+    // GL-28
+    #[test]
+    fn framebuffer_srgb_is_left_alone_without_an_srgb_surface_or_on_gles() {
+        let (result, life, enabled) = shared_on(LOOKUP);
+        assert_eq!(result, Ok(()));
+        assert_eq!(life, ["current", "release"]);
+        assert_eq!(enabled, [0; 0]);
+
+        CLIENT_APIS.set(c"OpenGL_ES");
+        GL_VERSION_TEXT.set(c"OpenGL ES 3.2");
+        let (result, life, enabled) = shared_on(SRGB_LOOKUP);
+        assert_eq!(result, Ok(()));
+        assert_eq!(life, ["current", "release"]);
+        assert_eq!(enabled, [0; 0]);
+    }
+
+    #[test]
+    fn a_context_that_is_not_released_after_enabling_srgb_is_not_shared() {
+        ENABLE_BREAKS_RELEASE.set(true);
+        let (result, life, enabled) = shared_on(SRGB_LOOKUP);
+        let failure = result.unwrap_err();
+        assert!(
+            failure.contains("failed to release the context"),
+            "{failure}"
+        );
+        assert_eq!(enabled, [0x8DB9]);
+        assert_eq!(
+            life,
+            [
+                "current",
+                "release",
+                "current",
+                "release",
+                "destroy",
+                "terminate"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_context_that_cannot_be_made_current_to_enable_srgb_is_not_shared() {
+        CURRENT_FAILS_AFTER_RELEASE.set(true);
+        let (result, life, enabled) = shared_on(SRGB_LOOKUP);
+        let failure = result.unwrap_err();
+        assert!(
+            failure.contains("failed to make the GL context current"),
+            "{failure}"
+        );
+        assert_eq!(enabled, [0; 0]);
+        assert_eq!(
+            life,
+            ["current", "release", "current", "destroy", "terminate"]
+        );
     }
 
     // GL-30
