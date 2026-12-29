@@ -34852,6 +34852,15 @@ mod imp {
     #[cfg(test)]
     mod shader_log_device_tests;
 
+    // シェーダーの諸機能の、device の要る試験（TASK-1166 のポインタ）。
+    #[cfg(all(
+        test,
+        feature = "graphics",
+        feature = "native-blocking-wait",
+        feature = "test-support"
+    ))]
+    mod shader_misc_device_tests;
+
     mod transient_heap;
 
     #[cfg(test)]
