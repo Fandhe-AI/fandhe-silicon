@@ -110,7 +110,7 @@ cargo test -p fandhe-silicon-core --doc diagnostic_message
 
 - 所在: `crates/core/src/device.rs` の `Device::diagnostic_messages`（`DiagnosticMessageNotify`）と `Device::dropped_logs`（`DroppedLogReport`）
 - 既定はどちらも `None`。`dropped_logs` の `None` はログを受け取らないことを表し、`Counted(0)`・`Unavailable` とは別の答え
-- どの背後実装も上書きしない
+- 背後実装では Metal だけが上書きし、ログを受け取る device で `Some`、ほかの device で `None` を返す（[metal-shader-log](metal-shader-log.md)）
 - device を包む型は、中の device の口をそのまま返す（`crates/core/src/scoped_device.rs`・`validation_layer.rs`、`crates/contract/src/shared_device.rs`・`dispatch_call_probe.rs`・`backend_metal.rs` の `SharedMetalDevice`）
 
 | 試験 | 確かめること |

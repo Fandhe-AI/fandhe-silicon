@@ -49,7 +49,7 @@ const NOT_PROVIDED: &str = "adapter enumeration is not provided";
 ///
 /// 無い背後実装の名指しは、部品を作る前に断る。背後実装の `SHADER_LOG` の答えに `S2` がありうるものだけを入れる。
 #[cfg(feature = "sync-request")]
-const SHADER_LOG_BACKENDS: BackendSet = BackendSet::empty();
+const SHADER_LOG_BACKENDS: BackendSet = BackendSet::METAL;
 
 /// ログを受け取れない背後実装・device が断る指定か。
 ///

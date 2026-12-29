@@ -320,6 +320,9 @@ pub const DEBUG_MARKER_DELIVERY: FeatureId = FeatureId("cap:DEBUG_MARKER_DELIVER
 /// ほかの API とのメモリ・同期の受け渡しを使えるかを問う鍵。
 pub const EXTERNAL_INTEROP: FeatureId = FeatureId("cap:EXTERNAL_INTEROP");
 
+/// `Device::create_queue` で queue を追加できるかを問う鍵。
+pub const MULTI_QUEUE: FeatureId = FeatureId("cap:MULTI_QUEUE");
+
 /// subgroup 演算の集合の鍵の一覧（長さ 7・宣言の順）。
 pub const SUBGROUP_SET_KEYS: &[FeatureId] = &[
     FEATURE_SUBGROUP_BASIC,
@@ -340,7 +343,7 @@ pub const SUBGROUP_SET_KEYS: &[FeatureId] = &[
 ///
 /// assert_eq!(SUBGROUP_SET_KEYS.len(), 7);
 /// assert_eq!(SUBGROUP_SET_KEYS[0].0, "feature:SUBGROUP.BASIC");
-/// assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 94);
+/// assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 95);
 /// assert_eq!(CAPABILITY_EXTENSION_KEYS[0].0, "cap:SUBGROUP_QUAD_BALLOT");
 /// assert_eq!(CAPABILITY_ENTRY_KEYS.len(), 14);
 /// assert_eq!(CAPABILITY_ENTRY_KEYS[0].0, "cap:SUBGROUP_EXTENDED_TYPES");
@@ -440,6 +443,7 @@ pub const CAPABILITY_EXTENSION_KEYS: &[FeatureId] = &[
     FLOAT_DENORM_CONTROL,
     DEBUG_MARKER_DELIVERY,
     EXTERNAL_INTEROP,
+    MULTI_QUEUE,
 ];
 
 /// 要素の列を伴いうる鍵の一覧（長さ 14）。`CAPABILITY_EXTENSION_KEYS` の部分列で、順も同じ。
@@ -524,7 +528,7 @@ mod tests {
     #[test]
     fn list_lengths_match_the_documented_counts() {
         assert_eq!(SUBGROUP_SET_KEYS.len(), 7);
-        assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 94);
+        assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 95);
         assert_eq!(CAPABILITY_ENTRY_KEYS.len(), 14);
     }
 

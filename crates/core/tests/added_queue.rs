@@ -267,34 +267,21 @@ fn errors_of_the_added_queue_reach_the_scope() {
 }
 
 #[test]
-fn the_strict_flag_applies_to_the_added_queue() {
+fn the_strict_flag_refuses_an_added_queue_before_the_inner_device() {
     let (inner, ops, _) = Counted::new(None);
     let device = __backend_with_flags(Box::new(inner), InstanceFlags::STRICT_WEBGPU_COMPLIANCE);
-    let queue = device
-        .create_queue(&QueueDescriptor::default())
-        .expect("create_queue itself is passed through");
-    for (name, call) in rows() {
-        let gated = matches!(
-            name,
-            "submit_with_residency_sets"
-                | "submit_exportable"
-                | "begin_capture"
-                | "dispatch_with_attributes"
-        );
-        if !gated {
-            continue;
-        }
-        ops.borrow_mut().clear();
-        assert_eq!(
-            call(&*queue),
-            Err(ContractError::Unsupported {
-                op: name,
-                backend: BackendKind::Vulkan,
-            }),
-            "{name}"
-        );
-        assert!(ops.borrow().is_empty(), "{name} reached the inner queue");
-    }
+    let result = device.create_queue(&QueueDescriptor::default()).map(drop);
+    assert_eq!(
+        result,
+        Err(ContractError::Unsupported {
+            op: "create_queue",
+            backend: BackendKind::Vulkan,
+        })
+    );
+    assert!(
+        ops.borrow().is_empty(),
+        "create_queue reached the inner device"
+    );
 }
 
 #[cfg(feature = "api-validation")]

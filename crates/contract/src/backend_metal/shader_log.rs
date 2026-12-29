@@ -4,12 +4,16 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel};
 use fandhe_silicon_core::diagnostic_message::{
-    DiagnosticMessage, DiagnosticMessageRouter, LogKind, MESSAGE_BODY_LIMIT,
+    DiagnosticMessage, DiagnosticMessageRouter, LogKind, MESSAGE_BODY_LIMIT, SHADER_LOG,
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::CacheKey;
 use fandhe_silicon_core::hash::sha256_u64;
+use fandhe_silicon_core::instance::ShaderLogOptions;
+
+use super::{MetalCapabilitySnapshot, metal_capability_of};
 
 /// Metal のログのバッファの大きさの下限（バイト）。
 pub(super) const MIN_BUFFER_BYTES: u32 = 1024;
@@ -26,6 +30,48 @@ pub(super) fn log_kind_of(level: isize) -> LogKind {
         4 | 5 => LogKind::Error,
         _ => LogKind::Info,
     }
+}
+
+/// 指定から、作るログのバッファの大きさを決める。受け取らない指定は `None`。
+///
+/// 共有の device は、先に作られた device の受け取り方が後の要求に効いてしまうので、受け取る指定と組めない。
+///
+/// # Errors
+///
+/// - 受け取る指定で `shared`: `ContractError::InvalidCombination`
+/// - 受け取る指定で、大きさが `ShaderLogOptions::check` か Metal の下限を外れる: `ContractError::InvalidArgument`
+pub(super) fn log_buffer_of(
+    logs: &ShaderLogOptions,
+    shared: bool,
+) -> Result<Option<isize>, ContractError> {
+    if !logs.enabled {
+        return Ok(None);
+    }
+    if shared {
+        return Err(ContractError::InvalidCombination(
+            "a shared device cannot receive shader logs".to_owned(),
+        ));
+    }
+    logs.check()?;
+    buffer_size_of(logs.buffer_bytes).map(Some)
+}
+
+/// ログを受け取れない device の要求を断る値。
+pub(super) fn unsupported() -> ContractError {
+    ContractError::Unsupported {
+        op: "request(shader log)",
+        backend: BackendKind::Metal,
+    }
+}
+
+/// 捕捉した値で `SHADER_LOG` が `S2` でない device を、`Unsupported` で断る。
+pub(super) fn check_shader_log_support(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+) -> Result<(), ContractError> {
+    if metal_capability_of(snapshot, SHADER_LOG).level == CapabilityLevel::S2 {
+        return Ok(());
+    }
+    Err(unsupported())
 }
 
 /// 指定のバッファの大きさを、Metal へ渡す値にする。Metal の下限に届かないか、`isize` に収まらなければ `InvalidArgument`。
@@ -153,10 +199,11 @@ impl<const N: usize> SinkTable<N> {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::capability::CapabilityEvidence;
     use fandhe_silicon_core::diagnostic_message::{
         DiagnosticMessageNotify, MESSAGE_RETENTION_LIMIT, MessageSeverity,
     };
+    use fandhe_silicon_core::error::UnsupportedReason;
 
     use super::*;
 
@@ -195,6 +242,69 @@ mod tests {
             assert_eq!(log_kind_of(level), kind, "{level}");
             assert_eq!(log_kind_of(level).severity(), severity, "{level}");
         }
+    }
+
+    // ERR-71
+    #[test]
+    fn the_key_and_the_request_agree_for_every_family_and_version() {
+        let refused = Err(ContractError::Unsupported {
+            op: "request(shader log)",
+            backend: BackendKind::Metal,
+        });
+        for apple_family in [None, Some(1), Some(5), Some(6), Some(9)] {
+            for msl_version in [None, Some((2, 4)), Some((3, 1)), Some((3, 2)), Some((4, 0))] {
+                let snapshot = MetalCapabilitySnapshot {
+                    apple_family,
+                    bc_texture_compression: true,
+                    msl_version,
+                };
+                let query = metal_capability_of(Some(&snapshot), SHADER_LOG);
+                let supported = matches!(apple_family, Some(6 | 9))
+                    && matches!(msl_version, Some((3, 2) | (4, 0)));
+                let (level, reason, checked) = if supported {
+                    (CapabilityLevel::S2, None, Ok(()))
+                } else {
+                    let reason = Some(UnsupportedReason::NotSupported);
+                    (CapabilityLevel::Unsupported, reason, refused.clone())
+                };
+                assert_eq!(query.level, level, "{snapshot:?}");
+                assert_eq!(query.unsupported_reason, reason, "{snapshot:?}");
+                assert_eq!(query.evidence, Some(CapabilityEvidence::RuntimeApi));
+                assert_eq!(check_shader_log_support(Some(&snapshot)), checked);
+            }
+        }
+        assert_eq!(
+            metal_capability_of(None, SHADER_LOG).level,
+            CapabilityLevel::S0
+        );
+        assert_eq!(check_shader_log_support(None), refused);
+    }
+
+    // ERR-71
+    #[test]
+    fn only_an_unshared_logging_request_gets_a_buffer() {
+        let mut logs = ShaderLogOptions::default();
+        logs.buffer_bytes = 1;
+        for shared in [false, true] {
+            assert_eq!(log_buffer_of(&logs, shared), Ok(None));
+        }
+        logs.enabled = true;
+        for outside in [0, 1, 1023, ShaderLogOptions::MAX_BUFFER_BYTES + 1, u32::MAX] {
+            logs.buffer_bytes = outside;
+            let result = log_buffer_of(&logs, false);
+            assert!(
+                matches!(result, Err(ContractError::InvalidArgument(_))),
+                "{outside}: {result:?}"
+            );
+        }
+        logs.buffer_bytes = 4096;
+        assert_eq!(log_buffer_of(&logs, false), Ok(Some(4096)));
+        assert_eq!(
+            log_buffer_of(&logs, true),
+            Err(ContractError::InvalidCombination(
+                "a shared device cannot receive shader logs".to_owned()
+            ))
+        );
     }
 
     // ERR-71

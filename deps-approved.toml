@@ -55,6 +55,14 @@ approval_ref = "#421"
 purpose = "コマンドラインのプログラムで既定の Metal の device を得るための Core Graphics のリンク（macOS 向けだけ）"
 
 [[approval]]
+name = "block2"
+version = "=0.6.2"
+used_by = ["fandhe-silicon-contract"]
+approved_on = "2026-12-29"
+approval_ref = "#421"
+purpose = "Metal の背後実装で、シェーダーのログを受ける関数を Metal へ渡すための Objective-C の block（macOS 向けだけ）"
+
+[[approval]]
 name = "cudarc"
 version = "=0.19.10"
 used_by = ["fandhe-silicon-contract"]

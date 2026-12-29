@@ -69,7 +69,7 @@ fn a_thresholded_request_checks_the_budget_and_skips_the_shared_table() {
         "let use_table = use_table && thresholds == MemoryBudgetThresholds::default();",
         "if shared && use_table {",
         "super::check_thresholds_readable(thresholds, device.recommendedMaxWorkingSetSize())?;",
-        "device.newCommandQueue()",
+        "new_queue(&device, shader_log.as_ref())",
         "created.thresholds = thresholds;",
     ];
     let positions: Vec<usize> = steps

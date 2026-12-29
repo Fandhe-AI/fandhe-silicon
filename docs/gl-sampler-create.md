@@ -54,6 +54,101 @@ GL の背後実装が、サンプラーの値を GL の番号へ写す関数と�
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::device::samplers`。
 
+## 完了の条件の確かめ（TASK-2653 の 4/4）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `7a20bc8578f89843df1f98be548fed144a155107`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 1/4 | #23229 | `fc60e6b4` |
+| 2/4 | #23325 | `fe1e133f` |
+| 3/4 | #23333 | `2b83e414` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
+| (2) | 試験 | 出力 (2) の 3 つの feature の組 | どれも 0 failed |
+| (3) | この頁の試験 | 「値の写し」と「作成と破棄」の試験の名前を、出力 (2) の 1 つ目の出力と照らす | 19 個がすべて出力にあり、ok |
+| (4) | 依存と CI の設定 | 3 つの squash の親との差と、時点のコミットの `make deps-check` | 差は無く、終了コード 0 |
+| (5) | unsafe | 3 つの squash の親との差の `unsafe` を含む行と、個数の表の `gl.rs` の値 | 足したのは 2/4 の 5 行だけ。block は 42 から 45、fn は 39 から 41 |
+| (6) | 利用者のビルドから届かないこと | 出力 (2) の `build_backends::tests::gl_is_never_enabled` と `the_device_offers_no_texture_operations` | どちらも ok |
+| (7) | CI | 時点のコミットの main の push の run（出力 (5)） | success |
+
+出力 (1):
+
+```text
+$ for c in fc60e6b4 fe1e133f 2b83e414; do git merge-base --is-ancestor $c 7a20bc85; echo "$c exit=$?"; done
+fc60e6b4 exit=0
+fe1e133f exit=0
+2b83e414 exit=0
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples
+running 498 tests
+test result: ok. 498 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics,native-blocking-wait,sync-request,test-support --lib
+running 591 tests
+test result: ok. 591 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,api-validation --lib
+running 500 tests
+test result: ok. 500 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in fc60e6b4 fe1e133f 2b83e414; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== fc60e6b4
+== fe1e133f
+== 2b83e414
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ for c in fc60e6b4 fe1e133f 2b83e414; do echo "$c +$(git diff -U0 $c^ $c -- crates | grep '^+' | grep -v -e '^+++ ' -e 'forbid(unsafe_code)' | grep -c unsafe) -$(git diff -U0 $c^ $c -- crates | grep '^-' | grep -v -e '^--- ' -e 'forbid(unsafe_code)' | grep -c unsafe)"; done
+fc60e6b4 +0 -0
+fe1e133f +5 -0
+2b83e414 +0 -0
+$ git show fe1e133f^:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 42,
+            func: 39,
+$ git show fe1e133f:crates/contract/tests/backend_gl_unsafe_count.rs | grep -B1 -A3 'backend_gl/gl.rs'
+    ExpectedFile {
+        path: "src/backend_gl/gl.rs",
+        source: include_str!("../src/backend_gl/gl.rs"),
+        expected: UnsafeCounts {
+            block: 45,
+            func: 41,
+```
+
+出力 (5):
+
+```text
+$ gh run view 52337661535 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+7a20bc8578f89843df1f98be548fed144a155107
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+```
+
+試験は模擬の口だけを使う。本物の GL の context での結果は、この頁に無い。
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)

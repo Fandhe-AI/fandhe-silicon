@@ -44,6 +44,19 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/shader_log.rs",
+        source: include_str!("../src/backend_metal/imp/shader_log.rs"),
+        expected: UnsafeCounts {
+            block: 3,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/shader_log_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/shader_log_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/transient_heap.rs",
         source: include_str!("../src/backend_metal/imp/transient_heap.rs"),
         expected: UnsafeCounts {
@@ -59,6 +72,11 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_metal/indirect_dispatch.rs",
         source: include_str!("../src/backend_metal/indirect_dispatch.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/multi_queue.rs",
+        source: include_str!("../src/backend_metal/multi_queue.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
