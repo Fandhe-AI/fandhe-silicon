@@ -103,6 +103,7 @@ calls! {
         BeginQuery = "glBeginQuery",
         EndQuery = "glEndQuery",
         QueryCounter = "glQueryCounter",
+        MemoryBarrier = "glMemoryBarrier",
         GetQueryObjectuiv = "glGetQueryObjectuiv",
         GetQueryObjectui64v = "glGetQueryObjectui64v",
     }

@@ -43,6 +43,16 @@ pub(super) enum ContextVersion {
     Es(Version),
 }
 
+impl ContextVersion {
+    /// `glMemoryBarrier` を持つ版か。GL 4.2 以上と GLES 3.1 以上。
+    pub(super) fn has_memory_barriers(self) -> bool {
+        match self {
+            Self::Desktop(version, _) => version >= (4, 2),
+            Self::Es(version) => version >= (3, 1),
+        }
+    }
+}
+
 /// adapter を出せる context の版。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Supported {

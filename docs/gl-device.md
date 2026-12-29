@@ -129,6 +129,7 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 | `glTexImage2DMultisample` | 常に（引けなければ表を作らない） | 入れない |
 | `glQueryCounter` | 常に（引けなければ表を作らない） | 入れない |
 | `glGetQueryObjectui64v` | 常に（引けなければ表を作らない） | 入れない |
+| `glMemoryBarrier` | 4.2 以上 | 3.1 以上 |
 
 | 事実 | 試験（`backend_gl::gl::load::tests`） |
 | ---- | ---- |
