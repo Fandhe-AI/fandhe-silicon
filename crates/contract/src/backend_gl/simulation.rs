@@ -78,6 +78,7 @@ calls! {
         PushDebugGroup = "glPushDebugGroup",
         PopDebugGroup = "glPopDebugGroup",
         ClientWaitSync = "glClientWaitSync",
+        Enable = "glEnable",
         Flush = "glFlush",
         Finish = "glFinish",
         GenTextures = "glGenTextures",
