@@ -1,0 +1,527 @@
+//! EGL の context の作り方の選び（TASK-2599 のポインタ）。
+//!
+//! EGL の関数もネイティブのポインタも持たない。版・拡張・instance の旗から、デスクトップの GL と GLES のどちらを
+//! どの属性で作るかと、失敗のときの作り直しを決める。呼び出しは `ContextCalls` を通す。
+
+#![forbid(unsafe_code)]
+
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance_flags::InstanceFlags;
+
+const EGL_BAD_ATTRIBUTE: i32 = 0x3004;
+const EGL_BAD_CONFIG: i32 = 0x3005;
+const EGL_BAD_MATCH: i32 = 0x3009;
+const EGL_NONE: i32 = 0x3038;
+/// `EGL_CONTEXT_MAJOR_VERSION`。GLES では `EGL_CONTEXT_CLIENT_VERSION` と同じ番号。
+const EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098;
+const EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB;
+const EGL_CONTEXT_OPENGL_ROBUST_ACCESS: i32 = 0x31B2;
+const EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT: i32 = 0x30BF;
+const EGL_CONTEXT_OPENGL_DEBUG: i32 = 0x31B0;
+const EGL_CONTEXT_FLAGS_KHR: i32 = 0x30FC;
+const EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR: i32 = 0x1;
+const EGL_TRUE: i32 = 1;
+
+/// context を作る client API。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClientApi {
+    /// デスクトップの GL。
+    Desktop,
+    /// GLES。
+    Es,
+}
+
+/// robust access の求め方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Robustness {
+    /// EGL 1.5 の属性。
+    Core,
+    /// `EGL_EXT_create_context_robustness` の属性。
+    Extension,
+    /// 求めない。
+    Off,
+}
+
+/// 作り方の判断に使う、display の事実。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DisplayFacts<'a> {
+    /// EGL の版（major・minor）。
+    pub(super) version: (i32, i32),
+    /// display の拡張の文字列（空白区切り）。
+    pub(super) display_extensions: &'a str,
+    /// display なしで読んだ拡張の文字列（空白区切り。読めなければ空）。
+    pub(super) client_extensions: &'a str,
+    /// `EGL_CLIENT_APIS` の文字列（空白区切り。版が 1.4 未満で読まないときは空）。
+    pub(super) client_apis: &'a str,
+}
+
+/// context を作る EGL の呼び出し。失敗は `eglGetError` の番号。
+pub(super) trait ContextCalls {
+    /// 作った context。落とすと破棄する。
+    type Context;
+
+    /// このスレッドの、以後の作成の対象の client API を `api` にする。
+    fn bind_api(&self, api: ClientApi) -> Result<(), i32>;
+
+    /// `attributes`（名前と値の組の後に `EGL_NONE`）で context を作る。
+    fn create_context(&self, attributes: &[i32]) -> Result<Self::Context, i32>;
+}
+
+/// 作った context と、その作り方。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Created<C> {
+    pub(super) context: C,
+    pub(super) api: ClientApi,
+    pub(super) robustness: Robustness,
+    /// debug の context を求めて作ったか。
+    pub(super) debug: bool,
+}
+
+/// context を作れなかった理由。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ContextFailure {
+    /// EGL が 1.5 未満で、全部の関数の番地を引ける拡張が display にも client にも無い。
+    NoProcAddresses,
+    /// どの API でも作れなかった。中は `eglGetError` の番号。デスクトップの GL を試していなければ `desktop` は `None`。
+    Creation { desktop: Option<i32>, es: i32 },
+}
+
+impl From<ContextFailure> for ContractError {
+    fn from(failure: ContextFailure) -> Self {
+        Self::DeviceUnavailable(match failure {
+            ContextFailure::NoProcAddresses => concat!(
+                "unable to create OpenGL or GLES 3.x context: ",
+                "EGL is older than 1.5 and no get_all_proc_addresses extension is offered, ",
+                "so GL functions are not looked up with eglGetProcAddress"
+            )
+            .into(),
+            ContextFailure::Creation { desktop, es } => {
+                let desktop = desktop.map_or_else(
+                    || "not offered".to_owned(),
+                    |code| format!("eglGetError {code:#06X}"),
+                );
+                format!(
+                    "unable to create OpenGL or GLES 3.x context: OpenGL: {desktop}, \
+                    OpenGL ES: eglGetError {es:#06X}"
+                )
+            }
+        })
+    }
+}
+
+fn has(list: &str, name: &str) -> bool {
+    list.split_ascii_whitespace().any(|listed| listed == name)
+}
+
+impl DisplayFacts<'_> {
+    /// EGL が 1.5 以上か、全部の関数の番地を引ける拡張が display か client にあるか。
+    fn looks_up_core_functions(&self) -> bool {
+        self.version >= (1, 5)
+            || has(self.display_extensions, "EGL_KHR_get_all_proc_addresses")
+            || has(
+                self.client_extensions,
+                "EGL_KHR_client_get_all_proc_addresses",
+            )
+    }
+
+    fn offers_desktop(&self) -> bool {
+        self.version >= (1, 4) && has(self.client_apis, "OpenGL")
+    }
+
+    fn robustness_extension(&self) -> bool {
+        has(self.display_extensions, "EGL_EXT_create_context_robustness")
+    }
+
+    /// 最初に試す robust access の求め方。
+    fn robustness(&self) -> Robustness {
+        if self.version >= (1, 5) {
+            Robustness::Core
+        } else if self.robustness_extension() {
+            Robustness::Extension
+        } else {
+            Robustness::Off
+        }
+    }
+
+    /// `robustness` で作れなかったときに次に試す求め方。
+    fn after(&self, robustness: Robustness) -> Option<Robustness> {
+        match robustness {
+            Robustness::Core if self.robustness_extension() => Some(Robustness::Extension),
+            Robustness::Core | Robustness::Extension => Some(Robustness::Off),
+            Robustness::Off => None,
+        }
+    }
+
+    /// 属性の並びと、debug の context を求めるか。
+    fn attributes(
+        &self,
+        api: ClientApi,
+        robustness: Robustness,
+        flags: InstanceFlags,
+    ) -> (Vec<i32>, bool) {
+        let mut attributes = match api {
+            ClientApi::Desktop => {
+                vec![EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3]
+            }
+            ClientApi::Es => vec![EGL_CONTEXT_MAJOR_VERSION, 3],
+        };
+        let mut debug = false;
+        if flags.contains(InstanceFlags::DEBUG) {
+            if self.version >= (1, 5) {
+                attributes.extend([EGL_CONTEXT_OPENGL_DEBUG, EGL_TRUE]);
+                debug = true;
+            } else if has(self.display_extensions, "EGL_KHR_create_context") {
+                attributes.extend([EGL_CONTEXT_FLAGS_KHR, EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR]);
+                debug = true;
+            }
+        }
+        match robustness {
+            Robustness::Core => attributes.extend([EGL_CONTEXT_OPENGL_ROBUST_ACCESS, EGL_TRUE]),
+            Robustness::Extension => {
+                attributes.extend([EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT, EGL_TRUE]);
+            }
+            Robustness::Off => {}
+        }
+        attributes.push(EGL_NONE);
+        (attributes, debug)
+    }
+}
+
+/// `api` の context を、robust access の求め方を弱めながら作る。失敗は最後の番号。
+fn create_for<C: ContextCalls>(
+    calls: &C,
+    facts: DisplayFacts<'_>,
+    api: ClientApi,
+    flags: InstanceFlags,
+) -> Result<Created<C::Context>, i32> {
+    calls.bind_api(api)?;
+    let mut robustness = facts.robustness();
+    loop {
+        let (attributes, debug) = facts.attributes(api, robustness, flags);
+        let code = match calls.create_context(&attributes) {
+            Ok(context) => {
+                return Ok(Created {
+                    context,
+                    api,
+                    robustness,
+                    debug,
+                });
+            }
+            Err(code) => code,
+        };
+        // 作り直すのは、robust access を求めたことが原因になりうる番号だけ。
+        let retried = matches!(code, EGL_BAD_ATTRIBUTE | EGL_BAD_MATCH | EGL_BAD_CONFIG);
+        robustness = facts.after(robustness).filter(|_| retried).ok_or(code)?;
+    }
+}
+
+/// デスクトップの GL 3.3 の context を先に作り、作れなければ GLES 3 の context を作る。
+///
+/// `looks_up_core_functions` が偽の display では、どの呼び出しもせずに失敗する。
+pub(super) fn create_context<C: ContextCalls>(
+    calls: &C,
+    facts: DisplayFacts<'_>,
+    flags: InstanceFlags,
+) -> Result<Created<C::Context>, ContextFailure> {
+    if !facts.looks_up_core_functions() {
+        return Err(ContextFailure::NoProcAddresses);
+    }
+    let mut desktop = None;
+    if facts.offers_desktop() {
+        match create_for(calls, facts, ClientApi::Desktop, flags) {
+            Ok(created) => return Ok(created),
+            Err(code) => desktop = Some(code),
+        }
+    }
+    create_for(calls, facts, ClientApi::Es, flags)
+        .map_err(|es| ContextFailure::Creation { desktop, es })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    const EGL_BAD_ALLOC: i32 = 0x3003;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Call {
+        Bind(ClientApi),
+        Create(Vec<i32>),
+    }
+
+    /// 呼び出しを控え、`create` の答えを前から返す。答えが尽きた後は成功。
+    #[derive(Default)]
+    struct Scripted {
+        calls: RefCell<Vec<Call>>,
+        answers: RefCell<VecDeque<Result<(), i32>>>,
+        refused_apis: Vec<ClientApi>,
+    }
+
+    impl Scripted {
+        fn answering(answers: &[Result<(), i32>]) -> Self {
+            Self {
+                answers: RefCell::new(answers.iter().copied().collect()),
+                ..Self::default()
+            }
+        }
+    }
+
+    impl ContextCalls for Scripted {
+        type Context = ();
+
+        fn bind_api(&self, api: ClientApi) -> Result<(), i32> {
+            self.calls.borrow_mut().push(Call::Bind(api));
+            if self.refused_apis.contains(&api) {
+                return Err(EGL_BAD_ALLOC);
+            }
+            Ok(())
+        }
+
+        fn create_context(&self, attributes: &[i32]) -> Result<(), i32> {
+            self.calls
+                .borrow_mut()
+                .push(Call::Create(attributes.to_vec()));
+            self.answers.borrow_mut().pop_front().unwrap_or(Ok(()))
+        }
+    }
+
+    const DESKTOP_33: [i32; 4] = [0x3098, 3, 0x30FB, 3];
+    const ES_3: [i32; 2] = [0x3098, 3];
+    const CORE: [i32; 2] = [0x31B2, 1];
+    const EXT: [i32; 2] = [0x30BF, 1];
+
+    fn created(parts: &[&[i32]]) -> Call {
+        let mut attributes = parts.concat();
+        attributes.push(EGL_NONE);
+        Call::Create(attributes)
+    }
+
+    fn facts(version: (i32, i32), display_extensions: &'static str) -> DisplayFacts<'static> {
+        DisplayFacts {
+            version,
+            display_extensions,
+            client_extensions: "",
+            client_apis: "OpenGL OpenGL_ES",
+        }
+    }
+
+    fn outcome(
+        created: Result<Created<()>, ContextFailure>,
+    ) -> Result<(ClientApi, Robustness, bool), ContextFailure> {
+        created.map(|created| (created.api, created.robustness, created.debug))
+    }
+
+    // GL-25
+    #[test]
+    fn without_a_way_to_look_up_the_functions_nothing_is_called() {
+        let calls = Scripted::default();
+        let old = facts((1, 4), "EGL_KHR_create_context");
+        let failure = create_context(&calls, old, InstanceFlags::empty()).unwrap_err();
+        assert_eq!(failure, ContextFailure::NoProcAddresses);
+        assert_eq!(*calls.calls.borrow(), []);
+        let error = ContractError::from(failure);
+        assert!(matches!(error, ContractError::DeviceUnavailable(_)));
+        let text = error.to_string();
+        assert!(text.contains("eglGetProcAddress"), "{text}");
+
+        for (version, display, client) in [
+            ((1, 5), "", ""),
+            ((1, 4), "EGL_KHR_get_all_proc_addresses", ""),
+            ((1, 4), "", "EGL_KHR_client_get_all_proc_addresses"),
+        ] {
+            let facts = DisplayFacts {
+                client_extensions: client,
+                ..facts(version, display)
+            };
+            let calls = Scripted::default();
+            create_context(&calls, facts, InstanceFlags::empty()).unwrap();
+        }
+    }
+
+    // GL-21・GL-22
+    #[test]
+    fn desktop_gl_is_tried_first_and_gles_after_it_fails() {
+        let calls = Scripted::default();
+        let flags = InstanceFlags::empty();
+        let first = create_context(&calls, facts((1, 5), ""), flags);
+        assert_eq!(
+            outcome(first),
+            Ok((ClientApi::Desktop, Robustness::Core, false))
+        );
+        assert_eq!(
+            *calls.calls.borrow(),
+            [
+                Call::Bind(ClientApi::Desktop),
+                created(&[&DESKTOP_33, &CORE])
+            ]
+        );
+
+        let calls = Scripted::answering(&[Err(EGL_BAD_ALLOC)]);
+        let second = create_context(&calls, facts((1, 5), ""), flags);
+        assert_eq!(
+            outcome(second),
+            Ok((ClientApi::Es, Robustness::Core, false))
+        );
+        assert_eq!(
+            *calls.calls.borrow(),
+            [
+                Call::Bind(ClientApi::Desktop),
+                created(&[&DESKTOP_33, &CORE]),
+                Call::Bind(ClientApi::Es),
+                created(&[&ES_3, &CORE]),
+            ]
+        );
+
+        // client API に `OpenGL` が無いか、版が 1.4 未満なら、デスクトップの GL は試さない。
+        for (version, apis) in [((1, 5), "OpenGL_ES OpenVG"), ((1, 3), "OpenGL OpenGL_ES")] {
+            let facts = DisplayFacts {
+                client_apis: apis,
+                client_extensions: "EGL_KHR_client_get_all_proc_addresses",
+                ..facts(version, "")
+            };
+            let calls = Scripted::default();
+            let made = create_context(&calls, facts, flags).unwrap();
+            assert_eq!(made.api, ClientApi::Es);
+            assert_eq!(calls.calls.borrow()[0], Call::Bind(ClientApi::Es));
+        }
+
+        // API を選べなければ、その API の context は作らない。
+        let calls = Scripted {
+            refused_apis: vec![ClientApi::Desktop],
+            ..Scripted::default()
+        };
+        let made = create_context(&calls, facts((1, 5), ""), flags).unwrap();
+        assert_eq!(made.api, ClientApi::Es);
+        assert_eq!(calls.calls.borrow()[1], Call::Bind(ClientApi::Es));
+    }
+
+    // GL-23
+    #[test]
+    fn robust_access_falls_back_only_after_the_listed_errors() {
+        let es_only = |version, extensions| DisplayFacts {
+            client_apis: "OpenGL_ES",
+            client_extensions: "EGL_KHR_client_get_all_proc_addresses",
+            ..facts(version, extensions)
+        };
+        let ext = "EGL_EXT_create_context_robustness";
+        let cases: [(DisplayFacts<'_>, &[&[i32]], Robustness); 4] = [
+            (es_only((1, 5), ext), &[&CORE, &EXT, &[]], Robustness::Off),
+            (es_only((1, 5), ""), &[&CORE, &[]], Robustness::Off),
+            (es_only((1, 4), ext), &[&EXT, &[]], Robustness::Off),
+            (es_only((1, 4), ""), &[&[]], Robustness::Off),
+        ];
+        for code in [EGL_BAD_ATTRIBUTE, EGL_BAD_MATCH, EGL_BAD_CONFIG] {
+            for (facts, tried, last) in cases {
+                let failures = vec![Err(code); tried.len() - 1];
+                let calls = Scripted::answering(&failures);
+                let made = create_context(&calls, facts, InstanceFlags::empty()).unwrap();
+                assert_eq!(made.robustness, last);
+                let mut expected = vec![Call::Bind(ClientApi::Es)];
+                expected.extend(tried.iter().map(|robust| created(&[&ES_3, robust])));
+                assert_eq!(*calls.calls.borrow(), expected);
+            }
+        }
+        // 途中の求め方で作れれば、そこで終わる。
+        let calls = Scripted::answering(&[Err(EGL_BAD_MATCH)]);
+        let made = create_context(&calls, es_only((1, 5), ext), InstanceFlags::empty()).unwrap();
+        assert_eq!(made.robustness, Robustness::Extension);
+        // 弱めても同じ番号なら、そこで失敗する。
+        let calls = Scripted::answering(&[Err(EGL_BAD_MATCH); 3]);
+        let failure = create_context(&calls, es_only((1, 5), ext), InstanceFlags::empty());
+        assert_eq!(
+            outcome(failure),
+            Err(ContextFailure::Creation {
+                desktop: None,
+                es: EGL_BAD_MATCH
+            })
+        );
+        assert_eq!(calls.calls.borrow().len(), 4);
+    }
+
+    // GL-23
+    #[test]
+    fn another_error_is_not_retried() {
+        let calls = Scripted::answering(&[Err(EGL_BAD_ALLOC), Err(EGL_BAD_ALLOC)]);
+        let failure = create_context(&calls, facts((1, 5), ""), InstanceFlags::empty());
+        assert_eq!(
+            outcome(failure),
+            Err(ContextFailure::Creation {
+                desktop: Some(EGL_BAD_ALLOC),
+                es: EGL_BAD_ALLOC
+            })
+        );
+        assert_eq!(calls.calls.borrow().len(), 4);
+    }
+
+    // GL-23
+    #[test]
+    fn desktop_gl_is_retried_without_robust_access_before_gles_is_tried() {
+        let flags = InstanceFlags::empty();
+        let calls = Scripted::answering(&[Err(EGL_BAD_MATCH)]);
+        let made = create_context(&calls, facts((1, 5), ""), flags);
+        assert_eq!(
+            outcome(made),
+            Ok((ClientApi::Desktop, Robustness::Off, false))
+        );
+        let desktop = [
+            Call::Bind(ClientApi::Desktop),
+            created(&[&DESKTOP_33, &CORE]),
+            created(&[&DESKTOP_33]),
+        ];
+        assert_eq!(*calls.calls.borrow(), desktop);
+
+        let calls = Scripted::answering(&[Err(EGL_BAD_MATCH); 2]);
+        let made = create_context(&calls, facts((1, 5), ""), flags);
+        assert_eq!(outcome(made), Ok((ClientApi::Es, Robustness::Core, false)));
+        let es = [Call::Bind(ClientApi::Es), created(&[&ES_3, &CORE])];
+        assert_eq!(*calls.calls.borrow(), [&desktop[..], &es[..]].concat());
+    }
+
+    // GL-24
+    #[test]
+    fn a_debug_context_is_asked_for_in_the_way_the_display_offers() {
+        let cases: [((i32, i32), &str, &[i32]); 3] = [
+            ((1, 5), "", &[0x31B0, 1]),
+            (
+                (1, 4),
+                "EGL_KHR_create_context EGL_KHR_get_all_proc_addresses",
+                &[0x30FC, 1],
+            ),
+            ((1, 4), "EGL_KHR_get_all_proc_addresses", &[]),
+        ];
+        for (version, extensions, asked) in cases {
+            let calls = Scripted::default();
+            let made =
+                create_context(&calls, facts(version, extensions), InstanceFlags::DEBUG).unwrap();
+            assert_eq!(made.debug, !asked.is_empty());
+            let robust: &[i32] = if version >= (1, 5) { &CORE } else { &[] };
+            assert_eq!(
+                calls.calls.borrow()[1],
+                created(&[&DESKTOP_33, asked, robust])
+            );
+            // 旗が無ければ、求めない。
+            let calls = Scripted::default();
+            let made = create_context(&calls, facts(version, extensions), InstanceFlags::empty());
+            assert!(!made.unwrap().debug);
+            assert_eq!(calls.calls.borrow()[1], created(&[&DESKTOP_33, robust]));
+        }
+    }
+
+    // GL-25
+    #[test]
+    fn when_neither_api_gives_a_context_both_errors_are_reported() {
+        let calls = Scripted::answering(&[Err(EGL_BAD_ALLOC), Err(0x3000)]);
+        let failure = create_context(&calls, facts((1, 5), ""), InstanceFlags::empty());
+        let text = ContractError::from(failure.unwrap_err()).to_string();
+        for part in [
+            "unable to create OpenGL or GLES 3.x context",
+            "0x3003",
+            "0x3000",
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+    }
+}

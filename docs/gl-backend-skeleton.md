@@ -56,7 +56,7 @@
 - 拡張の名前は、空白で区切った 1 つずつの全体で比べる（`extension_names_are_compared_whole`）
 - `open_display` は、拡張の文字列を読み、経路を選び、取得を 1 回だけ呼ぶ。失敗しても、ほかの経路は試さない（`a_failed_platform_call_is_returned_without_trying_another_route`）
 - 拡張の文字列が読めないときは、空と同じに扱う（`unreadable_extensions_leave_the_default_display`）
-- 開くライブラリの名前は `library_names` が持つ。Apple の target は `libEGL.dylib`、ほかは `libEGL.so.1`・`libEGL.so` の順（`library_names_are_tried_in_order`）
+- 開くライブラリの名前は `library_names` が持つ。Apple の target は `libEGL.dylib`、ほかは `libEGL.so.1`・`libEGL.so` の順（`library_names_are_tried_in_order`）。開く入口は Apple の target で開かない（[gl-egl-context](gl-egl-context.md)）
 - 失敗は `OpenFailure` で、どれも `ContractError::DeviceUnavailable` になる（`every_failure_is_device_unavailable_with_its_reason_and_cause`）
 
 ### EGL の呼び出し
