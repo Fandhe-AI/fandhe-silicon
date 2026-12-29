@@ -73,8 +73,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | `live_transients_do_not_share_contents`・`a_later_transient_reads_zero`・`rejections_match_allocate` | `crates/core/tests/stub_device_memory_transient.rs` |
 | `a_transient_is_checked_like_an_ordinary_buffer` | `crates/core/tests/validation_layer_checks.rs` |
-| `strict_rejects_the_three_usages_webgpu_does_not_have` | `crates/core/tests/scoped_device_strict.rs` |
-| 場所の一覧の 11 本 | `crates/contract/src/transient_region.rs` |
+| `strict_rejects_the_four_usages_webgpu_does_not_have` | `crates/core/tests/scoped_device_strict.rs` |
+| `only_export_usages_need_their_own_allocation`・場所の一覧の 11 本 | `crates/contract/src/transient_region.rs` |
 | わざと誤った表で検査が落ちること・場所の重なりの判定 | `crates/contract/src/transient_cases.rs` |
 | `retire_disposition_follows_the_origin_and_the_request`・`cached_memory_is_the_pool_and_the_empty_regions` | `crates/contract/src/backend_metal.rs` |
 | Metal の device が要る 9 本。使った投入が終わる前の場所が渡らないことは `a_place_used_by_an_unfinished_submission_is_not_handed_out` | `crates/contract/src/backend_metal/imp/transient_heap_device_tests.rs` |
