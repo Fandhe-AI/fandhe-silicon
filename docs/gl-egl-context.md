@@ -177,3 +177,23 @@ make verify + build-profiles (macos-latest): success
 
 - [gl-egl-setup](gl-egl-setup.md)
 - [gl-backend-skeleton](gl-backend-skeleton.md)
+
+## GL の debug のメッセージ（TASK-2600 のポインタ）
+
+context の側のメッセージで、上の EGL のメッセージとは別の置き場にためる。登録の関数は `debug.rs` の `receive_messages`、受け取り関数と `glDebugMessageCallback` の呼び出しは `gl.rs` にある。EGL の部品を作る道だけが呼び、WGL の部品は呼ばない。試験は模擬の呼び出しと模擬の関数ポインタで流し、本物の GL の context では流していない。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| `InstanceFlags::VALIDATION` があり、context が debug の関数を持つとき（デスクトップの GL 4.3・GLES 3.2 以上か `GL_KHR_debug`）だけ、受け取る関数を登録して `GL_DEBUG_OUTPUT` を有効にする。旗が無ければ current にしない | `the_callback_is_registered_only_with_the_flag_and_the_functions` |
+| 利用者が作った context には登録しない | `a_context_made_by_the_user_is_left_alone` |
+| current にできないときは登録せず、部品の作成は失敗にしない | `a_context_that_cannot_be_made_current_registers_nothing` |
+| 登録の後に current を外せないときは、番号を表から外し、部品を作らずに `DeviceUnavailable` | `a_context_that_is_not_released_after_registering_the_debug_callback_gives_no_part` |
+| GL に渡すのは番号で、番号は使い回さない。番号が尽きたら有効にしない | `ids_are_not_reused_after_a_registration_is_dropped`・`nothing_is_enabled_when_the_ids_run_out` |
+| メッセージは番号の context の置き場にだけ積む。表に無い番号と、context を落とした後に届いたものは捨てる | `a_message_goes_only_to_the_context_of_its_id_until_it_is_dropped` |
+| 受け取り関数は別のスレッドから呼べる。`message` が null か長さが負なら読まず、長さは診断の本文の上限で切る。中の panic は外へ出さない | `the_debug_callback_is_safe_to_call_from_another_thread`・`the_debug_callback_reads_only_a_present_message_of_a_length_that_is_not_negative`・`the_debug_callback_cuts_a_message_at_the_body_limit`・`a_panic_in_the_delivery_does_not_leave_the_debug_callback` |
+| 重大度の `HIGH`・`MEDIUM`・`LOW`・`NOTIFICATION` は `Error`・`Warning`・`Info`・`Verbose`、ほかは `Warning`。本文は `GL debug message: ` と受けた文 | `the_severity_decides_the_log_kind`・`a_missing_text_and_bad_utf8_are_kept_as_messages` |
+| 置き場の件数の上限は EGL の置き場と同じで、捨てた数の 1 件は `GL` の名で出る | `dropped_messages_are_counted_under_the_gl_name` |
+| ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る | `a_gl_debug_message_reaches_the_enumeration_once_through_the_egl_part` |
+| context を落とすとき、先に番号を表から外し、順番を待たずに current にできれば受け取りを解除する。できなければ解除を飛ばす | `dropping_the_context_releases_the_registration_when_it_can_be_made_current`・`an_id_is_removed_even_when_the_context_cannot_be_made_current_to_release_it`・`a_context_without_a_registration_is_not_made_current_when_dropped` |
+
+同期の出力（`GL_DEBUG_OUTPUT_SYNCHRONOUS`）は有効にしないので、メッセージは生んだ呼び出しの後に届くことがある。debug でない context では、何も届かないことがある。

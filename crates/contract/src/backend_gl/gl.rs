@@ -8,10 +8,14 @@
 pub(super) mod load;
 
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::panic;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
+use fandhe_silicon_core::diagnostic_message::MESSAGE_BODY_LIMIT;
+
 use super::buffer::{Allocation, Target};
+use super::debug;
 use super::format::Pixels;
 use super::query;
 use super::sampler::Setting;
@@ -125,6 +129,19 @@ type EndQuery = unsafe extern "system" fn(target: u32);
 type QueryCounter = unsafe extern "system" fn(name: u32, target: u32);
 /// `glEnable`。
 type Enable = unsafe extern "system" fn(capability: u32);
+/// GL がメッセージを渡す関数（`GLDEBUGPROC`・`GLDEBUGPROCKHR`）。
+pub(super) type DebugProc = unsafe extern "system" fn(
+    source: u32,
+    kind: u32,
+    id: u32,
+    severity: u32,
+    length: i32,
+    message: *const c_char,
+    user: *const c_void,
+);
+/// `glDebugMessageCallback`・`glDebugMessageCallbackKHR`。
+type DebugMessageCallback =
+    unsafe extern "system" fn(callback: Option<DebugProc>, user: *const c_void);
 /// `glMemoryBarrier`。
 type MemoryBarrier = unsafe extern "system" fn(barriers: u32);
 /// `glTexParameteri`・`glSamplerParameteri`（`target` は sampler の名前）。
@@ -244,6 +261,8 @@ const GL_STATIC_DRAW: u32 = 0x88E4;
 pub(super) enum Capability {
     /// `GL_FRAMEBUFFER_SRGB`。
     FramebufferSrgb = 0x8DB9,
+    /// `GL_DEBUG_OUTPUT`。
+    DebugOutput = 0x92E0,
 }
 
 /// 文字列の問い合わせの名前。
@@ -710,6 +729,7 @@ pub(super) struct FunctionPointers {
     pub(super) pop_debug_group: Option<WithoutArguments>,
     /// `glEnable`。
     pub(super) enable: Enable,
+    pub(super) debug_message_callback: Option<DebugMessageCallback>,
     /// `glFlush`。
     pub(super) flush: WithoutArguments,
     /// `glFinish`。
@@ -1791,6 +1811,38 @@ impl<'c> Current<'c> {
         }
     }
 
+    /// debug のメッセージの受け取りを、この context に登録する。`id` は受け取りの登録表の番号で、`None` は解除。
+    ///
+    /// GL が受け取る利用者データは番号を番地の形にしたもので、どこからも参照外ししない。
+    pub(super) fn set_debug_callback(
+        &self,
+        id: Option<NonZeroUsize>,
+    ) -> Result<(), MissingFunction> {
+        let user = std::ptr::without_provenance::<c_void>(id.map_or(0, NonZeroUsize::get));
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let set = functions.0.debug_message_callback.ok_or(MissingFunction)?;
+                let callback = id.map(|_| debug_message as DebugProc);
+                // SAFETY: context は current（`Current::new` の条件）。`callback` は null か、`GLDEBUGPROC` と署名と
+                // 呼び方が同じ `debug_message`（違えば未定義動作）。受け取りは context に 1 つで、`user` は context が持ち、
+                // 呼び出しごとに渡る（KHR_debug）。`user` は番号で、GL も `debug_message` も参照外ししない。解除や破棄の
+                // 後に遅れた呼び出しが残らないかは拡張の本文から確かめられないので、番号を表から外して捨てる。解除を飛ばした
+                // context には登録が残るので、GL が呼びうる間はこの crate を含むライブラリが外されないことを前提にする。
+                // この crate の中では確かめられない、組み込む側の条件（EGL の受け取りの登録と同じ）。
+                unsafe { set(callback, user) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                simulated_call(
+                    simulation,
+                    GlCall::DebugMessageCallback,
+                    format!("{}", user.addr()),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// これより前の shader の storage への書き込みを、`barriers` が指す後の使い方から見えるようにする。
     /// 関数が無ければ、GL を呼ばずに `Err` を返す。
     ///
@@ -2589,6 +2641,68 @@ fn simulated_sync(value: u64) -> *mut c_void {
     std::ptr::without_provenance_mut(address)
 }
 
+/// GL が debug のメッセージを渡す関数。
+///
+/// 同期の出力は有効にしないので、どのスレッドからも、同時にも、メッセージを生んだ命令が戻った後にも呼ばれうる
+/// （KHR_debug）。GL・EGL・WGL は呼ばない（拡張はこの中の呼び出しを未定義とする）。`user` は番号として読むだけで、
+/// 番号が表に無いメッセージは捨てる。
+///
+/// # Safety
+///
+/// `message` は、null か、`length` が 0 以上ならその長さのバイトを呼び出しの間読める番地であること。
+unsafe extern "system" fn debug_message(
+    _source: u32,
+    _kind: u32,
+    _id: u32,
+    severity: u32,
+    length: i32,
+    message: *const c_char,
+    user: *const c_void,
+) {
+    // panic を GL の側へ出さない。
+    let _ = panic::catch_unwind(|| {
+        let text = match usize::try_from(length) {
+            Ok(length) if !message.is_null() => {
+                let length = length.min(MESSAGE_BODY_LIMIT);
+                // SAFETY: null でなく、長さは負でない `length` 以下なので、この範囲は呼び出しの間読める（呼び手の条件。
+                // KHR_debug は `message` を呼び出しの間だけ有効とする）。借りは、戻る前に終わる。ドライバーが渡す `length` が
+                // 実際の長さかは、この crate では確かめられない。
+                Some(unsafe { std::slice::from_raw_parts(message.cast::<u8>(), length) })
+            }
+            _ => None,
+        };
+        debug::deliver(user.addr(), severity, text);
+    });
+}
+
+/// 試験が、GL の代わりに受け取り関数（`debug_message`）を呼ぶ口。`length` は `message` の長さを超えない。
+#[cfg(test)]
+pub(super) fn call_debug_callback(severity: u32, length: i32, message: Option<&[u8]>, user: usize) {
+    if let (Some(message), Ok(length)) = (message, usize::try_from(length)) {
+        assert!(length <= message.len());
+    }
+    let message = message.map_or(std::ptr::null(), |bytes| bytes.as_ptr().cast());
+    // SAFETY: 呼ぶのは `debug_message` で、その条件は `message` だけ。`message` は null か、呼び出しの間生きている並びの
+    // 先頭で、負でない `length` はその長さを超えない（上で照らした）。`user` は参照外しされない番号。
+    unsafe {
+        debug_message(
+            0x8246,
+            0x824C,
+            1,
+            severity,
+            length,
+            message,
+            std::ptr::without_provenance(user),
+        );
+    }
+}
+
+/// 試験が、受け取り関数そのものを指す口。
+#[cfg(test)]
+pub(super) fn debug_message_callback() -> DebugProc {
+    debug_message
+}
+
 /// ドライバーの文字列を写す。null は `None`。
 ///
 /// # Safety
@@ -2944,6 +3058,12 @@ mod tests {
         ));
     }
 
+    /// `glDebugMessageCallback` の模擬。受けた関数が受け取り関数かと、利用者データを控える。
+    extern "system" fn debug_callback_of(callback: Option<DebugProc>, user: *const c_void) {
+        let ours = callback.map(|f| f as usize == debug_message_callback() as usize);
+        receive(format!("debug callback {ours:?} {}", user.addr()));
+    }
+
     extern "system" fn enable_of(capability: u32) {
         receive(format!("enable {capability:#06X}"));
     }
@@ -3208,6 +3328,7 @@ mod tests {
                 push_debug_group: Some(push_debug_group_of),
                 pop_debug_group: Some(without_arguments_of::<3>),
                 enable: enable_of,
+                debug_message_callback: Some(debug_callback_of),
                 flush: without_arguments_of::<1>,
                 finish: without_arguments_of::<2>,
                 gen_textures: generate_of::<4>,
@@ -3564,6 +3685,81 @@ mod tests {
         let result = gl.read_buffer(0, &mut [0; 2], ReadPath::GetSubData);
         assert_eq!(result, Err(ReadFailure::MissingFunction));
         assert_eq!(RECEIVED.take(), Vec::<String>::new());
+    }
+
+    // GL-29
+    #[test]
+    fn a_driver_debug_callback_is_registered_and_released_with_the_id() {
+        let mut functions = functions();
+        let gl = driver(&functions);
+        assert_eq!(gl.set_debug_callback(NonZeroUsize::new(7)), Ok(()));
+        assert_eq!(gl.set_debug_callback(None), Ok(()));
+        gl.enable(Capability::DebugOutput);
+        drop(gl);
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "debug callback Some(true) 7",
+                "debug callback None 0",
+                "enable 0x92E0"
+            ]
+        );
+        functions.0.debug_message_callback = None;
+        let gl = driver(&functions);
+        assert_eq!(
+            gl.set_debug_callback(NonZeroUsize::new(7)),
+            Err(MissingFunction)
+        );
+        drop(gl);
+        assert_eq!(RECEIVED.take(), [""; 0]);
+    }
+
+    /// 受け取り関数を、新しい番号の置き場へ向けて呼び、置き場の中身を返す。
+    fn received(length: i32, message: Option<&[u8]>) -> Vec<String> {
+        let registration = debug::Registration::new_for_test();
+        call_debug_callback(0x9146, length, message, registration.id());
+        registration.drain()
+    }
+
+    // GL-29
+    #[test]
+    fn the_debug_callback_reads_only_a_present_message_of_a_length_that_is_not_negative() {
+        let none = ["GL debug message: <none>"];
+        assert_eq!(received(2, Some(b"abc")), ["GL debug message: ab"]);
+        assert_eq!(received(0, Some(b"abc")), ["GL debug message: "]);
+        assert_eq!(received(-1, Some(b"abc")), none);
+        assert_eq!(received(5, None), none);
+    }
+
+    // GL-29
+    #[test]
+    fn the_debug_callback_cuts_a_message_at_the_body_limit() {
+        let long = vec![b'm'; MESSAGE_BODY_LIMIT + 1];
+        let length = i32::try_from(long.len()).unwrap();
+        let expected = format!("GL debug message: {}", "m".repeat(MESSAGE_BODY_LIMIT));
+        assert_eq!(received(length, Some(&long)), [expected]);
+    }
+
+    // GL-29
+    #[test]
+    fn the_debug_callback_is_safe_to_call_from_another_thread() {
+        let registration = debug::Registration::new_for_test();
+        let id = registration.id();
+        std::thread::spawn(move || {
+            call_debug_callback(0x9146, 1, Some(b"x"), id);
+        })
+        .join()
+        .unwrap();
+        assert_eq!(registration.drain(), ["GL debug message: x"]);
+    }
+
+    #[test]
+    fn a_panic_in_the_delivery_does_not_leave_the_debug_callback() {
+        let registration = debug::Registration::new_for_test();
+        debug::FAIL_DELIVERY.set(true);
+        call_debug_callback(0x9146, 1, Some(b"x"), registration.id());
+        debug::FAIL_DELIVERY.set(false);
+        assert_eq!(registration.drain(), [""; 0]);
     }
 
     #[test]

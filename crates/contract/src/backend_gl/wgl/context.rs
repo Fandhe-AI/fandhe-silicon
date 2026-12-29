@@ -340,6 +340,12 @@ pub(super) struct PooledContext<C: ContextCalls> {
 }
 
 impl<C: ContextCalls> PooledContext<C> {
+    /// current を外せなかったことがあるか。
+    #[cfg(target_os = "windows")]
+    pub(super) fn is_broken(&self) -> bool {
+        self.broken.get()
+    }
+
     /// どのスレッドでも current でない `owned` を受ける。呼ぶ側は、この値より長く `dc` を生かす。
     pub(super) fn new(owned: OwnedContext<C>, dc: NonZeroUsize) -> Self {
         Self {

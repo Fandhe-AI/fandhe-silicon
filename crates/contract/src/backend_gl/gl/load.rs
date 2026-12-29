@@ -189,6 +189,7 @@ pub(in super::super) unsafe fn load(
     let object_label = has.debug(c"glObjectLabel", c"glObjectLabelKHR");
     let push_debug_group = has.debug(c"glPushDebugGroup", c"glPushDebugGroupKHR");
     let pop_debug_group = has.debug(c"glPopDebugGroup", c"glPopDebugGroupKHR");
+    let debug_message_callback = has.debug(c"glDebugMessageCallback", c"glDebugMessageCallbackKHR");
     let tex_storage_2d = when(has.texture_storage(), c"glTexStorage2D");
     let tex_storage_3d = when(has.texture_storage(), c"glTexStorage3D");
     let tex_storage_2d_multisample = when(has.multisample_storage(), c"glTexStorage2DMultisample");
@@ -240,6 +241,7 @@ pub(in super::super) unsafe fn load(
             push_debug_group: a.optional(push_debug_group),
             pop_debug_group: a.optional(pop_debug_group),
             enable: a.required(c"glEnable")?,
+            debug_message_callback: a.optional(debug_message_callback),
             flush: a.required(c"glFlush")?,
             finish: a.required(c"glFinish")?,
             gen_textures: a.required(c"glGenTextures")?,
@@ -408,6 +410,7 @@ mod tests {
             client_wait_sync,
             delete_sync,
             enable,
+            debug_message_callback,
             flush,
             finish,
             gen_textures,
@@ -541,6 +544,10 @@ mod tests {
                 "glGetQueryObjectui64v",
             ),
             (memory_barrier.map(|f| f as usize), "glMemoryBarrier"),
+            (
+                debug_message_callback.map(|f| f as usize),
+                "glDebugMessageCallback",
+            ),
         ]
     }
 
@@ -585,6 +592,25 @@ mod tests {
             name(p.memory_barrier.map(|f| f as usize)),
         ]
         .join(" ")
+    }
+
+    // GL-29
+    #[test]
+    fn the_debug_callback_function_is_loaded_only_where_it_is_offered() {
+        const DEBUG: &[&CStr] = &[c"GL_KHR_debug"];
+        for (version, extensions, expected) in [
+            (c"3.3", &[][..], None),
+            (c"3.3", DEBUG, Some("glDebugMessageCallback")),
+            (c"4.3", &[], Some("glDebugMessageCallback")),
+            (c"OpenGL ES 3.0", &[], None),
+            (c"OpenGL ES 3.1", DEBUG, Some("glDebugMessageCallbackKHR")),
+            (c"OpenGL ES 3.2", &[], Some("glDebugMessageCallback")),
+        ] {
+            let (result, names) = run(version, extensions, &[], 0);
+            let found = result.unwrap().0.debug_message_callback;
+            let found = found.map(|f| names[(f as usize - 0x1000) / 16].as_str());
+            assert_eq!(found, expected, "{version:?} {extensions:?}");
+        }
     }
 
     // GL-176
