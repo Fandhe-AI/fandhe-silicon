@@ -32,6 +32,9 @@
 //! 投入が通し番号の順に終わることは前提にしない。
 //! `GpuOnly` の置き場のバッファだけは、ハンドルを払い出す前に、専用のコマンドバッファの blit encoder で 0 にして完了を待つ
 //! （`fill_zero_on_gpu`）。この時点でバッファは表に無く、ほかの投入からも CPU からも使われない。
+//! `create_queue` の queue の投入と記録先は queue の番号を持つ。別の queue の終わっていない投入が使う資源は、
+//! その queue の印を `after` に受けたときだけ使え、投入の呼び出しの中で、錠を持たずにその投入の終わりを待ってから積むので、
+//! GPU の読み書きは queue をまたいで重ならない（TASK-326 のポインタ）。待ちに期限は無い。
 //! ロストは、feature `fault-injection` の模擬（`FaultHooks::simulate_device_lost`）と、どのビルドにもある実際のロストの
 //! 検出（TASK-192 のポインタ）の 2 つの経路で起きる。検出は、`Error` で終わったコマンドバッファのエラーの値が
 //! `DEVICE_LOSS_CODES` の 4 つのどれかのときに、理由 `DeviceLostReason::Unknown` でロストへ移す。
@@ -97,7 +100,7 @@
 mod residency;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -225,6 +228,10 @@ mod indirect_dispatch;
 // シェーダーのログの写しと受け皿の表（TASK-1567 のポインタ）。
 #[cfg_attr(not(test), allow(dead_code))]
 mod shader_log;
+
+// 追加の queue の順序の判定（TASK-326 のポインタ）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod multi_queue;
 
 use self::indirect_dispatch::DispatchGrid;
 
@@ -2505,6 +2512,68 @@ fn group_state_of(states: impl IntoIterator<Item = BufState>) -> GroupState {
     }
 }
 
+/// 投入 1 つの列の状態。先頭がその投入の command buffer で、残りは答えを引き継ぐ先の投入のもの。
+///
+/// どれかが未完了なら、失敗が先に分かっても未完了とする。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn submission_state_of(states: impl IntoIterator<Item = BufState>) -> GroupState {
+    let mut states = states.into_iter().map(|state| group_state_of([state]));
+    match states.next() {
+        Some(own) => multi_queue::state_with_dependencies(own, states),
+        None => GroupState::Completed,
+    }
+}
+
+/// 待った投入が失敗していて、説明が残っていないときの説明。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const DEPENDENCY_FAILED: &str = "a submission this one waited on failed";
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl<T: Clone, C> Submissions<Vec<T>, C> {
+    /// `dependencies` の答えを引き継ぐ材料を返す。表は変えない。
+    ///
+    /// 1 つ目は、まだ終わっていない先の列のうち完了（`Done`）でない物を合わせた物（`same` が真の物は 1 つだけ持つ）。
+    /// 新しい投入の列の後ろに足すと、先が終わるまで未完了、先が失敗すれば失敗になる。完了した物は持たないので、
+    /// 連ね続けても列は完了していない投入の分より長くならない。2 つ目は、登録の時点でもう失敗と分かる先の説明。
+    /// `state_of_item` は 1 項目の状態を読むだけにする（表の錠の中で呼ぶ）。
+    fn inherited(
+        &self,
+        dependencies: impl IntoIterator<Item = u64>,
+        classify: impl Fn(&Vec<T>) -> GroupState,
+        state_of_item: impl Fn(&T) -> BufState,
+        same: impl Fn(&T, &T) -> bool,
+    ) -> (Vec<T>, Option<String>) {
+        let mut upstream: Vec<T> = Vec::new();
+        let mut failure: Option<String> = None;
+        for sequence in dependencies {
+            let Some(group) = self.pending.get(&sequence) else {
+                if let Some(detail) = self.failed.entries.get(&sequence) {
+                    failure = failure
+                        .or_else(|| Some(detail.as_deref().unwrap_or(DEPENDENCY_FAILED).into()));
+                }
+                continue;
+            };
+            let armed = self.armed.get(&sequence);
+            // 先の答えは、そのまた先まで合わせた物で判定する。
+            let (state, upstream_detail) = self.answer(sequence, group, &classify);
+            if armed.is_some() || state == GroupState::Failed {
+                let detail = armed.map(String::as_str).or(upstream_detail);
+                failure = failure.or_else(|| Some(detail.unwrap_or(DEPENDENCY_FAILED).into()));
+            }
+            if state == GroupState::Pending {
+                for item in group {
+                    if state_of_item(item) != BufState::Done
+                        && !upstream.iter().any(|held| same(held, item))
+                    {
+                        upstream.push(item.clone());
+                    }
+                }
+            }
+        }
+        (upstream, failure)
+    }
+}
+
 /// 実際のデバイスロストとして扱うエラーの値（TASK-192 のポインタ）。
 ///
 /// `imp` の外に置くので数で持つ。Metal の定数との対応は macOS の単体試験 `loss_code_constant_tests` が照らす。
@@ -2600,6 +2669,13 @@ struct Submissions<G, C = Callback> {
     /// 仕込みを取って未回収の通し番号から説明への表。載っている番号は、群が終わったら失敗として分類する。
     /// 回収で表から外れたとき、説明は `failed` の側の記録へ移る。
     armed: HashMap<u64, String>,
+    /// 追加の queue の投入の、未回収の通し番号から queue の番号。無い番号は `Device::queue()` の queue か回収済み。
+    added_queues: BTreeMap<u64, multi_queue::QueueId>,
+    /// 未回収の投入のうち、CPU の解決を持つ物と、そうした投入に連なる物の表。値は直接の先の番号（どれも鍵より小さい）。
+    ///
+    /// CPU の解決の失敗は command buffer の状態に出ないので、番号で引き継ぐ。解決に連ならない投入は載らない。
+    /// 行は回収で消す。
+    linked: HashMap<u64, Vec<u64>>,
 }
 
 /// 失敗として回収した通し番号の集合。説明を持つ失敗は説明も持ち、回収の後も読める。
@@ -2658,7 +2734,103 @@ impl<G, C> Submissions<G, C> {
             callbacks: Vec::new(),
             armed_failure: None,
             armed: HashMap::new(),
+            added_queues: BTreeMap::new(),
+            linked: HashMap::new(),
         }
+    }
+
+    /// 確定する投入を連なりの表に載せる。`dependencies` は答えを引き継ぐ先の番号、`resolves` はこの投入が CPU の解決を持つか。
+    ///
+    /// 先のうち表にある物（未回収で、CPU の解決に連なる物）だけを持つ。それ以外の先は、登録の時点の `inherited` が
+    /// command buffer と説明で引き継ぐ。持つ先も自分の解決も無ければ載せない。
+    fn link<'a>(
+        &mut self,
+        sequence: u64,
+        dependencies: impl IntoIterator<Item = &'a u64>,
+        resolves: bool,
+    ) {
+        let mut earlier: Vec<u64> = dependencies
+            .into_iter()
+            .copied()
+            .filter(|used| *used < sequence && self.linked.contains_key(used))
+            .collect();
+        earlier.sort_unstable();
+        earlier.dedup();
+        if resolves || !earlier.is_empty() {
+            self.linked.insert(sequence, earlier);
+        }
+    }
+
+    /// `from` と、そこから連なりの表でたどれる先の番号。再帰せず、同じ番号は 1 回だけ見る。
+    fn reachable(&self, from: impl IntoIterator<Item = u64>) -> BTreeSet<u64> {
+        let mut stack: Vec<u64> = from.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(sequence) = stack.pop() {
+            if seen.insert(sequence)
+                && let Some(earlier) = self.linked.get(&sequence)
+            {
+                stack.extend_from_slice(earlier);
+            }
+        }
+        seen
+    }
+
+    /// `sequences` の答えを決めるのに要る、未回収の列（自分の列と、連なる先の列）。番号の小さい順。
+    ///
+    /// 待つ側はこれを全部待つ。列の先頭はその投入の command buffer なので、解決の依存も列ごとに待てる。
+    fn groups_to_wait(&self, sequences: impl IntoIterator<Item = u64>) -> Vec<&G> {
+        self.reachable(sequences)
+            .iter()
+            .filter_map(|sequence| self.pending.get(sequence))
+            .collect()
+    }
+
+    /// 未回収の投入の答え。自分の列の分類と、連なる先の答えを `multi_queue::state_with_dependencies` の規則で合わせる。
+    ///
+    /// 2 つ目は、先の失敗で決まるときの説明（番号の最も小さい失敗の物）。自分が未完了なら先は見ない。
+    /// 回収済みの先は失敗の記録と watermark から決め、どちらでも分からない番号は未完了にする。
+    fn answer(
+        &self,
+        sequence: u64,
+        group: &G,
+        classify: impl Fn(&G) -> GroupState,
+    ) -> (GroupState, Option<&str>) {
+        let own = forced(classify(group), self.armed.contains_key(&sequence));
+        let Some(direct) = self.linked.get(&sequence) else {
+            return (own, None);
+        };
+        if own == GroupState::Pending {
+            return (own, None);
+        }
+        let mut detail: Option<&str> = None;
+        for earlier in self.reachable(direct.iter().copied()) {
+            let (state, why) = match self.pending.get(&earlier) {
+                Some(group) => {
+                    let armed = self.armed.get(&earlier);
+                    let state = forced(classify(group), armed.is_some());
+                    (state, armed.map(String::as_str))
+                }
+                None => match self.failed.entries.get(&earlier) {
+                    Some(why) => (GroupState::Failed, why.as_deref()),
+                    None if earlier <= self.watermark => (GroupState::Completed, None),
+                    None => (GroupState::Pending, None),
+                },
+            };
+            match state {
+                GroupState::Pending => return (GroupState::Pending, None),
+                GroupState::Failed => {
+                    detail = detail.or(Some(why.unwrap_or(DEPENDENCY_FAILED)));
+                }
+                GroupState::Completed => {}
+            }
+        }
+        let inherited = detail.map(|_| GroupState::Failed);
+        (multi_queue::state_with_dependencies(own, inherited), detail)
+    }
+
+    /// 投入した queue の番号。回収済みの番号は 0 を返すが、終わっていない使用を覆わない（それより大きい番号しか残らない）。
+    fn queue_of(&self, sequence: u64) -> multi_queue::QueueId {
+        self.added_queues.get(&sequence).copied().unwrap_or(0)
     }
 
     /// 次に確定する投入を失敗にする仕込みを置く。仕込み済みなら何もせず、最初の説明を保つ。
@@ -2725,7 +2897,7 @@ impl<G, C> Submissions<G, C> {
 
     /// 通し番号の GPU 側の時刻の問合せ。表と投入済みの表を見るだけで、回収も状態の変更もしない。
     ///
-    /// 時刻の表にあれば `Available`。無ければ、投入済みの表にあるものは未完了が `Pending`、
+    /// 時刻の表にあれば `Available`。無ければ、投入済みの表にあるものは（連なる先の答えも合わせて）未完了が `Pending`、
     /// 時刻を残さずに完了したものが `Reclaimed`、失敗が `Unavailable`。表から外れた番号は、失敗の集合にあれば
     /// `Unavailable`、watermark 以下の他は（時刻を残さずに完了した・表から捨てられたものとして）`Reclaimed`。
     /// 0 と払い出していない番号は `Unavailable`。
@@ -2737,8 +2909,7 @@ impl<G, C> Submissions<G, C> {
             };
         }
         if let Some(group) = self.pending.get(&sequence) {
-            let armed = self.armed.contains_key(&sequence);
-            return match forced(classify(group), armed) {
+            return match self.answer(sequence, group, classify).0 {
                 GroupState::Pending => GpuTiming::Pending,
                 GroupState::Completed => GpuTiming::Reclaimed,
                 GroupState::Failed => GpuTiming::Unavailable,
@@ -2923,20 +3094,20 @@ impl<G, C> Submissions<G, C> {
     /// 返した番号の列は `Pending` として答えれば、非 `Pending` を返した番号（先頭まで決着済み）は必ず表から外れている。
     /// 先頭より後ろの列は回収しない設計のままで、後ろの列の状態は答える側で分類する。
     fn reclaim_observing(&mut self, classify: impl Fn(&G) -> GroupState) -> Option<u64> {
-        while let Some(entry) = self.pending.first_entry() {
-            let sequence = *entry.key();
-            let armed = self.armed.contains_key(&sequence);
-            match forced(classify(entry.get()), armed) {
+        while let Some((&sequence, group)) = self.pending.first_key_value() {
+            let (state, detail) = self.answer(sequence, group, &classify);
+            let detail = detail.map(String::from);
+            match state {
                 GroupState::Pending => return Some(sequence),
-                GroupState::Completed => {
-                    entry.remove();
-                }
+                GroupState::Completed => {}
                 GroupState::Failed => {
-                    entry.remove();
-                    let detail = self.armed.remove(&sequence);
+                    let detail = self.armed.remove(&sequence).or(detail);
                     self.failed.insert_with_detail(sequence, detail);
                 }
             }
+            self.pending.pop_first();
+            self.linked.remove(&sequence);
+            self.added_queues.remove(&sequence);
             self.watermark = sequence;
         }
         None
@@ -2968,27 +3139,26 @@ impl<G, C> Submissions<G, C> {
         self.state_ex_of(sequence, classify)
     }
 
-    /// 通し番号 1 つの投入が終わっているか（完了か失敗。走っているあいだは偽）。前後の番号の状態は見ない。
+    /// 通し番号 1 つの投入が終わっているか（完了か失敗。走っているあいだは偽）。後の番号の状態は見ない。
     ///
-    /// 読み取りだけで、回収も世代の照合もしない。表にあれば列の状態、無ければ watermark 以下（回収済みの完了と失敗）が真。
+    /// 読み取りだけで、回収も世代の照合もしない。表にあれば列の状態（連なる先があれば、それも合わせた答え）、無ければ watermark 以下（回収済みの完了と失敗）が真。
     /// 表に無く watermark を超える番号と 0 は、状態が分からないので偽（終わっていないとして扱う）。
     /// バッファの使用中の判定は、この関数を `InFlightUses::in_use` に渡して行う。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn is_finished(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> bool {
         match self.pending.get(&sequence) {
-            Some(group) => classify(group) != GroupState::Pending,
+            Some(group) => self.answer(sequence, group, classify).0 != GroupState::Pending,
             None => (1..=self.watermark).contains(&sequence),
         }
     }
 
     /// 通し番号の完了状態。呼ぶ前に `reclaim` しておく。
     ///
-    /// 表にあれば列の状態、無ければ失敗の集合にあるものと未払い出しの番号（0 を含む）は `Lost`、
+    /// 表にあれば列の状態（連なる先の答えも合わせる。`answer`）、無ければ失敗の集合にあるものと未払い出しの番号（0 を含む）は `Lost`、
     /// watermark 以下の他は `Complete`。
     fn state_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionState {
         if let Some(group) = self.pending.get(&sequence) {
-            let armed = self.armed.contains_key(&sequence);
-            return match forced(classify(group), armed) {
+            return match self.answer(sequence, group, classify).0 {
                 GroupState::Pending => CompletionState::Pending,
                 GroupState::Completed => CompletionState::Complete,
                 GroupState::Failed => CompletionState::Lost,
@@ -3006,13 +3176,12 @@ impl<G, C> Submissions<G, C> {
 
     /// 通し番号の拡張した完了状態。呼ぶ前に `reclaim` しておく。
     ///
-    /// 表にあれば列の状態（失敗は `RuntimeError`）、失敗の集合にあるものは `RuntimeError`、
+    /// 表にあれば列の状態（連なる先の答えも合わせる。失敗は `RuntimeError`）、失敗の集合にあるものは `RuntimeError`、
     /// watermark 以下の他は `Complete`。表にも集合にも無く watermark を超える番号（0 と未払い出しを含む）は
     /// `Unknown` で、`Complete` とは返さない。
     fn state_ex_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionStateEx {
         if let Some(group) = self.pending.get(&sequence) {
-            let armed = self.armed.contains_key(&sequence);
-            return match forced(classify(group), armed) {
+            return match self.answer(sequence, group, classify).0 {
                 GroupState::Pending => CompletionStateEx::Pending,
                 GroupState::Completed => CompletionStateEx::Complete,
                 GroupState::Failed => CompletionStateEx::RuntimeError,
@@ -3031,19 +3200,23 @@ impl<G, C> Submissions<G, C> {
     /// 読み戻しが待つ投入 1 つの状態。呼ぶ前に `reclaim` しなくてよい（読み取りだけ）。
     ///
     /// 走っている列と状態の分からない番号（0・未払い出しを含む）は `Running`、完了は `Done`、失敗は説明つきの `Failed`。
-    /// 説明は差し込みで失敗にした投入のもの、無ければ回収済みの失敗のもの。
+    /// 説明は差し込みで失敗にした投入のもの、無ければ回収済みの失敗のものか、連なる先の失敗のもの。
     fn waited_state(
         &self,
         sequence: u64,
         classify: impl Fn(&G) -> GroupState,
     ) -> WaitedState<Option<String>> {
-        match self.state_ex_of(sequence, classify) {
+        match self.state_ex_of(sequence, &classify) {
             CompletionStateEx::Complete => WaitedState::Done,
             CompletionStateEx::RuntimeError => WaitedState::Failed(
                 self.armed
                     .get(&sequence)
                     .cloned()
-                    .or_else(|| self.failed.entries.get(&sequence).cloned().flatten()),
+                    .or_else(|| self.failed.entries.get(&sequence).cloned().flatten())
+                    .or_else(|| {
+                        let group = self.pending.get(&sequence)?;
+                        self.answer(sequence, group, &classify).1.map(String::from)
+                    }),
             ),
             // 読めると分かっていない状態（未完了・不明・将来の値）は読まない側に倒す。
             _ => WaitedState::Running,
@@ -3059,6 +3232,8 @@ struct OpenEncoders {
     ids: Mutex<IdMap<Vec<EncoderRecord>>>,
     /// 名前を付けた開いている記録先の名前。錠は葉で、`ids` の錠を持つ間に取ってよい。
     labels: Mutex<IdMap<String>>,
+    /// 追加の queue で作った記録先の queue の番号。無い識別子は `Device::queue()` の queue。錠は葉。
+    owners: Mutex<IdMap<multi_queue::QueueId>>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -3067,7 +3242,30 @@ impl OpenEncoders {
         Self {
             ids: Mutex::new(IdMap::default()),
             labels: Mutex::new(IdMap::default()),
+            owners: Mutex::new(IdMap::default()),
         }
+    }
+
+    fn lock_owners(&self) -> MutexGuard<'_, IdMap<multi_queue::QueueId>> {
+        self.owners.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 開いている記録先の、作った queue を覚える。
+    fn set_owner(&self, id: u64, queue: multi_queue::QueueId) {
+        if queue != 0 && self.lock().contains_key(&id) {
+            self.lock_owners().insert(id, queue);
+        }
+    }
+
+    /// この device で開いている記録先が `queue` で作った物でなければ `InvalidArgument`。表は変えない。
+    ///
+    /// 開いていない識別子は `Ok` を返し、呼び出し先のいつもの照らしに任せる。
+    fn check_queue(&self, id: u64, queue: multi_queue::QueueId) -> Result<(), ContractError> {
+        if !self.lock().contains_key(&id) {
+            return Ok(());
+        }
+        let made_on = self.lock_owners().get(&id).copied().unwrap_or(0);
+        multi_queue::check_encoder_queue(made_on, queue)
     }
 
     /// 表の錠を取る。更新は挿入・積み・削除だけなので、汚れていても中身を使う。
@@ -3123,6 +3321,7 @@ impl OpenEncoders {
         drop(taken);
         let labels = std::mem::take(&mut *self.lock_labels());
         drop(labels);
+        self.lock_owners().clear();
     }
 
     /// 開いている記録先の記録の列の末尾に `record` を積む。
@@ -3153,9 +3352,13 @@ impl OpenEncoders {
                 ));
             }
         }
+        let mut owners = self.lock_owners();
         Ok(ids
             .iter()
-            .map(|id| open.remove(id).unwrap_or_default())
+            .map(|id| {
+                owners.remove(id);
+                open.remove(id).unwrap_or_default()
+            })
             .collect())
     }
 }
@@ -3167,6 +3370,7 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
         drop(removed);
         let label = self.lock_labels().remove(&id);
         drop(label);
+        self.lock_owners().remove(&id);
     }
 }
 
@@ -17413,11 +17617,8 @@ fn waitable_unsettled_buffers<K, B: Clone, R>(
 /// 鍵の項目がまだ書いていないとき、その項目の終わっていない依存のうち、完了を待てるものを返す。
 ///
 /// 項目が無い・書き終えた・失敗した場合と、終わっていない依存に待てないもの（確定していない）が 1 つでもある場合は空
-/// （待てない依存は完了が来ないので、待たずに保留のままにする）。`wait_blocking` が、列の完了を待った後に呼ぶ。
-#[cfg_attr(
-    not(all(target_os = "macos", feature = "native-blocking-wait")),
-    allow(dead_code)
-)]
+/// （待てない依存は完了が来ないので、待たずに保留のままにする）。`MetalDevice::wait_group` が、列の完了を待った後に呼ぶ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn pending_deps_to_wait<K: std::hash::Hash + Eq, B: Clone, R>(
     slots: &HashMap<K, ResolveSlot<B, R>>,
     key: &K,
@@ -22401,8 +22602,10 @@ mod native_buffer_tests {
 }
 #[cfg(target_os = "macos")]
 mod imp {
+    use super::multi_queue::{self, QueueId};
+    use super::submission_state_of;
     use std::cell::{Cell, RefCell};
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeSet, HashMap, HashSet};
     use std::ffi::c_void;
     use std::ptr::NonNull;
     use std::rc::{Rc, Weak};
@@ -22426,7 +22629,6 @@ mod imp {
         NATIVE_KERNELS_MSL, kernel_entry, native_launch_plan, native_params_bytes,
         precheck_native_run,
     };
-    #[cfg(feature = "native-blocking-wait")]
     use super::pending_deps_to_wait;
     use super::residency::{NativeSet, ResidencyTable};
     #[cfg(feature = "native-blocking-wait")]
@@ -22446,10 +22648,9 @@ mod imp {
         check_recorded_transfers, check_reflected_operands, check_required_function_constants,
         check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
         compile_plan, declared_for_kernel, drive_table_with, driven_generation, encode_plan,
-        finish_all, group_state_of, needs_specialization, observe_buffer, passed_bindings,
-        precheck_submit, precheck_submit_many, prepare_constants, record_arguments,
-        reflection_without_lengths, register_table, remove_issued, retire, split_record_segments,
-        take_next,
+        finish_all, needs_specialization, observe_buffer, passed_bindings, precheck_submit,
+        precheck_submit_many, prepare_constants, record_arguments, reflection_without_lengths,
+        register_table, remove_issued, retire, split_record_segments, take_next,
     };
     use super::{BufferClass, PoolKey};
     use super::{
@@ -22487,9 +22688,9 @@ mod imp {
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
-    use super::{WgslDispatch, check_wgsl_dispatch};
     #[cfg(feature = "native-blocking-wait")]
-    use super::{blocking_read_result, judge_read, wait_result};
+    use super::{WaitedState, blocking_read_result, judge_read, wait_result};
+    use super::{WgslDispatch, check_wgsl_dispatch};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::map_ledger::MapLedger;
@@ -24975,6 +25176,11 @@ mod imp {
         /// 参照を持つので、同じ番地の別のコマンドバッファに当たらない。製品のビルドには存在しない。
         #[cfg(test)]
         injected_errors: Mutex<Vec<(CommandBuffer, isize)>>,
+        /// 試験だけ: 別の queue の投入を待つ直前に、錠を持たない所で 1 回呼ぶ。製品のビルドには存在しない。
+        #[cfg(test)]
+        on_queue_wait: Mutex<Option<QueueWaitHook>>,
+        /// 次に作る追加の queue の番号。
+        next_queue: AtomicU64,
     }
 
     /// 試験専用。描画先のテクスチャの作成を呼びに来た回数と、何回目を作れなかったことにするか。
@@ -25085,20 +25291,43 @@ mod imp {
     /// 投入した 1 つのコマンドバッファ。
     type CommandBuffer = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
 
+    /// 別の queue の投入を待つ直前に呼ぶ、試験の仕掛け。
+    #[cfg(test)]
+    type QueueWaitHook = Box<dyn FnOnce(&MetalDevice)>;
+
+    /// 別の queue の先の投入の待ち。`commit_records_inner` が書き、`commit_records` が錠の外で待つ。
+    #[derive(Default)]
+    struct EarlierWaits {
+        /// 次の照らしの前に終わりを待つ投入の列。
+        groups: Vec<Vec<CommandBuffer>>,
+        /// この投入のために待つと決めた番号。待った後は終わった番号になるので、失敗を引き継ぐために覚える。
+        sequences: BTreeSet<u64>,
+    }
+
+    /// 投入を積む queue。
+    #[derive(Clone, Copy)]
+    struct Target<'a> {
+        id: QueueId,
+        queue: &'a ProtocolObject<dyn MTLCommandQueue>,
+    }
+
     /// 列の各コマンドバッファの `status()` を写して、列の状態を求める。ロストの印は立てない。
     ///
     /// 回収する分類は、印を立てる `MetalDevice::observe_group` を使う。
     fn group_state(group: &Vec<CommandBuffer>) -> GroupState {
-        group_state_of(group.iter().map(|buffer| {
-            let status = buffer.status();
-            if status == MTLCommandBufferStatus::Error {
-                BufState::Failed
-            } else if status == MTLCommandBufferStatus::Completed {
-                BufState::Done
-            } else {
-                BufState::Running
-            }
-        }))
+        submission_state_of(group.iter().map(buffer_state))
+    }
+
+    /// コマンドバッファ 1 つの `status()` を写す。
+    fn buffer_state(buffer: &CommandBuffer) -> BufState {
+        let status = buffer.status();
+        if status == MTLCommandBufferStatus::Error {
+            BufState::Failed
+        } else if status == MTLCommandBufferStatus::Completed {
+            BufState::Done
+        } else {
+            BufState::Running
+        }
     }
 
     /// Metal のバッファ（参照を保持する）。
@@ -25887,7 +26116,7 @@ mod imp {
                     state
                 })
                 .collect();
-            self.settled_state(group, group_state_of(states))
+            self.settled_state(group, submission_state_of(states))
         }
 
         /// 列の状態を、完了のときは CPU の解決を済ませてから返す。ロストの印は立てない（`group_state` と同じ読み方）。
@@ -26142,6 +26371,50 @@ mod imp {
         /// 投入済みの表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
         fn lock_submissions(&self) -> MutexGuard<'_, Submissions<Vec<CommandBuffer>>> {
             self.submissions.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 列の全部の command buffer と、その解決が頼る先の投入の終わりを待つ。期限は無い。どの錠も持たない所から呼ぶ。
+        fn wait_group(&self, group: &[CommandBuffer]) {
+            for buffer in group {
+                buffer.waitUntilCompleted();
+            }
+            // 解決を含む投入は、依存の投入が GPU で終わるまで完了と答えないので、それも待つ（確定していない依存は待たない）。
+            let deps = match group.first() {
+                Some(first) => pending_deps_to_wait(
+                    &self.lock_cpu_resolves(),
+                    &resolve_key(first),
+                    dep_finished,
+                    dep_waitable,
+                ),
+                None => Vec::new(),
+            };
+            for dep in &deps {
+                dep.waitUntilCompleted();
+            }
+        }
+
+        /// 別の queue の先の投入の終わりを、どの錠も持たずに待つ。期限は無い。
+        ///
+        /// 待った後に device を失っていれば `DeviceLost`。待つ間に表は変わりうるので、呼び出し側は照らしを最初からやり直す。
+        fn wait_for_earlier(&self, groups: Vec<Vec<CommandBuffer>>) -> Result<(), ContractError> {
+            if groups.is_empty() {
+                return Ok(());
+            }
+            #[cfg(test)]
+            {
+                let hook = self
+                    .on_queue_wait
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                if let Some(hook) = hook {
+                    hook(self);
+                }
+            }
+            for group in &groups {
+                self.wait_group(group);
+            }
+            self.check_not_lost()
         }
 
         /// `Drop` の最後で呼ぶ。ビューが戻っていないバッファがあれば、その実体と親を解放せずに残す。
@@ -26630,12 +26903,14 @@ mod imp {
             }
         }
 
-        /// 差し込みで失敗にした投入の説明。錠は読んですぐ放す。
+        /// 失敗した投入の説明（差し込みの失敗の物か、引き継いだ物）。錠は読む間だけ持つ。
         #[cfg(feature = "native-blocking-wait")]
         fn failure_detail_of(&self, sequence: u64) -> Option<String> {
-            self.lock_submissions()
-                .failure_detail(sequence)
-                .map(str::to_owned)
+            let subs = self.lock_submissions();
+            match subs.waited_state(sequence, |group| self.group_state_settled(group)) {
+                WaitedState::Failed(detail) => detail,
+                _ => None,
+            }
         }
 
         /// 試験用の門の錠を取る。汚れていても中身を使う。錠の順は投入済みの表の錠の後、`commit_hold` の前。
@@ -26661,8 +26936,13 @@ mod imp {
         ///   -> 門（`fault-injection`）-> `commit_hold`。
         ///   `sample_anchor` の錠は葉で、ほかの錠より前に取る。製品の経路では、確定していない command buffer を溜めない
         ///   （錠の中の `commandBuffer()` が戻らなくなる）。
+        /// - 待ち: 別の queue の先の投入（`after` の印と、それに覆われた使用）は、全部の錠を放してから終わりを待ち、
+        ///   照らしを最初からやり直す。期限は無い。待つ相手はもう確定した投入だけなので、待ちは循環しない。
+        ///   待ち直すたびに相手は減る（相手になりうるのは `after` の番号以下の投入だけ）。
         fn commit_records(
             &self,
+            target: Target<'_>,
+            after: &[u64],
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
             label: Option<&str>,
@@ -26673,6 +26953,7 @@ mod imp {
             let mut records: Vec<Vec<RecordSegment>> =
                 records.into_iter().map(split_record_segments).collect();
             let touch = self.touched_resolve_keys(&records);
+            let mut earlier = EarlierWaits::default();
             loop {
                 self.settle_unsettled_resolves(Some(&touch));
                 // 錠の中の `commandBuffer()` より前に、捨てられた描画の記録先の command buffer を手放す。
@@ -26682,6 +26963,9 @@ mod imp {
                 // 1 回の試みで作る autorelease の物は、その試みの終わりに放す。
                 let result = autoreleasepool(|_| {
                     self.commit_records_inner(
+                        target,
+                        after,
+                        &mut earlier,
                         generation,
                         &mut records,
                         label,
@@ -26693,6 +26977,7 @@ mod imp {
                 if !retry.get() {
                     return result;
                 }
+                self.wait_for_earlier(std::mem::take(&mut earlier.groups))?;
             }
         }
 
@@ -26700,8 +26985,12 @@ mod imp {
         ///
         /// `records` の中身を取り出すのは、待ち直しの判定を通った後だけ。`retry` を立てて返るときは手つかず。
         /// `label` は command buffer に付ける名前。`discard_labels` の device では付けない。どの判定にも使わない。
+        #[allow(clippy::too_many_arguments)]
         fn commit_records_inner(
             &self,
+            target_queue: Target<'_>,
+            after: &[u64],
+            earlier: &mut EarlierWaits,
             generation: u64,
             records: &mut Vec<Vec<RecordSegment>>,
             label: Option<&str>,
@@ -26838,6 +27127,57 @@ mod imp {
                     detail: "an earlier resolve is not settled yet".into(),
                 });
             }
+            // 通し番号も command buffer も作る前に、queue をまたぐ使用を照らす。先に終わりを待つ相手がいれば、錠の中では
+            // 待たずに、何も確定せず返して待ち直させる。
+            {
+                let subs = self.lock_submissions();
+                let finished =
+                    |used: u64| subs.is_finished(used, |group| self.group_state_settled(group));
+                let mut uses: Vec<u64> = Vec::new();
+                for id in &touched_ids {
+                    if let Some(entry) = buffers.map.get(id) {
+                        uses.extend(entry.in_flight.unfinished(finished));
+                    }
+                }
+                for id in &touched_set_ids {
+                    if let Some(entry) = sets.map.get(id) {
+                        uses.extend(entry.in_flight.unfinished(finished));
+                    }
+                }
+                #[cfg(feature = "graphics")]
+                for id in &copied_targets {
+                    if let Some(entry) = targets.as_ref().and_then(|table| table.map.get(id)) {
+                        uses.extend(entry.in_flight.unfinished(finished));
+                    }
+                }
+                let waits = multi_queue::earlier_to_wait(
+                    target_queue.id,
+                    uses,
+                    after,
+                    |sequence| subs.queue_of(sequence),
+                    finished,
+                )?;
+                if !waits.is_empty() {
+                    let failure = |detail: &str| ContractError::BackendFailure {
+                        op: "submit",
+                        backend: BACKEND,
+                        detail: detail.into(),
+                    };
+                    // 表に無いのに終わったと分からない番号は、待てないので拒む。
+                    if !waits.iter().all(|used| subs.pending.contains_key(used)) {
+                        return Err(failure("an earlier submission is unknown"));
+                    }
+                    // 連なる先の列も待つ。待たないと、その解決が残って未完了のままになる。
+                    earlier.groups = subs
+                        .groups_to_wait(waits.iter().copied())
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    earlier.sequences.extend(waits);
+                    retry.set(true);
+                    return Err(failure("an earlier submission is not finished yet"));
+                }
+            }
             // encoder を開く前に、失敗しうる変換と表の引き直しを済ませる。
             let mut steps: Vec<Step> = Vec::new();
             // この投入の中で、積んだ順に標本を取る添字。後の解決が、取った添字の区間だけを解決するのに使う。
@@ -26933,14 +27273,13 @@ mod imp {
                     backend: BACKEND,
                     detail: "submission sequence space is exhausted".into(),
                 })?;
-            let buffer =
-                self.queue
-                    .commandBuffer()
-                    .ok_or_else(|| ContractError::BackendFailure {
-                        op: "submit",
-                        backend: BACKEND,
-                        detail: "commandBuffer returned None".into(),
-                    })?;
+            let buffer = target_queue.queue.commandBuffer().ok_or_else(|| {
+                ContractError::BackendFailure {
+                    op: "submit",
+                    backend: BACKEND,
+                    detail: "commandBuffer returned None".into(),
+                }
+            })?;
             if let Some(label) = label_for_native(self.discard_labels, label) {
                 buffer.setLabel(Some(&NSString::from_str(label)));
             }
@@ -27033,6 +27372,13 @@ mod imp {
                     }
                 }
             }
+            // `after` と、待った投入の答えを引き継ぐ。
+            let (upstream, inherited_failure) = subs.inherited(
+                after.iter().chain(&earlier.sequences).copied(),
+                |group| self.group_state_settled(group),
+                buffer_state,
+                |a, b| resolve_key(a) == resolve_key(b),
+            );
             // 門の上限の見張りを始めてから確定する。始められなければ確定せず、仕込みも残す。
             #[cfg(feature = "fault-injection")]
             if let Some(value) = gate_wait {
@@ -27078,10 +27424,21 @@ mod imp {
                 .collect()
             };
             subs.next_sequence = next;
-            subs.pending.insert(sequence, vec![buffer.clone()]);
+            let mut group = vec![buffer.clone()];
+            group.extend(upstream);
+            subs.pending.insert(sequence, group);
             subs.attach_armed_failure(sequence);
+            if let Some(detail) = inherited_failure {
+                subs.armed.entry(sequence).or_insert(detail);
+            }
+            if target_queue.id != 0 {
+                subs.added_queues.insert(sequence, target_queue.id);
+            }
             // 失敗にする仕込みを取った投入は、完了と見えても失敗として扱うので、解決は書かない。
-            if !cpu_resolves.is_empty() && !subs.armed.contains_key(&sequence) {
+            let resolves = !cpu_resolves.is_empty() && !subs.armed.contains_key(&sequence);
+            // 先の投入の解決の失敗を番号で引き継ぐ。
+            subs.link(sequence, after.iter().chain(&earlier.sequences), resolves);
+            if resolves {
                 // 確定の前に登録する。完了と見える列は、この項目を済ませてからでないと利用者に返らない。
                 self.register_cpu_resolves(&buffer, sequence, subs.watermark, cpu_resolves, deps);
             }
@@ -27193,6 +27550,9 @@ mod imp {
                 }),
                 open: Arc::new(OpenEncoders::new()),
                 submissions: Mutex::new(Submissions::new()),
+                #[cfg(test)]
+                on_queue_wait: Mutex::new(None),
+                next_queue: AtomicU64::new(1),
                 reads: Mutex::new(PendingReads::new()),
                 maps: Arc::default(),
                 map_waits: Mutex::new(PendingReads::new()),
@@ -27434,27 +27794,6 @@ mod imp {
             }
         }
 
-        /// 投入の列と、その列の解決が頼る投入の完了を、呼び出し元のスレッドで待つ。どの錠も持たずに呼ぶ。
-        #[cfg(feature = "native-blocking-wait")]
-        fn wait_group(&self, group: &[CommandBuffer]) {
-            for buffer in group {
-                buffer.waitUntilCompleted();
-            }
-            // 解決を含む投入は、依存の投入が GPU で終わるまで完了と答えないので、それも待つ（確定していない依存は待たない）。
-            let deps = match group.first() {
-                Some(first) => pending_deps_to_wait(
-                    &self.lock_cpu_resolves(),
-                    &resolve_key(first),
-                    dep_finished,
-                    dep_waitable,
-                ),
-                None => Vec::new(),
-            };
-            for dep in &deps {
-                dep.waitUntilCompleted();
-            }
-        }
-
         /// `download_blocking` の本体。検査をすべて通してから、そのバッファを使う投入が終わるまで `wait` で待って読む。
         ///
         /// 待つ投入の番号を決めるのと、待ちの印を付けるのは、同じ表の錠の下で行う。印は読み終えるまで生かすので、
@@ -27499,9 +27838,10 @@ mod imp {
                         requested_bytes: byte_len,
                     });
                 }
-                let groups = waits
-                    .iter()
-                    .filter_map(|sequence| subs.pending.get(sequence).cloned())
+                let groups = subs
+                    .groups_to_wait(waits.iter().copied())
+                    .into_iter()
+                    .cloned()
                     .collect();
                 reads.hold_delivering([src.__backend_id()]);
                 Ok(Some(BlockingRead::Wait {
@@ -27549,29 +27889,43 @@ mod imp {
             }
         }
 
-        /// 対象の列の完了を呼び出し元のスレッドで待ち、その後の `poll` の値を返す。`wait_blocking(None)` が使う。
+        /// 対象の列と、連なる先の列の完了を呼び出し元のスレッドで待ち、その後の `poll` の値を返す。`wait_blocking(None)` が使う。
         ///
         /// 列を clone して表の錠を放してから待つ。待つ間も同じ錠を取る `poll`・`submit` を妨げない（錠を握ったまま待たない）。
         #[cfg(feature = "native-blocking-wait")]
         fn wait_for_completion(&self, token: SubmitToken, record_timing: bool) -> CompletionState {
             // 列は回収の前に取る（完了済みで先頭の列は回収で表から外れ、時刻を読めなくなる）。
-            let group = {
+            // 連なる先の列も一緒に取る。
+            let (group, waits) = {
                 let mut subs = self.lock_submissions();
                 let group = subs.pending.get(&token.sequence).cloned();
+                let waits: Vec<Vec<CommandBuffer>> = subs
+                    .groups_to_wait([token.sequence])
+                    .into_iter()
+                    .cloned()
+                    .collect();
                 subs.reclaim(|group| self.observe_group(group));
-                group
+                (group, waits)
             };
-            if let Some(group) = &group {
+            for group in &waits {
                 self.wait_group(group);
             }
             // 時刻を書くのは `wait_blocking(None)` だけ（書くかどうかは `complete_wait` が決める）。
             let span = group
                 .as_ref()
-                .filter(|group| self.group_state_settled(group) == GroupState::Completed)
+                .filter(|_| {
+                    // 先の失敗で失敗になる投入も、時刻を残さない。
+                    let subs = self.lock_submissions();
+                    let state =
+                        subs.state_of(token.sequence, |group| self.group_state_settled(group));
+                    state == CompletionState::Complete
+                })
                 .and_then(|group| {
+                    // 時刻はこの投入の command buffer だけから取る（残りは先の投入の物）。
                     span_of(
                         group
                             .iter()
+                            .take(1)
                             .map(|buffer| (buffer.GPUStartTime(), buffer.GPUEndTime())),
                     )
                 });
@@ -28374,6 +28728,33 @@ mod imp {
             self
         }
 
+        /// 追加の queue を作る。種類は `Device::queue()` の queue と同じ。
+        ///
+        /// 失った device は `DeviceLost`。queue を作れなければ `BackendFailure`。
+        fn create_queue(
+            &self,
+            _descriptor: &QueueDescriptor,
+        ) -> Result<Box<dyn CommandQueue + '_>, ContractError> {
+            self.check_not_lost()?;
+            let failure = |detail: &str| ContractError::BackendFailure {
+                op: "create_queue",
+                backend: BACKEND,
+                detail: detail.into(),
+            };
+            let id = take_next(&self.next_queue)
+                .and_then(|id| QueueId::try_from(id).ok())
+                .ok_or_else(|| failure("queue id space is exhausted"))?;
+            let queue = self
+                .device
+                .newCommandQueue()
+                .ok_or_else(|| failure("newCommandQueue returned None"))?;
+            Ok(Box::new(MetalAddedQueue {
+                device: self,
+                queue,
+                id,
+            }))
+        }
+
         fn diagnostics(&self) -> DeviceDiagnostics {
             DeviceDiagnostics {
                 adapter_name: self.adapter_name.clone(),
@@ -28486,6 +28867,249 @@ mod imp {
         }
     }
 
+    /// `create_queue` で作った queue。投入と記録の口は `queue` と番号 `id` を使い、ほかは device と同じ表を使う。
+    ///
+    /// device を借りるので、device より長くは残らない。落としても投入は待たない（command buffer が queue を保ち、
+    /// device の破棄が全部の投入を待つ）。
+    struct MetalAddedQueue<'a> {
+        device: &'a MetalDevice,
+        queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+        id: QueueId,
+    }
+
+    impl MetalAddedQueue<'_> {
+        fn target(&self) -> Target<'_> {
+            Target {
+                id: self.id,
+                queue: &self.queue,
+            }
+        }
+
+        fn check_queue(&self, encoder: &CommandEncoder) -> Result<(), ContractError> {
+            self.device
+                .open
+                .check_queue(encoder.__backend_id(), self.id)
+        }
+    }
+
+    impl CommandQueue for MetalAddedQueue<'_> {
+        fn create_encoder(&self) -> CommandEncoder {
+            let encoder = self.device.create_encoder();
+            self.device.open.set_owner(encoder.__backend_id(), self.id);
+            encoder
+        }
+
+        fn submit(
+            &self,
+            commands: CommandEncoder,
+            wait: &[ImportedSemaphoreHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            self.device.submit_one(self.target(), commands, wait)
+        }
+
+        fn submit_many(
+            &self,
+            commands: Vec<CommandEncoder>,
+            after: &[SubmitToken],
+            wait: &[ImportedSemaphoreHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            self.device
+                .submit_records(self.target(), commands, after, wait, &[])
+        }
+
+        fn submit_with_residency_sets(
+            &self,
+            commands: Vec<CommandEncoder>,
+            after: &[SubmitToken],
+            wait: &[ImportedSemaphoreHandle],
+            residency_sets: &[&ResidencySetHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            if !residency_sets.is_empty() {
+                self.device.check_residency("submit_with_residency_sets")?;
+            }
+            self.device
+                .submit_records(self.target(), commands, after, wait, residency_sets)
+        }
+
+        fn poll(&self, token: SubmitToken) -> CompletionState {
+            self.device.poll(token)
+        }
+
+        fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+            self.device.poll_ex(token)
+        }
+
+        fn on_complete(
+            &self,
+            token: SubmitToken,
+            callback: Box<dyn FnOnce(CompletionState) + Send>,
+        ) {
+            self.device.on_complete(token, callback);
+        }
+
+        #[cfg(feature = "native-blocking-wait")]
+        fn wait_blocking(
+            &self,
+            token: SubmitToken,
+            timeout: Option<std::time::Duration>,
+        ) -> Result<(), ContractError> {
+            self.device.wait_blocking(token, timeout)
+        }
+
+        fn set_encoder_label(
+            &self,
+            encoder: &mut CommandEncoder,
+            label: &str,
+        ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
+            self.check_queue(encoder)?;
+            self.device.open.set_label(encoder.__backend_id(), label)
+        }
+
+        fn begin_capture(
+            &self,
+            destination: &CaptureDestination,
+        ) -> Result<CaptureRegion, ContractError> {
+            self.device.begin_capture(destination)
+        }
+
+        fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
+            self.device.gpu_timing(token)
+        }
+
+        fn dispatch_ex(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
+            self.check_queue(encoder)?;
+            self.device.record_direct(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+
+        fn dispatch_indirect_ex(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            indirect: &BufferHandle,
+            indirect_offset: u64,
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
+            self.check_queue(encoder)?;
+            self.device.record_indirect(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                indirect,
+                indirect_offset,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+
+        fn max_buffer_bytes(&self) -> u64 {
+            self.device.max_buffer_bytes()
+        }
+
+        fn dispatch_with_attributes(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+            attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
+        ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
+            self.check_queue(encoder)?;
+            self.device.dispatch_with_attributes_on(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+                attributes,
+            )
+        }
+
+        fn check_bindings<'a>(
+            &self,
+            pipeline: &'a PipelineHandle,
+            bindings: &'a [fandhe_silicon_core::execution::Binding<'a>],
+            consts: &'a [fandhe_silicon_core::execution::ConstantBinding<'a>],
+            declared: &[OperandSpec<'_>],
+        ) -> Result<fandhe_silicon_core::execution::CheckedBindings<'a>, ContractError> {
+            self.device
+                .check_bindings(pipeline, bindings, consts, declared)
+        }
+
+        fn dispatch_prechecked(
+            &self,
+            encoder: &mut CommandEncoder,
+            checked: &fandhe_silicon_core::execution::CheckedBindings<'_>,
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
+            self.check_queue(encoder)?;
+            self.device.dispatch_prechecked_on(
+                encoder,
+                checked,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+
+        fn dispatch_checked(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            declared: &[OperandSpec<'_>],
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.device.check_not_lost()?;
+            self.check_queue(encoder)?;
+            self.device.dispatch_checked_on(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                declared,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+    }
+
     impl CommandQueue for MetalDevice {
         /// 記録先の識別子と空の記録の列だけを作る。コマンドバッファは作らず、何も投入しない。
         ///
@@ -28512,20 +29136,10 @@ mod imp {
         /// 使う各バッファの使っている投入の組に、払い出した通し番号を足す。記録が無いときは空のコマンドバッファを確定する。
         fn submit(
             &self,
-            mut commands: CommandEncoder,
+            commands: CommandEncoder,
             wait: &[ImportedSemaphoreHandle],
         ) -> Result<SubmitToken, ContractError> {
-            self.check_not_lost()?;
-            // 駆動は利用者の callback を呼ぶので、再入のロストで世代が動き得る。払い出しの世代は駆動の後に読む。
-            let generation = self.drive_and_generation();
-            self.check_not_lost()?;
-            self.release_finished();
-            precheck_submit(wait)?;
-            let ids = [commands.__backend_id()];
-            let records = self.open.claim(&ids)?;
-            commands.__backend_disarm_closer();
-            let label = self.open.take_label(&ids);
-            self.commit_records(generation, records, label.as_deref(), &[])
+            self.submit_one(self.default_target(), commands, wait)
         }
 
         /// 複数の記録先を 1 回で投入し、1 つの印を返す。
@@ -28536,14 +29150,16 @@ mod imp {
         /// 検査に当たると何も投入しない。
         /// コマンドバッファは 1 つで、記録のある記録先ごとに、記録の順に compute encoder と blit encoder を渡した順に積む（記録の無い記録先は開かない）。
         /// コマンドバッファの名前は、渡した順で最初に名前のある記録先の名前。
-        /// `after` は照合だけで、追加の待ちは入れない。投入が印の順に終わることは前提にせず、使用中の判定はバッファごとに行う。
+        /// `after` の投入が終わるまで、この投入は完了と答えず、`after` が失敗すれば失敗と答える。別の queue の投入（`after` と、それに覆われた使用）は、
+        /// この呼び出しの中で終わりを待ってから積む（期限は無い）。同じ queue の印では待たずに戻る。
+        /// 投入が印の順に終わることは前提にせず、使用中の判定はバッファごとに行う。
         fn submit_many(
             &self,
             commands: Vec<CommandEncoder>,
             after: &[SubmitToken],
             wait: &[ImportedSemaphoreHandle],
         ) -> Result<SubmitToken, ContractError> {
-            self.submit_records(commands, after, wait, &[])
+            self.submit_records(self.default_target(), commands, after, wait, &[])
         }
 
         /// 集合を付けて投入する。集合の列が空なら `submit_many` と同じ。
@@ -28563,7 +29179,7 @@ mod imp {
                 return self.submit_many(commands, after, wait);
             }
             self.check_residency("submit_with_residency_sets")?;
-            self.submit_records(commands, after, wait, residency_sets)
+            self.submit_records(self.default_target(), commands, after, wait, residency_sets)
         }
 
         /// 列の全部が完了なら `Complete`、どれかが `Error` なら `Lost`、他は `Pending`。
@@ -28671,6 +29287,7 @@ mod imp {
             label: &str,
         ) -> Result<(), ContractError> {
             self.check_not_lost()?;
+            self.open.check_queue(encoder.__backend_id(), 0)?;
             self.open.set_label(encoder.__backend_id(), label)
         }
 
@@ -28711,12 +29328,14 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
-            self.record_dispatch(
+            self.check_not_lost()?;
+            self.open.check_queue(encoder.__backend_id(), 0)?;
+            self.record_direct(
                 encoder,
                 pipeline,
                 bindings,
                 consts,
-                DispatchSize::Direct(dispatch_dims),
+                dispatch_dims,
                 threads_per_threadgroup,
                 threadgroup_memory,
             )
@@ -28739,15 +29358,15 @@ mod imp {
             threads_per_threadgroup: [u32; 3],
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
-            self.record_dispatch(
+            self.check_not_lost()?;
+            self.open.check_queue(encoder.__backend_id(), 0)?;
+            self.record_indirect(
                 encoder,
                 pipeline,
                 bindings,
                 consts,
-                DispatchSize::Indirect {
-                    buffer: indirect,
-                    offset: indirect_offset,
-                },
+                indirect,
+                indirect_offset,
                 threads_per_threadgroup,
                 threadgroup_memory,
             )
@@ -28771,13 +29390,8 @@ mod imp {
             attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
         ) -> Result<(), ContractError> {
             self.check_not_lost()?;
-            if !attributes.kinds().is_empty() {
-                return Err(ContractError::Unsupported {
-                    op: "dispatch_with_attributes",
-                    backend: BACKEND,
-                });
-            }
-            self.dispatch_ex(
+            self.open.check_queue(encoder.__backend_id(), 0)?;
+            self.dispatch_with_attributes_on(
                 encoder,
                 pipeline,
                 bindings,
@@ -28785,6 +29399,7 @@ mod imp {
                 dispatch_dims,
                 threads_per_threadgroup,
                 threadgroup_memory,
+                attributes,
             )
         }
 
@@ -28827,21 +29442,10 @@ mod imp {
             threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
         ) -> Result<(), ContractError> {
             self.check_not_lost()?;
-            {
-                // 表の錠は 1 回だけ取る。`dispatch_ex` も同じ錠を取るので、呼ぶ前に放す。
-                let buffers = self.lock_buffers();
-                check_prechecked_record(
-                    checked,
-                    self.id,
-                    self.limits.max_buffer_bytes,
-                    |binding| self.bound_capacity(&buffers, binding.buffer),
-                )?;
-            }
-            self.dispatch_ex(
+            self.open.check_queue(encoder.__backend_id(), 0)?;
+            self.dispatch_prechecked_on(
                 encoder,
-                checked.pipeline(),
-                checked.bindings(),
-                checked.constants(),
+                checked,
                 dispatch_dims,
                 threads_per_threadgroup,
                 threadgroup_memory,
@@ -28858,6 +29462,172 @@ mod imp {
         // 引数は dispatch の宣言の並びそのままで、まとめる型を挟まない。
         #[allow(clippy::too_many_arguments)]
         fn dispatch_checked(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            declared: &[OperandSpec<'_>],
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            self.open.check_queue(encoder.__backend_id(), 0)?;
+            self.dispatch_checked_on(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                declared,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+    }
+
+    impl MetalDevice {
+        fn default_target(&self) -> Target<'_> {
+            Target {
+                id: 0,
+                queue: &self.queue,
+            }
+        }
+
+        /// `submit` の本体。`target` の queue に積む。
+        fn submit_one(
+            &self,
+            target: Target<'_>,
+            mut commands: CommandEncoder,
+            wait: &[ImportedSemaphoreHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            self.check_not_lost()?;
+            // 駆動は利用者の callback を呼ぶので、再入のロストで世代が動き得る。払い出しの世代は駆動の後に読む。
+            let generation = self.drive_and_generation();
+            self.check_not_lost()?;
+            self.release_finished();
+            precheck_submit(wait)?;
+            let ids = [commands.__backend_id()];
+            self.open.check_queue(ids[0], target.id)?;
+            let records = self.open.claim(&ids)?;
+            commands.__backend_disarm_closer();
+            let label = self.open.take_label(&ids);
+            self.commit_records(target, &[], generation, records, label.as_deref(), &[])
+        }
+
+        /// `dispatch_ex` の本体。queue の照らしは呼び出し側が済ませる。
+        #[allow(clippy::too_many_arguments)]
+        fn record_direct(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &fandhe_silicon_core::execution::PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.record_dispatch(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                DispatchSize::Direct(dispatch_dims),
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+
+        /// `dispatch_indirect_ex` の本体。queue の照らしは呼び出し側が済ませる。
+        #[allow(clippy::too_many_arguments)]
+        fn record_indirect(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            indirect: &BufferHandle,
+            indirect_offset: u64,
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.record_dispatch(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                DispatchSize::Indirect {
+                    buffer: indirect,
+                    offset: indirect_offset,
+                },
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn dispatch_with_attributes_on(
+            &self,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            bindings: &[fandhe_silicon_core::execution::Binding<'_>],
+            consts: &[fandhe_silicon_core::execution::ConstantBinding<'_>],
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+            attributes: &fandhe_silicon_core::launch_attributes::LaunchAttributes,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            if !attributes.kinds().is_empty() {
+                return Err(ContractError::Unsupported {
+                    op: "dispatch_with_attributes",
+                    backend: BACKEND,
+                });
+            }
+            self.record_direct(
+                encoder,
+                pipeline,
+                bindings,
+                consts,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+
+        fn dispatch_prechecked_on(
+            &self,
+            encoder: &mut CommandEncoder,
+            checked: &fandhe_silicon_core::execution::CheckedBindings<'_>,
+            dispatch_dims: [u32; 3],
+            threads_per_threadgroup: [u32; 3],
+            threadgroup_memory: &[fandhe_silicon_core::execution::ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            {
+                // 表の錠は 1 回だけ取る。`dispatch_ex` も同じ錠を取るので、呼ぶ前に放す。
+                let buffers = self.lock_buffers();
+                check_prechecked_record(
+                    checked,
+                    self.id,
+                    self.limits.max_buffer_bytes,
+                    |binding| self.bound_capacity(&buffers, binding.buffer),
+                )?;
+            }
+            self.record_direct(
+                encoder,
+                checked.pipeline(),
+                checked.bindings(),
+                checked.constants(),
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            )
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn dispatch_checked_on(
             &self,
             encoder: &mut CommandEncoder,
             pipeline: &PipelineHandle,
@@ -28905,7 +29675,7 @@ mod imp {
                     self.limits.max_buffer_bytes,
                 )?;
             }
-            self.dispatch_ex(
+            self.record_direct(
                 encoder,
                 pipeline,
                 bindings,
@@ -28915,9 +29685,7 @@ mod imp {
                 threadgroup_memory,
             )
         }
-    }
 
-    impl MetalDevice {
         // dispatch の記録は TASK-775 のポインタ。
         /// 引数を検査し、通ったら記録先に dispatch を 1 件積む。command buffer と encoder は投入の時に作る。
         ///
@@ -31026,6 +31794,29 @@ mod imp {
                     backend: BACKEND,
                     detail: "submission sequence space is exhausted".into(),
                 })?;
+            // 描画の投入は待つ印を受けないので、追加の queue の終わっていない使用があれば拒む。
+            {
+                let finished =
+                    |used: u64| subs.is_finished(used, |group| self.group_state_settled(group));
+                let mut uses: Vec<u64> = Vec::new();
+                for id in &buffer_ids {
+                    if let Some(entry) = buffers.map.get(id) {
+                        uses.extend(entry.in_flight.unfinished(finished));
+                    }
+                }
+                for id in &recording.used_targets {
+                    if let Some(entry) = targets.map.get(id) {
+                        uses.extend(entry.in_flight.unfinished(finished));
+                    }
+                }
+                multi_queue::earlier_to_wait(
+                    0,
+                    uses,
+                    &[],
+                    |sequence| subs.queue_of(sequence),
+                    finished,
+                )?;
+            }
             #[cfg(feature = "fault-injection")]
             let gate = self.lock_gate();
             #[cfg(feature = "fault-injection")]
@@ -33191,6 +33982,7 @@ mod imp {
         /// `submit_many`・`submit_with_residency_sets` の共通の本体。
         fn submit_records(
             &self,
+            target: Target<'_>,
             mut commands: Vec<CommandEncoder>,
             after: &[SubmitToken],
             wait: &[ImportedSemaphoreHandle],
@@ -33208,12 +34000,16 @@ mod imp {
                 .map(|set| self.residency_set_id(set))
                 .collect::<Result<Vec<u64>, ContractError>>()?;
             let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
+            for id in &ids {
+                self.open.check_queue(*id, target.id)?;
+            }
             let records = self.open.claim(&ids)?;
             for command in &mut commands {
                 command.__backend_disarm_closer();
             }
             let label = self.open.take_label(&ids);
-            self.commit_records(generation, records, label.as_deref(), &sets)
+            let after: Vec<u64> = after.iter().map(|token| token.sequence).collect();
+            self.commit_records(target, &after, generation, records, label.as_deref(), &sets)
         }
 
         /// 閾値の照らしに使う予算。`recommendedMaxWorkingSetSize` のこの時点の値。
@@ -34027,6 +34823,362 @@ mod imp {
                 device,
                 queue,
             )
+        }
+
+        /// 別の queue の先の投入を待つ間の振る舞いを、確定の保留（`hold_commits`）と待ちの仕掛け（`on_queue_wait`）で見る試験（TASK-326 のポインタ）。
+        #[cfg(feature = "native-blocking-wait")]
+        mod added_queue_wait_tests {
+            use super::*;
+            use std::rc::Rc;
+            use std::sync::mpsc;
+            use std::time::{Duration, Instant};
+
+            const LEN: u64 = 64;
+
+            /// `body` を別のスレッドで流し、30 秒を過ぎたら失敗とする（固まりを失敗にする）。
+            fn within(body: impl FnOnce() + Send + 'static) {
+                let limit = Duration::from_secs(30);
+                let (sender, receiver) = mpsc::channel();
+                let handle = std::thread::spawn(move || {
+                    body();
+                    let _ = sender.send(());
+                });
+                if let Err(mpsc::RecvTimeoutError::Timeout) = receiver.recv_timeout(limit) {
+                    panic!("the test body did not end within {limit:?}");
+                }
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+            }
+
+            /// 確定を遅らせる間の guard。落とすと必ず確定し、巻き戻りでも device の破棄が待ちで止まらない。
+            struct Held<'a>(&'a MetalDevice);
+
+            impl<'a> Held<'a> {
+                fn new(device: &'a MetalDevice) -> Self {
+                    device.hold_commits();
+                    Self(device)
+                }
+            }
+
+            impl Drop for Held<'_> {
+                fn drop(&mut self) {
+                    self.0.release_held_commits();
+                }
+            }
+
+            /// 次の queue をまたぐ待ちの直前に `hook` を呼ばせる。`hook` は保留した確定を解かなければならない。
+            fn on_wait(device: &MetalDevice, hook: impl FnOnce(&MetalDevice) + 'static) {
+                *device.on_queue_wait.lock().unwrap() = Some(Box::new(hook));
+            }
+
+            fn waited(device: &MetalDevice) -> bool {
+                device.on_queue_wait.lock().unwrap().is_none()
+            }
+
+            fn added(device: &MetalDevice) -> Box<dyn CommandQueue + '_> {
+                device
+                    .create_queue(&QueueDescriptor::default())
+                    .expect("create_queue")
+            }
+
+            fn buffer(device: &MetalDevice, fill: u8) -> BufferHandle {
+                let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+                let handle = device.allocate(LEN, usage).expect("allocate");
+                device
+                    .upload(&handle, 0, &[fill; LEN as usize])
+                    .expect("upload");
+                handle
+            }
+
+            fn copy(
+                device: &MetalDevice,
+                queue: &dyn CommandQueue,
+                src: &BufferHandle,
+                dst: &BufferHandle,
+            ) -> CommandEncoder {
+                let mut encoder = queue.create_encoder();
+                device
+                    .copy_buffer_to_buffer(&mut encoder, src, 0, dst, 0, LEN)
+                    .expect("copy");
+                encoder
+            }
+
+            fn invalid(result: Result<SubmitToken, ContractError>) {
+                assert!(
+                    matches!(result, Err(ContractError::InvalidArgument(_))),
+                    "{result:?}"
+                );
+            }
+
+            /// 先の投入が 6 秒終わらなくても、後の投入は錠を持たずに待ってから成功し、device を失わない。
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn a_submission_behind_a_long_one_waits_without_locks_and_keeps_the_device() {
+                within(|| {
+                    const HELD: Duration = Duration::from_secs(6);
+                    let device = new_device();
+                    let queue = added(&device);
+                    let (src, mid, dst) =
+                        (buffer(&device, 7), buffer(&device, 0), buffer(&device, 0));
+                    let held = Held::new(&device);
+                    let earlier = device
+                        .submit(copy(&device, &device, &src, &mid), &[])
+                        .expect("first");
+                    on_wait(&device, move |device| {
+                        assert!(device.buffers.try_lock().is_ok());
+                        assert!(device.query_sets.try_lock().is_ok());
+                        assert!(device.pipelines.try_lock().is_ok());
+                        assert!(device.submissions.try_lock().is_ok());
+                        std::thread::sleep(HELD);
+                        assert_eq!(device.poll(earlier), CompletionState::Pending);
+                        device.release_held_commits();
+                    });
+                    let started = Instant::now();
+                    let later = queue
+                        .submit_many(vec![copy(&device, &*queue, &mid, &dst)], &[earlier], &[])
+                        .expect("second");
+                    assert!(waited(&device));
+                    assert!(started.elapsed() >= HELD);
+                    // 呼び出しが戻った時点で、先の投入は終わっている。
+                    assert_eq!(device.poll(earlier), CompletionState::Complete);
+                    queue.wait_blocking(later, None).expect("wait");
+                    device.check_not_lost().expect("device");
+                    assert_eq!(
+                        device.download_blocking(&dst, 0, LEN).expect("download"),
+                        [7; LEN as usize]
+                    );
+                    drop(held);
+                });
+            }
+
+            /// 待つ間に解放されたバッファを使う投入は、待った後の照らし直しで断り、何も積まない。
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn a_buffer_freed_during_the_wait_is_refused_after_it() {
+                within(|| {
+                    let device = new_device();
+                    let queue = added(&device);
+                    let (src, dst) = (buffer(&device, 1), buffer(&device, 0));
+                    let held = Held::new(&device);
+                    let earlier = device
+                        .submit(copy(&device, &device, &src, &dst), &[])
+                        .expect("first");
+                    let encoder = copy(&device, &*queue, &src, &dst);
+                    on_wait(&device, move |device| {
+                        device.free(dst);
+                        device.release_held_commits();
+                    });
+                    invalid(queue.submit_many(vec![encoder], &[earlier], &[]));
+                    assert!(waited(&device));
+                    assert_eq!(device.test_submitted_count(), 1);
+                    assert_eq!(device.test_open_encoder_count(), 0);
+                    drop(held);
+                });
+            }
+
+            /// 待つ間に、渡した印より後の投入が同じバッファを使い始めたら、待った後の照らし直しで断る。
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn a_newer_use_made_during_the_wait_is_refused_after_it() {
+                within(|| {
+                    let device = new_device();
+                    let queue = added(&device);
+                    let (src, dst) = (Rc::new(buffer(&device, 1)), Rc::new(buffer(&device, 0)));
+                    let held = Held::new(&device);
+                    let earlier = device
+                        .submit(copy(&device, &device, &src, &dst), &[])
+                        .expect("first");
+                    let encoder = copy(&device, &*queue, &src, &dst);
+                    let (hook_src, hook_dst) = (Rc::clone(&src), Rc::clone(&dst));
+                    on_wait(&device, move |device| {
+                        device.release_held_commits();
+                        device.hold_commits();
+                        device
+                            .submit(copy(device, device, &hook_src, &hook_dst), &[])
+                            .expect("newer");
+                    });
+                    invalid(queue.submit_many(vec![encoder], &[earlier], &[]));
+                    assert!(waited(&device));
+                    assert_eq!(device.test_submitted_count(), 2);
+                    drop(held);
+                });
+            }
+
+            /// 待つ間に device を失うと、投入は `DeviceLost` で、何も積まない。
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn a_device_lost_during_the_wait_is_reported_after_it() {
+                within(|| {
+                    let device = new_device();
+                    let queue = added(&device);
+                    let held = Held::new(&device);
+                    let earlier = device.submit(device.create_encoder(), &[]).expect("first");
+                    on_wait(&device, |device| {
+                        device
+                            .enter_lost(DeviceLostReason::Unknown, "test")
+                            .expect("lose");
+                        device.release_held_commits();
+                    });
+                    let result = queue.submit_many(vec![queue.create_encoder()], &[earlier], &[]);
+                    assert!(
+                        matches!(result, Err(ContractError::DeviceLost { .. })),
+                        "{result:?}"
+                    );
+                    assert!(waited(&device));
+                    assert_eq!(device.test_submitted_count(), 1);
+                    drop(held);
+                });
+            }
+
+            /// 後の番号の印を渡すと、同じバッファを使う前の投入も待つ。その失敗は、印の投入が成功しても、待った側の失敗になる。
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn the_failure_of_a_use_covered_by_a_later_token_is_inherited() {
+                within(|| {
+                    let device = new_device();
+                    let queue = added(&device);
+                    let (src, dst) = (buffer(&device, 1), buffer(&device, 0));
+                    let held = Held::new(&device);
+                    device.lock_submissions().arm_failure("injected".into());
+                    let used = device
+                        .submit(copy(&device, &device, &src, &dst), &[])
+                        .expect("use");
+                    let token = device.submit(device.create_encoder(), &[]).expect("token");
+                    on_wait(&device, |device| {
+                        device.release_held_commits();
+                    });
+                    let later = queue
+                        .submit_many(vec![copy(&device, &*queue, &src, &dst)], &[token], &[])
+                        .expect("later");
+                    assert!(waited(&device));
+                    assert_ne!(device.poll(used), CompletionState::Pending);
+                    queue.wait_blocking(token, None).expect("token");
+                    assert!(queue.wait_blocking(later, None).is_err());
+                    assert_eq!(queue.poll(later), CompletionState::Lost);
+                    drop(held);
+                });
+            }
+
+            /// 別の queue の終わっていない投入が標本を書く問合せの組は、印なしでは使えず、印を渡せば待ってから使える。
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn a_query_set_in_use_on_another_queue_needs_its_token() {
+                within(|| {
+                    let device = new_device();
+                    let queue = added(&device);
+                    let set = match device
+                        .create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 2))
+                    {
+                        Ok(set) => set,
+                        Err(ContractError::Unsupported { .. }) => {
+                            eprintln!(
+                                "skipped: timestamp query sets are unsupported on this device"
+                            );
+                            return;
+                        }
+                        Err(other) => panic!("unexpected {other:?}"),
+                    };
+                    let write = |queue: &dyn CommandQueue, index: u32| {
+                        let mut encoder = queue.create_encoder();
+                        QuerySetOps::write_timestamp(&device, &mut encoder, &set, index)
+                            .expect("write");
+                        encoder
+                    };
+                    let held = Held::new(&device);
+                    let earlier = device.submit(write(&device, 0), &[]).expect("first");
+                    invalid(queue.submit(write(&*queue, 1), &[]));
+                    on_wait(&device, |device| {
+                        device.release_held_commits();
+                    });
+                    let later = queue
+                        .submit_many(vec![write(&*queue, 1)], &[earlier], &[])
+                        .expect("second");
+                    assert!(waited(&device));
+                    queue.wait_blocking(later, None).expect("wait");
+                    drop(held);
+                });
+            }
+
+            /// 同じ queue の印では呼び出しは待たず、先が終わるまで未完了と答え、先の失敗を引き継ぐ。
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn a_token_of_the_same_queue_does_not_block_and_its_failure_is_inherited() {
+                within(|| {
+                    let device = new_device();
+                    let held = Held::new(&device);
+                    device.lock_submissions().arm_failure("injected".into());
+                    let earlier = device.submit(device.create_encoder(), &[]).expect("first");
+                    on_wait(&device, |_| panic!("the call waited"));
+                    let later = device
+                        .submit_many(vec![device.create_encoder()], &[earlier], &[])
+                        .expect("second");
+                    assert_eq!(device.poll(later), CompletionState::Pending);
+                    drop(held);
+                    assert!(device.wait_blocking(later, None).is_err());
+                });
+            }
+
+            /// 追加の queue の値を落としても忘れても、device の破棄はその queue の仕事の終わりを待つ。
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn destroy_waits_for_the_work_of_a_dropped_or_forgotten_queue() {
+                within(|| {
+                    for forget in [false, true] {
+                        let device = new_device();
+                        let queue = added(&device);
+                        device.hold_commits();
+                        let token = queue.submit(queue.create_encoder(), &[]).expect("submit");
+                        let native = device.lock_submissions().pending[&token.sequence][0].clone();
+                        if forget {
+                            std::mem::forget(queue);
+                        } else {
+                            drop(queue);
+                        }
+                        // 破棄は、保留した確定を解いてから待つ。
+                        Device::destroy(Box::new(device));
+                        assert_eq!(native.status(), MTLCommandBufferStatus::Completed);
+                    }
+                });
+            }
+
+            /// 別の queue の終わっていない投入が読む描画先への描画の投入は拒み、終わった後は通る。
+            /// 描画の投入と描画先の写しは単体試験のビルドだけが受けるので、結合試験ではなくここに置く。
+            #[cfg(all(feature = "fault-injection", feature = "graphics"))]
+            #[test]
+            #[ignore = "requires a Metal device"]
+            fn a_render_submission_is_refused_while_another_queue_uses_its_target() {
+                within(|| {
+                    let device = new_device();
+                    let ops: &dyn GraphicsOps = &device;
+                    let queue = device
+                        .create_queue(&QueueDescriptor::default())
+                        .expect("create_queue");
+                    let target = ops
+                        .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                        .expect("target");
+                    let cleared = ops
+                        .submit_render(ops.create_render_encoder(&target), &[])
+                        .expect("clear");
+                    device.queue().wait_blocking(cleared, None).expect("wait");
+                    // 写しの先には `UPLOAD` の用途が要る。
+                    let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+                    let pixels = device.allocate(64 * 64 * 4, usage).expect("allocate");
+                    let mut encoder = queue.create_encoder();
+                    ops.copy_target_to_buffer(&mut encoder, &target, &pixels, 0)
+                        .expect("copy");
+                    device.arm_gate().expect("gate");
+                    let reading = queue.submit(encoder, &[]).expect("read");
+                    let result = ops.submit_render(ops.create_render_encoder(&target), &[]);
+                    assert!(
+                        matches!(result, Err(ContractError::InvalidArgument(_))),
+                        "{result:?}"
+                    );
+                    queue.wait_blocking(reading, None).expect("wait");
+                    ops.submit_render(ops.create_render_encoder(&target), &[])
+                        .expect("after completion");
+                });
+            }
         }
 
         /// 変換の口を差し込んだ device で WGSL の入力を渡す試験（TASK-496 のポインタ）。
@@ -37958,6 +39110,9 @@ mod imp {
 
                 let retry = std::cell::Cell::new(false);
                 let r = device.commit_records_inner(
+                    device.default_target(),
+                    &[],
+                    &mut EarlierWaits::default(),
                     generation,
                     &mut records,
                     None,
@@ -37973,6 +39128,9 @@ mod imp {
                 device.settle_unsettled_resolves(Some(&touch));
                 retry.set(false);
                 let r = device.commit_records_inner(
+                    device.default_target(),
+                    &[],
+                    &mut EarlierWaits::default(),
                     generation,
                     &mut records,
                     None,
@@ -62710,5 +63868,557 @@ mod wgsl_input_tests {
         ] {
             assert_eq!(fail(&wgsl(SOURCE, "k"), &err), Err(err));
         }
+    }
+}
+
+#[cfg(test)]
+mod added_queue_order_tests {
+    use super::{
+        BufState, CompletionState, CompletionStateEx, ContractError, DEPENDENCY_FAILED, GpuTiming,
+        GroupState, OpenEncoders, ResolveSlot, ResolveState, Submissions, WaitedState,
+        fail_if_listed, failed_slot_keys, group_state_of, pending_deps_to_wait, prune_slots,
+        settle_slot, submission_state_of,
+    };
+    use std::cell::RefCell;
+    use std::collections::{HashMap, HashSet};
+
+    /// 列の各項目は (識別子, 状態)。先頭がその投入の物。
+    type Group = Vec<(u64, BufState)>;
+
+    fn classify(group: &Group) -> GroupState {
+        submission_state_of(group.iter().map(|&(_, state)| state))
+    }
+
+    fn table(entries: &[(u64, &[(u64, BufState)])]) -> Submissions<Group> {
+        let mut table = Submissions::<Group>::new();
+        for &(sequence, group) in entries {
+            table.pending.insert(sequence, group.to_vec());
+        }
+        table
+    }
+
+    #[test]
+    fn a_submission_is_pending_until_every_item_finished() {
+        use BufState::{Done, Failed, Running};
+        assert_eq!(submission_state_of([Running, Failed]), GroupState::Pending);
+        assert_eq!(submission_state_of([Done, Failed]), GroupState::Failed);
+        assert_eq!(submission_state_of([Done, Running]), GroupState::Pending);
+        assert_eq!(submission_state_of([Done, Done]), GroupState::Completed);
+        // 1 本の列は `group_state_of` と同じ。
+        for state in [Done, Failed, Running] {
+            assert_eq!(submission_state_of([state]), group_state_of([state]));
+        }
+    }
+
+    fn item_state(item: &(u64, BufState)) -> BufState {
+        item.1
+    }
+
+    #[test]
+    fn unfinished_dependencies_are_carried_once() {
+        use BufState::{Done, Running};
+        let table = table(&[
+            (1, &[(1, Running)]),
+            (2, &[(2, Running), (1, Running)]),
+            (3, &[(3, Done)]),
+        ]);
+        let (upstream, failure) =
+            table.inherited([1, 2, 3], classify, item_state, |a, b| a.0 == b.0);
+        assert_eq!(upstream, [(1, Running), (2, Running)]);
+        assert_eq!(failure, None);
+    }
+
+    #[test]
+    fn a_failed_dependency_is_inherited_before_and_after_it_is_reclaimed() {
+        use BufState::{Failed, Running};
+        let mut table = table(&[(1, &[(1, Failed)]), (2, &[(2, Running)])]);
+        table.armed.insert(2, "armed".into());
+        let inherit = |table: &Submissions<Group>, of: u64| {
+            table.inherited([of], classify, item_state, |a, b| a.0 == b.0)
+        };
+        assert!(inherit(&table, 1).1.is_some());
+        // 失敗の仕込みのある未完了の先は、説明を引き継ぎ、終わるまで待つ。
+        assert_eq!(
+            inherit(&table, 2),
+            (vec![(2, Running)], Some("armed".into()))
+        );
+        table.reclaim(classify);
+        assert!(!table.pending.contains_key(&1));
+        assert!(inherit(&table, 1).1.is_some());
+    }
+
+    #[test]
+    fn a_finished_item_of_a_dependency_is_not_carried_but_a_failed_one_is() {
+        use BufState::{Done, Failed, Running};
+        let table = table(&[
+            (2, &[(2, Running), (1, Done)]),
+            (4, &[(4, Running), (3, Failed)]),
+        ]);
+        let inherit = |of: u64| table.inherited([of], classify, item_state, |a, b| a.0 == b.0);
+        assert_eq!(inherit(2), (vec![(2, Running)], None));
+        assert_eq!(inherit(4), (vec![(4, Running), (3, Failed)], None));
+    }
+
+    #[test]
+    fn a_long_chain_of_dependencies_holds_only_unfinished_items() {
+        // 列は識別子だけを持ち、状態は別の表から読む（後から完了させるため）。
+        let states = std::cell::RefCell::new(std::collections::HashMap::<u64, BufState>::new());
+        let state = |id: &u64| states.borrow()[id];
+        let classify = |group: &Vec<u64>| submission_state_of(group.iter().map(state));
+        let mut table = Submissions::<Vec<u64>>::new();
+        const IN_FLIGHT: u64 = 3;
+        for sequence in 1..=100u64 {
+            // 直前の投入を `after` にし、`IN_FLIGHT` 件より前の投入は完了させる。
+            if let Some(done) = sequence.checked_sub(IN_FLIGHT) {
+                states.borrow_mut().insert(done, BufState::Done);
+            }
+            states.borrow_mut().insert(sequence, BufState::Running);
+            let (upstream, failure) =
+                table.inherited([sequence - 1], classify, state, |a, b| a == b);
+            assert_eq!(failure, None);
+            let mut group = vec![sequence];
+            group.extend(upstream);
+            assert!(group.len() as u64 <= IN_FLIGHT, "{sequence}: {group:?}");
+            table.pending.insert(sequence, group);
+            table.reclaim(classify);
+        }
+    }
+
+    /// 投入と CPU の解決の偽物。列は command buffer の識別子（投入の番号と同じ）の並びで、先頭が自分の物。
+    /// 解決は本物の `settle_slot` で行い、予定の `bool` は書けるかどうか。
+    struct Chain {
+        table: Submissions<Vec<u64>>,
+        finished: RefCell<HashSet<u64>>,
+        slots: RefCell<HashMap<u64, ResolveSlot<u64, bool>>>,
+    }
+
+    impl Chain {
+        fn new() -> Self {
+            Self {
+                table: Submissions::new(),
+                finished: RefCell::default(),
+                slots: RefCell::default(),
+            }
+        }
+
+        fn classify(&self) -> impl Fn(&Vec<u64>) -> GroupState + Copy + '_ {
+            move |group| {
+                let finished = self.finished.borrow();
+                let observed = submission_state_of(group.iter().map(|id| {
+                    if finished.contains(id) {
+                        BufState::Done
+                    } else {
+                        BufState::Running
+                    }
+                }));
+                settle_slot(
+                    &mut self.slots.borrow_mut(),
+                    &group[0],
+                    observed,
+                    |deps| deps.iter().all(|dep| finished.contains(dep)),
+                    |writes| writes.iter().all(|ok| *ok),
+                )
+            }
+        }
+
+        /// `after` を渡した投入を、本体と同じ順（引き継ぎ、登録、連なりの表、解決の予定）で確定する。
+        /// `resolve` は自分の解決（書けるか、依存の command buffer）。
+        fn submit(&mut self, after: &[u64], resolve: Option<(bool, &[u64])>) -> u64 {
+            let sequence = self.table.next_sequence;
+            let (upstream, failure) = self.table.inherited(
+                after.iter().copied(),
+                self.classify(),
+                |id| {
+                    if self.finished.borrow().contains(id) {
+                        BufState::Done
+                    } else {
+                        BufState::Running
+                    }
+                },
+                |a, b| a == b,
+            );
+            self.table.next_sequence = sequence + 1;
+            let mut group = vec![sequence];
+            group.extend(upstream);
+            self.table.pending.insert(sequence, group);
+            if let Some(detail) = failure {
+                self.table.armed.insert(sequence, detail);
+            }
+            self.table.link(sequence, after, resolve.is_some());
+            if let Some((ok, deps)) = resolve {
+                self.slots.borrow_mut().insert(
+                    sequence,
+                    ResolveSlot {
+                        sequence,
+                        buffer: sequence,
+                        state: ResolveState::Pending(vec![ok]),
+                        deps: deps.to_vec(),
+                    },
+                );
+            }
+            sequence
+        }
+
+        fn finish(&self, ids: &[u64]) {
+            self.finished.borrow_mut().extend(ids);
+        }
+
+        fn state(&self, sequence: u64) -> CompletionState {
+            self.table.state_of(sequence, self.classify())
+        }
+
+        fn reclaim_and_prune(&mut self) {
+            let mut table = std::mem::replace(&mut self.table, Submissions::new());
+            table.reclaim(self.classify());
+            prune_slots(&mut self.slots.borrow_mut(), table.watermark);
+            self.table = table;
+        }
+    }
+
+    #[test]
+    fn a_failed_cpu_resolve_fails_the_submission_behind_it_on_every_path() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], Some((false, &[])));
+        let b = chain.submit(&[a], None);
+        assert_eq!(chain.state(b), CompletionState::Pending);
+        chain.finish(&[a, b]);
+        // `b` だけを先に問い合わせても、`a` の解決を済ませて失敗と答える。
+        assert_eq!(chain.state(b), CompletionState::Lost);
+        let classify = chain.classify();
+        let table = &chain.table;
+        assert_eq!(
+            table.state_ex_of(b, classify),
+            CompletionStateEx::RuntimeError
+        );
+        assert_eq!(table.timing_of(b, classify), GpuTiming::Unavailable);
+        assert!(table.is_finished(b, classify));
+        assert!(matches!(
+            table.waited_state(b, classify),
+            WaitedState::Failed(Some(detail)) if detail == DEPENDENCY_FAILED
+        ));
+        // `Drop` の分類（書けなかった項目の一覧で先頭を照らす）でも、後の投入は失敗になる。
+        let failed = failed_slot_keys(&chain.slots.borrow());
+        let at_drop = |group: &Vec<u64>| {
+            fail_if_listed(&failed, group.first().copied(), GroupState::Completed)
+        };
+        assert_eq!(table.state_of(b, at_drop), CompletionState::Lost);
+        // 次に登録する投入は、登録の時点で説明を引き継ぐ。
+        let c = chain.submit(&[b], None);
+        assert_eq!(
+            chain.table.armed.get(&c).map(String::as_str),
+            Some(DEPENDENCY_FAILED)
+        );
+    }
+
+    #[test]
+    fn a_failed_cpu_resolve_is_inherited_after_it_is_reclaimed_and_pruned() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], Some((false, &[])));
+        let b = chain.submit(&[a], None);
+        chain.finish(&[a]);
+        chain.reclaim_and_prune();
+        assert!(!chain.table.pending.contains_key(&a));
+        assert!(chain.slots.borrow().is_empty());
+        let late = chain.submit(&[a], None);
+        assert_eq!(chain.state(b), CompletionState::Pending);
+        chain.finish(&[b, late]);
+        for sequence in [b, late] {
+            assert_eq!(chain.state(sequence), CompletionState::Lost);
+        }
+        chain.reclaim_and_prune();
+        assert!(matches!(
+            chain.table.waited_state(b, chain.classify()),
+            WaitedState::Failed(Some(detail)) if detail == DEPENDENCY_FAILED
+        ));
+        assert!(chain.table.linked.is_empty());
+    }
+
+    #[test]
+    fn a_failed_cpu_resolve_passes_through_two_links() {
+        // `u` が GPU で走っている間に連ねる場合と、GPU は終わって解決だけが残る間に連ねる場合。
+        for u_ran_before_b in [false, true] {
+            let mut chain = Chain::new();
+            let other = chain.submit(&[], None);
+            let u = chain.submit(&[], Some((false, &[other])));
+            let a = chain.submit(&[u], None);
+            if u_ran_before_b {
+                chain.finish(&[u]);
+            }
+            let b = chain.submit(&[a], None);
+            chain.finish(&[u, a, b]);
+            // `u` の解決は依存を待つので、まだ誰も失敗と答えない。
+            assert_eq!(chain.state(b), CompletionState::Pending);
+            assert!(!chain.table.is_finished(b, chain.classify()));
+            chain.finish(&[other]);
+            for sequence in [b, a, u] {
+                assert_eq!(chain.state(sequence), CompletionState::Lost);
+            }
+            assert_eq!(chain.state(other), CompletionState::Complete);
+        }
+    }
+
+    #[test]
+    fn a_successful_cpu_resolve_completes_the_chain_and_reclaiming_drops_the_rows() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], Some((true, &[])));
+        let b = chain.submit(&[a], None);
+        assert_eq!(chain.table.linked.len(), 2);
+        chain.finish(&[a, b]);
+        assert_eq!(chain.state(b), CompletionState::Complete);
+        chain.reclaim_and_prune();
+        assert!(chain.table.linked.is_empty());
+        assert_eq!(chain.state(b), CompletionState::Complete);
+    }
+
+    #[test]
+    fn submissions_without_a_cpu_resolve_are_not_linked() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], None);
+        chain.submit(&[a], None);
+        assert!(chain.table.linked.is_empty());
+    }
+
+    /// 待つ側が受け取る列と、その解決の依存を全部終わらせれば、答えは未完了でなくなる。
+    #[test]
+    fn waiting_for_the_listed_groups_and_their_dependencies_settles_the_answer() {
+        let mut chain = Chain::new();
+        let other = chain.submit(&[], None);
+        let u = chain.submit(&[], Some((true, &[other])));
+        chain.finish(&[u]);
+        let a = chain.submit(&[u], None);
+        chain.finish(&[a]);
+        let b = chain.submit(&[a], None);
+        let groups: Vec<Vec<u64>> = chain
+            .table
+            .groups_to_wait([b])
+            .into_iter()
+            .cloned()
+            .collect();
+        assert_eq!(groups.iter().map(|g| g[0]).collect::<Vec<_>>(), [u, a, b]);
+        for group in &groups {
+            chain.finish(group);
+            let deps = pending_deps_to_wait(
+                &chain.slots.borrow(),
+                &group[0],
+                |dep| chain.finished.borrow().contains(dep),
+                |_| true,
+            );
+            chain.finish(&deps);
+        }
+        assert_eq!(chain.state(b), CompletionState::Complete);
+    }
+
+    #[test]
+    fn a_callback_behind_a_failed_cpu_resolve_receives_lost() {
+        let mut chain = Chain::new();
+        let a = chain.submit(&[], Some((false, &[])));
+        let b = chain.submit(&[a], None);
+        let mut table = std::mem::replace(&mut chain.table, Submissions::new());
+        assert!(
+            table
+                .register(b, 1, 1, Box::new(|_| {}), chain.classify())
+                .is_none()
+        );
+        chain.finish(&[a, b]);
+        let ready = table.take_terminal(1, chain.classify());
+        let states: Vec<CompletionState> = ready.iter().map(|(_, _, state)| *state).collect();
+        assert_eq!(states, [CompletionState::Lost]);
+    }
+
+    #[test]
+    fn a_very_long_chain_is_answered_without_recursion() {
+        const LINKS: u64 = 50_000;
+        let mut chain = Chain::new();
+        chain.submit(&[], Some((false, &[])));
+        // 列の引き継ぎを通すと長さの二乗に膨らむので、表を直接組む。
+        for sequence in 2..=LINKS {
+            chain.table.pending.insert(sequence, vec![sequence]);
+            chain.table.link(sequence, &[sequence - 1], false);
+        }
+        chain.table.next_sequence = LINKS + 1;
+        chain.finish(&(1..=LINKS).collect::<Vec<_>>());
+        assert_eq!(chain.state(LINKS), CompletionState::Lost);
+        chain.reclaim_and_prune();
+        assert!(chain.table.pending.is_empty());
+        assert!(chain.table.linked.is_empty());
+        assert_eq!(chain.table.failed.entries.len(), LINKS as usize);
+    }
+
+    /// 本体（macOS だけで組む）の待つ 3 か所は、連なる先の列も集め、連なりの表にも載せる。
+    #[test]
+    fn every_waiter_collects_the_groups_of_the_chain() {
+        let inner = body("fn commit_records_inner(");
+        at(&inner, "earlier.groups=subs.groups_to_wait(");
+        let pushed = at(&inner, "subs.pending.insert(sequence,group);");
+        let linked = at(
+            &inner,
+            "subs.link(sequence,after.iter().chain(&earlier.sequences),resolves);",
+        );
+        assert!(pushed < linked);
+        at(&body("fn read_after_wait("), "subs.groups_to_wait(");
+        at(&body("fn wait_for_completion("), ".groups_to_wait(");
+    }
+
+    #[test]
+    fn an_open_encoder_is_accepted_only_by_the_queue_that_made_it() {
+        let open = OpenEncoders::new();
+        open.lock().insert(7, Vec::new());
+        open.lock().insert(8, Vec::new());
+        open.set_owner(8, 1);
+        assert!(open.check_queue(7, 0).is_ok());
+        assert!(open.check_queue(8, 1).is_ok());
+        for (id, queue) in [(7, 1), (8, 0), (8, 2)] {
+            assert!(matches!(
+                open.check_queue(id, queue),
+                Err(ContractError::InvalidArgument(_))
+            ));
+        }
+        // 開いていない識別子は、呼び出し先の照らしに任せる。
+        assert!(open.check_queue(9, 1).is_ok());
+        open.claim(&[8]).expect("claim");
+        assert!(open.lock_owners().is_empty());
+    }
+
+    #[test]
+    fn the_queue_of_a_submission_is_known_until_it_is_reclaimed() {
+        use BufState::{Done, Running};
+        let mut table = table(&[(1, &[(1, Done)]), (2, &[(2, Running)])]);
+        table.added_queues.insert(1, 5);
+        table.added_queues.insert(2, 6);
+        assert_eq!([1, 2, 3].map(|s| table.queue_of(s)), [5, 6, 0]);
+        table.reclaim(classify);
+        assert_eq!([1, 2].map(|s| table.queue_of(s)), [0, 6]);
+        assert_eq!(table.added_queues.len(), 1);
+    }
+
+    /// `imp` の関数の、コメントを除いた字句。`head` は字下げの後の宣言の始まりで、最初に見つかった物を読む。
+    fn body(head: &str) -> String {
+        let source = include_str!("backend_metal.rs");
+        let start = source.find(&format!("\n        {head}")).expect(head);
+        let text = &source[start + 1..];
+        let end = text.find("\n        }\n").expect("the end of the function");
+        text[..end]
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//"))
+            .flat_map(|line| line.chars().filter(|c| !c.is_whitespace()))
+            .collect()
+    }
+
+    fn at(text: &str, part: &str) -> usize {
+        assert_eq!(text.matches(part).count(), 1, "{part}");
+        text.find(part).unwrap()
+    }
+
+    /// 投入の外側のループは、錠を取らずに待ち、待った後は照らしの最初（解決の待ち）へ戻る。
+    #[test]
+    fn the_wait_for_an_earlier_submission_holds_no_lock_and_restarts_every_check() {
+        let outer = body("fn commit_records(");
+        assert!(!outer.contains("lock"), "{outer}");
+        let start = at(&outer, "loop{self.settle_unsettled_resolves(Some(&touch));");
+        let check = at(&outer, "self.commit_records_inner(");
+        let wait = at(
+            &outer,
+            "if!retry.get(){returnresult;}self.wait_for_earlier(std::mem::take(&mutearlier.groups))?;}",
+        );
+        assert!(start < check && check < wait);
+
+        // 錠は、試験の仕掛けを取り出す 1 つだけ。最後にロストを照らす。
+        let wait = body("fn wait_for_earlier(");
+        assert_eq!(wait.matches(".lock()").count(), 1);
+        assert!(!wait.contains("self.lock_"), "{wait}");
+        assert!(at(&wait, ".on_queue_wait.lock()") < at(&wait, "self.wait_group(group);"));
+        assert!(wait.ends_with("self.check_not_lost()"), "{wait}");
+        // 待つ関数が取る錠は、依存を写す間の解決の表だけ。
+        let group = body("fn wait_group(");
+        assert_eq!(group.matches("lock").count(), 1);
+        assert!(at(&group, "&self.lock_cpu_resolves(),") < at(&group, "dep.waitUntilCompleted();"));
+    }
+
+    /// 錠の中の本体は待たない。queue をまたぐ照らしは、記録を取り出す前・command buffer を作る前に済ませる。
+    #[test]
+    fn the_locked_part_of_a_submission_never_waits_and_checks_before_taking_the_records() {
+        let inner = body("fn commit_records_inner(");
+        for word in ["waitUntilCompleted", "wait_group", "wait_for_earlier"] {
+            assert!(!inner.contains(word), "{word}");
+        }
+        let locked = at(&inner, "letmutbuffers=self.lock_buffers();");
+        let check = at(&inner, "multi_queue::earlier_to_wait(");
+        let refused = at(
+            &inner,
+            "earlier.sequences.extend(waits);retry.set(true);returnErr(",
+        );
+        let taken = at(&inner, "std::mem::take(records)");
+        let made = at(&inner, "letbuffer=target_queue.queue.");
+        let inherited = at(&inner, "after.iter().chain(&earlier.sequences).copied(),");
+        let order = [locked, check, refused, taken, made, inherited];
+        assert!(order.is_sorted(), "{order:?}");
+        // バッファの表の錠は、照らしから確定まで放さない（放すのは、ロストを見つけて戻る所だけ）。
+        assert_eq!(inner.matches("drop(buffers)").count(), 1);
+        // 確定の前に、投入した queue の番号を覚える（抜けると、どの使用も既定の queue の物に見える）。
+        let noted = at(
+            &inner,
+            "iftarget_queue.id!=0{subs.added_queues.insert(sequence,target_queue.id);}",
+        );
+        assert!(at(&inner, "subs.pending.insert(sequence,group);") < noted);
+        assert!(noted < at(&inner, "self.commit_or_hold(&buffer);"));
+        // 別の queue の記録先は、記録を表から外す前に断る。
+        for (head, check) in [
+            (
+                "fn submit_one(",
+                "self.open.check_queue(ids[0],target.id)?;",
+            ),
+            (
+                "fn submit_records(",
+                "self.open.check_queue(*id,target.id)?;",
+            ),
+        ] {
+            let text = body(head);
+            assert!(at(&text, check) < at(&text, "self.open.claim(&ids)?"));
+        }
+        // 描画の投入は印を受けないので、終わっていない使用を断るだけで待たない。
+        let render = body("fn commit_render_inner(");
+        let check = at(&render, "multi_queue::earlier_to_wait(0,uses,&[],");
+        assert!(check < at(&render, "subs.next_sequence=next;"));
+        assert!(!render.contains("waitUntilCompleted"));
+    }
+
+    /// 追加の queue は、作った記録先に自分の番号を付け、投入の 3 つの口は自分の queue へ積む。
+    #[test]
+    fn an_added_queue_marks_its_encoders_and_submits_to_itself() {
+        let source = include_str!("backend_metal.rs");
+        let head = "\n    impl CommandQueue for MetalAddedQueue<'_> {\n";
+        let text = &source[source.find(head).expect("the impl")..];
+        let text: String = text[..text.find("\n    }\n").expect("the end")]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        at(
+            &text,
+            "self.device.open.set_owner(encoder.__backend_id(),self.id);",
+        );
+        assert_eq!(text.matches("(self.target(),commands,").count(), 3);
+        assert_eq!(text.matches("fnsubmit").count(), 3);
+        assert!(!text.contains("default_target"));
+    }
+
+    /// 記録先を作った queue の照らしは、どの操作でもロストの照らしの直後に置く（失った device では先に `DeviceLost` を返す）。
+    #[test]
+    fn the_loss_check_precedes_the_check_of_the_encoder_queue() {
+        let lines: Vec<&str> = include_str!("backend_metal.rs")
+            .lines()
+            .map(str::trim)
+            .collect();
+        let mut checks = 0;
+        for pair in lines.windows(2) {
+            let loss = match pair[1] {
+                "self.check_queue(encoder)?;" => "self.device.check_not_lost()?;",
+                "self.open.check_queue(encoder.__backend_id(), 0)?;" => "self.check_not_lost()?;",
+                _ => continue,
+            };
+            assert_eq!(pair[0], loss);
+            checks += 1;
+        }
+        assert_eq!(checks, 12);
     }
 }

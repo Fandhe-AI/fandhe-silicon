@@ -287,6 +287,10 @@ name = "backend_metal_device"
 required-features = ["backend-metal", "native-blocking-wait"]
 
 [[test]]
+name = "backend_metal_multi_queue"
+required-features = ["backend-metal", "fault-injection", "native-blocking-wait"]
+
+[[test]]
 name = "backend_metal_device_lost"
 required-features = ["backend-metal", "native-blocking-wait", "fault-injection"]
 

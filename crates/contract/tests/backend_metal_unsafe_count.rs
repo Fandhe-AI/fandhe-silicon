@@ -62,6 +62,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/multi_queue.rs",
+        source: include_str!("../src/backend_metal/multi_queue.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/residency.rs",
         source: include_str!("../src/backend_metal/residency.rs"),
         expected: UnsafeCounts::ZERO,

@@ -178,6 +178,9 @@ pub trait Device: Capabilities + Any {
     ///
     /// 返す値は device を借りる。値を手放した後は device を壊せる。
     ///
+    /// Metal の背後実装では、別の列の投入の印を [`CommandQueue::submit_many`] の `after` に渡すと、その呼び出しは、
+    /// 先の投入が終わるまで戻らない。この待ちに期限は無い。
+    ///
     /// ```no_run
     /// use fandhe_silicon_core::device::Device;
     /// use fandhe_silicon_core::execution::QueueDescriptor;
