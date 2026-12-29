@@ -91,6 +91,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | `crates/core/tests/validation_layer_checks.rs` の `map_async_checks_the_usage_of_its_direction`・`a_loss_reported_by_unmap_or_a_view_stops_the_checks` | 用途の照らしと、`DeviceLost` を受けた後に照らしが止まること |
 | `crates/contract/tests/memory_map_ports_source.rs` | Vulkan・CUDA の背後実装の本体が上の表の形であることと、Metal がメモリを貸す前と、バッファに触れる所で照らすこと（ソースを読む。device は開かない） |
 | `crates/contract/src/map_ledger.rs` の単体試験 | 対応付けの状態と貸し出しの数え（device は開かない） |
+| `crates/contract/src/backend_metal.rs` の単体試験 `a_held_release_stays_until_the_view_returns` | 残す判定が真の手放しの項目は、使った投入が終わっていても外れないこと（device は開かない） |
 | `crates/contract/src/backend_metal/imp/buffer_map_device_tests.rs` | Metal の上の節の動き（Metal の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_gl/device.rs` の単体試験 `every_other_operation_is_unsupported_and_calls_no_gl_function`・`a_missing_mark_loses_the_device_and_a_release_still_deletes_later` | GL の背後実装の返し（ロストの前は `Unsupported`、後は `DeviceLost`）。模擬の GL を使う |
 
@@ -101,6 +102,7 @@ cargo test -p fandhe-silicon-core --all-features --test memory_map_ports --test 
 cargo test -p fandhe-silicon-core --all-features --lib stub_device
 cargo test -p fandhe-silicon-contract --test memory_map_ports_source
 cargo test -p fandhe-silicon-contract --features backend-metal --lib map_ledger
+cargo test -p fandhe-silicon-contract --features backend-metal --lib a_held_release_stays_until_the_view_returns
 cargo test -p fandhe-silicon-contract --features backend-metal --lib buffer_map_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-gl --lib backend_gl::device
 cargo test -p fandhe-silicon-core --all-features --doc memory::ops
