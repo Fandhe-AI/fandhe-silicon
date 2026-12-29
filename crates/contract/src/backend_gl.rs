@@ -21,6 +21,7 @@ mod fence;
 mod format;
 mod gl;
 mod info;
+mod map_views;
 mod mapping;
 mod pipeline_input;
 mod query;
