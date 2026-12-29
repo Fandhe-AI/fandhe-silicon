@@ -963,7 +963,7 @@ mod tests {
         assert_eq!(counts(&device), [0, 2]);
         let ((), calls) = fixture.during(|| {
             for command in &recordings[0] {
-                device.run(&gl, command);
+                device.run(&gl, command).unwrap();
             }
         });
         assert_calls(

@@ -19,6 +19,7 @@ mod readback;
 mod samplers;
 mod submission;
 mod textures;
+mod transfers;
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
@@ -275,6 +276,8 @@ struct LiveBuffer {
     /// ハンドルに載せた世代。ロストで device の世代が変わっても、解放できるように控える。
     generation: u64,
     byte_len: u64,
+    /// 確保のときの用途。記録の時点の照らしと、束縛する target を決める。
+    usage: BufferUsage,
     /// GL の buffer の名前。CPU 側のメモリだけのバッファには無い。
     name: Option<Buffer>,
     /// CPU 側のメモリ。`glBufferStorage` を使えない context の、map の read か write を含むバッファだけが持つ。
@@ -286,9 +289,8 @@ struct LiveBuffer {
 /// 解放を受け付けて、`glDeleteBuffers` を呼べていないバッファ 1 つ。
 struct DoomedBuffer {
     id: u64,
-    name: Option<Buffer>,
-    /// `LiveBuffer` の欄と同じ。この投入の完了を確かめるまで消さない。
-    last_use: u64,
+    /// 解放の前の中身。`last_use` の投入の完了を確かめるまで、GL の名前も CPU 側のメモリも残す。
+    buffer: LiveBuffer,
 }
 
 /// バッファの表。
@@ -301,15 +303,30 @@ struct Buffers {
 }
 
 impl Buffers {
-    /// `id` の GL の名前。GL の buffer を持たないバッファは `None`。
-    ///
-    /// 解放を受け付けていても、消すまでは在る。消した後と知らない識別子では panic する。
-    fn name(&self, id: u64) -> Option<&Buffer> {
+    /// `id` のバッファ。解放を受け付けていても、消すまでは在る。消した後と知らない識別子では panic する。
+    fn held(&self, id: u64) -> &LiveBuffer {
         let doomed = || self.doomed.iter().find(|buffer| buffer.id == id);
-        let live = self.live.get(&id).map(|buffer| &buffer.name);
-        live.or_else(|| doomed().map(|buffer| &buffer.name))
+        self.live
+            .get(&id)
+            .or_else(|| doomed().map(|buffer| &buffer.buffer))
             .expect("a checked buffer stays in the table while the turn is held")
-            .as_ref()
+    }
+
+    /// `held` と同じバッファの、書き込める借用。
+    fn held_mut(&mut self, id: u64) -> &mut LiveBuffer {
+        let doomed = &mut self.doomed;
+        self.live
+            .get_mut(&id)
+            .or_else(|| {
+                let found = doomed.iter_mut().find(|buffer| buffer.id == id);
+                found.map(|buffer| &mut buffer.buffer)
+            })
+            .expect("a checked buffer stays in the table while the turn is held")
+    }
+
+    /// `id` の GL の名前。GL の buffer を持たないバッファは `None`。扱いは `held` と同じ。
+    fn name(&self, id: u64) -> Option<&Buffer> {
+        self.held(id).name.as_ref()
     }
 }
 
@@ -595,16 +612,30 @@ impl GlDevice {
         // メモリ不足の後の GL の状態は決まっていないので、写す前に読む。
         check_errors(gl)?;
 
+        self.copy_zeros(gl, zero_buffer, plan.target, 0, size);
+        check_errors(gl)
+    }
+
+    /// `target` に束縛したバッファの `offset` から `size` バイトへ、0 で埋めたバッファを分けて写す。終わりに `target` の束縛を解く。
+    ///
+    /// 呼び手は、範囲がバッファに収まることを確かめてから呼ぶ。
+    fn copy_zeros(
+        &self,
+        gl: &Current<'_>,
+        zero_buffer: &Buffer,
+        target: Target,
+        offset: i32,
+        size: i32,
+    ) {
         gl.bind_buffer(Target::CopyRead, Some(zero_buffer));
         let chunk = i32::try_from(ZERO_BUFFER_SIZE).expect("the zero buffer size fits in i32");
-        let mut offset = 0;
-        while offset < size {
-            let len = chunk.min(size - offset);
-            gl.copy_to_buffer(plan.target, offset, len);
-            offset += len;
+        let mut done = 0;
+        while done < size {
+            let len = chunk.min(size - done);
+            gl.copy_to_buffer(target, offset + done, len);
+            done += len;
         }
-        gl.bind_buffer(plan.target, None);
-        check_errors(gl)
+        gl.bind_buffer(target, None);
     }
 
     /// 投入の完了を確かめてから、解放を受け付けた物を GL から消す。順番を取っている間に呼ぶ。
@@ -621,8 +652,8 @@ impl GlDevice {
         let confirmed = self.confirmed_submission();
         let mut buffers = self.lock_buffers();
         let Buffers { doomed, blocks, .. } = &mut *buffers;
-        for buffer in doomed.extract_if(.., |buffer| buffer.last_use <= confirmed) {
-            if let Some(name) = buffer.name {
+        for buffer in doomed.extract_if(.., |doomed| doomed.buffer.last_use <= confirmed) {
+            if let Some(name) = buffer.buffer.name {
                 gl.delete_buffer(name);
             }
             blocks.record_returned(&self.counts, buffer.id);
@@ -661,11 +692,7 @@ impl GlDevice {
                 return;
             }
             if let Some(buffer) = buffers.live.remove(&id) {
-                buffers.doomed.push(DoomedBuffer {
-                    id,
-                    name: buffer.name,
-                    last_use: buffer.last_use,
-                });
+                buffers.doomed.push(DoomedBuffer { id, buffer });
                 self.counts.record_freed();
             }
         }
@@ -699,7 +726,7 @@ impl Drop for GlDevice {
             textures.delete_all(&gl);
             samplers.delete_all(&gl);
             query_sets.delete_all(&gl);
-            let doomed = buffers.doomed.into_iter().filter_map(|buffer| buffer.name);
+            let doomed = buffers.doomed.into_iter().filter_map(|d| d.buffer.name);
             let live = buffers.live.into_values().filter_map(|buffer| buffer.name);
             for name in doomed.chain(live) {
                 gl.delete_buffer(name);
@@ -854,6 +881,7 @@ impl MemoryOps for GlDevice {
         let live = LiveBuffer {
             generation,
             byte_len,
+            usage,
             name,
             memory,
             last_use: 0,
@@ -920,12 +948,12 @@ impl MemoryOps for GlDevice {
 
     fn clear_buffer(
         &self,
-        _: &mut CommandEncoder,
-        _: &BufferHandle,
-        _: u64,
-        _: u64,
+        encoder: &mut CommandEncoder,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
     ) -> Result<(), ContractError> {
-        Err(self.refuse("clear_buffer"))
+        self.record_clear(encoder, buffer, offset, size)
     }
 
     fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {
@@ -1799,10 +1827,6 @@ mod tests {
                     .err(),
                 "copy_buffer_to_buffer",
             ),
-            (
-                memory.clear_buffer(&mut encoder, &buffer(), 0, 4).err(),
-                "clear_buffer",
-            ),
             (memory.create_residency_set().err(), "create_residency_set"),
             (
                 memory.residency_set_add(&set(), &buffer()).err(),
@@ -2519,22 +2543,29 @@ mod tests {
         }
     }
 
-    /// 公開の記録の操作は `Unsupported`。内側の `set_bind_group` が記録する束縛の命令はバッファの識別子を持つが、解放を遅らせず、解放した後の投入は `InvalidArgument` になる。このため、記録中の記録先があっても、解放はすぐに消してよい。
+    /// 公開の `copy_buffer_to_buffer` は `Unsupported`。公開の `clear_buffer` と内側の `set_bind_group` が記録する命令はバッファの識別子を持つが、解放を遅らせず、解放した後の投入は `InvalidArgument` になる。このため、記録中の記録先があっても、解放はすぐに消してよい。
     #[test]
     fn a_release_does_not_wait_for_an_open_recording() {
         let fixture = Fixture::new(allocating(2));
         let device = fixture.open().unwrap();
-        let first = device.allocate(4, PLAIN).unwrap();
+        let first = device.allocate(4, PLAIN | BufferUsage::UPLOAD).unwrap();
         let second = device.allocate(4, PLAIN).unwrap();
+        let id = first.__backend_id();
         let mut encoder = device.create_encoder();
         let copied = device.copy_buffer_to_buffer(&mut encoder, &first, 0, &second, 0, 4);
         assert_eq!(copied.err(), Some(unsupported("copy_buffer_to_buffer")));
         let cleared = device.clear_buffer(&mut encoder, &first, 0, 4);
-        assert_eq!(cleared.err(), Some(unsupported("clear_buffer")));
-        let recorded = device.encoders.finish(&[encoder.__backend_id()]);
-        assert_eq!(recorded, Ok(vec![vec![]]));
+        assert_eq!(cleared, Ok(()));
         let ((), calls) = fixture.source.simulation.during(|| device.free(first));
         assert_calls(&calls, &[MARK, DELETE_61]);
+        // 記録の列に載るのは、受け付けた命令だけ。
+        let recorded = device.encoders.finish(&[encoder.__backend_id()]);
+        let clear = Command::ClearBuffer {
+            buffer: id,
+            offset: 0,
+            size: 4,
+        };
+        assert_eq!(recorded, Ok(vec![vec![clear]]));
     }
 
     #[test]

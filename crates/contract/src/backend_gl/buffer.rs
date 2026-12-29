@@ -79,6 +79,15 @@ pub(super) fn gl_size(byte_len: u64) -> Option<i32> {
     i32::try_from(byte_len).ok()
 }
 
+/// 用途のバッファを束縛する target。
+pub(super) fn target_of(usage: BufferUsage) -> Target {
+    if usage.contains(BufferUsage::INDEX) {
+        Target::ElementArray
+    } else {
+        Target::Array
+    }
+}
+
 /// 用途から確保の呼び方を選ぶ。用途の値では断らない。
 ///
 /// - `storage`: `glBufferStorage` を使えるか。
@@ -111,11 +120,7 @@ pub(super) fn choose(usage: BufferUsage, storage: bool, coherent: bool) -> Optio
     };
 
     Some(Plan {
-        target: if usage.contains(BufferUsage::INDEX) {
-            Target::ElementArray
-        } else {
-            Target::Array
-        },
+        target: target_of(usage),
         allocation,
         // `glBufferStorage` はこの旗を受けずにエラーにするので、対応付けの側だけに足す。
         map_flags: mapped | when(write && !coherent, GL_MAP_FLUSH_EXPLICIT_BIT),

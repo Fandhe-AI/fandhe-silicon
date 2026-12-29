@@ -103,8 +103,15 @@ pub(super) struct Submissions {
     /// sync を作り終えた最後の投入。`last` はこれより先に進むので、待てる投入はここまで。
     signaled: u64,
     fence: Fence<Arc<SyncObject>>,
-    /// 完了しても失敗と答える投入と、読んだエラーの名前。
-    failed: BTreeMap<u64, String>,
+    /// 完了しても失敗と答える投入。
+    failed: BTreeMap<u64, Failure>,
+}
+
+/// 失敗を控えた投入が返す `BackendFailure` の中身。
+struct Failure {
+    op: &'static str,
+    /// 読んだ GL のエラーの名前か、命令を実行しなかった理由。
+    detail: String,
 }
 
 /// 投入が使う物の表。錠は、欄の順に取る。
@@ -215,6 +222,8 @@ impl GlDevice {
 
         let gl = self.enter()?;
         let number = self.start_submission(&gl, &recordings)?;
+        // 範囲が合わなくて実行しなかった最初の命令の操作の名前。残りの命令は続ける。
+        let mut unfit = None;
         for (recording, label) in recordings.iter().zip(&labels) {
             self.restore_state(&gl);
             let label = label.as_deref();
@@ -223,7 +232,9 @@ impl GlDevice {
                 None => false,
             };
             for command in recording {
-                self.run(&gl, command);
+                if let Err(op) = self.run(&gl, command) {
+                    unfit.get_or_insert(op);
+                }
             }
             if grouped {
                 gl.pop_debug_group();
@@ -251,8 +262,21 @@ impl GlDevice {
         {
             let mut submissions = self.lock_submissions();
             submissions.confirmed = completed;
-            if !errors.is_empty() {
-                submissions.failed.insert(number, error_names(&errors));
+            let failure = match unfit {
+                Some(op) => Some(Failure {
+                    op,
+                    detail: format!(
+                        "a recorded range does not fit the buffer (GL errors: [{}])",
+                        error_names(&errors)
+                    ),
+                }),
+                None => (!errors.is_empty()).then(|| Failure {
+                    op: OP,
+                    detail: error_names(&errors),
+                }),
+            };
+            if let Some(failure) = failure {
+                submissions.failed.insert(number, failure);
             }
         }
         self.delete_unused(&gl);
@@ -332,7 +356,9 @@ impl GlDevice {
     }
 
     /// 命令を 1 つ実行する。使う物は `start_submission` が確かめていて、順番を放すまで消えない。
-    pub(super) fn run(&self, gl: &Current<'_>, command: &Command) {
+    ///
+    /// `Err` は、範囲が表の長さに収まらず、何も書かなかった命令の操作の名前。
+    pub(super) fn run(&self, gl: &Current<'_>, command: &Command) -> Result<(), &'static str> {
         match *command {
             Command::Bind { .. } => unreachable!("start_submission refuses it"),
             Command::BeginQuery { set, index } => self.lock_query_sets().begin(gl, set, index),
@@ -340,6 +366,11 @@ impl GlDevice {
             Command::WriteTimestamp { set, index } => {
                 self.lock_query_sets().write_timestamp(gl, set, index);
             }
+            Command::ClearBuffer {
+                buffer,
+                offset,
+                size,
+            } => return self.run_clear(gl, buffer, offset, size),
             #[cfg(test)]
             Command::Numbered(_) | Command::Use(_) => {}
             #[cfg(test)]
@@ -347,6 +378,7 @@ impl GlDevice {
                 gl.bind_buffer(Target::CopyRead, self.lock_buffers().name(id));
             }
         }
+        Ok(())
     }
 
     /// sync を作れなかった投入の失敗。完了を知る手段が無いので、エラーの種類によらずロストへ移す。
@@ -591,11 +623,11 @@ impl GlDevice {
             Err(ContractError::InvalidArgument(
                 "the token was not returned by a submission".to_owned(),
             ))
-        } else if let Some(names) = submissions.failed.get(&number) {
+        } else if let Some(failure) = submissions.failed.get(&number) {
             Err(ContractError::BackendFailure {
-                op: OP,
+                op: failure.op,
                 backend: BACKEND,
-                detail: names.clone(),
+                detail: failure.detail.clone(),
             })
         } else {
             Ok(())
@@ -1028,7 +1060,7 @@ mod tests {
             // 順番は投入が持っているので、解放は消さずに戻る。
             device.free(first);
             assert!(!device.lock_buffers().live.contains_key(&id));
-            device.run(&gl, &recordings[0][0]);
+            device.run(&gl, &recordings[0][0]).unwrap();
         });
         assert_calls(&calls, &[MARK, BIND_61]);
         assert_eq!(device.pending_release_count(), Some(1));
@@ -1147,7 +1179,7 @@ mod tests {
             assert_eq!(states(), expected);
         }
         assert_eq!(
-            device.lock_submissions().failed[&failed.sequence],
+            device.lock_submissions().failed[&failed.sequence].detail,
             "GL_INVALID_VALUE, GL_INVALID_ENUM"
         );
         fixture.assert_errors_read();
@@ -1680,7 +1712,7 @@ mod tests {
                 .lock_submissions()
                 .failed
                 .get(&token.sequence)
-                .cloned();
+                .map(|failure| failure.detail.clone());
             let expected = failed.then(|| "GL_INVALID_ENUM".to_owned());
             assert_eq!(kept, expected);
             let unused = fixture.source.simulation.unused_answers();
