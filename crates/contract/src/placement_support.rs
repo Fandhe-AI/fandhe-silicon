@@ -154,6 +154,10 @@ macro_rules! refuse_managed_memory_ops {
     ($backend:expr) => {
         refuse_managed_memory_ops!(@op $backend, prefetch_buffer, "prefetch_buffer", fandhe_silicon_core::memory::MemoryLocation);
         refuse_managed_memory_ops!(@op $backend, advise_buffer, "advise_buffer", fandhe_silicon_core::memory::MemoryAdvice);
+        refuse_managed_memory_ops!(discard $backend);
+    };
+    // 捨てる 2 つだけ。移す・助言するを自分で持つ背後実装が使う。
+    (discard $backend:expr) => {
         refuse_managed_memory_ops!(@op $backend, discard_buffer, "discard_buffer");
         refuse_managed_memory_ops!(@op $backend, discard_and_prefetch_buffer, "discard_and_prefetch_buffer", fandhe_silicon_core::memory::MemoryLocation);
     };

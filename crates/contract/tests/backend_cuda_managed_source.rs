@@ -63,3 +63,29 @@ fn the_slice_is_kept_behind_a_type_without_a_host_accessor() {
         "the raw slice stays in its module"
     );
 }
+
+#[test]
+fn a_prefetch_waits_for_nothing_on_another_stream() {
+    let body = body_of("fn prefetch_buffer(", "fn advise_buffer(");
+    let sent = body.find("managed_memory::prefetch(").expect("send");
+    for check in [
+        "self.managed_range(",
+        "resolves.check_host_access(",
+        "self.readback_marked(",
+        "self.concurrent_managed_access",
+    ] {
+        let at = body
+            .find(check)
+            .unwrap_or_else(|| panic!("missing {check}"));
+        assert!(at < sent, "{check}");
+    }
+}
+
+#[test]
+fn an_advice_does_not_look_at_pending_transfers() {
+    let body = body_of("fn advise_buffer(", "refuse_managed_memory_ops!(discard");
+    assert!(body.contains("managed_memory::advise("));
+    for check in ["check_host_access(", "readback_marked("] {
+        assert!(!body.contains(check), "{check}");
+    }
+}
