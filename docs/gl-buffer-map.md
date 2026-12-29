@@ -36,6 +36,7 @@
 | 項目 | 事実 | 試験（`backend_gl::device::map_ops::tests`・`views::tests`） |
 | ---- | ---- | ---- |
 | 照らす順 | ロスト、別の device のハンドル、持っていないハンドル、向きに要る用途、確かめていない問合せの解決先、対応付けと転送のほかの用途、範囲、整列、`i32` に収まるか、待ちの間と対応付け中。拒んだときは GL を呼ばず、状態を変えない | `refused_mappings_call_no_gl_function_and_keep_the_state`・`a_buffer_with_a_usage_beyond_mapping_and_transfer_is_not_mapped`・`a_handle_of_another_device_is_a_mismatch`・`an_unconfirmed_resolve_destination_is_not_mapped`（`query_sets::tests`） |
+| GL の大きさの型を超える始まりと長さ | 確保は `i32` に収まる長さだけを受けるので、バッファの外として範囲の照らしで `InvalidArgument` になる。GL を呼ばない | `a_mapping_range_beyond_the_gl_size_type_calls_no_gl_function` |
 | 検証の層 | map の用途の無いバッファは `ValidationFailed` で、GL の関数を呼ばない | `the_validation_layer_refuses_a_buffer_without_a_map_usage` |
 | 待つ投入が無いとき | 呼び出しの中で callback を呼ぶ。読み戻しの順番が来なければ `Timeout` で、対応付けは残らない | `a_buffer_without_a_gl_name_is_mapped_and_unmapped_without_calling_gl`・`a_read_mapping_of_a_gl_buffer_reads_the_whole_buffer_back`・`a_busy_turn_leaves_the_mapping_undecided` |
 | 待つ投入があるとき | 預かり、`CommandQueue` の操作（[gl-submit](gl-submit.md)）で終わりを確かめたときに呼ぶ。順番が空いていなければ次の操作に回す | `a_mapping_waits_for_the_submission_and_is_delivered_by_a_queue_operation`・`a_panic_of_a_callback_still_delivers_the_next_one` |
@@ -64,7 +65,7 @@ persistent の対応付けは保たない。GL の対応付けは、順番を取
 | 読めないとき | callback にエラーを渡し、対応付けは残さない。一時のバッファは消し、もう一度対応付けられる | `a_failed_read_leaves_the_buffer_unmapped_and_it_can_be_mapped_again` |
 | callback の中の書き戻し | 投入の完了で配る callback は、順番を持たずに呼ぶので、その中の `unmap` は書き戻せる | `a_callback_delivered_by_a_queue_operation_can_write_a_copy_back` |
 | 長さ 0 | 対応付けも解除も GL を呼ばない | `an_empty_range_is_mapped_and_unmapped_without_calling_gl` |
-| 書き戻せないとき | 順番を先に取り、来なければ `Timeout`。次にビューが戻っていなければ `InvalidArgument`。続けられる GL のエラーは `BackendFailure` で、どれも対応付けと写しを残し、もう一度呼べる。続けられないエラーは `DeviceLost` | `an_unmap_that_cannot_run_keeps_the_mapping_and_the_copy`・`a_write_back_with_a_gl_error_fails_and_can_be_tried_again` |
+| 書き戻せないとき | 順番を先に取り、来なければ `Timeout`。次にビューが戻っていなければ `InvalidArgument`。続けられる GL のエラーは `BackendFailure` で、どれも対応付けと写しを残し、もう一度呼べる（書き込みの失敗の後は、同じバイトを書き戻す）。続けられないエラーは `DeviceLost` | `an_unmap_that_cannot_run_keeps_the_mapping_and_the_copy`・`a_write_back_with_a_gl_error_fails_and_can_be_tried_again` |
 | 対応付けが null、中身が壊れた（`glUnmapBuffer` が偽） | `DeviceLost`。device は以後使えない | `a_null_map_in_the_write_back_loses_the_device_and_keeps_the_mapping`・`a_corrupted_write_back_loses_the_device_and_keeps_the_mapping` |
 | 対応付け中の解放 | 書き戻さない | `freeing_a_write_mapped_buffer_writes_nothing_back` |
 

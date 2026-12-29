@@ -47,7 +47,7 @@
 | ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る。`request_adapter` は取り出さない | `a_received_message_reaches_the_enumeration_once_with_its_kind` |
 | display から作った部品は adapter を 1 件列挙し、adapter が在る間は context を壊さない | `a_display_becomes_a_part_that_lists_one_adapter` |
 | ライブラリを開けない・display を得られないとき、GL だけの束ねた instance の作成は、理由の文を載せた `DeviceUnavailable` | `a_failure_before_the_display_leaves_no_gl_only_instance` |
-| ライブラリを開けない・display を得られないとき、ほかの背後実装と束ねた instance は GL を集合から外し、理由を `backend_errors` に残す | `a_failure_before_the_display_drops_gl_from_the_bundled_set` |
+| ライブラリを開けない・display を得られない・Apple の target で開かないとき、ほかの背後実装と束ねた instance は GL を集合から外し、理由を `backend_errors` に残す。列挙に GL の adapter は出ない | `a_failure_before_the_display_drops_gl_from_the_bundled_set` |
 | context を作れなければ部品を作らず、理由の文を返して display を手放す | `a_context_that_is_not_created_gives_its_reason_without_a_part` |
 
 メッセージの置き場と受け取る関数の登録は、プロセスで 1 つ。どの instance の列挙も置き場の全部を取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。

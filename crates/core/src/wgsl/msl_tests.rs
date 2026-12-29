@@ -17,7 +17,7 @@ fn translated(source: &str, entry: &str) -> MslSource {
 }
 
 /// `f32`・`i32`・`u32` と、実行時の長さの配列のバッファを持ち、組み込み値を全部受ける入口 `e`。
-fn module(body: &str) -> String {
+pub(super) fn module(body: &str) -> String {
     format!(
         "struct Pair {{ x: vec2f, y: i32 }}\n\
         struct Tail {{ head: vec4u, rest: array<vec3f> }}\n\
@@ -36,7 +36,7 @@ fn module(body: &str) -> String {
 }
 
 /// 2 つの言語で同じ組み立てを通す本体。
-const BODIES: &[&str] = &[
+pub(super) const BODIES: &[&str] = &[
     "u = id.x + at.y * all_groups.z + inner[1] + flat;",
     "let all = id.zyx + inner; u = all[u];",
     "f = mixed(f, i).y; tail.rest[u] = kept; tail.head = vec4u(u, 1u, 2u, 3u);",
@@ -57,7 +57,7 @@ const BODIES: &[&str] = &[
 ];
 
 /// どちらの言語でも断る本体。
-const REFUSED: &[&str] = &[
+pub(super) const REFUSED: &[&str] = &[
     "f = atan(f);",
     "f = f % 2.0;",
     "let p = &f;",
