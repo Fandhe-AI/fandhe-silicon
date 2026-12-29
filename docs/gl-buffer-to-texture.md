@@ -30,7 +30,14 @@ GL の背後実装が、バッファの中身をテクスチャへ写す命令�
 | 非圧縮の配列・cube の配列・3 次元 | 1 回の `glTexSubImage3D`。行と枚の間は `UNPACK_ROW_LENGTH`・`UNPACK_IMAGE_HEIGHT` で飛ばす | `layered_targets_are_written_in_one_call_without_the_padding`・`a_cube_array_is_written_at_its_layer_in_one_call`・`a_three_dimensional_texture_is_written_at_a_smaller_mip_level` |
 | 深度・ステンシルだけの形式 | それぞれの並びと型で書く | `depth_and_stencil_pixels_are_written_with_their_own_order` |
 | 1 次元のテクスチャ | 高さ 1 の 2 次元の target へ書く | `a_one_dimensional_texture_is_written_as_a_row` |
-| cube（配列でない） | 面ごとに、元の位置を枚の間隔ずつ進める | `a_cube_is_written_face_by_face_with_an_advancing_offset` |
+| cube（配列でない） | 面ごとに、元の位置を枚の間隔ずつ進める | `a_cube_is_written_face_by_face_with_an_advancing_offset`・`a_compressed_cube_is_written_face_by_face` |
+| 圧縮で詰め物が無い | 1 回 | `packed_blocks_are_written_in_one_call` |
+| 圧縮で詰め物がある | 枚の間だけなら枚ごと、行の間にあればブロックの行ごと。`imageSize` は渡す中身の長さ | `padding_between_block_rows_or_layers_is_never_passed`・`blocks_in_a_gl_buffer_are_read_from_each_row_offset` |
+| 圧縮でブロックの行が 1 つ | `bytes_per_row` が中身より大きくても、中身の長さだけを渡す | `a_single_block_row_is_passed_without_the_rest_of_its_pitch` |
+| 端の mip | 照らしはブロックの倍数へ切り上げた大きさ、GL に渡す幅と高さは mip の段の大きさまで | `the_size_passed_to_gl_stops_at_the_edge_of_the_mip_level` |
+| 層を持たない target の層の位置 | 値を返さず、実行は失敗する | `only_layered_targets_have_a_layer_offset` |
+| 実行で範囲が合わない | 書かずに、その投入の待ちが `BackendFailure` | `an_execution_that_does_not_fit_fails_the_submission_without_a_write` |
+| 途中で失敗したコピー | それまでに GL へ渡した分は戻さず、その投入の待ちが `BackendFailure` | `a_failure_in_the_middle_leaves_the_rows_already_sent` |
 
 ## GL へ渡す口の守り
 

@@ -1065,4 +1065,276 @@ mod tests {
         let buffers = device.lock_buffers();
         assert!(buffers.doomed.iter().any(|doomed| doomed.id == id));
     }
+
+    const BC1: TextureFormat = TextureFormat::Bc1RgbaUnorm;
+
+    /// 詰め物を 255 にした中の、`starts` の順の位置から `len` バイトを、順の番号（1 から）で埋めたバイト。
+    fn blocks_at(total: usize, len: usize, starts: &[usize]) -> Vec<u8> {
+        let mut bytes = vec![255; total];
+        for (index, &start) in starts.iter().enumerate() {
+            bytes[start..start + len].fill(u8::try_from(index + 1).unwrap());
+        }
+        bytes
+    }
+
+    /// 書き込みの記録の後ろ。`values` の順に、`len` バイトずつ並んだ中身。
+    fn sent(values: &[u8], len: usize) -> String {
+        let bytes: Vec<u8> = values.iter().flat_map(|&value| vec![value; len]).collect();
+        format!("size={} {bytes:?}", bytes.len())
+    }
+
+    /// `source` から `texture` の `mip_level` へ写して投入し、書いた呼び出しの引数を返す。
+    fn copied(
+        (fixture, device): (&Fixture, &GlDevice),
+        source: &BufferHandle,
+        layout: TextureDataLayout,
+        (texture, mip_level): (&TextureHandle, u32),
+        origin: [u32; 3],
+        size: [u32; 3],
+    ) -> Vec<String> {
+        let (result, calls) = fixture.during(|| {
+            submit(device, |encoder| {
+                let mut target = at(texture, origin);
+                target.mip_level = mip_level;
+                device
+                    .record_buffer_to_texture(encoder, source, layout, target, extent(size))
+                    .unwrap();
+            })
+        });
+        result.unwrap();
+        writes(&calls).into_iter().map(str::to_owned).collect()
+    }
+
+    // GL-271
+    #[test]
+    fn packed_blocks_are_written_in_one_call() {
+        let (fixture, device) = Fixture::open();
+        // 128 画素の幅の BC1 は、ブロックの行が 256 バイト。
+        let texture = texture(&device, TextureDimension::D2, BC1, [128, 8, 2]);
+        let bytes = blocks_at(1024, 256, &[0, 256, 512, 768]);
+        let source = memory_buffer(&device, &bytes, UPLOAD);
+        let written = copied(
+            (&fixture, &device),
+            &source,
+            layout(0, Some(256), Some(2)),
+            (&texture, 0),
+            [0, 0, 0],
+            [128, 8, 2],
+        );
+        let expected = sent(&[1, 2, 3, 4], 256);
+        assert_eq!(
+            written,
+            [format!("0x8C1A 0 0,0,0 128x8x2 0x83F1 {expected}")]
+        );
+    }
+
+    // GL-271
+    #[test]
+    fn padding_between_block_rows_or_layers_is_never_passed() {
+        let (fixture, device) = Fixture::open();
+        let one = texture(&device, TextureDimension::D2, BC1, [128, 8, 1]);
+        let two = texture(&device, TextureDimension::D2, BC1, [128, 8, 2]);
+        let run = |bytes: Vec<u8>, layout, texture, size| {
+            let source = memory_buffer(&device, &bytes, UPLOAD);
+            let device = (&fixture, &device);
+            copied(device, &source, layout, (texture, 0), [0, 0, 0], size)
+        };
+        // 行の間の詰め物は、ブロックの行ごと。
+        let bytes = blocks_at(768, 256, &[0, 512]);
+        let written = run(bytes, layout(0, Some(512), None), &one, [128, 8, 1]);
+        let expected = [(0, 1), (4, 2)].map(|(y, value)| {
+            let sent = sent(&[value], 256);
+            format!("0x0DE1 0 0,{y} 128x4 0x83F1 {sent}")
+        });
+        assert_eq!(written, expected);
+        // 層の間だけの詰め物は、層ごと。
+        let bytes = blocks_at(1280, 256, &[0, 256, 768, 1024]);
+        let written = run(bytes, layout(0, Some(256), Some(3)), &two, [128, 8, 2]);
+        let expected = [(0, [1, 2]), (1, [3, 4])].map(|(z, values)| {
+            let sent = sent(&values, 256);
+            format!("0x8C1A 0 0,0,{z} 128x8x1 0x83F1 {sent}")
+        });
+        assert_eq!(written, expected);
+        // 両方あれば、層のブロックの行ごと。
+        let bytes = blocks_at(2304, 256, &[0, 512, 1536, 2048]);
+        let written = run(bytes, layout(0, Some(512), Some(3)), &two, [128, 8, 2]);
+        let expected = [(0, 0, 1), (4, 0, 2), (0, 1, 3), (4, 1, 4)].map(|(y, z, value)| {
+            let sent = sent(&[value], 256);
+            format!("0x8C1A 0 0,{y},{z} 128x4x1 0x83F1 {sent}")
+        });
+        assert_eq!(written, expected);
+    }
+
+    // GL-271
+    #[test]
+    fn a_single_block_row_is_passed_without_the_rest_of_its_pitch() {
+        let (fixture, device) = Fixture::open();
+        let two = texture(&device, TextureDimension::D2, BC1, [8, 4, 2]);
+        // 層の間は `bytes_per_row` × `rows_per_image`。
+        let source = memory_buffer(&device, &blocks_at(528, 16, &[0, 512]), UPLOAD);
+        let written = copied(
+            (&fixture, &device),
+            &source,
+            layout(0, Some(256), Some(2)),
+            (&two, 0),
+            [0, 0, 0],
+            [8, 4, 2],
+        );
+        let expected = [(0, 1), (1, 2)].map(|(z, value)| {
+            let sent = sent(&[value], 16);
+            format!("0x8C1A 0 0,0,{z} 8x4x1 0x83F1 {sent}")
+        });
+        assert_eq!(written, expected);
+    }
+
+    // GL-271
+    #[test]
+    fn blocks_in_a_gl_buffer_are_read_from_each_row_offset() {
+        let (fixture, device) = Fixture::open();
+        let texture = texture(&device, TextureDimension::D2, BC1, [8, 8, 1]);
+        let source = device.allocate(280, DOWNLOAD).unwrap();
+        let written = copied(
+            (&fixture, &device),
+            &source,
+            layout(8, Some(256), None),
+            (&texture, 0),
+            [0, 0, 0],
+            [8, 8, 1],
+        );
+        assert_eq!(
+            written,
+            [
+                "0x0DE1 0 0,0 8x4 0x83F1 size=16 offset=8",
+                "0x0DE1 0 0,4 8x4 0x83F1 size=16 offset=264",
+            ]
+        );
+    }
+
+    // GL-271
+    #[test]
+    fn a_compressed_cube_is_written_face_by_face() {
+        let (fixture, device) = Fixture::open();
+        let texture = texture(&device, TextureDimension::D2, BC1, [4, 4, 6]);
+        let source = memory_buffer(&device, &blocks_at(264, 8, &[0, 256]), UPLOAD);
+        let written = copied(
+            (&fixture, &device),
+            &source,
+            layout(0, Some(256), Some(1)),
+            (&texture, 0),
+            [0, 0, 2],
+            [4, 4, 2],
+        );
+        let expected = [(0x8517, 1), (0x8518, 2)].map(|(face, value)| {
+            let sent = sent(&[value], 8);
+            format!("{face:#06X} 0 0,0 4x4 0x83F1 {sent}")
+        });
+        assert_eq!(written, expected);
+    }
+
+    // GL-270
+    #[test]
+    fn the_size_passed_to_gl_stops_at_the_edge_of_the_mip_level() {
+        let (fixture, device) = Fixture::open();
+        let size = extent([12, 12, 1]);
+        let usage = TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
+        let mut desc = TextureDescriptor::new(TextureDimension::D2, size, BC1, usage);
+        desc.mip_level_count = 2;
+        let texture = device.create_texture(&desc).unwrap();
+        let source = memory_buffer(&device, &blocks_at(272, 16, &[0, 256]), UPLOAD);
+        let run = |layout, origin, size| {
+            let device = (&fixture, &device);
+            copied(device, &source, layout, (&texture, 1), origin, size)
+        };
+        // mip 1 は 6x6 で、ブロックの倍数へ切り上げると 8x8。
+        let written = run(layout(0, None, None), [4, 4, 0], [4, 4, 1]);
+        let expected = sent(&[1], 8);
+        assert_eq!(written, [format!("0x0DE1 1 4,4 2x2 0x83F1 {expected}")]);
+        let written = run(layout(0, Some(256), None), [0, 0, 0], [8, 8, 1]);
+        let expected = [(0, 4, 1), (4, 2, 2)].map(|(y, height, value)| {
+            let sent = sent(&[value], 16);
+            format!("0x0DE1 1 0,{y} 6x{height} 0x83F1 {sent}")
+        });
+        assert_eq!(written, expected);
+    }
+
+    // GL-386
+    #[test]
+    fn only_layered_targets_have_a_layer_offset() {
+        use texture::Target as T;
+        for target in [T::D2Array, T::CubeMapArray, T::D3] {
+            assert_eq!(layer_offset(target, 7), Some(7), "{target:?}");
+            assert_eq!(layer_offset(target, u32::MAX), None, "{target:?}");
+        }
+        for target in [T::D2, T::CubeMap, T::D2Multisample] {
+            assert_eq!(layer_offset(target, 1), None, "{target:?}");
+        }
+    }
+
+    // GL-386
+    #[test]
+    fn an_execution_that_does_not_fit_fails_the_submission_without_a_write() {
+        let (fixture, device) = Fixture::open();
+        let texture = rgba(&device, [8, 4, 1]);
+        let source = device.allocate(64, DOWNLOAD).unwrap();
+        // 記録の照らしを通らない値を、記録に直接積む。
+        let copy = TextureCopy {
+            src: source.__backend_id(),
+            layout: layout(64, None, None),
+            dst: texture.__backend_id(),
+            mip_level: 0,
+            origin: TextureOrigin { x: 0, y: 0, z: 0 },
+            size: extent([2, 1, 1]),
+        };
+        let (result, calls) = fixture.during(|| {
+            let token = submit(&device, |encoder| {
+                let command = Command::CopyBufferToTexture(copy);
+                let id = encoder.__backend_id();
+                device.encoders.record(id, command).unwrap();
+                encoder.__backend_record();
+            });
+            device.wait_submission(token.unwrap(), None)
+        });
+        assert!(
+            matches!(result, Err(ContractError::BackendFailure { .. })),
+            "{result:?}"
+        );
+        assert_eq!(writes(&calls), [""; 0]);
+    }
+
+    // GL-271
+    #[test]
+    fn a_failure_in_the_middle_leaves_the_rows_already_sent() {
+        let (fixture, device) = Fixture::open();
+        let texture = texture(&device, TextureDimension::D2, BC1, [8, 8, 1]);
+        let source = device.allocate(528, DOWNLOAD).unwrap();
+        // 記録の照らしを通らない、段より高いコピーを直接積む。3 行目は渡す高さが残らない。
+        let copy = TextureCopy {
+            src: source.__backend_id(),
+            layout: layout(0, Some(256), None),
+            dst: texture.__backend_id(),
+            mip_level: 0,
+            origin: TextureOrigin { x: 0, y: 0, z: 0 },
+            size: extent([8, 12, 1]),
+        };
+        let (result, calls) = fixture.during(|| {
+            let token = submit(&device, |encoder| {
+                let command = Command::CopyBufferToTexture(copy);
+                let id = encoder.__backend_id();
+                device.encoders.record(id, command).unwrap();
+                encoder.__backend_record();
+            });
+            device.wait_submission(token.unwrap(), None)
+        });
+        assert!(
+            matches!(result, Err(ContractError::BackendFailure { .. })),
+            "{result:?}"
+        );
+        assert_eq!(
+            writes(&calls),
+            [
+                "0x0DE1 0 0,0 8x4 0x83F1 size=16 offset=0",
+                "0x0DE1 0 0,4 8x4 0x83F1 size=16 offset=256",
+            ]
+        );
+    }
 }
