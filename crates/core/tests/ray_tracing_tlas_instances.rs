@@ -111,6 +111,26 @@ fn a_reversed_range_is_refused_without_a_panic() -> Result<(), ContractError> {
 }
 
 #[test]
+fn a_position_past_the_end_changes_neither_the_slots_nor_the_mark() -> Result<(), ContractError> {
+    let mut t = tlas(3)?;
+    if let Some(slot) = t.get_mut_single(0) {
+        *slot = Some(instance(9));
+    }
+    let before = t.get().to_vec();
+    for index in [3, usize::MAX] {
+        assert!(t.get_mut_single(index).is_none());
+        assert_eq!(t.get(), before);
+        assert_eq!(t.lowest_unmodified(), 1);
+    }
+    for range in [0..4, 4..4, 0..usize::MAX] {
+        assert!(t.get_mut_slice(range).is_none());
+        assert_eq!(t.get(), before);
+        assert_eq!(t.lowest_unmodified(), 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_mark_never_goes_down() -> Result<(), ContractError> {
     let mut t = tlas(4)?;
     assert!(t.get_mut_single(2).is_some());
