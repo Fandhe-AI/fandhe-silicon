@@ -3150,6 +3150,43 @@ mod tests {
         ..FLAT
     };
 
+    /// 行の長さが幅より小さい並びと、枚の高さが高さより小さい並び。画素は 4 バイトで、行も枚も 2 つ以上。
+    const OVERLAPPING: [([i32; 3], Strides, u64); 2] = [
+        // 行の間隔は 2*4=8、枚の間隔は 8*2=16。最後の行は 16+8=24 から、幅の 3*4=12 バイト。
+        (
+            [3, 2, 2],
+            Strides {
+                row_length: 2,
+                image_height: 0,
+            },
+            36,
+        ),
+        // 行の間隔は 2*4=8、枚の間隔は 8*1=8。最後の行は 8+2*8=24 から、幅の 2*4=8 バイト。
+        (
+            [2, 3, 2],
+            Strides {
+                row_length: 0,
+                image_height: 1,
+            },
+            32,
+        ),
+    ];
+
+    #[test]
+    fn a_simulated_read_with_overlapping_strides_stops_at_the_read_length() {
+        for (size, strides, len) in OVERLAPPING {
+            assert_eq!(unpacked_len(size, 4, strides), Some(len), "{size:?}");
+            let data: Vec<u8> = (0..len).map(|index| u8::try_from(index).unwrap()).collect();
+            let read = simulated_texels(&data, size, 4, strides);
+            let [width, height, depth] = size.map(|value| usize::try_from(value).unwrap());
+            assert_eq!(read.len(), width * height * depth * 4, "{size:?}");
+            assert_eq!(read.last(), data.last(), "{size:?}");
+            let short = &data[..data.len() - 1];
+            let outside = std::panic::catch_unwind(|| simulated_texels(short, size, 4, strides));
+            assert!(outside.is_err(), "{size:?}");
+        }
+    }
+
     #[test]
     fn the_read_length_follows_the_size_and_the_strides() {
         let packed = Strides::default();
@@ -3181,7 +3218,8 @@ mod tests {
                 None,
             ),
         ];
-        for (size, strides, expected) in cases {
+        let overlapping = OVERLAPPING.map(|(size, strides, len)| (size, strides, Some(len)));
+        for (size, strides, expected) in cases.into_iter().chain(overlapping) {
             assert_eq!(
                 unpacked_len(size, 4, strides),
                 expected,
