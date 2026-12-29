@@ -20,6 +20,8 @@ use super::simulation::{Call, GlCall, Simulation};
 use super::texture::{self, Image, Multisample};
 #[cfg(test)]
 use super::values::GlValues;
+#[cfg(test)]
+use super::version::{ContextVersion, required_version};
 
 /// `glGetString`。
 type GetString = unsafe extern "system" fn(name: u32) -> *const u8;
@@ -119,6 +121,8 @@ type BeginQuery = unsafe extern "system" fn(target: u32, name: u32);
 type EndQuery = unsafe extern "system" fn(target: u32);
 /// `glQueryCounter`。引数の順は `glBeginQuery` と逆。
 type QueryCounter = unsafe extern "system" fn(name: u32, target: u32);
+/// `glMemoryBarrier`。
+type MemoryBarrier = unsafe extern "system" fn(barriers: u32);
 /// `glTexParameteri`・`glSamplerParameteri`（`target` は sampler の名前）。
 type TexParameteri = unsafe extern "system" fn(target: u32, name: u32, value: i32);
 /// `glSamplerParameterfv`。
@@ -586,6 +590,8 @@ pub(super) struct FunctionPointers {
     pub(super) get_query_object_ui64v: Option<GetQueryObjectui64v>,
     /// `glGetQueryObjectuiv`。
     pub(super) get_query_object_uiv: GetQueryObjectuiv,
+    /// `glMemoryBarrier`。GL 4.2 以上、GLES 3.1 以上に在る。それより古い context では `None`。
+    pub(super) memory_barrier: Option<MemoryBarrier>,
 }
 
 impl FunctionPointers {
@@ -1321,6 +1327,43 @@ impl<'c> Current<'c> {
                 simulated_call(simulation, GlCall::EndQuery, format!("{target:#06X}"));
             }
         }
+    }
+
+    /// `glMemoryBarrier` が在るか。模擬は、版の文字列が持つ版なら在ると答える。
+    pub(super) fn has_memory_barrier(&self) -> bool {
+        match &self.calls {
+            Calls::Driver(functions) => functions.0.memory_barrier.is_some(),
+            #[cfg(test)]
+            Calls::Simulated { values, .. } => required_version(values.version.map(str::to_owned))
+                .is_ok_and(ContextVersion::has_memory_barriers),
+        }
+    }
+
+    /// これより前の shader の storage への書き込みを、`barriers` が指す後の使い方から見えるようにする。
+    /// 関数が無ければ、GL を呼ばずに `Err` を返す。
+    ///
+    /// `barriers` は `GL_*_BARRIER_BIT` の和。知らない bit は GL のエラーになるだけ。
+    pub(super) fn memory_barrier(&self, barriers: u32) -> Result<(), MissingFunction> {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let barrier = functions.0.memory_barrier.ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                // 渡すのは整数だけで、GL はホストのメモリを読み書きしない。
+                unsafe { barrier(barriers) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                if !self.has_memory_barrier() {
+                    return Err(MissingFunction);
+                }
+                simulated_call(
+                    simulation,
+                    GlCall::MemoryBarrier,
+                    format!("{barriers:#06X}"),
+                );
+            }
+        }
+        Ok(())
     }
 
     /// `glQueryCounter` が在るか。模擬は、版の文字列が GLES なら無いと答える。
@@ -2414,6 +2457,10 @@ mod tests {
         ));
     }
 
+    extern "system" fn memory_barrier_of(barriers: u32) {
+        receive(format!("memory barrier {barriers:#06X}"));
+    }
+
     extern "system" fn bind_texture_of(target: u32, name: u32) {
         receive(format!("bind texture {target:#06X} {name}"));
     }
@@ -2624,6 +2671,7 @@ mod tests {
                 query_counter: Some(query_counter_of),
                 get_query_object_ui64v: Some(query_result_of),
                 get_query_object_uiv: query_uint_of,
+                memory_barrier: Some(memory_barrier_of),
             })
         }
     }
@@ -3308,6 +3356,44 @@ mod tests {
         let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
         assert_eq!(gl.query_result(&query), 1);
         assert_eq!(simulation.unused_answers(), []);
+    }
+
+    // GL-277
+    #[test]
+    fn a_driver_memory_barrier_passes_the_bits_and_needs_its_function() {
+        let mut functions = functions();
+        let gl = driver(&functions);
+        assert!(gl.has_memory_barrier());
+        assert_eq!(gl.memory_barrier(0x2001), Ok(()));
+        assert_eq!(RECEIVED.take(), ["memory barrier 0x2001"]);
+
+        drop(gl);
+        functions.0.memory_barrier = None;
+        let gl = driver(&functions);
+        assert!(!gl.has_memory_barrier());
+        assert_eq!(gl.memory_barrier(0x2001), Err(MissingFunction));
+        assert_eq!(RECEIVED.take(), [""; 0]);
+    }
+
+    // GL-277
+    #[test]
+    fn a_simulated_memory_barrier_exists_from_gl_4_2_and_gles_3_1() {
+        for (version, expected) in [
+            ("3.3", false),
+            ("4.1", false),
+            ("4.2", true),
+            ("OpenGL ES 3.0", false),
+            ("OpenGL ES 3.1", true),
+        ] {
+            let simulation = Simulation::new();
+            let mut values = SAMPLE.gl;
+            values.version = Some(version);
+            let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+            assert_eq!(gl.has_memory_barrier(), expected, "{version}");
+            assert_eq!(gl.memory_barrier(0x0008).is_ok(), expected, "{version}");
+            let sent: Vec<String> = simulation.log().into_iter().map(|call| call.args).collect();
+            assert_eq!(sent.len(), usize::from(expected), "{version}");
+        }
     }
 
     #[test]

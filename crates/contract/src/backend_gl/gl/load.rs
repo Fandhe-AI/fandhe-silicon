@@ -178,6 +178,7 @@ pub(in super::super) unsafe fn load(
     let tex_storage_2d = when(has.texture_storage(), c"glTexStorage2D");
     let tex_storage_3d = when(has.texture_storage(), c"glTexStorage3D");
     let tex_storage_2d_multisample = when(has.multisample_storage(), c"glTexStorage2DMultisample");
+    let memory_barrier = when(has.context.has_memory_barriers(), c"glMemoryBarrier");
     // デスクトップの下限の版が必ず持ち、GLES には無い関数。
     let get_buffer_sub_data = when(!has.is_es(), c"glGetBufferSubData");
     let tex_image_2d_multisample = when(!has.is_es(), c"glTexImage2DMultisample");
@@ -251,6 +252,7 @@ pub(in super::super) unsafe fn load(
             query_counter: a.optional(query_counter),
             get_query_object_ui64v: a.optional(get_query_object_ui64v),
             get_query_object_uiv: a.required(c"glGetQueryObjectuiv")?,
+            memory_barrier: a.optional(memory_barrier),
         }
     };
     // デスクトップで必ず要る関数の番地が引けなければ、表を作らない。
@@ -417,6 +419,7 @@ mod tests {
             query_counter,
             get_query_object_ui64v,
             get_query_object_uiv,
+            memory_barrier,
         } = functions.0;
         vec![
             (Some(get_error as usize), "glGetError"),
@@ -496,6 +499,7 @@ mod tests {
                 get_query_object_ui64v.map(|f| f as usize),
                 "glGetQueryObjectui64v",
             ),
+            (memory_barrier.map(|f| f as usize), "glMemoryBarrier"),
         ]
     }
 
@@ -537,6 +541,7 @@ mod tests {
             name(p.pop_debug_group.map(|f| f as usize)),
             name(p.query_counter.map(|f| f as usize)),
             name(p.get_query_object_ui64v.map(|f| f as usize)),
+            name(p.memory_barrier.map(|f| f as usize)),
         ]
         .join(" ")
     }
@@ -563,32 +568,38 @@ mod tests {
         const P: &str = "PushDebugGroup PopDebugGroup";
         const Q: &str = "QueryCounter";
         const R: &str = "GetQueryObjectui64v";
+        const B: &str = "MemoryBarrier";
         for (version, extensions, expected) in [
-            (c"3.3", &[][..], format!("- {G} - - - {I} - - {Q} {R}")),
+            (c"3.3", &[][..], format!("- {G} - - - {I} - - {Q} {R} -")),
             (
                 c"3.3",
                 ALL_DESKTOP,
-                format!("BufferStorage {G} ObjectLabel {T} {M} {I} {P} {Q} {R}"),
+                format!("BufferStorage {G} ObjectLabel {T} {M} {I} {P} {Q} {R} -"),
             ),
-            (c"4.2", &[], format!("- {G} - {T} - {I} - - {Q} {R}")),
+            (c"4.1", &[], format!("- {G} - - - {I} - - {Q} {R} -")),
+            (c"4.2", &[], format!("- {G} - {T} - {I} - - {Q} {R} {B}")),
             (
                 c"4.3",
                 &[],
-                format!("- {G} ObjectLabel {T} {M} {I} {P} {Q} {R}"),
+                format!("- {G} ObjectLabel {T} {M} {I} {P} {Q} {R} {B}"),
             ),
-            (c"OpenGL ES 3.0", &[], format!("- - - {T} - - - - - -")),
+            (c"OpenGL ES 3.0", &[], format!("- - - {T} - - - - - - -")),
             (
                 c"OpenGL ES 3.0",
                 ALL_ES,
                 format!(
-                    "BufferStorageEXT - ObjectLabelKHR {T} - - PushDebugGroupKHR PopDebugGroupKHR - -"
+                    "BufferStorageEXT - ObjectLabelKHR {T} - - PushDebugGroupKHR PopDebugGroupKHR - - -"
                 ),
             ),
-            (c"OpenGL ES 3.1", &[], format!("- - - {T} {M} - - - - -")),
+            (
+                c"OpenGL ES 3.1",
+                &[],
+                format!("- - - {T} {M} - - - - - {B}"),
+            ),
             (
                 c"OpenGL ES 3.2",
                 &[],
-                format!("- - ObjectLabel {T} {M} - {P} - -"),
+                format!("- - ObjectLabel {T} {M} - {P} - - {B}"),
             ),
         ] {
             assert_eq!(
@@ -646,6 +657,7 @@ mod tests {
             c"glObjectLabel",
             c"glPushDebugGroup",
             c"glTexStorage2D",
+            c"glMemoryBarrier",
         ];
         let (result, _) = run(c"4.6", extensions, &missing, 0);
         let p = result.unwrap().0;
@@ -654,6 +666,7 @@ mod tests {
         assert!(p.push_debug_group.is_none());
         assert!(p.pop_debug_group.is_some());
         assert!(p.tex_storage_2d.is_none());
+        assert!(p.memory_barrier.is_none());
         assert!(p.tex_storage_3d.is_some());
     }
 }
