@@ -23,6 +23,11 @@ GL の背後実装が、バッファとテクスチャの用途の遷移を `glM
 | 旗は遷移の先の用途で決まる。コピーの用途の旗は、画素の転送に加えて `glCopyBufferSubData`・`glBufferSubData`・`glGetTexImage` などにも効くものを持つ。テクスチャは 1 回の記録の旗を 1 つにまとめる | `each_buffer_usage_has_its_bit_and_target`・`each_texture_usage_has_its_bit` |
 | 記録した barrier は、投入の中で、ほかの命令との記録の順のまま送る | `a_recorded_buffer_barrier_is_sent_in_the_submission`・`a_recorded_texture_barrier_is_sent_in_the_submission`・`barriers_keep_their_places_among_the_other_commands` |
 | 版で `glMemoryBarrier` を持つ context でも、GL の関数が無ければ、バッファとテクスチャのどちらの barrier の命令を含む投入も、GL へ送らずに `Unsupported` | `a_barrier_without_its_function_is_refused_at_the_submission` |
+| バッファは、先の用途が持つ target の全部に束縛してから barrier を 1 回送り、束縛を解く。GL の buffer を持たないバッファは束縛しない | `each_destination_binds_its_target_around_the_barrier`・`several_destination_usages_are_one_barrier_with_every_target`・`a_buffer_without_a_gl_object_gets_the_barrier_without_a_binding` |
+| storage への書き込みでない用途からのバッファの遷移は、何も送らない | `a_buffer_transition_from_anything_but_a_storage_write_sends_nothing` |
+| `glMemoryBarrier` を持たない版（GL 4.2 未満、GLES 3.1 未満）の context では何も記録しない | `a_context_without_memory_barriers_records_nothing` |
+| 1 つでもバッファを断れば何も記録しない。記録の後に解放したバッファを含む投入は `InvalidArgument` | `a_refused_buffer_records_nothing`・`a_buffer_freed_after_the_record_fails_the_submission` |
+| 記録中でない記録先は `InvalidArgument`、ロストした device は `DeviceLost`。どちらもバッファの遷移を何も記録しない | `a_closed_record_or_a_lost_device_refuses_a_buffer_transition` |
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl`。
 本物の GL の context での結果は、この頁に無い。
