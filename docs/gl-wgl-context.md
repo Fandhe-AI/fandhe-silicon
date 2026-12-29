@@ -16,6 +16,18 @@
 | 呼び出しの失敗は、段の名前を載せた `DeviceUnavailable`。current にできない context は消す | `each_failing_call_is_reported_under_its_step` |
 | 設定された format が OpenGL を持たないか RGBA でなければ、context を作らない | `a_format_without_opengl_or_rgba_is_refused` |
 
+## ライブラリと非表示のウィンドウ
+
+ライブラリの順と失敗は `crates/contract/src/backend_gl/wgl.rs`、ウィンドウは `wgl/window.rs`（`#![forbid(unsafe_code)]`）にある。
+
+| 事実 | 確かめ方（試験） |
+| ---- | ---------------- |
+| `opengl32.dll` を最初に開き、開けないライブラリの名前を載せた `DeviceUnavailable` を返す | `a_library_that_is_not_opened_is_reported_by_name` |
+| 専用のスレッドがウィンドウと device context を作り、値を落とすと同じスレッドが返して壊す | `one_thread_creates_the_window_and_destroys_it_when_dropped` |
+| ウィンドウクラスの登録はプロセスに 1 回で、失敗したときだけ次に登録し直す | `the_class_is_registered_once_and_again_only_after_a_failure` |
+| 登録・ウィンドウ・device context の失敗は、段の名前を載せた `DeviceUnavailable`。作ったウィンドウは壊す | `each_failure_is_reported_under_its_step_and_leaves_no_window` |
+| クラスの名前は番地を含み、NUL で終わる | `the_class_name_holds_the_address_and_ends_with_nul` |
+
 ## 関連
 
 - [gl-backend-skeleton](gl-backend-skeleton.md)

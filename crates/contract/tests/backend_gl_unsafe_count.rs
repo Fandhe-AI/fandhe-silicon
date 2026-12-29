@@ -217,6 +217,11 @@ const EXPECTED: &[ExpectedFile] = &[
         source: include_str!("../src/backend_gl/wgl/context.rs"),
         expected: UnsafeCounts::ZERO,
     },
+    ExpectedFile {
+        path: "src/backend_gl/wgl/window.rs",
+        source: include_str!("../src/backend_gl/wgl/window.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
 ];
 
 #[test]
