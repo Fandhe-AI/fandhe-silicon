@@ -85,6 +85,126 @@ MIRIFLAGS=-Zmiri-ignore-leaks cargo +nightly miri test -p fandhe-silicon-contrac
   --no-default-features --features backend-gl --lib backend_gl::map_views
 ```
 
+## 完了の条件の確かめ（TASK-2648 の 8/8）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `849027b96882c6438df3f2abb9a48ee656b78c57`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| 段 | PR | squash |
+| - | -- | ------ |
+| 2/8 | #23412 | `f7c5d073` |
+| 3/8 | #23448 | `886e74a4` |
+| 4/8 | #23451 | `f03f2beb` |
+| 5/8 | #23466 | `a9890ff1` |
+| 6/8 | #23470 | `e6f761f6` |
+| 追加 | #23473 | `32191875` |
+| 追加 | #23480 | `849027b9` |
+
+1/8 と 7/8 の PR は無い。追加の #23473 は、読み戻しが先の投入の失敗も見るようにする直し。#23480 は試験と事実の表だけを足した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------ | -- | -- |
+| (1) | 段の squash が時点のコミットにある | 出力 (1) | 終了コードはどれも 0 |
+| (2) | 試験 | 出力 (2) の 3 つの feature の組 | どれも 0 failed |
+| (3) | この頁の表の試験（時点のコミットの版の頁に限って数え、この節は入らない） | 表の試験の名前を、出力 (2) の 3 つの組の出力と照らす | 40 個がすべて出力にあり、ok |
+| (4) | 依存と CI の設定 | 7 つの squash の親との差と、時点のコミットの `make deps-check`（出力 (3)） | 差は無く、終了コード 0 |
+| (5) | 呼ぶ所と、利用者のビルドから届かないこと | 出力 (4) と、出力 (2) の `build_backends::tests::gl_is_never_enabled` | GL の device を開く `GlDevice::open` を、GL の背後実装の外から呼ぶ所は無い。試験は ok |
+| (6) | CI | 時点のコミットの main の push の run（出力 (5)） | success |
+
+完了の条件に当たる動きと、それを照らす試験（出力 (2)）は次のとおり。
+
+| 確かめる動き | 試験 | 結果 |
+| ------ | -- | -- |
+| 長さ 0 の対応付けは GL を呼ばず、空のビューを貸す | `an_empty_range_is_mapped_and_unmapped_without_calling_gl` | ok |
+| `glBufferStorage` がある context では、範囲を対応付けて写しを作り、写しを貸す | `a_write_mapping_reads_the_range_and_writes_it_back_on_unmap`・`a_read_mapping_lends_a_copy_of_the_range_and_unmaps_without_gl` | ok |
+| 対応付けが null のときは `DeviceLost` | `a_null_map_in_the_write_back_loses_the_device_and_keeps_the_mapping`・`a_null_map_or_a_corrupted_unmap_loses_the_device` | ok |
+| CPU 側のメモリだけを持つバッファは、範囲の中身を貸し、GL を呼ばない | `a_buffer_without_a_gl_name_is_mapped_and_unmapped_without_calling_gl`・`what_is_written_through_a_view_is_read_through_the_next_mapping` | ok |
+| 拡張が無い context の読みの向きは、GL の buffer の全体を読み戻して返す | `a_read_mapping_of_a_gl_buffer_reads_the_whole_buffer_back`・`a_view_of_a_read_back_buffer_holds_the_gl_contents` | ok |
+| 範囲の始まりか長さが `i32` に収まらないときは、停止せずに失敗を返す | `a_range_beyond_the_gl_size_type_is_refused`・`a_mapping_range_beyond_the_gl_size_type_calls_no_gl_function` | ok |
+| 解除で GL を呼ぶのは、書き込みの向きの写しを書き戻すときだけ | `a_write_mapping_reads_the_range_and_writes_it_back_on_unmap`・`a_read_mapping_lends_a_copy_of_the_range_and_unmaps_without_gl`・`a_buffer_without_a_gl_name_is_mapped_and_unmapped_without_calling_gl` | ok |
+| 書き戻しは範囲を flush する | `a_write_back_with_a_gl_error_fails_and_can_be_tried_again`・`a_write_mapping_reads_the_range_and_writes_it_back_on_unmap` | ok |
+| 書いた内容は、`unmap` が `Ok` を返した後の GPU の操作に渡る。GL の buffer だけを持つバッファは、`unmap` が戻る前に書き戻し・flush・解除を呼び終える。CPU 側のメモリだけのバッファは、`unmap` で GL を呼ばず、書いた内容は次の対応付けで読める。そのバッファを元にした写しは、実行するときの CPU 側のメモリを GL の buffer へ書く | `a_write_mapping_reads_the_range_and_writes_it_back_on_unmap`・`what_is_written_through_a_view_is_read_through_the_next_mapping`・`contents_on_the_cpu_side_reach_a_gl_buffer_at_the_position_of_the_copy` | ok |
+| 書き戻せない解除は失敗を返し、対応付けを残してもう一度呼べる。書き込みの失敗の後は、同じバイトを書き戻す | `an_unmap_that_cannot_run_keeps_the_mapping_and_the_copy`・`a_write_back_with_a_gl_error_fails_and_can_be_tried_again`・`a_corrupted_write_back_loses_the_device_and_keeps_the_mapping` | ok |
+| map の用途の無いバッファは検証の層が拒み、GL の背後実装に届かない | `the_validation_layer_refuses_a_buffer_without_a_map_usage`・`refused_mappings_call_no_gl_function_and_keep_the_state` | ok |
+| 対応付けと転送のほかの用途を含むバッファの対応付けは `Unsupported` | `a_buffer_with_a_usage_beyond_mapping_and_transfer_is_not_mapped`・`a_buffer_with_another_usage_is_refused_when_mapped` | ok |
+| 完了を確かめていない問合せの解決先は対応付けない | `an_unconfirmed_resolve_destination_is_not_mapped` | ok |
+| 先の投入の失敗があれば、中身を渡さない | `a_failure_of_an_earlier_unfinished_submission_fails_the_mapping`・`a_failure_of_an_earlier_unfinished_submission_stops_the_read` | ok |
+| 公開の操作で、対応付けて貸して解除する | `the_public_operations_map_lend_and_unmap` | ok |
+
+この節の範囲は次のとおり。
+
+- 公開の操作に、flush・invalidate・coherent かを問う口は無い。書き込みの向きの解除で、対応付けた範囲の全部を 1 回で flush する
+- 確かめたのは、GL の呼び出しと渡すバイトまで。本物の GPU から読めることは照らしていない
+- CPU 側のメモリだけのバッファについて、ビューで書いて解除した後に GL の buffer へ写す流れを 1 本で通した試験は無い（解除の後に読めることと、CPU 側のメモリから写すことを別々に確かめた）
+- 確保は `i32` に収まる長さだけを受けるので、対応付けの操作を通すと、超える範囲は先にバッファの範囲の検査が `InvalidArgument` にする。`i32` の照らしそのものは、変換の関数の試験で確かめた
+- この device は利用者のビルドでは作られない
+
+出力 (1):
+
+```text
+$ for c in f7c5d073 886e74a4 f03f2beb a9890ff1 e6f761f6 32191875 849027b9; do git merge-base --is-ancestor $c 849027b96882c6438df3f2abb9a48ee656b78c57; echo "$c exit=$?"; done
+f7c5d073 exit=0
+886e74a4 exit=0
+f03f2beb exit=0
+a9890ff1 exit=0
+e6f761f6 exit=0
+32191875 exit=0
+849027b9 exit=0
+```
+
+出力 (2)（`running` と `test result:` の行。`finished in` から後は省く）:
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples
+running 745 tests
+test result: ok. 745 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,graphics,native-blocking-wait,sync-request,test-support --lib
+running 843 tests
+test result: ok. 843 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,api-validation --lib
+running 748 tests
+test result: ok. 748 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+出力 (3):
+
+```text
+$ for c in f7c5d073 886e74a4 f03f2beb a9890ff1 e6f761f6 32191875 849027b9; do echo "== $c"; git diff --stat $c^ $c -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github; done
+== f7c5d073
+== 886e74a4
+== f03f2beb
+== a9890ff1
+== e6f761f6
+== 32191875
+== 849027b9
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (4):
+
+```text
+$ git grep -nE 'GlDevice::open' 849027b9 -- crates/contract/src ':!crates/contract/src/backend_gl' ':!crates/contract/src/backend_gl.rs'; echo "exit=$?"
+exit=1
+```
+
+出力 (5):
+
+```text
+$ gh run view 52511951088 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+849027b96882c6438df3f2abb9a48ee656b78c57
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+```
+
+試験は模擬の関数だけを使う。本物の GL の context では流していない。
+
 ## 関連
 
 - [gl-buffer-create](gl-buffer-create.md)
