@@ -26,7 +26,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `FEATURE_SHADER_BARYCENTRICS` | `MetalRule::AppleFamilyAndMsl`（世代 7、MSL 2.3） | `Metal Feature Set Tables; Metal Shading Language Specification` |
 | `FEATURE_SHADER_PER_VERTEX` | `MetalRule::AppleFamilyAndMsl`（世代 10、MSL 4.0） | `Metal Feature Set Tables; Metal Shading Language Specification` |
 
-`metal_capability_of`（`MetalDevice` の `query`・`query_ex` が呼ぶ）が返す値は次のとおり。
+`metal_capability_of` が返す値は次のとおり。`MetalDevice` の `query`・`query_ex` は、この 3 鍵では `metal_capability_with_ledger` を通してこの値を返す。
 
 | 鍵 | 条件 | level | 理由 | 根拠 |
 | -- | ---- | ----- | ---- | ---- |
@@ -39,6 +39,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `FEATURE_SHADER_PER_VERTEX` | 捕捉の失敗 | `S0` | なし | なし |
 
 表の行数の変化と GPU family を世代 10 から問うことは、[metal-capability-query](metal-capability-query.md)・[capability-query-list](capability-query-list.md)・[metal-family-answer](metal-family-answer.md) の「今の値の補い（TASK-1166）」に置く。
+`MetalRule::VendorTable` の行と `S1`・`StaticVendorTable` を返す鍵が 2 つになったことは、[metal-polygon-line-query](metal-polygon-line-query.md) の同じ名前の節に置く。
 
 ## device に触らない試験
 
