@@ -21,10 +21,10 @@ mod submission;
 mod textures;
 mod transfers;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::mem;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
@@ -47,6 +47,7 @@ use fandhe_silicon_core::memory::{
     MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport, ResidencyPriority,
     ResidencySetHandle,
 };
+use fandhe_silicon_core::query_set::{ResolveDestinationState, ResolveLedger};
 
 use super::adapter::{GlPart, LIMITS, NOT_SUPPORTED};
 use super::buffer::{self, Plan, Target};
@@ -300,6 +301,10 @@ struct Buffers {
     live: BTreeMap<u64, LiveBuffer>,
     doomed: Vec<DoomedBuffer>,
     blocks: BlockLedger,
+    /// 問合せの解決先のうち、呼び出し側が完了を確かめていないもの。表の錠の中で見て、変える。
+    resolves: ResolveLedger,
+    /// `resolves` で確かめた状態になっていないバッファ。
+    resolving: BTreeSet<u64>,
 }
 
 impl Buffers {
@@ -340,7 +345,11 @@ pub(super) struct GlDevice {
     lost: OnceLock<()>,
     /// `glBufferStorage` を使うか。最初の確保で 1 回だけ拡張を読む。
     buffer_storage: OnceLock<bool>,
+    /// query の結果を buffer へ書かせるか。最初の解決の投入で 1 回だけ拡張を読む。
+    query_result_buffer: OnceLock<bool>,
     buffers: Mutex<Buffers>,
+    /// `Buffers` の `resolving` が空でないか。偽の間、状態の問合せはバッファの表の錠を取らない。
+    unconfirmed_resolves: AtomicBool,
     /// `part` の context の版。
     context: ContextVersion,
     /// テクスチャの確保のために context が持つもの。
@@ -412,7 +421,9 @@ impl GlDevice {
             generation: AtomicU64::new(generation),
             lost: OnceLock::new(),
             buffer_storage: OnceLock::new(),
+            query_result_buffer: OnceLock::new(),
             buffers: Mutex::default(),
+            unconfirmed_resolves: AtomicBool::new(false),
             context,
             texture_support,
             textures: Mutex::default(),
@@ -676,6 +687,30 @@ impl GlDevice {
         }
     }
 
+    /// 投入の状態を、解決先の台帳に当てる。確かめていない解決先が無ければ、バッファの表の錠を取らない。
+    ///
+    /// 解決の投入の印を持つ呼び手には、`submit` が立てた旗が見える。偽にするのは、台帳を書き終えた後。
+    fn observe_resolves(&self, observe: impl FnOnce(&mut ResolveLedger)) {
+        if !self.unconfirmed_resolves.load(Ordering::Acquire) {
+            return;
+        }
+        let mut buffers = self.lock_buffers();
+        let Buffers {
+            resolves,
+            resolving,
+            ..
+        } = &mut *buffers;
+        observe(resolves);
+        resolving.retain(|&id| {
+            matches!(
+                resolves.state(id),
+                Some(ResolveDestinationState::Unconfirmed { .. })
+            )
+        });
+        self.unconfirmed_resolves
+            .store(!resolving.is_empty(), Ordering::Release);
+    }
+
     /// `free` と `destroy` の本体。この device の表に無いハンドルでは何もしない。
     ///
     /// GPU の完了は待たない。送った命令が使っているバッファは、その投入の完了を確かめてから消す。順番が取れないときも残し、
@@ -692,6 +727,11 @@ impl GlDevice {
                 return;
             }
             if let Some(buffer) = buffers.live.remove(&id) {
+                buffers.resolves.release(id);
+                buffers.resolving.remove(&id);
+                if buffers.resolving.is_empty() {
+                    self.unconfirmed_resolves.store(false, Ordering::Release);
+                }
                 buffers.doomed.push(DoomedBuffer { id, buffer });
                 self.counts.record_freed();
             }
@@ -1145,6 +1185,7 @@ impl CommandQueue for GlDevice {
     /// GPU の完了も順番も待たない。失敗した投入と、返していない番号は `Lost`。
     fn poll(&self, token: SubmitToken) -> CompletionState {
         let state = submission::completion(self.submission_state(token));
+        self.observe_resolves(|resolves| resolves.observe_poll(token.sequence, state));
         self.drive_callbacks();
         state
     }
@@ -1152,6 +1193,7 @@ impl CommandQueue for GlDevice {
     /// `poll` の、失敗した投入を `RuntimeError`、返していない番号を `Unknown` と分けるもの。
     fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
         let state = self.submission_state(token);
+        self.observe_resolves(|resolves| resolves.observe_poll_ex(token.sequence, state));
         self.drive_callbacks();
         state
     }
@@ -1169,6 +1211,9 @@ impl CommandQueue for GlDevice {
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
         let result = self.wait_to_the_end(token, timeout);
+        self.observe_resolves(|resolves| {
+            resolves.observe_completion_result(token.sequence, &result)
+        });
         self.drive_callbacks();
         result
     }

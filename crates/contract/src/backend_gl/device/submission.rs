@@ -13,6 +13,7 @@ use fandhe_silicon_core::error::{CompletionState, CompletionStateEx};
 use fandhe_silicon_core::execution::fold_device_poll;
 #[cfg(feature = "native-blocking-wait")]
 use fandhe_silicon_core::execution::wait_each;
+use fandhe_silicon_core::query_set::RecordedUse;
 
 use super::super::encoder::{Command, Used, open_query};
 use super::super::fence::{self, Fence, WaitOutcome};
@@ -93,6 +94,14 @@ pub(super) fn run_callbacks(ready: Vec<(CompletionState, Callback)>) {
     }
 }
 
+/// `run` が `Err` を返した命令について、失敗に載せる理由。
+fn unrun_reason(op: &str) -> &'static str {
+    match op {
+        "resolve_query_set" => "the query results were not written to the buffer",
+        _ => "a recorded range does not fit the buffer",
+    }
+}
+
 /// 投入の表。番号は 1 から増え、fence の値と印の通し番号を兼ねる。
 #[derive(Default)]
 pub(super) struct Submissions {
@@ -142,6 +151,34 @@ impl Tables<'_> {
     }
 }
 
+/// 記録の順に、使うバッファと解決を台帳に当てる。外れれば `InvalidArgument`。台帳は変えない。
+fn check_resolve_destinations(
+    buffers: &Buffers,
+    recordings: &[Vec<Command>],
+) -> Result<(), ContractError> {
+    let commands = || recordings.iter().flatten();
+    let ids: Vec<Vec<u64>> = commands()
+        .map(|command| {
+            let used = command.used().into_iter().flatten();
+            used.filter_map(|used| match used {
+                Used::Buffer(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+        })
+        .collect();
+    let uses: Vec<RecordedUse<'_>> = commands()
+        .zip(&ids)
+        .map(|(command, ids)| match *command {
+            Command::ResolveQuerySet { buffer, .. } => RecordedUse::Resolve {
+                destination: buffer,
+            },
+            _ => RecordedUse::Buffers(ids),
+        })
+        .collect();
+    buffers.resolves.check_submission(&uses)
+}
+
 impl Submissions {
     /// 完了した sync を消し、完了した投入の番号を返す。`confirmed` は変えない。
     fn maintain(&mut self, gl: &Current<'_>) -> u64 {
@@ -187,6 +224,7 @@ impl GlDevice {
     ///
     /// - 前提: `after` はこの device のいまの世代の印で、`wait` は空。
     /// - エラー: 命令を送る前の拒否は、番号を使わず、どの物も使用中にしない。
+    /// - 完了を確かめていない解決先を使う投入は `InvalidArgument`（`ResolveLedger::check_submission`）。
     /// - ロスト: sync を作れないか、続けられないエラーを読めば `DeviceLost`。使った物は使用中のまま残す。
     /// - ほかのエラーは、印を返してその投入の失敗として控える（順と詳細は `docs/gl-submit.md`）。
     pub(super) fn submit_recorded(
@@ -266,7 +304,8 @@ impl GlDevice {
                 Some(op) => Some(Failure {
                     op,
                     detail: format!(
-                        "a recorded range does not fit the buffer (GL errors: [{}])",
+                        "{} (GL errors: [{}])",
+                        unrun_reason(op),
                         error_names(&errors)
                     ),
                 }),
@@ -318,6 +357,12 @@ impl GlDevice {
                 backend: BACKEND,
                 detail: "submission number space is exhausted".to_owned(),
             })?;
+        // 表の錠を取る前に、GL に聞く。解決の無い投入は聞かない。
+        let result_buffer = recordings
+            .iter()
+            .flatten()
+            .any(|command| matches!(command, Command::ResolveQuerySet { .. }))
+            && self.has_query_result_buffer(gl);
         {
             // 照らしてから書き終えるまで、どの表も放さない。間に解放されると、使用中にならずに消える。
             let mut tables = Tables {
@@ -336,10 +381,15 @@ impl GlDevice {
             for used in used() {
                 tables.last_use(used)?;
             }
+            check_resolve_destinations(&tables.buffers, recordings)?;
             // GL へ送れない命令。捨てて実行すると、違う資源を読み書きし、問合せに時刻が入らない。
             let is_not_run = |command: &Command| match command {
                 Command::Bind { .. } => true,
                 Command::WriteTimestamp { .. } => !gl.has_query_counter(),
+                // 解決先が GL の buffer を持たないか、結果を buffer へ書かせられない context。
+                Command::ResolveQuerySet { buffer, .. } => {
+                    !result_buffer || tables.buffers.name(*buffer).is_none()
+                }
                 _ => false,
             };
             if recordings.iter().flatten().any(is_not_run) {
@@ -347,6 +397,14 @@ impl GlDevice {
             }
             for used in used() {
                 *tables.last_use(used)? = number;
+            }
+            // 使用中にするのと同じ錠の中で控える。間に CPU 側から読まれない。
+            for command in recordings.iter().flatten() {
+                if let Command::ResolveQuerySet { buffer, .. } = *command {
+                    tables.buffers.resolves.register_resolve(buffer, number);
+                    tables.buffers.resolving.insert(buffer);
+                    self.unconfirmed_resolves.store(true, Ordering::Release);
+                }
             }
         }
         self.lock_submissions().last = number;
@@ -384,6 +442,13 @@ impl GlDevice {
                 offset,
                 size,
             } => return self.run_clear(gl, buffer, offset, size),
+            Command::ResolveQuerySet {
+                set,
+                first,
+                count,
+                buffer,
+                offset,
+            } => return self.run_resolve(gl, set, first, count, buffer, offset),
             #[cfg(test)]
             Command::Numbered(_) | Command::Use(_) => {}
             #[cfg(test)]
@@ -475,7 +540,9 @@ impl GlDevice {
         state
     }
 
-    /// 公開の `wait_device` の本体。写した投入を、番号の小さい順に公開の `wait_blocking` で待つ。
+    /// 公開の `wait_device` の本体。写した投入を、番号の小さい順に `wait_blocking` と同じ待ちで待つ。
+    ///
+    /// `wait_blocking` と違い、解決先を確かめた状態にしない。確かめるのは、呼び出し側が自分の印で呼んだときに限る。
     ///
     /// 期限は呼び出し全体で 1 つ（`wait_each`）。対象が無いか、呼んだときにロストしていれば、待たずに通知先を呼んで
     /// ロストを照らす。
@@ -487,7 +554,9 @@ impl GlDevice {
             return self.check_not_lost();
         }
         wait_each(&tokens, timeout, |token, remaining| {
-            self.wait_blocking(*token, remaining)
+            let result = self.wait_to_the_end(*token, remaining);
+            self.drive_callbacks();
+            result
         })
     }
 

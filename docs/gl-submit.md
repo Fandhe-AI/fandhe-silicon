@@ -11,7 +11,7 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | 待ちと周期 | 同じファイルの `wait_submission`・`wait_idle`・`timestamp_period` | 同ファイル |
 | 呼ぶ所 | 公開の `CommandQueue` の `submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking` と、`Device` の `poll_device`・`wait_device`（[device 全体の確かめと待ち](#device-全体の確かめと待ち)）。`wait_idle` と `timestamp_period` を呼ぶのは試験だけで、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_to_the_end\|device_state\|wait_for_device\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
 | 投入の表 | `Submissions`。番号・完了を確かめた番号・fence（[gl-fence](gl-fence.md)）・失敗を控えた投入を持つ | 同ファイル |
-| 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）、問合せの 3 つ（[gl-query-set](gl-query-set.md)）、下の「バッファの 0 クリアとコピー」の命令。`Bind` を含む投入は断る。動きは、問合せの命令と、試験の命令（バッファを束縛する命令と、使ったことだけを残す命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
+| 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）、問合せの 4 つ（[gl-query-set](gl-query-set.md)）、下の「バッファの 0 クリアとコピー」の命令。`Bind` を含む投入は断る。動きは、問合せの命令と、試験の命令（バッファを束縛する命令と、使ったことだけを残す命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
 
 ## 投入
 
@@ -80,7 +80,7 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | ロストの後は、`Lost`・`DeviceLost` で GL を呼ばず、預かった通知先に `Lost` を渡す | `a_lost_device_is_lost_to_the_device_calls_and_calls_the_callbacks` |
 | 呼び出しの中でロストが分かれば、その呼び出しが `Lost` を返す | `a_loss_found_by_a_device_call_is_reported_by_it` |
 | 対象が無いときも、預かった通知先を呼ぶ | `a_device_call_with_nothing_to_check_calls_the_callbacks_that_are_left`・`a_device_wait_with_nothing_to_wait_for_calls_the_callbacks_that_are_left` |
-| `wait_device` は番号の小さい順に `wait_blocking` で待つ。失敗は、残りを待った後に、番号の最も小さい投入のものを返す | `a_device_wait_names_the_first_failure_after_waiting_for_the_rest` |
+| `wait_device` は番号の小さい順に、`wait_blocking` と同じ待ちで待つ（解決先は確かめた状態にしない。[gl-query-set](gl-query-set.md)）。失敗は、残りを待った後に、番号の最も小さい投入のものを返す | `a_device_wait_names_the_first_failure_after_waiting_for_the_rest` |
 | `wait_device` の時間切れは、その場で `Timeout` を返し、残りを待たない。期限は呼び出し全体で 1 つ（`wait_each`） | `a_device_wait_that_runs_out_of_time_does_not_wait_for_the_rest` |
 | 呼び出しの後の投入は、待たない | `a_device_wait_leaves_out_what_is_submitted_after_the_call` |
 
