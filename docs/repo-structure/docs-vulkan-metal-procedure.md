@@ -68,6 +68,7 @@
 ├── docs/gl-binding-slots.md  # GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ
 ├── docs/gl-texture-view.md  # GL の背後実装のテクスチャの view の作成と破棄（TASK-2652）の所在と、模擬で確かめた動き
 ├── docs/gl-buffer-create.md  # GL の背後実装のバッファの確保の呼び方の選び・GL の呼び出し・確保と解放（TASK-2646）・CPU 側のメモリと読み戻し（TASK-2647）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2646 の 5/5・TASK-2647 の 6/6）
+├── docs/gl-buffer-map.md  # GL の背後実装のバッファの対応付けの所在と、対応付けられるバッファ・待ちと通知・ビューの貸し出しの模擬で確かめた動き（TASK-2648）
 ├── docs/metal-run-procedure.md  # Metal の実機での試験の実行手順と、手順のスクリプト（metal-session.sh）の振る舞い・回帰テストとの対応（TASK-19）
 ├── docs/publish-check.md     # crate を公開する前に流す照合（`scripts/publish-check.sh`）の所在・出す中身と公開する側の文書を照らす（`text`）・tag と `.crate` を照らす（`tag`）・公開 API の抽出を残し、版の間で比べる（`api-record`・`api-diff`）・公開の前に流す順・振る舞いとテストの対応・確かめ方（TASK-1519）
 ├── docs/session-record.example.json  # 回ごとの記録のダミーの記入例（session-record-check の回帰テストが合格を確かめる）

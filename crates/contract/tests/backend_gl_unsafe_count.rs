@@ -105,6 +105,19 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/device/views.rs",
+        source: include_str!("../src/backend_gl/device/views.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/map_views.rs",
+        source: include_str!("../src/backend_gl/map_views.rs"),
+        expected: UnsafeCounts {
+            block: 2,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_gl/egl.rs",
         source: include_str!("../src/backend_gl/egl.rs"),
         expected: UnsafeCounts {

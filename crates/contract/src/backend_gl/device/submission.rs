@@ -3,6 +3,8 @@
 //! 公開の `CommandQueue` の操作の本体を持つ。完了と扱うのは `Submissions::confirmed` までの投入だけで、これを進めるのは、
 //! sync の状態と GL のエラーを、順番を放さずに続けて読んだ後に限る。失われた context は、sync の状態に完了と答えるため。
 
+#![forbid(unsafe_code)]
+
 use std::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::Duration;

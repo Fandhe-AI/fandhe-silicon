@@ -2,6 +2,8 @@
 //!
 //! 組は GL の物を持たないので、表も破棄の操作も無く、数も数えない。GL は呼ばず、context の順番も取らない。
 
+#![forbid(unsafe_code)]
+
 use fandhe_silicon_core::binding::{
     BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingDeclaration,
     BindingResource, BindingType, BufferBindingLimits, BufferBindingType, PipelineLayout,

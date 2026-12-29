@@ -17,51 +17,8 @@ use fandhe_silicon_core::memory::{
 use super::super::mapping::gl_range;
 use super::submission::run_callbacks;
 use super::*;
-use crate::map_ledger::MapLedger;
 
 const OP: &str = "map_async";
-
-/// 確保の大きさを持つ CPU 側のメモリ。大きさは作った後に変わらず、中身の番地も動かない。
-pub(super) struct HostMemory {
-    bytes: Vec<u8>,
-}
-
-/// ビューを貸している間に、メモリを触ろうとした。
-fn lent() -> ContractError {
-    ContractError::InvalidArgument("a view of the buffer is still alive".to_owned())
-}
-
-impl HostMemory {
-    /// 全部が 0 のメモリ。取れなければ `AllocationFailed`。
-    pub(super) fn new(byte_len: u64) -> Result<Self, ContractError> {
-        readback::zeroed(byte_len).map(|bytes| Self { bytes })
-    }
-
-    /// 中身。`buffer` のビューを貸している間は `InvalidArgument`。呼び手は、バッファの表の錠を持つ間だけ使う。
-    pub(super) fn bytes(&self, maps: &MapLedger, buffer: u64) -> Result<&[u8], ContractError> {
-        if maps.is_lent(buffer) {
-            return Err(lent());
-        }
-        Ok(&self.bytes)
-    }
-
-    /// `bytes` の、書き換える版。
-    pub(super) fn bytes_mut(
-        &mut self,
-        maps: &MapLedger,
-        buffer: u64,
-    ) -> Result<&mut [u8], ContractError> {
-        if maps.is_lent(buffer) {
-            return Err(lent());
-        }
-        Ok(&mut self.bytes)
-    }
-
-    /// 解放せずに残す。ビューが戻らないまま device を落とすときに使う。
-    pub(super) fn keep(self) {
-        std::mem::forget(self.bytes);
-    }
-}
 
 /// 対応付けの結果の通知先。
 pub(super) type MapCallback = Box<dyn FnOnce(Result<(), ContractError>) + Send>;
@@ -425,10 +382,7 @@ mod tests {
         let buffers = device.lock_buffers();
         let live = &buffers.live[&handle.__backend_id()];
         let memory = live.memory.as_ref().unwrap();
-        memory
-            .bytes(&device.maps, handle.__backend_id())
-            .unwrap()
-            .to_vec()
+        memory.bytes().unwrap().to_vec()
     }
 
     // GL-183・GL-184・GL-185・GL-186
@@ -601,7 +555,9 @@ mod tests {
         let (fixture, device, handle, _) = busy(&[PENDING], &[0]);
         let seen = Seen::default();
         map(&device, &handle, MapMode::Write, &seen);
+        let id = handle.__backend_id();
         device.free(handle);
+        assert_eq!(device.maps.check_not_mapped(id), Ok(()));
         assert_eq!(results(&seen).len(), 1);
         assert!(refused(&results(&seen)[0]));
         fixture.assert_all_used();

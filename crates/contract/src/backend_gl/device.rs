@@ -23,6 +23,7 @@ mod submission;
 mod textures;
 mod transfers;
 mod transitions;
+mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
@@ -62,11 +63,12 @@ use super::gl::{
     Buffer, Current, Framebuffer, IntegerName, MissingFunction, Named, PixelAlignment, Program,
     VertexArray,
 };
+use super::map_views::HostMemory;
 use super::texture::Support;
 use super::version::ContextVersion;
 use crate::map_ledger::MapLedger;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
-use map_ops::{HostMemory, MapWait};
+use map_ops::MapWait;
 use query_sets::QuerySets;
 use samplers::Samplers;
 use submission::{Callbacks, Submissions};
@@ -789,20 +791,7 @@ impl Drop for GlDevice {
         let maps = self.take_all_maps();
         let callbacks = self.take_all_callbacks();
         let objects = mem::take(&mut self.objects);
-        let mut buffers = mem::take(&mut *self.lock_buffers());
-        // ビューは device を借りるので、ここで貸出中なのは、落とさずに忘れたビューの分だけ。そのメモリは解放しない。
-        let live = buffers.live.iter_mut().map(|(id, b)| (*id, &mut b.memory));
-        let doomed = buffers
-            .doomed
-            .iter_mut()
-            .map(|b| (b.id, &mut b.buffer.memory));
-        for (id, memory) in live.chain(doomed) {
-            if self.maps.is_lent(id)
-                && let Some(memory) = memory.take()
-            {
-                memory.keep();
-            }
-        }
+        let buffers = mem::take(&mut *self.lock_buffers());
         let textures = mem::take(&mut *self.lock_textures());
         let samplers = mem::take(&mut *self.lock_samplers());
         let query_sets = mem::take(&mut *self.lock_query_sets());
@@ -943,7 +932,10 @@ impl MemoryOps for GlDevice {
         let mapped =
             usage.contains(BufferUsage::MAP_READ) || usage.contains(BufferUsage::MAP_WRITE);
         let memory = (!storage && mapped)
-            .then(|| HostMemory::new(byte_len))
+            .then(|| {
+                let bytes = readback::zeroed(byte_len)?;
+                Ok::<_, ContractError>(HostMemory::new(bytes, Arc::clone(&self.maps), id))
+            })
             .transpose()?;
         // map の write を含むバッファは、中身を CPU 側だけに持つ。
         let name = if memory.is_some() && usage.contains(BufferUsage::MAP_WRITE) {

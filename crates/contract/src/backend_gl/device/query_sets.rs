@@ -2,6 +2,8 @@
 //!
 //! 記録は GL を呼ばず、context の順番も取らない。query を初期化する命令は、GL に無いので記録しない。
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 
@@ -481,7 +483,7 @@ impl GlDevice {
         let Some(name) = &buffer.name else {
             let memory = buffer.memory.as_mut();
             memory
-                .and_then(|memory| memory.bytes_mut(&self.maps, id).ok())
+                .and_then(|memory| memory.bytes_mut().ok())
                 .and_then(|bytes| bytes.get_mut(range))
                 .ok_or(RESOLVE_OP)?
                 .copy_from_slice(&bytes);
@@ -1557,7 +1559,7 @@ mod tests {
             let memory = |device: &GlDevice| {
                 let buffers = device.lock_buffers();
                 let memory = buffers.held(id).memory.as_ref();
-                memory.map(|memory| memory.bytes(&device.maps, id).unwrap().to_vec())
+                memory.map(|memory| memory.bytes().unwrap().to_vec())
             };
             device
                 .lock_buffers()
@@ -1565,7 +1567,7 @@ mod tests {
                 .memory
                 .as_mut()
                 .expect("the buffer has a CPU side")
-                .bytes_mut(&device.maps, id)
+                .bytes_mut()
                 .unwrap()
                 .fill(7);
             let (result, calls) = fixture.during(|| {

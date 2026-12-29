@@ -65,7 +65,7 @@ impl GlDevice {
                 return Err(unsupported(OP));
             };
             if buffer.name.is_none() {
-                return Ok(read(memory.bytes(&self.maps, handle.__backend_id())?));
+                return Ok(read(memory.bytes()?));
             }
             buffer.last_use
         };
@@ -122,7 +122,7 @@ impl GlDevice {
         let (Some(name), Some(memory)) = (&buffer.name, &mut buffer.memory) else {
             return Err(unsupported(op));
         };
-        let memory = memory.bytes_mut(&self.maps, id)?;
+        let memory = memory.bytes_mut()?;
         let path = match self.context {
             ContextVersion::Desktop(..) => ReadPath::GetSubData,
             ContextVersion::Es(_) => ReadPath::Map,
@@ -343,7 +343,7 @@ pub(super) mod tests {
             assert_eq!(live.name.is_some(), gl_buffer, "{storage} {usage:?}");
             let expected = memory.then(|| vec![0; 5]);
             let held = live.memory.as_ref().map(|memory| {
-                let bytes = memory.bytes(&device.maps, handle.__backend_id());
+                let bytes = memory.bytes();
                 bytes.unwrap().to_vec()
             });
             assert_eq!(held, expected, "{storage} {usage:?}");

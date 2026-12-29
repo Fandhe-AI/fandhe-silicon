@@ -3,6 +3,8 @@
 //! 渡す記述子は、共通の検査（`validate_texture_descriptor`・`validate_texture_capabilities`）を通したもの。ここでは調べ直さない。
 //! 確保した中身は決まっていない。読む操作の側が、書かれていない所を読ませないこと。
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
 

@@ -1,6 +1,12 @@
 //! バッファの対応付けの状態と、ビューの貸し出しの数え（TASK-323・TASK-349・TASK-2648 のポインタ）。
 //!
 //! 下位の API は呼ばず、`unsafe` を持たない。
+//!
+//! 背後実装の `unsafe`（ビューのスライスを作る所。GL の `map_views`）は、この台帳の次の 2 つに拠る。変えるときは、
+//! 背後実装の `// SAFETY:` も見直すこと。
+//!
+//! - 書き込み用の貸し出しは 1 つのバッファに同時に 1 つだけで、読み取り用と混ぜない。
+//! - 貸し出しが戻るまで、そのバッファの項目を消さない（`is_lent` は、戻るまで真を返し続ける）。
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{__BackendMapLender, MapMode, validate_map_alignment};

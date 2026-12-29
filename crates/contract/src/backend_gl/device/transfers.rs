@@ -225,8 +225,8 @@ impl GlDevice {
                 // 対応付け中のバッファを使う投入は、番号を取る前に拒んでいる。ビューを貸していれば読み書きしない。
                 let written = (|| {
                     let source = buffers.held(src).memory.as_ref()?;
-                    let bytes = source.bytes(&self.maps, src).ok()?.get(from)?;
-                    let destination = memory.as_mut()?.bytes_mut(&self.maps, dst).ok()?;
+                    let bytes = source.bytes().ok()?.get(from)?;
+                    let destination = memory.as_mut()?.bytes_mut().ok()?;
                     destination.get_mut(to)?.copy_from_slice(bytes);
                     Some(())
                 })();
@@ -235,7 +235,7 @@ impl GlDevice {
             }
             (None, Some(destination_name)) => {
                 let memory = source.memory.as_ref().ok_or(OP)?;
-                let bytes = memory.bytes(&self.maps, src).map_err(|_| OP)?;
+                let bytes = memory.bytes().map_err(|_| OP)?;
                 let bytes = bytes.get(from).ok_or(OP)?;
                 let (write_offset, _) = gl_span(&to).ok_or(OP)?;
                 // 先の target の束縛の扱いは、GL の buffer どうしと同じ。
@@ -304,7 +304,7 @@ impl GlDevice {
         let Some(name) = &buffer.name else {
             // 対応付け中のバッファを使う投入は、番号を取る前に拒んでいる。ビューを貸していれば書かない。
             let memory = buffer.memory.as_mut().ok_or(OP)?;
-            let bytes = memory.bytes_mut(&self.maps, id).map_err(|_| OP)?;
+            let bytes = memory.bytes_mut().map_err(|_| OP)?;
             bytes.get_mut(range).ok_or(OP)?.fill(0);
             return Ok(());
         };
@@ -410,10 +410,7 @@ mod tests {
         let buffers = device.lock_buffers();
         let memory = buffers.held(id).memory.as_ref();
         let memory = memory.expect("the buffer has a CPU side");
-        memory
-            .bytes(&device.maps, id)
-            .expect("no view is lent")
-            .to_vec()
+        memory.bytes().expect("no view is lent").to_vec()
     }
 
     fn fill_memory(device: &GlDevice, handle: &BufferHandle, byte: u8) {
@@ -421,10 +418,7 @@ mod tests {
         let id = handle.__backend_id();
         let memory = buffers.held_mut(id).memory.as_mut();
         let memory = memory.expect("the buffer has a CPU side");
-        memory
-            .bytes_mut(&device.maps, id)
-            .expect("no view is lent")
-            .fill(byte);
+        memory.bytes_mut().expect("no view is lent").fill(byte);
     }
 
     fn invalid(text: &str) -> Result<(), ContractError> {
@@ -1020,7 +1014,7 @@ mod tests {
                 .memory
                 .as_mut()
                 .expect("the buffer has a CPU side")
-                .bytes_mut(&device.maps, id)
+                .bytes_mut()
                 .expect("no view is lent")
                 .copy_from_slice(&contents);
             let mut encoder = device.create_encoder();
