@@ -47,6 +47,9 @@ type BindBuffer = unsafe extern "system" fn(target: u32, name: u32);
 /// `glBufferData`。
 type BufferData =
     unsafe extern "system" fn(target: u32, size: isize, data: *const c_void, usage: u32);
+/// `glBufferSubData`。
+type BufferSubData =
+    unsafe extern "system" fn(target: u32, offset: isize, size: isize, data: *const c_void);
 /// `glBufferStorage`・`glBufferStorageEXT`。
 type BufferStorage =
     unsafe extern "system" fn(target: u32, size: isize, data: *const c_void, flags: u32);
@@ -457,6 +460,8 @@ pub(super) struct FunctionPointers {
     pub(super) bind_buffer: BindBuffer,
     /// `glBufferData`。
     pub(super) buffer_data: BufferData,
+    /// `glBufferSubData`。
+    pub(super) buffer_sub_data: BufferSubData,
     /// `glBufferStorage` か `glBufferStorageEXT`。拡張が無い context では `None`。
     pub(super) buffer_storage: Option<BufferStorage>,
     /// `glCopyBufferSubData`。
@@ -923,6 +928,25 @@ impl<'c> Current<'c> {
                 };
                 let args = format!("{:#06X} {contents} usage={usage:#06X}", target as u32);
                 simulated_call(simulation, GlCall::BufferData, args);
+            }
+        }
+    }
+
+    /// `target` に束縛したバッファの `offset` へ、`data` の写しを書く。範囲の外なら、何も書かず `error` にだけ出る。
+    pub(super) fn write_buffer(&self, target: Target, offset: i32, data: &[u8]) {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let offset = isize::try_from(offset).expect("a GL size fits in isize");
+                let size = isize::try_from(data.len()).expect("a slice length fits in isize");
+                let pointer = data.as_ptr().cast();
+                // SAFETY: context は current（`Current::new` の条件）。`data` は `size` バイトを読めるスライスで、GL は
+                // 呼び出しの中で写し終え、ポインタを残さない。範囲がバッファの外なら、エラーになるだけで書かない。
+                unsafe { (functions.0.buffer_sub_data)(target as u32, offset, size, pointer) };
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{:#06X} offset={offset} {data:?}", target as u32);
+                simulated_call(simulation, GlCall::BufferSubData, args);
             }
         }
     }
@@ -2030,6 +2054,23 @@ mod tests {
         receive(format!("data {target:#06X} {bytes:?} {usage:#06X}"));
     }
 
+    /// `glBufferSubData` の模擬。受けた中身を控える。
+    ///
+    /// # Safety
+    ///
+    /// `data` は、読める `size` バイトを指すこと。
+    unsafe extern "system" fn buffer_sub_data_of(
+        target: u32,
+        offset: isize,
+        size: isize,
+        data: *const c_void,
+    ) {
+        let size = usize::try_from(size).expect("a size is not negative");
+        // SAFETY: `Current::write_buffer` だけが呼び、生きているスライスとその長さを渡す。
+        let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) };
+        receive(format!("sub data {target:#06X} {offset} {bytes:?}"));
+    }
+
     extern "system" fn buffer_storage_of(
         target: u32,
         size: isize,
@@ -2358,6 +2399,7 @@ mod tests {
                 gen_buffers: generate_of::<2>,
                 bind_buffer: bind_buffer_of,
                 buffer_data: buffer_data_of,
+                buffer_sub_data: buffer_sub_data_of,
                 buffer_storage: storage,
                 copy_buffer_sub_data: copy_buffer_of,
                 delete_buffers: delete_of::<2>,
@@ -2550,6 +2592,7 @@ mod tests {
         assert_eq!(gl.allocate_buffer(Target::ElementArray, 7, data), Ok(()));
         gl.copy_to_buffer(Target::ElementArray, 4, 3);
         gl.copy_buffer(Target::CopyRead, Target::CopyWrite, 8, 4, 12);
+        gl.write_buffer(Target::CopyWrite, 4, &[5, 6]);
         gl.bind_buffer(Target::Array, None);
         assert_eq!(
             RECEIVED.take(),
@@ -2559,6 +2602,7 @@ mod tests {
                 "data 0x8893 null 7 0x88E1",
                 "copy 0x8F36 0x8893 0 4 3",
                 "copy 0x8F36 0x8F37 8 4 12",
+                "sub data 0x8F37 4 [5, 6]",
                 "bind buffer 0x8892 0",
             ]
         );

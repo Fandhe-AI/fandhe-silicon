@@ -42,9 +42,10 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | GL の buffer は、device の 0 で埋めた 256 KiB のバッファから分けて写す。束縛する target は、用途が `INDEX` なら `GL_ELEMENT_ARRAY_BUFFER`、ほかは `GL_ARRAY_BUFFER` で、終わりに解く | `a_clear_of_a_gl_buffer_copies_the_zero_buffer_in_chunks_to_its_target` |
 | GL の buffer を持たないバッファは、GL を呼ばずに CPU 側のメモリを 0 にする。書くのは `submit` が命令を順に実行するときで、記録のときには書かない | `a_clear_of_a_cpu_buffer_happens_at_the_submission_without_gl` |
 | 実行の時点に範囲が表の長さに収まらない命令は、何も書かず、残りの命令は続ける。その投入の待ちは `BackendFailure`（`op` はその操作の名前） | `a_range_that_does_not_fit_fails_only_its_submission_and_writes_nothing`・`a_copy_whose_range_does_not_fit_writes_nothing_and_fails_its_submission` |
-| `copy_buffer_to_buffer` は GL を呼ばずに記録する。照らす順は、ロスト、記録先、device、世代と表と大きさ、用途（元は `DOWNLOAD`、先は `UPLOAD`）、範囲、4 の倍数、同じバッファ（区間が重ならなくても断る）。片方だけが GL の buffer を持つ組は `Unsupported` | `a_copy_is_checked_when_it_is_recorded` |
+| `copy_buffer_to_buffer` は GL を呼ばずに記録する。照らす順は、ロスト、記録先、device、世代と表と大きさ、用途（元は `DOWNLOAD`、先は `UPLOAD`）、範囲、4 の倍数、同じバッファ（区間が重ならなくても断る）。元だけが GL の buffer を持つ組は `Unsupported` | `a_copy_is_checked_when_it_is_recorded` |
 | GL の buffer どうしは `glCopyBufferSubData` で写し、終わりに束縛を解く。target は、元と先の用途の target が同じなら写し専用の 2 つ、元が index なら元は写し専用で先は `GL_ELEMENT_ARRAY_BUFFER`、ほかはそれぞれの target | `a_copy_between_gl_buffers_picks_the_targets_from_the_usages` |
 | GL の buffer を持たないバッファどうしは、GL を呼ばずに CPU 側のメモリを写す。`submit` が積んだ順に実行するので、後の命令は写した結果を見る | `a_copy_between_cpu_buffers_happens_in_the_recorded_order_without_gl` |
+| 元だけが GL の buffer を持たないときは、その命令を実行するときの CPU 側のメモリを `glBufferSubData` で先へ書く。先の投入が書いた内容は、その投入が終わっていなくても含む。先の target は GL の buffer どうしと同じ選び方 | `contents_on_the_cpu_side_reach_a_gl_buffer_at_the_position_of_the_copy`・`a_later_submission_reads_what_an_unfinished_one_wrote_to_the_cpu_side` |
 | 記録の後、投入の前に解放したバッファを使う投入は `InvalidArgument` | `a_submission_with_a_released_buffer_is_refused`・`a_submission_with_a_released_copy_operand_is_refused` |
 | 投入の番号を付けた後に解放したバッファは、GL の名前も CPU 側のメモリも、完了を確かめるまで残り、確かめた後に消す | `a_buffer_released_while_its_submission_runs_keeps_its_contents`・`a_released_gl_buffer_is_kept_until_its_submission_is_confirmed` |
 
