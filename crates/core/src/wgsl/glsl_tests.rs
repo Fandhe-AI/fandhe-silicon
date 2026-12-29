@@ -64,7 +64,7 @@ fn is_index(text: &str) -> bool {
 
 /// 行が使う実行時の位置。`branch` は、行が成分を選んで書く `if` の条件。
 ///
-/// バッファの語の番号と `.e[…]` が知らない形なら `Err`。
+/// バッファの語の番号、`.e[…]`、鎖と分けた書き込みの条件の添字が知らない形なら `Err`。
 fn used_indices(line: &str, branch: bool) -> Result<Vec<&str>, String> {
     let mut used = Vec::new();
     // バッファの語の番号 `b<番号>[<位置>u + <添字> * <間隔>u]` の添字。
@@ -107,10 +107,14 @@ fn used_indices(line: &str, branch: bool) -> Result<Vec<&str>, String> {
             rest.contains(".m0 : ") || rest.strip_prefix('(').is_some_and(is_index)
         });
         if branch || chain {
-            used.extend(pair[0].rsplit(['(', ' ']).next());
+            let index = pair[0].rsplit(['(', ' ']).next().unwrap_or_default();
+            // 定数の添字も `u` の付いた字句（[`is_index`]）で出る。
+            if !is_index(index) {
+                return Err(format!("unknown selector {index}: {line}"));
+            }
+            used.push(index);
         }
     }
-    used.retain(|t| is_index(t));
     Ok(used)
 }
 
@@ -243,6 +247,16 @@ fn the_guard_check_rejects_a_missing_condition() {
     ] {
         assert!(guarded(line).is_err(), "{line}");
     }
+    // 鎖と分けた書き込みの条件の添字も同じ。
+    for source in [
+        "t2 = k == 0u ? v0.m0 : v0.m1;",
+        "t2 = int(t1) == 0u ? v0.m0 : v0.m1;",
+        "t2 = 1 == 0u ? v0.m0 : v0.m1;",
+        "if (k == 0u) {\nv0.m0 = t1;\n}",
+    ] {
+        let error = guarded(source).unwrap_err();
+        assert!(error.starts_with("unknown selector "), "{error}");
+    }
 }
 
 const ADD_ONE: &str = "@group(0) @binding(3) var<storage, read_write> c: array<u32>;
@@ -368,7 +382,10 @@ fn versions_numbers_and_words_are_refused_with_fixed_phrases() {
     for body in REFUSED {
         let v = validated(&module(body), "e");
         let phrase = __backend_translate_glsl(&v, 430, false, &[]).err();
-        assert!(phrase.is_some(), "{body}");
+        assert!(
+            phrase.is_some_and(|p| p.ends_with(" is not supported")),
+            "{body}: {phrase:?}"
+        );
         assert_eq!(phrase, cuda_c::translate(&v, true).err(), "{body}");
     }
     let shared = "var<workgroup> w: u32;\n@compute @workgroup_size(1) fn e() { let p = &w; }";

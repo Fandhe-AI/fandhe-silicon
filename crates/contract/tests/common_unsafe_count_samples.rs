@@ -551,6 +551,11 @@ const METAL_EXTRA: [ExpectedFile; 15] = [
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/shader_misc_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/shader_misc_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/transient_heap.rs",
         source: include_str!("../src/backend_metal/imp/transient_heap.rs"),
         expected: UnsafeCounts {
@@ -749,8 +754,8 @@ const GL_EXTRA: [ExpectedFile; 47] = [
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 74,
-            func: 65,
+            block: 77,
+            func: 68,
             ..UnsafeCounts::ZERO
         },
     },

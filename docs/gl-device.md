@@ -124,6 +124,7 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 | `glGetBufferSubData` | 常に（引けなければ表を作らない） | 入れない |
 | `glObjectLabel` | 4.3 以上か `GL_KHR_debug` | 3.2 以上（`glObjectLabel`）か `GL_KHR_debug`（`glObjectLabelKHR`） |
 | `glPushDebugGroup`・`glPopDebugGroup` | 4.3 以上か `GL_KHR_debug` | 3.2 以上か `GL_KHR_debug`（名前に `KHR` が付く） |
+| `glDebugMessageCallback` | 4.3 以上か `GL_KHR_debug` | 3.2 以上（`glDebugMessageCallback`）か `GL_KHR_debug`（`glDebugMessageCallbackKHR`） |
 | `glTexStorage2D`・`glTexStorage3D` | 4.2 以上か `GL_ARB_texture_storage` | 常に |
 | `glTexStorage2DMultisample` | 4.3 以上か `GL_ARB_texture_storage_multisample` | 3.1 以上 |
 | `glTexImage2DMultisample` | 常に（引けなければ表を作らない） | 入れない |
@@ -134,7 +135,7 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 | 事実 | 試験（`backend_gl::gl::load::tests`） |
 | ---- | ---- |
 | どの欄にも、欄の名前で引いた番地が入る | `each_field_holds_the_address_of_its_own_name` |
-| 版と拡張で、上の表のとおりに分かれる | `versions_and_extensions_choose_the_optional_functions` |
+| 版と拡張で、上の表のとおりに分かれる | `versions_and_extensions_choose_the_optional_functions`・`the_debug_callback_function_is_loaded_only_where_it_is_offered` |
 | 版が下限に満たないときと読めないときは、`glGetString` だけを引いて版の理由を返す | `a_context_below_the_minimum_loads_nothing_but_the_version`・`an_old_context_without_the_newer_queries_is_reported_by_its_version` |
 | 無くては動かない関数の番地が null か 1・2・3・-1 なら、その名前を返す | `a_required_function_without_an_address_is_named` |
 | 版か拡張が持つはずで番地の引けない、無くても動く欄は、空のままにする | `an_optional_function_without_an_address_is_left_out` |
