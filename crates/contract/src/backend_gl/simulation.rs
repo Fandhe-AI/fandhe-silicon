@@ -74,6 +74,7 @@ calls! {
         FenceSync = "glFenceSync",
         GetSynciv = "glGetSynciv",
         DeleteSync = "glDeleteSync",
+        DebugMessageCallback = "glDebugMessageCallback",
         ObjectLabel = "glObjectLabel",
         PushDebugGroup = "glPushDebugGroup",
         PopDebugGroup = "glPopDebugGroup",
@@ -190,6 +191,11 @@ pub(super) struct SimulatedMarks {
 }
 
 impl MarkSource for SimulatedMarks {
+    /// 模擬の印は、外すことに失敗しない。
+    fn release_failed(&self) -> bool {
+        false
+    }
+
     fn mark(&self, _: &Held<'_>) -> Result<Current<'_>, String> {
         self.simulation
             .call_with(Call::Egl(EglCall::MakeCurrent), "", || {

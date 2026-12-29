@@ -85,7 +85,9 @@ impl BackendPart for LoggedPart {
 
     #[cfg(feature = "sync-request")]
     fn take_logs(&self) -> Vec<(LogKind, String)> {
-        self.store.take()
+        let mut logs = self.store.take();
+        logs.extend(self.inner.take_logs());
+        logs
     }
 }
 
@@ -97,7 +99,7 @@ mod tests {
     // GL-27
     #[test]
     fn the_message_type_decides_the_log_kind() {
-        let store = MessageStore::new();
+        let store = MessageStore::new("EGL");
         for message_type in [0x33B9, 0x33BA, 0x33BB, 0x33BC, 0] {
             store.push(0x3000, Some(b"eglSwapBuffers"), message_type, Some(b"text"));
         }
@@ -116,7 +118,7 @@ mod tests {
 
     #[test]
     fn a_missing_text_is_told_and_taking_empties_the_store() {
-        let store = MessageStore::new();
+        let store = MessageStore::new("EGL");
         store.push(0x300C, None, 0x33BA, None);
         assert_eq!(
             store.take(),
@@ -130,7 +132,7 @@ mod tests {
 
     #[test]
     fn the_oldest_messages_are_dropped_and_counted() {
-        let store = MessageStore::new();
+        let store = MessageStore::new("EGL");
         for number in 0..MESSAGE_LIMIT + 2 {
             let text = number.to_string();
             store.push(0x3000, None, 0x33BB, Some(text.as_bytes()));
