@@ -1,7 +1,7 @@
 //! GL の device の、CPU 側のメモリと読み戻し（TASK-2647 のポインタ）。
 //!
 //! `zeroed` は `MemoryOps::allocate` が呼ぶ。`require_gl_buffer`・`read_back`・`lookup` は、公開の操作からは呼ばない。
-//! CPU 側のメモリの中身を呼び出し元へ返すのは `GlDevice::read_back` だけで、読み戻しに失敗したときは返さない。
+//! 対応付けは `read_in_turn` で読み戻す。CPU 側のメモリには `HostMemory` の口からだけ触れ、読み戻しに失敗したときは中身を渡さない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
@@ -65,7 +65,7 @@ impl GlDevice {
                 return Err(unsupported(OP));
             };
             if buffer.name.is_none() {
-                return Ok(read(memory));
+                return Ok(read(memory.bytes()?));
             }
             buffer.last_use
         };
@@ -89,19 +89,40 @@ impl GlDevice {
     ) -> Result<T, ContractError> {
         let gl = self.enter()?;
         self.delete_doomed(&gl)?;
-        self.keep_earlier_errors(OP, &gl)?;
+        {
+            let buffers = self.lock_buffers();
+            self.lookup(&buffers, handle)?;
+        }
+        self.read_in_turn(&gl, OP, handle.__backend_id(), last_use, read)
+    }
 
-        let id = handle.__backend_id();
+    /// 順番を取っている側が、`id` のバッファの GL の中身の全体を CPU 側のメモリに読み、そろったときだけ `read` に渡す。
+    ///
+    /// 表の番号が `last_use` と違えば GL を読まず `Timeout`、ビューを貸していれば `InvalidArgument`。`op` は失敗に載せる名前。
+    pub(super) fn read_in_turn<T>(
+        &self,
+        gl: &Current<'_>,
+        op: &'static str,
+        id: u64,
+        last_use: u64,
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, ContractError> {
+        self.keep_earlier_errors(op, gl)?;
+
         let mut buffers = self.lock_buffers();
-        self.lookup(&buffers, handle)?;
-        let buffer = buffers.live.get_mut(&id).expect("the lookup found it");
+        let Some(buffer) = buffers.live.get_mut(&id) else {
+            return Err(ContractError::InvalidArgument(
+                "the buffer is not held by this device".to_owned(),
+            ));
+        };
         // 投入は順番を取って番号を付けるので、ここから先は増えない。
         if buffer.last_use != last_use {
             return Err(ContractError::Timeout);
         }
         let (Some(name), Some(memory)) = (&buffer.name, &mut buffer.memory) else {
-            return Err(unsupported(OP));
+            return Err(unsupported(op));
         };
+        let memory = memory.bytes_mut()?;
         let path = match self.context {
             ContextVersion::Desktop(..) => ReadPath::GetSubData,
             ContextVersion::Es(_) => ReadPath::Map,
@@ -109,10 +130,10 @@ impl GlDevice {
         gl.bind_buffer(Target::CopyRead, Some(name));
         let result = gl.read_buffer(0, memory, path);
         gl.bind_buffer(Target::CopyRead, None);
-        let errors = read_errors(&gl);
+        let errors = read_errors(gl);
         match result {
             Ok(()) if errors.is_empty() => Ok(read(memory)),
-            Err(ReadFailure::MissingFunction) if errors.is_empty() => Err(unsupported(OP)),
+            Err(ReadFailure::MissingFunction) if errors.is_empty() => Err(unsupported(op)),
             // 対応付けの失敗と、壊れた中身は、バッファの中身を当てにできない。
             Err(ReadFailure::NullMap | ReadFailure::Corrupted) => {
                 if errors.contains(&GL_OUT_OF_MEMORY) {
@@ -120,12 +141,12 @@ impl GlDevice {
                 }
                 Err(self.lose())
             }
-            Ok(()) | Err(ReadFailure::MissingFunction) => Err(self.allocation_failure(OP, &errors)),
+            Ok(()) | Err(ReadFailure::MissingFunction) => Err(self.allocation_failure(op, &errors)),
         }
     }
 
     /// この device が発行し、解放していないバッファ。
-    fn lookup<'a>(
+    pub(super) fn lookup<'a>(
         &self,
         buffers: &'a Buffers,
         handle: &BufferHandle,
@@ -141,7 +162,7 @@ impl GlDevice {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use fandhe_silicon_core::instance_flags::InstanceFlags;
@@ -157,23 +178,25 @@ mod tests {
     use super::super::super::version::ContextProfile::Core;
     use super::*;
 
-    const ES30: ContextVersion = ContextVersion::Es((3, 0));
-    const GL33: ContextVersion = ContextVersion::Desktop((3, 3), Core);
+    pub(in super::super) const ES30: ContextVersion = ContextVersion::Es((3, 0));
+    pub(in super::super) const GL33: ContextVersion = ContextVersion::Desktop((3, 3), Core);
 
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
     const GET_SUB_DATA: Call = Call::Gl(GlCall::GetBufferSubData);
-    const MAP: Call = Call::Gl(GlCall::MapBufferRange);
-    const UNMAP: Call = Call::Gl(GlCall::UnmapBuffer);
-    const GET_SYNC: Call = Call::Gl(GlCall::GetSynciv);
+    pub(in super::super) const MAP: Call = Call::Gl(GlCall::MapBufferRange);
+    pub(in super::super) const UNMAP: Call = Call::Gl(GlCall::UnmapBuffer);
+    pub(in super::super) const GET_SYNC: Call = Call::Gl(GlCall::GetSynciv);
     const WAIT: Call = Call::Gl(GlCall::ClientWaitSync);
-    const MARK: Row<'_> = Row::passes(Call::Egl(EglCall::MakeCurrent), "");
-    const READ_ERROR: Row<'_> = Row::passes(GET_ERROR, "");
-    const BIND_61: Row<'_> = Row::passes(Call::Gl(GlCall::BindBuffer), "0x8F36 61");
-    const UNBIND: Row<'_> = Row::passes(Call::Gl(GlCall::BindBuffer), "0x8F36 0");
+    pub(in super::super) const MARK: Row<'_> = Row::passes(Call::Egl(EglCall::MakeCurrent), "");
+    pub(in super::super) const READ_ERROR: Row<'_> = Row::passes(GET_ERROR, "");
+    pub(in super::super) const BIND_61: Row<'_> =
+        Row::passes(Call::Gl(GlCall::BindBuffer), "0x8F36 61");
+    pub(in super::super) const UNBIND: Row<'_> =
+        Row::passes(Call::Gl(GlCall::BindBuffer), "0x8F36 0");
 
     /// `glGetSynciv`・`glClientWaitSync` が返す値。
-    const SIGNALED: u64 = 0x9119;
-    const PENDING: u64 = 0x9118;
+    pub(in super::super) const SIGNALED: u64 = 0x9119;
+    pub(in super::super) const PENDING: u64 = 0x9118;
     const SATISFIED: u64 = 0x911C;
     const EXPIRED: u64 = 0x911B;
     const CONTEXT_LOST: u64 = 0x0507;
@@ -181,7 +204,7 @@ mod tests {
     const READ: BufferUsage = BufferUsage::MAP_READ;
     const WRITE: BufferUsage = BufferUsage::MAP_WRITE;
 
-    struct Fixture {
+    pub(in super::super) struct Fixture {
         source: Arc<SimulatedMarks>,
         part: Arc<GlPart>,
         context: ContextVersion,
@@ -189,7 +212,7 @@ mod tests {
 
     impl Fixture {
         /// `glBufferStorage` を使えない context に device を開く。`errors` は開いた後に読む値で、バッファの名前は 61 から。
-        fn open(
+        pub(in super::super) fn open(
             context: ContextVersion,
             simulation: Simulation,
             errors: &[u64],
@@ -197,7 +220,7 @@ mod tests {
             Self::open_valued(SAMPLE.gl, context, simulation, errors)
         }
 
-        fn open_valued(
+        pub(in super::super) fn open_valued(
             values: GlValues,
             context: ContextVersion,
             simulation: Simulation,
@@ -230,28 +253,36 @@ mod tests {
             (fixture, device)
         }
 
-        fn during<T>(&self, operation: impl FnOnce() -> T) -> (T, Vec<Logged>) {
+        /// 別の操作が順番を持っている状態を作る。
+        pub(in super::super) fn hold_turn(&self) -> Entered<'_> {
+            self.part.context.enter().unwrap()
+        }
+
+        pub(in super::super) fn during<T>(
+            &self,
+            operation: impl FnOnce() -> T,
+        ) -> (T, Vec<Logged>) {
             self.source.simulation.during(operation)
         }
 
         #[track_caller]
-        fn assert_all_used(&self) {
+        pub(in super::super) fn assert_all_used(&self) {
             assert_eq!(self.source.simulation.unused_answers(), []);
             assert_eq!(self.source.simulation.unused_failures(), []);
         }
     }
 
     /// device が開くときに作るバッファの名前 22 だけを答える模擬。
-    fn no_buffer() -> Simulation {
+    pub(in super::super) fn no_buffer() -> Simulation {
         Simulation::new().answering(Call::Gl(GlCall::GenBuffers), &[22])
     }
 
     /// 確保する 1 つ目のバッファの名前 61 も答える模擬。
-    fn one_buffer() -> Simulation {
+    pub(in super::super) fn one_buffer() -> Simulation {
         no_buffer().answering(Call::Gl(GlCall::GenBuffers), &[61])
     }
 
-    fn lost(device: &GlDevice) -> ContractError {
+    pub(in super::super) fn lost(device: &GlDevice) -> ContractError {
         ContractError::DeviceLost {
             generation: device.generation(),
         }
@@ -268,7 +299,7 @@ mod tests {
     }
 
     /// `handle` を使う命令を 1 つ投入する。
-    fn submit_using(device: &GlDevice, handle: &BufferHandle) -> SubmitToken {
+    pub(in super::super) fn submit_using(device: &GlDevice, handle: &BufferHandle) -> SubmitToken {
         let encoder = device.create_encoder();
         let command = Command::BindBuffer(handle.__backend_id());
         device
@@ -311,7 +342,11 @@ mod tests {
             let live = &buffers.live[&handle.__backend_id()];
             assert_eq!(live.name.is_some(), gl_buffer, "{storage} {usage:?}");
             let expected = memory.then(|| vec![0; 5]);
-            assert_eq!(live.memory, expected, "{storage} {usage:?}");
+            let held = live.memory.as_ref().map(|memory| {
+                let bytes = memory.bytes();
+                bytes.unwrap().to_vec()
+            });
+            assert_eq!(held, expected, "{storage} {usage:?}");
             drop(buffers);
             assert_eq!(device.memory_report().held().in_use_bytes(), 5);
             fixture.assert_all_used();

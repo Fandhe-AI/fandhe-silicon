@@ -101,6 +101,7 @@ impl CudaDevice {
         });
         let settled = match started {
             Ok(AsyncStart::Registered) => None,
+            Ok(AsyncStart::Failed { callback, error }) => Some((callback, Err(error))),
             Ok(AsyncStart::Now {
                 started,
                 mark,

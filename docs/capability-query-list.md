@@ -180,3 +180,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ## 今の値の補い（base 3ce692b5）
 
 `METAL_FEATURE_TABLE` は 16 行になった（`SHADER_LOG` の 1 行を足した。TASK-1567。[shader-log-capability](shader-log-capability.md)）。`FEATURE_QUERY_KEYS` の鍵の値と、表を引く順は変わらない。
+
+## 今の値の補い（TASK-1166）
+
+`METAL_FEATURE_TABLE` は 17 行になった（`FEATURE_SHADER_EARLY_DEPTH_TEST` の 1 行を足した。TASK-1166）。`FEATURE_QUERY_KEYS` の鍵のうち、この行で値が変わったのは `FEATURE_SHADER_EARLY_DEPTH_TEST` だけで、`Unsupported`・`UnknownFeature` から `S1`・理由なし・根拠 `StaticVendorTable` に変わった。`feature:SURFACE` の値と、表を引く順は変わらない（行数は `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs`、値は `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::shader_misc_feature_tests` で確かめた）。
