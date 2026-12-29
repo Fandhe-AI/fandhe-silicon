@@ -3216,6 +3216,24 @@ fn judge_waits(
     }
 }
 
+/// 待つ投入を順に終わりまで待ち、全部が成功したかを返す。失敗を見た所で打ち切る。`state_of` は観測を進めるので、
+/// 解決の書き込みが残る番号もここで進む。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn wait_for_uses(
+    waits: &[u64],
+    mut state_of: impl FnMut(u64) -> CompletionState,
+    mut sleep: impl FnMut(),
+) -> bool {
+    waits.iter().all(|&sequence| {
+        loop {
+            match state_of(sequence) {
+                CompletionState::Pending => sleep(),
+                state => break state == CompletionState::Complete,
+            }
+        }
+    })
+}
+
 /// 配達待ちの読み戻しの判定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadbackJudgement {
@@ -9047,15 +9065,11 @@ impl CudaDevice {
             }
         }
         if !waits.is_empty() {
-            // 解決の書き込みが残る番号は、観測で進める。
-            let succeeded = waits.iter().all(|&sequence| {
-                loop {
-                    match self.observed_state_of(sequence) {
-                        CompletionState::Pending => std::thread::sleep(WAIT_POLL_INTERVAL),
-                        state => break state == CompletionState::Complete,
-                    }
-                }
-            });
+            let succeeded = wait_for_uses(
+                &waits,
+                |sequence| self.observed_state_of(sequence),
+                || std::thread::sleep(WAIT_POLL_INTERVAL),
+            );
             let outcome = self.check_not_lost().and_then(|()| {
                 if succeeded {
                     Ok(())
@@ -9143,7 +9157,8 @@ impl CudaDevice {
         // 待つ投入の判定の中でロストへ移った場合も、登録せずにロストの値を返す。
         self.check_not_lost()?;
         let (callback, mapping) = admit(&entry.slice)?;
-        // 待つ投入が全部終わっていて失敗があるのは、待ちが失敗した番号を含むとき。内容は読まない。
+        // 待つ投入が全部終わっていて失敗があるのは、`wait_blocking` の待ちが失敗した番号を含むときと、回収がほかの
+        // 未完了の投入で止まって表に残ったこのバッファの投入が、全部終わっていて失敗を含むとき。内容は読まない。
         if decided == Some(ReadbackJudgement::Failed) {
             return Ok(AsyncStart::Failed {
                 callback,
@@ -9191,7 +9206,8 @@ enum AsyncStart<'a> {
         mark: ReadbackMark<'a>,
         callback: ReadbackCallback,
     },
-    /// 待つ先が残っておらず、待ちが失敗した投入を含む。読まずに `error` を callback に渡す。
+    /// 待つ先が残っておらず、失敗を含む。`wait_blocking` の待ちが失敗した投入か、回収がほかの未完了の投入で止まって
+    /// 表に残った、失敗で終わった投入。読まずに `error` を callback に渡す。
     Failed {
         callback: ReadbackCallback,
         error: ContractError,
@@ -16200,6 +16216,63 @@ mod readback_wait_device_tests {
             &[],
         )
         .expect("dispatch_ex");
+    }
+
+    // MEM-6
+    /// 先の投入の待ちが失敗し、後の投入が成功した後の `download_blocking` は `BackendFailure` を返し、device はロストへ
+    /// 移らない。差し替えは `event_synchronize` だけに当たり、呼ぶのは先の投入の `wait_blocking` だけ。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn download_blocking_fails_after_an_earlier_use_failed_and_a_later_one_succeeded() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut first = d.create_encoder();
+            record_copy(&d, &mut first, &p, &x, &z);
+            // 門で先の投入を止め、待ちが完了の印を持ったことを見てから開ける。
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(first, &[]).expect("submit");
+            let sequence = token.sequence;
+            let holders = || {
+                d.lock_submissions()
+                    .pending
+                    .get(&sequence)
+                    .map(|span| Arc::strong_count(&span.end))
+            };
+            d.injection
+                .arm("event_synchronize", R::CUDA_ERROR_INVALID_VALUE);
+            std::thread::scope(|s| {
+                let waiter = s.spawn(|| d.wait_blocking(token, None));
+                while holders() != Some(2) {
+                    assert!(!waiter.is_finished(), "the wait did not reach the event");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(d.open_gate(), Ok(()));
+                assert!(matches!(
+                    waiter.join().expect("waiter"),
+                    Err(ContractError::BackendFailure {
+                        op: "event_synchronize",
+                        ..
+                    })
+                ));
+            });
+            let mut second = d.create_encoder();
+            record_copy(&d, &mut second, &p, &x, &z);
+            let token = d.submit(second, &[]).expect("submit");
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            assert!(matches!(
+                d.download_blocking(&x, 0, 16),
+                Err(ContractError::BackendFailure {
+                    op: "download_blocking",
+                    ..
+                })
+            ));
+            assert!(!d.is_lost());
+            d.free(x);
+            d.free(z);
+        });
     }
 
     // MEM-123
@@ -35090,6 +35163,42 @@ mod readback_wait_tests {
             judge_waits(&waits, |sequence| t.state_of(sequence, |g| *g)),
             Some(ReadbackJudgement::Failed)
         );
+    }
+
+    // MEM-6
+    /// ほかのバッファの未完了の投入で回収が止まると、このバッファの投入が全部終わっていても表に残り、失敗があれば
+    /// 呼び出しの時点で `Failed` になる。
+    #[test]
+    fn a_failed_use_behind_another_buffers_pending_one_is_judged_at_once() {
+        let (mut t, mut uses) = used_by(&[GroupState::Pending, GroupState::Failed]);
+        uses.sequences.retain(|&sequence| sequence == 2);
+        t.reclaim(|g| *g);
+        let waits = t.read_waits(&uses, false, 4);
+        assert_eq!(waits, [2]);
+        assert_eq!(
+            judge_waits(&waits, |sequence| t.state_of(sequence, |g| *g)),
+            Some(ReadbackJudgement::Failed)
+        );
+    }
+
+    // MEM-6
+    /// 待つ読み出しは全部の投入の終わりを待ち、後の投入が成功しても、先の投入が失敗していれば成功にしない。
+    #[test]
+    fn a_blocking_read_succeeds_only_when_every_use_succeeded() {
+        let run = |states: [&[CompletionState]; 2]| {
+            let mut answers = states.map(|s| s.iter().copied());
+            let mut sleeps = 0;
+            let succeeded = wait_for_uses(
+                &[1, 2],
+                |sequence| answers[sequence as usize - 1].next().expect("an answer"),
+                || sleeps += 1,
+            );
+            (succeeded, sleeps)
+        };
+        use CompletionState::{Complete, Lost, Pending};
+        assert_eq!(run([&[Complete], &[Pending, Complete]]), (true, 1));
+        assert_eq!(run([&[Pending, Lost], &[]]), (false, 1));
+        assert_eq!(run([&[Complete], &[Pending, Lost]]), (false, 1));
     }
 
     // MEM-77

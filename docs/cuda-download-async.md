@@ -36,7 +36,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 5 | 待つ投入が無い（このバッファを使う投入が全部、呼んだ時点で終わっている。呼ぶ前に終わって失敗した投入は見ない） | 書いた値の `Ok(Vec)`。device の stream の転送と同期まで呼び出しの中で終える | 呼び出しの中 | `download_async_calls_back_once_with_the_same_bytes`・`download_async_calls_back_once_with_the_written_bytes`・`download_async_calls_back_once_without_native_blocking_wait`・`read_waits_skips_finished_uses_and_keeps_wait_failures` |
 | 6 | このバッファを使う投入に未完了のものがある | 登録して戻る。callback は呼ばない | 駆動の点（次の節） | `download_async_returns_before_a_gated_writer_finishes_and_delivers_after_the_gate_opens`・`a_read_back_waits_for_every_use_not_only_the_newest` |
 
-- `wait_blocking` の待ちが失敗した投入を使うバッファは、ほかに未完了の投入が無ければ、呼び出しの中で `BackendFailure`（`read_waits_skips_finished_uses_and_keeps_wait_failures`）。
+- このバッファを使う投入に未完了のものが無くても、次のどちらかに当たれば、呼び出しの中で `BackendFailure`。
+  `wait_blocking` の待ちが失敗した投入を使う（`read_waits_skips_finished_uses_and_keeps_wait_failures`）。回収がほかの
+  未完了の投入で止まって表に残った、このバッファの投入が、全部終わっていて失敗を含む
+  （`a_failed_use_behind_another_buffers_pending_one_is_judged_at_once`）。
 - 行 2・3 の値は、`download_blocking` の検査と同じ順・同じ値で、GPU へ何も積まない。
 - 行 5 の同期は device の stream の同期で、先にその stream に積まれた別のバッファの投入の完了も待つ。
 - 行 6 では、登録のときにそのバッファの印を 1 つ足す。
@@ -104,6 +107,8 @@ module `readback_wait_tests`（`#[cfg(test)]`）。
 | `read_waits_skips_finished_uses_and_keeps_wait_failures` | 呼ぶ前に終わって失敗した投入は見ず、待ちが失敗した番号は見る |
 | `a_failed_use_behind_a_pending_one_is_still_watched` | 回収が止まった後ろの失敗した投入も見て `Failed` |
 | `only_a_mapping_watches_uses_for_an_empty_range` | 範囲が空の読み出しは投入を見ず、対応付けは見る |
+| `a_failed_use_behind_another_buffers_pending_one_is_judged_at_once` | ほかのバッファの未完了で回収が止まった後ろの失敗は、呼び出しの時点で `Failed` |
+| `a_blocking_read_succeeds_only_when_every_use_succeeded` | 待つ読み出しは、全部の投入が成功したときだけ成功 |
 | `a_wait_target_is_none_without_a_last_submission` | 最後に使った投入が無ければ待つ先が無い |
 | `a_wait_target_is_none_for_a_completed_or_failed_sequence` | 完了・失敗で終端の投入は待たない |
 | `a_wait_target_is_the_sequence_while_it_is_pending` | 未完了の間は直近の番号が待つ先になる |
@@ -145,6 +150,8 @@ module `tests` の関連分。
 | 同上 | `freeing_a_buffer_under_download_blocking_holds_it_until_the_read_ends` | 読み戻しの最中の `free` は保留に回り、終わった後の回収で保留が 0 |
 | 同上 | `other_operations_do_not_wait_for_a_download_blocking_in_progress` | 読み戻しの最中でも、ほかの操作はその終わりを待たずに戻る |
 | 同上 | `a_failed_writer_gives_a_backend_failure_and_not_the_bytes` | 書き手の失敗で 1 回 `BackendFailure`、書き込み前の値は渡さず、ロストへ移らない |
+| 同上 | `a_failed_earlier_writer_fails_the_read_back_after_a_later_one_succeeds` | 先の書き手だけの失敗で、後の書き手が成功しても `BackendFailure` |
+| 同上 | `download_blocking_fails_after_an_earlier_use_failed_and_a_later_one_succeeded` | 先の投入の待ちの失敗の後、後の投入が成功しても `download_blocking` は `BackendFailure`、ロストへ移らない |
 
 ### 結合試験
 
