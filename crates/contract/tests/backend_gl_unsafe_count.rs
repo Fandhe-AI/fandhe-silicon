@@ -213,6 +213,15 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/wgl/system.rs",
+        source: include_str!("../src/backend_gl/wgl/system.rs"),
+        expected: UnsafeCounts {
+            block: 16,
+            func: 15,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_gl/wgl/context.rs",
         source: include_str!("../src/backend_gl/wgl/context.rs"),
         expected: UnsafeCounts::ZERO,

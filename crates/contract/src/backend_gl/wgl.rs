@@ -1,9 +1,11 @@
 //! GL の背後実装の WGL の側の子モジュール（Windows の target と、試験のビルド）。
 //!
-//! 中の子は WGL と Win32 の関数を持たず、呼び出しを trait で受ける。呼ぶ製品のコードは無い。
+//! `context` と `window` は WGL と Win32 の関数を持たず、呼び出しを trait で受ける。宣言と番地の読み込みは、
+//! Windows の target だけの `system` にある。呼ぶ製品のコードは無い。
 
+// Windows の試験のビルドでも、`system` の宣言は使われない。
 #![cfg_attr(
-    not(test),
+    any(not(test), target_os = "windows"),
     expect(
         dead_code,
         reason = "no product code creates a GL instance on Windows yet"
@@ -11,6 +13,8 @@
 )]
 
 mod context;
+#[cfg(target_os = "windows")]
+mod system;
 mod window;
 
 use fandhe_silicon_core::error::ContractError;
