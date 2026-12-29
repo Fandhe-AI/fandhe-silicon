@@ -25,6 +25,8 @@ pub(super) enum Command {
     EndQuery { set: u64 },
     /// `set` の組の `index` 番の query に、時刻を書く。
     WriteTimestamp { set: u64, index: u32 },
+    /// `buffer` の `offset` から `size` バイトを 0 で埋める。
+    ClearBuffer { buffer: u64, offset: u64, size: u64 },
     /// 試験で列の順を見分ける命令。
     #[cfg(test)]
     Numbered(u32),
@@ -67,6 +69,7 @@ impl Command {
             Self::BeginQuery { set, .. }
             | Self::EndQuery { set }
             | Self::WriteTimestamp { set, .. } => Some(Used::QuerySet(set)),
+            Self::ClearBuffer { buffer, .. } => Some(Used::Buffer(buffer)),
             #[cfg(test)]
             Self::Numbered(_) => None,
             #[cfg(test)]
@@ -130,6 +133,14 @@ impl OpenEncoders {
     /// `id` の記録を空の列で始める。`id` は `__backend_next_encoder_id` が払い出した値。
     pub(super) fn begin(&self, id: u64) {
         self.lock().insert(id, Vec::new());
+    }
+
+    /// `id` が記録中かを照らす。記録中でなければ `InvalidArgument`。
+    pub(super) fn check_open(&self, id: u64) -> Result<(), ContractError> {
+        self.lock()
+            .contains_key(&id)
+            .then_some(())
+            .ok_or_else(not_open)
     }
 
     /// `id` の列の末尾に命令を足す。記録中でなければ `InvalidArgument`。
