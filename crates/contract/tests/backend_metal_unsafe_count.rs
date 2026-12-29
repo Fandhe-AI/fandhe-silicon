@@ -52,6 +52,11 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/shader_log_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/shader_log_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/transient_heap.rs",
         source: include_str!("../src/backend_metal/imp/transient_heap.rs"),
         expected: UnsafeCounts {
