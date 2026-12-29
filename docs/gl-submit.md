@@ -9,7 +9,7 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | ---- | ---- | -------- |
 | 投入と状態の問合せ | `crates/contract/src/backend_gl/device/submission.rs` の `GlDevice::submit_recorded`・`submission_state`。`#![forbid(unsafe_code)]` の `device.rs` の子で、公開の項目を持たない | 同ファイル |
 | 待ちと周期 | 同じファイルの `wait_submission`・`wait_idle`・`timestamp_period` | 同ファイル |
-| 呼ぶ所 | 公開の `CommandQueue` の `submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking`。`wait_idle` と `timestamp_period` を呼ぶのは試験だけで、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_to_the_end\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
+| 呼ぶ所 | 公開の `CommandQueue` の `submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking` と、`Device` の `poll_device`・`wait_device`（[device 全体の確かめと待ち](#device-全体の確かめと待ち)）。`wait_idle` と `timestamp_period` を呼ぶのは試験だけで、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_to_the_end\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
 | 投入の表 | `Submissions`。番号・完了を確かめた番号・fence（[gl-fence](gl-fence.md)）・失敗を控えた投入を持つ | 同ファイル |
 | 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）と、問合せの 3 つ（[gl-query-set](gl-query-set.md)）だけ。`Bind` を含む投入は断る。動きは、問合せの命令と、試験の命令（バッファを束縛する命令と、使ったことだけを残す命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
 
@@ -38,7 +38,7 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | ---- | ---- |
 | `submit` は記録先 1 つの `submit_many`。GPU の完了を待たずに印を返す。空の列は `InvalidArgument` | `the_queue_submits_and_tells_the_state` |
 | `poll` は、完了なら `Complete`、終わっていなければ `Pending`。失敗した投入と知らない番号は `Lost` で、`poll_ex` は `RuntimeError`・`Unknown` と分ける | 同上・`a_failed_submission_is_lost_to_poll_and_a_runtime_error_to_poll_ex` |
-| `on_complete` の通知先には `Pending` を渡さない。終わっていない投入は預かり、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking` のどれかが完了を確かめた呼び出しの中で、預かった順に呼ぶ。これらを呼ばなければ、呼ばれるのは device の破棄のとき | `a_callback_waits_until_an_operation_sees_the_completion`・`a_later_submission_that_sees_the_completion_calls_the_callback` |
+| `on_complete` の通知先には `Pending` を渡さない。終わっていない投入は預かり、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking`・`poll_device`・`wait_device` のどれかが完了を確かめた呼び出しの中で、預かった順に呼ぶ。これらを呼ばなければ、呼ばれるのは device の破棄のとき | `a_callback_waits_until_an_operation_sees_the_completion`・`a_later_submission_that_sees_the_completion_calls_the_callback` |
 | 別の device の印と知らない番号の通知先は、GL を呼ばずに、その場で `Lost` | `a_callback_for_another_token_is_lost_without_calling_gl` |
 | 完了を確かめに行ってロストが分かれば、同じ呼び出しの中で `Lost` を渡す。順番が空いていないだけなら、預かったままにする | `a_loss_found_while_confirming_calls_the_callbacks_at_once` |
 | device の破棄は、預かった通知先を全部 1 回ずつ呼ぶ。完了を確かめられないものは `Lost` | `dropping_the_device_calls_every_callback_that_is_left` |
@@ -46,6 +46,28 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | `wait_blocking` は、時間の指定が無ければ完了まで待ち、GPU が終わらなければ戻らない。指定があれば、呼んでからその時間が経つまで、残りの時間（長くても約 2.1 秒）の待ちを繰り返す。順番を待っている間に過ぎた分だけ、遅れて戻ることがある（feature `native-blocking-wait`） | `a_blocking_wait_repeats_after_the_longest_wait_of_gl`・`a_blocking_wait_counts_only_the_time_that_has_passed` |
 
 通知先が device を強く参照すると、呼ばれるまで device は落ちない。
+
+## device 全体の確かめと待ち
+
+`Device::poll_device` と、feature `native-blocking-wait` のビルドの `Device::wait_device` の GL の側。集め方と待つ順は、共通の `fold_device_poll`・`wait_each`（`crates/core/src/execution/device_wide.rs`）。
+
+対象は、`Submissions` の `confirmed` より後で `signaled`（sync を作り終えた番号）までの投入（`unconfirmed_tokens`）。確かめより先に番号を写すので、その呼び出しの確かめで失敗が分かった投入も対象に残り、写した後の投入は入らない。番号が `confirmed` 以下になった投入は対象から外れる（その失敗は、投入の印の `poll_ex`・`wait_blocking` が返す）。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 対象が無ければ `poll_device` は `Complete`。GL を呼ばない | `a_device_without_submissions_is_complete_without_calling_gl` |
+| 終わっていない投入が 1 つでもあれば `Pending`、全部が完了なら `Complete` | `the_device_is_pending_while_any_submission_is` |
+| 失敗した投入だけが残り、この呼び出しで完了を確かめれば `RuntimeError`。次の呼び出しは `Complete` で、`wait_device` は `Ok` | `a_failure_of_a_finished_submission_is_told_by_the_first_device_call`・`a_failure_is_told_by_the_device_call_that_confirms_it_and_not_again` |
+| 別のスレッドが送っている途中で sync の無い投入は、対象に入れない | `a_submission_without_its_sync_is_not_part_of_the_device_calls` |
+| `poll_device` は順番を待たない。空いていなければ、GL を呼ばずに `Pending` | `the_device_state_does_not_wait_for_the_turn` |
+| ロストの後は、`Lost`・`DeviceLost` で GL を呼ばず、預かった通知先に `Lost` を渡す | `a_lost_device_is_lost_to_the_device_calls_and_calls_the_callbacks` |
+| 呼び出しの中でロストが分かれば、その呼び出しが `Lost` を返す | `a_loss_found_by_a_device_call_is_reported_by_it` |
+| 対象が無いときも、預かった通知先を呼ぶ | `a_device_call_with_nothing_to_check_calls_the_callbacks_that_are_left`・`a_device_wait_with_nothing_to_wait_for_calls_the_callbacks_that_are_left` |
+| `wait_device` は番号の小さい順に `wait_blocking` で待つ。失敗は、残りを待った後に、番号の最も小さい投入のものを返す | `a_device_wait_names_the_first_failure_after_waiting_for_the_rest` |
+| `wait_device` の時間切れは、その場で `Timeout` を返し、残りを待たない。期限は呼び出し全体で 1 つ（`wait_each`） | `a_device_wait_that_runs_out_of_time_does_not_wait_for_the_rest` |
+| 呼び出しの後の投入は、待たない | `a_device_wait_leaves_out_what_is_submitted_after_the_call` |
+
+- ほかに終わっていない投入があると、値は `Pending` になる（`fold_device_poll` の順）。同じ呼び出しで完了を確かめた失敗は、次の `poll_device` にも出ないので、投入の印の `poll_ex` で確かめる
 
 ## 記録先の名前
 

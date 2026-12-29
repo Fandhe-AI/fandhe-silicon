@@ -776,6 +776,17 @@ impl Device for GlDevice {
             .blocks
             .report(live.map(|(id, buffer)| (*id, buffer.byte_len)))
     }
+
+    /// 完了を確かめていない投入の状態を 1 つにする。GPU の完了も順番も待たない。扱いは `device_state` のとおり。
+    fn poll_device(&self) -> CompletionStateEx {
+        self.device_state()
+    }
+
+    /// 完了を確かめていない投入を全部待つ。扱いは `wait_for_device` のとおり。
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_device(&self, timeout: Option<std::time::Duration>) -> Result<(), ContractError> {
+        self.wait_for_device(timeout)
+    }
 }
 
 impl MemoryOps for GlDevice {
@@ -1058,7 +1069,8 @@ impl MemoryOps for GlDevice {
 }
 
 /// 投入と待ちは子の `submission` が持つ。どの操作も、GL の完了を自分から知らせる手段が無いので、
-/// `on_complete` の通知先は、この trait の操作の中と device の破棄で呼ぶ。呼ぶときは、錠も順番も持たない。
+/// `on_complete` の通知先は、この trait の操作と `poll_device`・`wait_device` の中、device の破棄で呼ぶ。
+/// 呼ぶときは、錠も順番も持たない。
 impl CommandQueue for GlDevice {
     /// 記録先を作り、記録中の表に入れる。GL は呼ばない。
     fn create_encoder(&self) -> CommandEncoder {
