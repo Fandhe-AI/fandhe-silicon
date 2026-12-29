@@ -1,11 +1,13 @@
 //! context の版・profile・シェーダー言語の版を読み、adapter を出してよいかを答える子モジュール（TASK-2603 のポインタ）。
+//!
+//! 版で決める context の設定（`FRAMEBUFFER_SRGB`）も置く。WGL と EGL の両方が呼ぶ。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::fmt;
 
-use super::gl::{Current, IntegerName, StringName};
+use super::gl::{Capability, Current, IntegerName, StringName};
 
 /// 版の major と minor。
 type Version = (u8, u8);
@@ -163,6 +165,17 @@ fn profile(gl: &Current<'_>, version: Version) -> ContextProfile {
 pub(super) fn context_version(text: &str) -> Option<(Version, bool)> {
     let desktop = major_minor(text).map(|version| (version, true));
     desktop.or_else(|| es_version(text).map(|version| (version, false)))
+}
+
+/// デスクトップの GL の版が 3.0 以上なら `FRAMEBUFFER_SRGB` を有効にする。
+///
+/// 3.0 から core に在り、拡張の名前が並ばないこともあるので、版で決める。関数の表の読み込みは 3.3 未満を断るので、
+/// 読み込みの後ではデスクトップの GL の全部が当たる。有効にしないと、sRGB の描画先への書き込みは変換されない。
+pub(super) fn enable_framebuffer_srgb(gl: &Current<'_>) {
+    let version = gl.string(StringName::Version);
+    if let Some(((3.., _), true)) = version.as_deref().and_then(context_version) {
+        gl.enable(Capability::FramebufferSrgb);
+    }
 }
 
 /// `context` のシェーダー言語の版。
@@ -510,6 +523,36 @@ mod tests {
             ),
         ] {
             assert_eq!(rejection.to_string(), sentence);
+        }
+    }
+
+    // GL-38
+    #[test]
+    fn framebuffer_srgb_is_enabled_by_the_version_of_a_desktop_context() {
+        for (version, enabled) in [
+            (Some("4.6.0 vendor"), true),
+            (Some("3.3"), true),
+            (Some("3.0"), true),
+            (Some("2.1"), false),
+            (Some("OpenGL ES 3.2"), false),
+            (None, false),
+        ] {
+            let values = GlValues {
+                version,
+                extensions: &[],
+                ..SAMPLE.gl
+            };
+            let simulation = crate::backend_gl::simulation::Simulation::new();
+            let current = Current::simulated(&simulation, &values, Box::new(NoContext));
+            enable_framebuffer_srgb(&current);
+            let calls: Vec<_> = simulation
+                .log()
+                .into_iter()
+                .filter(|logged| logged.call == Call::Gl(GlCall::Enable))
+                .map(|logged| logged.args)
+                .collect();
+            let expected: &[&str] = if enabled { &["0x8DB9"] } else { &[] };
+            assert_eq!(calls, expected, "{version:?}");
         }
     }
 }
