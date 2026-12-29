@@ -62,7 +62,7 @@
 ├── docs/gl-wgl-context.md  # GL の背後実装の WGL の context の作成（TASK-2601）の所在と、模擬で確かめた動き
 ├── docs/gl-query-set.md  # GL の背後実装の問合せの組の target の選び方・作成と破棄・命令の記録と実行・解決（TASK-2695・TASK-2696）の所在と、模擬で確かめた動き・完了の条件の確かめ
 ├── docs/gl-simulation-completion.md  # GL の背後実装の模擬（TASK-2587）の完了の条件の確かめ
-├── docs/gl-transition.md  # GL の背後実装の用途の遷移と `glMemoryBarrier`（TASK-2685）の所在と、模擬で確かめた動き
+├── docs/gl-transition.md  # GL の背後実装の用途の遷移と `glMemoryBarrier`（TASK-2685）の所在と、模擬で確かめた動き・完了の条件の確かめ
 ├── docs/gl-sampler-create.md  # GL の背後実装のサンプラーの値の写し・作成と破棄（TASK-2653。完了の条件の確かめを含む）の所在と、模擬で確かめた動き
 ├── docs/gl-bind-group.md  # GL の背後実装の束縛の組（TASK-2655）の所在と、模擬で確かめた動き
 ├── docs/gl-binding-slots.md  # GL の背後実装の束縛の配置と slot の割り当て（TASK-2654）の所在と、返す値・完了の条件の確かめ
