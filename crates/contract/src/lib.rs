@@ -152,6 +152,11 @@ mod resource_report_cases;
 ))]
 mod wgsl_compute_cases;
 
+// バッファの対応付けの状態と、ビューの貸し出しの数え（TASK-323・TASK-349 のポインタ）。
+#[cfg(feature = "backend-metal")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod map_ledger;
+
 // 一時資源を置く領域の一覧と、使用中の場所が渡らないことの検査（TASK-326 のポインタ）。
 #[cfg(test)]
 mod transient_cases;
