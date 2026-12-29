@@ -113,10 +113,38 @@ pub mod backend_vulkan;
 #[allow(unsafe_code)]
 pub mod backend_cuda;
 
-// 下位の API へ渡す名前の照らし（TASK-1918 のポインタ）。macOS 以外のビルドでは単体試験だけが使う。
-#[cfg(feature = "backend-metal")]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// 名前の照らし（TASK-1918 のポインタ）。下位へ渡す名前を作る関数は、macOS の Metal だけが使う。
+#[cfg(any(
+    feature = "backend-metal",
+    all(
+        any(feature = "backend-vulkan", feature = "backend-cuda"),
+        not(target_arch = "wasm32")
+    )
+))]
+#[cfg_attr(
+    not(all(feature = "backend-metal", target_os = "macos")),
+    allow(dead_code)
+)]
 mod object_label;
+
+// 束縛の組と 2 つの配置を作る操作の、背後実装によらない本体（TASK-152 のポインタ）。
+#[cfg(any(
+    feature = "backend-metal",
+    all(
+        any(feature = "backend-vulkan", feature = "backend-cuda"),
+        not(target_arch = "wasm32")
+    )
+))]
+// Metal の device は macOS でだけビルドするので、ほかの OS で Metal だけを有効にすると使う device が無い。
+#[cfg_attr(
+    all(
+        feature = "backend-metal",
+        not(target_os = "macos"),
+        not(any(feature = "backend-vulkan", feature = "backend-cuda"))
+    ),
+    allow(dead_code)
+)]
+mod binding_ops;
 
 // バッファの確保と解放の数え上げと、下位の確保の台帳（TASK-204 のポインタ）。
 #[cfg(all(

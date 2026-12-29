@@ -13,6 +13,9 @@ use crate::error::ContractError;
 ///
 /// 返す値は純粋なデータ。組の寿命は記述子の `'a` なので、配置・資源・項目の並び・名前より長くは使えない。
 ///
+/// 組が生きている間は、借りたバッファを `MemoryOps::free` に渡せない。device のロストは組を作った後にも起きるので、
+/// 組を使う側は使う時点で照らし直す。
+///
 /// ```
 /// use fandhe_silicon_core::binding::*;
 /// use fandhe_silicon_core::error::ContractError;
