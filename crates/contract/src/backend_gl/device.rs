@@ -936,14 +936,14 @@ impl MemoryOps for GlDevice {
 
     fn copy_buffer_to_buffer(
         &self,
-        _: &mut CommandEncoder,
-        _: &BufferHandle,
-        _: u64,
-        _: &BufferHandle,
-        _: u64,
-        _: u64,
+        encoder: &mut CommandEncoder,
+        src: &BufferHandle,
+        src_offset: u64,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        size: u64,
     ) -> Result<(), ContractError> {
-        Err(self.refuse("copy_buffer_to_buffer"))
+        self.record_copy(encoder, (src, src_offset), (dst, dst_offset), size)
     }
 
     fn clear_buffer(
@@ -1821,12 +1821,6 @@ mod tests {
                 "allocate_transient",
             ),
             (memory.upload(&buffer(), 0, &[0]).err(), "upload"),
-            (
-                memory
-                    .copy_buffer_to_buffer(&mut encoder, &buffer(), 0, &buffer(), 0, 4)
-                    .err(),
-                "copy_buffer_to_buffer",
-            ),
             (memory.create_residency_set().err(), "create_residency_set"),
             (
                 memory.residency_set_add(&set(), &buffer()).err(),
@@ -2543,17 +2537,18 @@ mod tests {
         }
     }
 
-    /// 公開の `copy_buffer_to_buffer` は `Unsupported`。公開の `clear_buffer` と内側の `set_bind_group` が記録する命令はバッファの識別子を持つが、解放を遅らせず、解放した後の投入は `InvalidArgument` になる。このため、記録中の記録先があっても、解放はすぐに消してよい。
+    /// 公開の `copy_buffer_to_buffer`・`clear_buffer` と内側の `set_bind_group` が記録する命令はバッファの識別子を持つが、解放を遅らせず、解放した後の投入は `InvalidArgument` になる。このため、記録中の記録先があっても、解放はすぐに消してよい。
     #[test]
     fn a_release_does_not_wait_for_an_open_recording() {
         let fixture = Fixture::new(allocating(2));
         let device = fixture.open().unwrap();
         let first = device.allocate(4, PLAIN | BufferUsage::UPLOAD).unwrap();
-        let second = device.allocate(4, PLAIN).unwrap();
-        let id = first.__backend_id();
+        let second = device.allocate(4, PLAIN | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD);
+        let second = second.unwrap();
+        let (id, source) = (first.__backend_id(), second.__backend_id());
         let mut encoder = device.create_encoder();
-        let copied = device.copy_buffer_to_buffer(&mut encoder, &first, 0, &second, 0, 4);
-        assert_eq!(copied.err(), Some(unsupported("copy_buffer_to_buffer")));
+        let copied = device.copy_buffer_to_buffer(&mut encoder, &second, 0, &first, 0, 4);
+        assert_eq!(copied, Ok(()));
         let cleared = device.clear_buffer(&mut encoder, &first, 0, 4);
         assert_eq!(cleared, Ok(()));
         let ((), calls) = fixture.source.simulation.during(|| device.free(first));
@@ -2565,7 +2560,14 @@ mod tests {
             offset: 0,
             size: 4,
         };
-        assert_eq!(recorded, Ok(vec![vec![clear]]));
+        let copy = Command::CopyBuffer {
+            src: source,
+            src_offset: 0,
+            dst: id,
+            dst_offset: 0,
+            size: 4,
+        };
+        assert_eq!(recorded, Ok(vec![vec![copy, clear]]));
     }
 
     #[test]

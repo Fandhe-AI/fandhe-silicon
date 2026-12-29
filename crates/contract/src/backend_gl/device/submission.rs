@@ -326,7 +326,13 @@ impl GlDevice {
                 samplers: self.lock_samplers(),
                 query_sets: self.lock_query_sets(),
             };
-            let used = || recordings.iter().flatten().filter_map(Command::used);
+            let used = || {
+                recordings
+                    .iter()
+                    .flatten()
+                    .flat_map(Command::used)
+                    .flatten()
+            };
             for used in used() {
                 tables.last_use(used)?;
             }
@@ -366,6 +372,13 @@ impl GlDevice {
             Command::WriteTimestamp { set, index } => {
                 self.lock_query_sets().write_timestamp(gl, set, index);
             }
+            Command::CopyBuffer {
+                src,
+                src_offset,
+                dst,
+                dst_offset,
+                size,
+            } => return self.run_copy(gl, (src, src_offset), (dst, dst_offset), size),
             Command::ClearBuffer {
                 buffer,
                 offset,
