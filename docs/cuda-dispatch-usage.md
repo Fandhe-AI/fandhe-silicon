@@ -44,9 +44,9 @@ private spec 側の記録に従う（ポインタのみ）。spec の本文は�
 
 | 試験 | 入力 | 期待 |
 | ---- | ---- | ---- |
-| `binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names` | 空、`UPLOAD \| DOWNLOAD \| UNIFORM`、`STORAGE` 以外の 12 値の各 1 値 | `InvalidArgument`。文言が `dispatch_ex: ` で始まり `STORAGE` を含む |
+| `binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names` | 空、`UPLOAD \| DOWNLOAD \| UNIFORM`、`STORAGE` 以外の 13 値の各 1 値 | `InvalidArgument`。文言が `dispatch_ex: ` で始まり `STORAGE` を含む |
 | `binding_usage_with_storage_passes` | `STORAGE` を含む 4 通り | 通る |
-| `binding_usage_passes_exactly_for_subsets_containing_storage` | 13 値の全部分集合（8192 通り） | 通るのは `STORAGE` を含むときだけ |
+| `binding_usage_passes_exactly_for_subsets_containing_storage` | 14 値の全部分集合（16384 通り） | 通るのは `STORAGE` を含むときだけ |
 
 ## 確かめ方
 

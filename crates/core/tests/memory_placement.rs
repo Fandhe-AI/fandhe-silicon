@@ -15,8 +15,8 @@ const PLACEMENTS: [MemoryPlacement; 4] = [
     MemoryPlacement::Unified,
 ];
 
-/// 用途の 13 値と、ホストの経路を持つか。
-const USAGES: [(BufferUsage, bool); 13] = [
+/// 用途の 14 値と、ホストの経路を持つか。
+const USAGES: [(BufferUsage, bool); 14] = [
     (BufferUsage::STORAGE, false),
     (BufferUsage::UPLOAD, true),
     (BufferUsage::DOWNLOAD, true),
@@ -30,6 +30,7 @@ const USAGES: [(BufferUsage, bool); 13] = [
     (BufferUsage::QUERY_RESOLVE, false),
     (BufferUsage::BLAS_INPUT, false),
     (BufferUsage::TLAS_INPUT, false),
+    (BufferUsage::EXPORTABLE_DMA_BUF, false),
 ];
 
 fn is_refused(desc: &AllocationDescriptor) -> bool {

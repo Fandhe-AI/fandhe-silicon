@@ -5,8 +5,13 @@
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{
-    PoolRange, PoolRangeTable, PoolStrategy, ReleasedRange, ZeroingRange,
+    BufferUsage, PoolRange, PoolRangeTable, PoolStrategy, ReleasedRange, ZeroingRange,
 };
+
+/// 一時資源でも領域に置かず、専用の確保にする用途なら `true`。
+pub(crate) fn needs_own_allocation(usage: BufferUsage) -> bool {
+    usage.contains(BufferUsage::EXPORTABLE) || usage.contains(BufferUsage::EXPORTABLE_DMA_BUF)
+}
 
 /// 一時資源 1 つの場所。`release` → `begin_zeroing` → `finish` の順に 1 度ずつ進め、`finish` した場所だけが次に渡る。
 ///
@@ -262,6 +267,21 @@ mod tests {
     use crate::transient_cases::{Held, Place, Table, check_reuse_order};
 
     const LEN: u64 = 256;
+
+    #[test]
+    fn only_export_usages_need_their_own_allocation() {
+        let exports = [BufferUsage::EXPORTABLE, BufferUsage::EXPORTABLE_DMA_BUF];
+        assert!(!needs_own_allocation(BufferUsage::empty()));
+        assert!(!needs_own_allocation(BufferUsage::STORAGE));
+        for usage in exports {
+            assert!(needs_own_allocation(usage), "{usage:?}");
+            assert!(
+                needs_own_allocation(usage | BufferUsage::STORAGE),
+                "{usage:?}"
+            );
+        }
+        assert!(needs_own_allocation(exports[0] | exports[1]));
+    }
 
     fn regions(count: u64) -> TransientRegions<u64> {
         let mut regions = TransientRegions::new(LEN);

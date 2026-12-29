@@ -93,7 +93,7 @@ fn usage_mapping_existing_seven_bits_are_unchanged() {
 }
 
 #[test]
-fn usage_mapping_thirteen_contract_values_are_disjoint() {
+fn usage_mapping_fourteen_contract_values_are_disjoint() {
     let all = [
         BufferUsage::STORAGE,
         BufferUsage::UPLOAD,
@@ -108,6 +108,7 @@ fn usage_mapping_thirteen_contract_values_are_disjoint() {
         BufferUsage::QUERY_RESOLVE,
         BufferUsage::BLAS_INPUT,
         BufferUsage::TLAS_INPUT,
+        BufferUsage::EXPORTABLE_DMA_BUF,
     ];
     let mut sum = 0u32;
     for u in all {
@@ -115,15 +116,31 @@ fn usage_mapping_thirteen_contract_values_are_disjoint() {
         assert_eq!(sum & u.bits(), 0);
         sum |= u.bits();
     }
-    assert_eq!(sum, 0x1FFF);
+    assert_eq!(sum, 0x3FFF);
 }
 
 #[test]
 fn usage_mapping_exportable_is_not_an_output_of_the_table() {
     for kind in BufferUsageKind::ALL.iter().copied() {
         assert_ne!(kind.contract_usage(), BufferUsage::EXPORTABLE, "{kind:?}");
+        assert_ne!(
+            kind.contract_usage(),
+            BufferUsage::EXPORTABLE_DMA_BUF,
+            "{kind:?}"
+        );
         assert!(!kind.contract_usage().is_empty(), "{kind:?}");
     }
+}
+
+#[test]
+fn the_dma_buf_usage_is_a_new_bit() {
+    let dma_buf = BufferUsage::EXPORTABLE_DMA_BUF;
+    assert_eq!(dma_buf.bits(), 1 << 13);
+    for (_, usage, _, _) in EXPECTED {
+        assert_eq!(dma_buf.bits() & usage.bits(), 0, "{usage:?}");
+    }
+    assert!(!dma_buf.contains(BufferUsage::EXPORTABLE));
+    assert!(!BufferUsage::EXPORTABLE.contains(dma_buf));
 }
 
 #[test]

@@ -59,7 +59,7 @@ impl BufferUsageKind {
     /// この値に当たる契約の用途を返す。
     ///
     /// 常にちょうど 1 つのビットを持つ値を返し、空の用途や複数のビットの値は返さない。
-    /// `BufferUsage::EXPORTABLE` はどの値からも返らない（契約だけの値）。
+    /// `BufferUsage::EXPORTABLE`・`EXPORTABLE_DMA_BUF` はどの値からも返らない（契約だけの値）。
     pub const fn contract_usage(self) -> BufferUsage {
         match self {
             Self::MapRead => BufferUsage::MAP_READ,
@@ -100,5 +100,6 @@ mod tests {
             seen |= bits;
         }
         assert_eq!(seen & BufferUsage::EXPORTABLE.bits(), 0);
+        assert_eq!(seen & BufferUsage::EXPORTABLE_DMA_BUF.bits(), 0);
     }
 }
