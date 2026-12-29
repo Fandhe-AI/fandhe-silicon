@@ -1,7 +1,7 @@
 //! `ValidationLayer` のメモリ・キュー・問合せの組の操作（TASK-1563 のポインタ）。
 //!
 //! 用途を照らす操作は、食い違えば中を呼ばずに `ValidationFailed` を返す。ほかの操作は中の同じ名前の method を 1 回呼ぶ。
-//! 外部連携の操作（feature `ext-interop`）も同じ形で、`export_memory` は用途を照らし、`import_memory` は `Ok` のとき用途を覚える。
+//! 外部連携の操作（feature `ext-interop`）も同じ形で、`export_memory`・`export_memory_dma_buf` は用途を照らし、`import_memory` は `Ok` のとき用途を覚える。
 //! 呼び元は `Device` の口（`memory()`・`queue()`・`query_sets()`・`external_interop()`）が返す層自身。
 
 use super::ValidationLayer;
@@ -16,6 +16,8 @@ use crate::interop::{
     DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageHandle, ExternalInterop,
     ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
 };
+#[cfg(all(feature = "ext-interop", unix))]
+use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle};
 use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{
     AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
@@ -1226,5 +1228,32 @@ impl ExternalInterop for ValidationLayer {
             Some(ops) => ops.drm_node(),
             None => Err(self.missing("drm_node")),
         })
+    }
+
+    #[cfg(unix)]
+    fn export_image_drm(
+        &self,
+        desc: &ExternalImageDescriptor,
+        candidates: &[u64],
+    ) -> Result<ExternalDrmImageHandle, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.export_image_drm(desc, candidates),
+            None => Err(self.missing("export_image_drm")),
+        })
+    }
+
+    #[cfg(unix)]
+    fn export_memory_dma_buf(
+        &self,
+        buffer: &BufferHandle,
+    ) -> Result<ExternalDmaBufHandle, ContractError> {
+        self.checked(
+            "export_memory_dma_buf",
+            [(buffer, UsageRole::ExportDmaBuf)],
+            |d| match d.external_interop() {
+                Some(ops) => ops.export_memory_dma_buf(buffer),
+                None => Err(self.missing("export_memory_dma_buf")),
+            },
+        )
     }
 }

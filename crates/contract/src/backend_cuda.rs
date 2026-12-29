@@ -277,6 +277,10 @@ use fandhe_silicon_core::interop::{
     DrmFormatModifier, DrmNode, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
     PhysicalGpuId,
 };
+#[cfg(all(feature = "ext-interop", unix))]
+use fandhe_silicon_core::interop::{
+    ExternalDmaBufHandle, ExternalDrmImageHandle, ExternalImageDescriptor,
+};
 use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
@@ -9523,7 +9527,7 @@ impl Device for CudaDevice {
     }
 }
 
-/// 相互運用の操作。必須の 4 操作と DRM の問合せは `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
+/// 相互運用の操作。必須の 4 操作と、DRM の問合せ、DRM の画像と dma-buf の export は `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
 #[cfg(feature = "ext-interop")]
 impl ExternalInterop for CudaDevice {
     fn export_memory(&self, _buffer: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
@@ -9588,6 +9592,27 @@ impl ExternalInterop for CudaDevice {
     fn drm_node(&self) -> Result<DrmNode, ContractError> {
         Err(ContractError::Unsupported {
             op: "drm_node",
+            backend: BACKEND,
+        })
+    }
+    #[cfg(unix)]
+    fn export_image_drm(
+        &self,
+        _desc: &ExternalImageDescriptor,
+        _candidates: &[u64],
+    ) -> Result<ExternalDrmImageHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "export_image_drm",
+            backend: BACKEND,
+        })
+    }
+    #[cfg(unix)]
+    fn export_memory_dma_buf(
+        &self,
+        _buffer: &BufferHandle,
+    ) -> Result<ExternalDmaBufHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "export_memory_dma_buf",
             backend: BACKEND,
         })
     }

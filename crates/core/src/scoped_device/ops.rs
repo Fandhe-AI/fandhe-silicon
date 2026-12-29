@@ -25,6 +25,8 @@ use crate::interop::{
     DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageHandle, ExternalInterop,
     ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
 };
+#[cfg(all(feature = "ext-interop", unix))]
+use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle};
 use crate::memory::BufferHandle;
 #[cfg(feature = "ext-interop")]
 use crate::memory::BufferUsage;
@@ -789,6 +791,46 @@ impl ExternalInterop for ScopedDevice {
             |d| match d.external_interop() {
                 Some(ops) => ops.drm_node(),
                 None => Err(self.unsupported("drm_node")),
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    #[cfg(unix)]
+    fn export_image_drm(
+        &self,
+        desc: &ExternalImageDescriptor,
+        candidates: &[u64],
+    ) -> Result<ExternalDrmImageHandle, ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = image_fields(desc);
+            fields.push(("candidates", candidates.len() as u64));
+            fields
+        });
+        self.run(
+            "external_interop.export_image_drm",
+            fields,
+            |d| match d.external_interop() {
+                Some(ops) => ops.export_image_drm(desc, candidates),
+                None => Err(self.unsupported("export_image_drm")),
+            },
+            |v| vec![("modifier", v.modifier())],
+        )
+    }
+
+    // fd の番号は記録に書かない。
+    #[cfg(unix)]
+    fn export_memory_dma_buf(
+        &self,
+        buffer: &BufferHandle,
+    ) -> Result<ExternalDmaBufHandle, ContractError> {
+        let fields = self.fields(|| vec![("buffer", buffer.__backend_id())]);
+        self.run(
+            "external_interop.export_memory_dma_buf",
+            fields,
+            |d| match d.external_interop() {
+                Some(ops) => ops.export_memory_dma_buf(buffer),
+                None => Err(self.unsupported("export_memory_dma_buf")),
             },
             |_| Vec::new(),
         )

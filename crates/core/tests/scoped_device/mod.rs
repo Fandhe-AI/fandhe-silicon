@@ -47,6 +47,8 @@ use fandhe_silicon_core::interop::{
     ExternalImageHandle, ExternalImageLayout, ExternalImageTiling, ExternalInterop,
     ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle,
 };
+#[cfg(all(feature = "ext-interop", unix))]
+use fandhe_silicon_core::interop::{DrmPlaneLayout, ExternalDmaBufHandle, ExternalDrmImageHandle};
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
@@ -1601,6 +1603,44 @@ impl ExternalInterop for Counted {
             Some(DrmDeviceNumber::new(226, 129)),
         ))
     }
+
+    // 引数が届いたことを見分けられるよう、候補と記述子の値を戻り値に写す。
+    #[cfg(unix)]
+    fn export_image_drm(
+        &self,
+        desc: &ExternalImageDescriptor,
+        candidates: &[u64],
+    ) -> Result<ExternalDrmImageHandle, ContractError> {
+        self.op("export_image_drm");
+        let plane = DrmPlaneLayout::new(
+            u64::from(desc.extent[0]),
+            u64::from(desc.extent[1]),
+            candidates.len() as u64,
+        );
+        self.result(ExternalDrmImageHandle::__backend_new(
+            null_fd(),
+            candidates.first().copied().unwrap_or(0),
+            vec![plane],
+        ))
+    }
+
+    #[cfg(unix)]
+    fn export_memory_dma_buf(
+        &self,
+        buffer: &BufferHandle,
+    ) -> Result<ExternalDmaBufHandle, ContractError> {
+        self.op("export_memory_dma_buf");
+        self.result(ExternalDmaBufHandle::__backend_new(
+            null_fd(),
+            buffer.size(),
+            buffer.__backend_id(),
+        ))
+    }
+}
+
+#[cfg(all(feature = "ext-interop", unix))]
+fn null_fd() -> std::os::fd::OwnedFd {
+    std::fs::File::open("/dev/null").expect("open").into()
 }
 
 #[cfg(feature = "native-blocking-wait")]
@@ -2341,6 +2381,22 @@ pub fn check_drm_queries(device: &dyn Device) {
     );
 }
 
+/// dma-buf と画像の export の引数と戻り値が、包みを通っても変わらないこと。
+#[cfg(all(feature = "ext-interop", unix))]
+pub fn check_dma_buf_exports(device: &dyn Device, buffer: &BufferHandle) {
+    let interop = device.external_interop().unwrap();
+    let desc = image_desc();
+    let image = interop.export_image_drm(&desc, &[81, 82]).unwrap();
+    assert_eq!(image.modifier(), 81);
+    let plane = DrmPlaneLayout::new(u64::from(desc.extent[0]), u64::from(desc.extent[1]), 2);
+    assert_eq!(image.planes(), [plane]);
+    let memory = interop.export_memory_dma_buf(buffer).unwrap();
+    assert_eq!(
+        (memory.byte_len(), memory.allocation_size()),
+        (buffer.size(), buffer.__backend_id())
+    );
+}
+
 /// 任意の口が要る `Result` を返す操作の表。
 pub fn port_failable() -> Vec<Failable> {
     #[cfg_attr(
@@ -2556,6 +2612,21 @@ pub fn port_failable() -> Vec<Failable> {
         }),
         ("drm_node", |d| {
             d.external_interop().unwrap().drm_node().map(drop)
+        }),
+    ]);
+    #[cfg(all(feature = "ext-interop", unix))]
+    rows.extend::<[Failable; 2]>([
+        ("export_image_drm", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_image_drm(&image_desc(), &[0])
+                .map(drop)
+        }),
+        ("export_memory_dma_buf", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_memory_dma_buf(&buffer())
+                .map(drop)
         }),
     ]);
     #[cfg(feature = "native-blocking-wait")]
