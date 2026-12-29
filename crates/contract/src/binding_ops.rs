@@ -211,9 +211,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     use fandhe_silicon_core::binding::{
-        BindGroupEntry, BindingDeclaration, BufferBinding, ShaderStageSet,
+        BindGroupEntry, BindingDeclaration, BufferBinding, ShaderStageSet, TextureSampleType,
     };
     use fandhe_silicon_core::capability::LimitsTable;
+    use fandhe_silicon_core::feature_key::{
+        FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_EXTERNAL_TEXTURE,
+    };
+    use fandhe_silicon_core::texture::TextureViewDimension;
 
     use super::*;
 
@@ -394,6 +398,44 @@ mod tests {
             &host(),
             &BindGroupLayoutDescriptor::new(&twice),
         ));
+    }
+
+    #[test]
+    fn a_contradictory_declaration_is_refused() {
+        let run = |dimension| {
+            let ty = BindingType::texture(TextureSampleType::Depth, dimension, true);
+            let declarations = [BindingDeclaration::new(0, ShaderStageSet::COMPUTE, ty)];
+            create_bind_group_layout(&host(), &BindGroupLayoutDescriptor::new(&declarations))
+        };
+        assert!(run(TextureViewDimension::D2).is_ok());
+        assert_invalid(run(TextureViewDimension::D2Array));
+    }
+
+    #[test]
+    fn a_binding_type_the_device_does_not_offer_is_refused() {
+        for (ty, feature) in [
+            (
+                BindingType::acceleration_structure(false),
+                FEATURE_EXPERIMENTAL_RAY_QUERY,
+            ),
+            (BindingType::external_texture(), FEATURE_EXTERNAL_TEXTURE),
+        ] {
+            let declarations = [BindingDeclaration::new(0, ShaderStageSet::COMPUTE, ty)];
+            let desc = BindGroupLayoutDescriptor::new(&declarations);
+            assert_eq!(
+                create_bind_group_layout(&host(), &desc).err(),
+                Some(ContractError::CapabilityInsufficient {
+                    feature,
+                    required: CapabilityLevel::S1,
+                    actual: CapabilityLevel::Unsupported,
+                })
+            );
+            let offering = Host {
+                level: CapabilityLevel::S1,
+                ..host()
+            };
+            assert!(create_bind_group_layout(&offering, &desc).is_ok());
+        }
     }
 
     #[test]
