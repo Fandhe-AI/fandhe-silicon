@@ -24,6 +24,7 @@
 - 上限の値とバッファの長さは呼び手が渡し、能力は問い合わせない。
 - 宣言の番号の重なりを照らすのは `validate_dynamic_offsets` だけで、上限の 2 つの関数は照らさない。
 - 背後実装・`Device` の操作からは呼ばれていない。
+- 配置の宣言だけで番号の重なりを照らす関数は [binding-pipeline-layout-check](binding-pipeline-layout-check.md)。
 
 ## 外の crate からの試験
 
