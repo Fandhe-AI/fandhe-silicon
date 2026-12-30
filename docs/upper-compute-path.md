@@ -305,3 +305,12 @@ dispatch の確かめを試験の枠（`test_frame::judge`）に通す試験 `di
 | -- | ----------------- | -------------- |
 | 試験用の device での試験（4/5）の「試験」 | `crates/upper/tests/` の試験は 3 つ → 4 つ。`upper_exec_same_device.rs`（[upper-exec-same-device.md](upper-exec-same-device.md)）が加わった。本数は `upper_compute_path` 7・`upper_wait_blocking` 1・`cross_layer_types` 4・`upper_exec_same_device` 2 | `ls crates/upper/tests`、`cargo test -p fandhe-silicon-upper --features native-blocking-wait` |
 | 同じ節の「組む条件」 | `native-blocking-wait` の下だけで組む試験は `upper_wait_blocking` と `cross_layer_types` → `upper_exec_same_device` も加わる（`Cargo.toml` の `[[test]]` の `required-features`）。feature なしで流れる試験は `upper_compute_path` の 7 本だけのまま | `grep -n -A2 'upper_exec_same_device' crates/upper/Cargo.toml`、`cargo test -p fandhe-silicon-upper` |
+
+## 今の値の補い（base c395d46）
+
+上の節の表と文は記録時点の値で、書き換えていない。今の値は次のとおり。
+
+| 節 | 記録の値 → 今の値 | 測ったコマンド |
+| -- | ----------------- | -------------- |
+| バッファの包み（3/5）の操作の表と、完了の条件の確かめ（5/5）の (4) | `Buffer` の `pub fn` は 4 つ → 5 つ。`destroy` が加わり、自身を消費して契約の `destroy` を呼ぶ。`Buffer` の doctest の行番号（11・23・36）は 14・26・39 になり、`destroy` の 78・89・101 が加わった。(4) の `pub fn` の行番号（54・59・64・69）は 57・62・67・72 になり、`destroy` は 114 | `grep -n 'pub fn' crates/upper/src/buffer.rs`、`RUSTC_BOOTSTRAP=1 cargo test -p fandhe-silicon-upper --doc` |
+| 完了の条件の確かめ（7/7）の (5) | `Buffer` は確保・解放の操作を持たない → 解放は `Buffer::destroy`、確保は `UpperDevice::create_buffer`（契約の `allocate` を呼ぶ） | `grep -n 'pub fn create_buffer\|pub fn destroy' crates/upper/src/device.rs crates/upper/src/buffer.rs` |

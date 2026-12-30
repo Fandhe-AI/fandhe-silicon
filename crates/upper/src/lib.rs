@@ -7,7 +7,7 @@
 //! 公開の型: `UpperDevice`・`Queue`（device と投入の窓口）、`CommandEncoder`・`CommandBuffer`（記録先と投入前の値）、
 //! `SubmitId`（投入の印）、`ComputePass`・`ComputePassWithPipeline`・`ComputePassReady`（compute のパスの 3 つの段）、
 //! `ComputePipeline`（compute のパイプライン）、`BindGroup`・`BindGroupEntry`・`BindGroupConst`（束縛の組と、作るときに渡す束縛）、
-//! `Buffer`（バッファの包み）、`UpperExec`（下-2 の窓口）、`UpperInstance`（instance の窓口。feature `sync-request`）。
+//! `Buffer`（バッファの包み。作るのは `UpperDevice::create_buffer`、破棄は `Buffer::destroy`）、`UpperExec`（下-2 の窓口）、`UpperInstance`（instance の窓口。feature `sync-request`）。
 //! `Queue` は投入の印ごとの完了状態の問合せ（`poll`・`poll_ex`）と完了通知の登録（`on_submitted_work_done`）も持つ。
 //!
 //! `UpperInstance` は feature `sync-request` を有効にしないビルドには無い。

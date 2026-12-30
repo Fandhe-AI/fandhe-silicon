@@ -73,7 +73,7 @@ use crate::graphics::check_query_use;
 #[cfg(feature = "graphics")]
 use crate::graphics::{
     DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
-    RenderEncoder, ScissorRect, Viewport, check_debug_label,
+    RenderEncoder, RenderPipelineDescriptor, ScissorRect, Viewport, check_debug_label,
 };
 use crate::memory::{
     __BackendMapLender, AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage,
@@ -1711,6 +1711,7 @@ impl __BackendSharedEncoderCloser for RecordedTargets {
 /// 破棄した描画先を使う記録先を `draw`・`draw_ex`・`submit_render` に渡すと `InvalidArgument` を返す。別の device で作った記録先を `draw`・`draw_ex`・`submit_render` に渡すと `DeviceMismatch` を返す。
 /// 記録先の分の記録は、`submit_render` に渡したときと、渡さずに捨てたときに消える。
 /// 別の device の描画先の破棄は何もしない。
+/// `create_render_pipeline_with_descriptor` は記述子を照らさず、通し番号を使わずに `Unsupported` を返す。
 #[cfg(feature = "graphics")]
 struct StubGraphics {
     backend: BackendKind,
@@ -1972,6 +1973,16 @@ impl GraphicsOps for StubGraphics {
             layout,
             requirements,
         )
+    }
+
+    fn create_render_pipeline_with_descriptor(
+        &self,
+        _desc: &RenderPipelineDescriptor<'_>,
+    ) -> Result<PipelineHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "create_render_pipeline_with_descriptor",
+            backend: self.backend,
+        })
     }
 
     fn render_pipeline_binding_layout(
@@ -2438,6 +2449,7 @@ impl NativeKernelOps for StubNativeKernels {
 ///
 /// feature `graphics` のビルドでは `graphics()` も `profile` で変わり、`CpuOnly`・`ComputeOnly` は `None`、`Graphics` は `Some` を返す。
 /// `Some` の描画パイプライン・描画先の生成は、入力の `WgslWithOptions` の選択のほかは入力を検査せず `Ok` を返し、印の device の識別子は `generation()` と等しい。
+/// 記述子を受ける `create_render_pipeline_with_descriptor` はこれと別で、記述子を照らさず、通し番号を使わずに `Unsupported` を返す。
 /// `render_pipeline_binding_layout` は作ったときの配置の写しを返し、描画パイプラインでない印（compute のパイプラインを含む）は `InvalidArgument` で拒む。
 /// 別 device の描画先やパイプラインを渡すと `DeviceMismatch` を返す（記録先の生成では、その値を持つ記録先を返す）。
 /// `submit_render` の印は `queue()` の `poll` で `Complete` になる。照合を通った `draw`・`draw_ex`・`copy_target_to_buffer` と、
