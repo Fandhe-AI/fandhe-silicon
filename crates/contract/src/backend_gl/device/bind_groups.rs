@@ -297,6 +297,10 @@ impl BindingOps for GlDevice {
         desc: &BindGroupDescriptor<'a>,
     ) -> Result<fandhe_silicon_core::binding::BindGroup<'a>, ContractError> {
         self.check_not_lost()?;
+        // ほかの device の配置は、種類より先に断る。
+        if desc.layout.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
         // 配置の値は誰でも作れるので、GL が持つ種類かをここでも照らす。
         declarations(desc.layout.entries())?;
         let group = crate::binding_ops::create_bind_group(self, desc)?;
@@ -1514,6 +1518,11 @@ mod tests {
             let made = ops(&device).create_bind_group_layout(&desc).map(|_| ());
             // 配置の値は、口を通さなくても作れる。
             let forged = BindGroupLayout::__backend_new(device.id, &desc);
+            let foreign = BindGroupLayout::__backend_new(device.id + 1, &desc);
+            assert_eq!(
+                public_group(&device, &foreign, &buffer),
+                Err(ContractError::DeviceMismatch)
+            );
             for result in [made, public_group(&device, &forged, &buffer)] {
                 let Err(ContractError::CapabilityInsufficient {
                     feature: named,
