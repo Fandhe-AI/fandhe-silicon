@@ -14,7 +14,8 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::graphics::{
     CompareFunction, DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat,
-    IndexedDrawRange, PixelFormat, RenderEncoder, ScissorRect, Viewport,
+    IndexedDrawRange, PixelFormat, RenderEncoder, RenderPipelineDescriptor, ScissorRect,
+    ShaderModuleSource, VertexState, Viewport,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::query_set::QuerySetHandle;
@@ -41,6 +42,13 @@ impl GraphicsOps for FixedGraphics {
         _depth_format: DepthFormat,
     ) -> Result<PipelineHandle, ContractError> {
         Ok(PipelineHandle::__backend_new(2, 9))
+    }
+
+    fn create_render_pipeline_with_descriptor(
+        &self,
+        _desc: &RenderPipelineDescriptor<'_>,
+    ) -> Result<PipelineHandle, ContractError> {
+        Ok(PipelineHandle::__backend_new(8, 9))
     }
 
     fn render_pipeline_binding_layout(
@@ -569,4 +577,14 @@ fn requirement_defaults_reject_s0_or_unsupported_declarations() {
             Err(ContractError::InvalidArgument(_))
         ));
     }
+}
+
+#[test]
+fn descriptor_creation_is_callable_through_dyn() {
+    let g: &dyn GraphicsOps = &FixedGraphics;
+    let vertex = VertexState::new(ShaderModuleSource::Wgsl { source: "" });
+    let pipeline = g
+        .create_render_pipeline_with_descriptor(&RenderPipelineDescriptor::new(vertex))
+        .unwrap();
+    assert_eq!(pipeline.__backend_id(), 8);
 }

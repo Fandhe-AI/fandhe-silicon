@@ -33,7 +33,7 @@ fn all_ops() -> usize {
     106 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
-        + 34 * usize::from(cfg!(feature = "graphics"))
+        + 35 * usize::from(cfg!(feature = "graphics"))
         + 2 * usize::from(cfg!(feature = "shader-validation"))
 }
 
@@ -43,7 +43,7 @@ fn failable_ops() -> usize {
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
-        + 31 * usize::from(cfg!(feature = "graphics"))
+        + 32 * usize::from(cfg!(feature = "graphics"))
 }
 
 fn alloc_failed() -> ContractError {
@@ -1113,11 +1113,13 @@ fn graphics_values(
     use fandhe_silicon_core::binding::{BindGroup, BindGroupLayout, BindGroupLayoutDescriptor};
     use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle};
     use fandhe_silicon_core::graphics::{
-        CompareFunction, DepthConfig, DepthFormat, DrawRange, IndexFormat, IndexedDrawRange,
-        PixelFormat, ScissorRect, Viewport,
+        ColorTargetState, CompareFunction, DepthConfig, DepthFormat, DrawRange, FragmentState,
+        IndexFormat, IndexedDrawRange, PixelFormat, RenderPipelineDescriptor, ScissorRect,
+        ShaderModuleSource, VertexState, Viewport,
     };
     use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
     use fandhe_silicon_core::render_target::RenderTargetHandle;
+    use fandhe_silicon_core::texture_format::TextureFormat;
 
     let vs = || PipelineInput::Wgsl {
         source: "vs",
@@ -1151,6 +1153,16 @@ fn graphics_values(
     .map(|p| p.__backend_id());
     assert_eq!(ids, [71, 72, 73, 74]);
     assert_eq!(take(), vec![2, 3, 2, 3, 2, 3, 2, 3]);
+
+    let targets = [Some(ColorTargetState::new(TextureFormat::Rgba8Unorm))];
+    let mut fragment = FragmentState::new(ShaderModuleSource::Wgsl { source: "fsx" });
+    fragment.targets = &targets;
+    let mut desc =
+        RenderPipelineDescriptor::new(VertexState::new(ShaderModuleSource::Wgsl { source: "vs" }));
+    desc.fragment = Some(fragment);
+    let described = gfx.create_render_pipeline_with_descriptor(&desc).unwrap();
+    assert_eq!(described.__backend_id(), 75);
+    assert_eq!(take(), vec![2, 3, 1]);
 
     let made = PipelineHandle::__backend_new(73, 1);
     assert_eq!(

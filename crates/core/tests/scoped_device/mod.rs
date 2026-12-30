@@ -42,8 +42,9 @@ use fandhe_silicon_core::execution::{
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::{
-    CompareFunction, DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat,
-    IndexedDrawRange, PixelFormat, RenderEncoder, ScissorRect, Viewport,
+    CompareFunction, DepthConfig, DepthFormat, DrawRange, FragmentState, GraphicsOps, IndexFormat,
+    IndexedDrawRange, PixelFormat, RenderEncoder, RenderPipelineDescriptor, ScissorRect,
+    ShaderModuleSource, VertexState, Viewport,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
@@ -1868,6 +1869,15 @@ fn input_len(input: &PipelineInput<'_>) -> u64 {
     }
 }
 
+/// 記述子の成果物が WGSL なら、ソースの長さ。
+#[cfg(feature = "graphics")]
+fn wgsl_len(module: &ShaderModuleSource<'_>) -> u64 {
+    match module {
+        ShaderModuleSource::Wgsl { source } => source.len() as u64,
+        _ => 0,
+    }
+}
+
 #[cfg(feature = "graphics")]
 impl Counted {
     /// 記録先を受ける操作の戻り。記録先が拒否つきならその値を、無ければ仕込んだ失敗か `Ok` を返す。
@@ -1938,6 +1948,20 @@ impl GraphicsOps for Counted {
         self.op("create_render_pipeline_with_depth_and_requirements");
         self.push_args([input_len(&vs), input_len(&fs)]);
         self.result(PipelineHandle::__backend_new(74, 11))
+    }
+
+    fn create_render_pipeline_with_descriptor(
+        &self,
+        desc: &RenderPipelineDescriptor<'_>,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_render_pipeline_with_descriptor");
+        let fragment = desc.fragment.as_ref();
+        self.push_args([
+            wgsl_len(&desc.vertex.module),
+            fragment.map_or(0, |f| wgsl_len(&f.module)),
+            desc.color_targets().len() as u64,
+        ]);
+        self.result(PipelineHandle::__backend_new(75, 11))
     }
 
     fn render_pipeline_binding_layout(
@@ -3050,6 +3074,15 @@ fn graphics_failable() -> Vec<Failable> {
                     DepthFormat::Depth32Float,
                     &[],
                 )
+                .map(drop)
+        }),
+        ("create_render_pipeline_with_descriptor", |d| {
+            let module = || ShaderModuleSource::Wgsl { source: "s" };
+            let mut desc = RenderPipelineDescriptor::new(VertexState::new(module()));
+            desc.fragment = Some(FragmentState::new(module()));
+            d.graphics()
+                .unwrap()
+                .create_render_pipeline_with_descriptor(&desc)
                 .map(drop)
         }),
         ("render_pipeline_binding_layout", |d| {
