@@ -76,6 +76,7 @@ impl MetalDevice {
     ///
     /// 使用量の上限（`set_memory_limit`）は、領域を足すときは領域の全長、空きに置くときは 0 の増え方で照らし、
     /// 超えれば `AllocationFailed`（`requested_bytes` は `byte_len`）。長さの検査と同じく、保留の回収・領域の作成・Metal の確保の前に返す。
+    /// 入口で置けた空きを別のスレッドが先に使い、領域を足すことになったときは、回収の後に全長で照らし直して断る。
     pub(super) fn allocate_transient_buffer(
         &self,
         byte_len: u64,
@@ -101,8 +102,7 @@ impl MetalDevice {
                 drop(buffers);
                 return self.allocate(byte_len, usage);
             }
-            // この後の回収は、持っている量を増やさず、置ける空きも無くさない（空の領域を返すのは、別の空の領域が残るときだけ）。
-            // よって、照らすのは 1 回でよい。回収で空く場所は数えないので、回収すれば置ける確保も断ることがある。
+            // 回収の前に断るための照らし。回収で空く場所は数えないので、回収すれば置ける確保も断ることがある。
             let growth = buffers.regions.growth(size, align)?;
             buffers.blocks.check_limit(growth, byte_len)?;
         }
@@ -114,9 +114,17 @@ impl MetalDevice {
         buffers.next_slot = slot.checked_add(1).ok_or_else(failed)?;
         let mut placed = buffers.place_transient(size, align)?;
         if placed.is_none() {
+            // 入口の照らしの後に別のスレッドが空きを使い得るので、領域を足すと決めた錠の中で全長を押さえる。
+            let reservation = Reservation::hold(
+                &mut *buffers,
+                &self.buffers,
+                Buffers::ledger,
+                REGION_BYTES,
+                byte_len,
+            )?;
             drop(buffers);
             let heap = new_region(&self.device).ok_or_else(failed)?;
-            buffers = self.lock_buffers();
+            buffers = reservation.settle();
             let number = buffers.next_slot;
             buffers.next_slot = number.checked_add(1).ok_or_else(failed)?;
             buffers.regions.add(number, heap)?;
