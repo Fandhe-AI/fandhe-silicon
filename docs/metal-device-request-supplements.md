@@ -208,3 +208,10 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignore
 記録時点の表と既存の節は書き換えない。以下は base `379cf402` に対するこの変更の後の今の値。
 
 - 冒頭の「振る舞い」の投入の行の「`after` は照合だけで、追加の待ちは入れない」は今は当たらない。別の queue の印を渡した投入の呼び出しは、先の投入が終わるまで戻らない。同じ queue の印では待たずに戻り、先の投入が終わるまで後の投入は未完了と答える。どちらも、先の投入の失敗は後の投入の失敗になる。所在と試験は [metal-multi-queue](metal-multi-queue.md)（TASK-326 のポインタ）
+
+## 今の値の補い（base 2ff141ab）
+
+記録時点の表と既存の節は書き換えない。以下は base `2ff141ab` の今の形。
+
+- 「今の値の補い（base ad1e625）」が引く「所在」の表の `unsafe` の行の文言は、記録時点のものである。今の行は使い道だけを書く。場所と個数は `crates/contract/tests/backend_metal_unsafe_count.rs` の表が持つ
+- 「今の値の補い（base d533488）」の依存の記録の件数は、記録時点の値である。その後に `block2`・`ash`・`libloading` の記録が加わった。今の記録は `deps-approved.toml` を見る

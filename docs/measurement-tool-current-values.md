@@ -165,3 +165,15 @@
 | 読まないキー | `reference`・`not_probed`。JSON を出すときの probe の終了コードは `unavailable` の配列で決まり、空なら 0、非空なら 1 | `reference_and_not_probed_are_not_read` |
 
 確かめ方は `make measure-verify`（`cargo test --manifest-path measure/Cargo.toml --locked --test probe` で単独でも流せる）。
+
+## 今の値の補い（base 2ff141ab）
+
+記録時点の表と既存の節は書き換えない。以下は base `2ff141ab` の今の値。
+
+| 節・行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 「今の値の補い（base 2847d3c）」の `measure/Cargo.lock` の `[[package]]` の件数 | 15 件 → 25 件 | `grep -c '^\[\[package\]\]' measure/Cargo.lock`（25 が返る） |
+| 「今の値の補い（base 3e32680）」と「今の値の補い（base 55fd9c1）」の、`measure/Cargo.lock` の `cudarc` の package | 0 件 → 1 件（`measure/crates/upper-dispatch` の feature `cuda` が契約の crate の `backend-cuda` を有効にする） | `grep -c 'name = "cudarc"' measure/Cargo.lock`（1 が返る）、`grep -n 'backend-cuda' measure/crates/upper-dispatch/Cargo.toml` |
+| 「今の値の補い（base 3e32680）」の `deps-approved.toml` の記録の件数 | 5 件 → 8 件（`block2`・`ash`・`libloading` が加わった。8 件とも `used_by` は `fandhe-silicon-contract`） | `grep -c '^\[\[approval\]\]' deps-approved.toml`（8 が返る）、`grep -n '^name\|^used_by' deps-approved.toml` |
+| 同じ節の、製品の workspace の `members` | 4 crate → 5 crate（`crates/wasm-abi` が加わった） | ルートの `Cargo.toml` の `members` |
+| 「今の値の補い（base d082bc1）」の `measure/Cargo.toml` の `members` | 4 crate → 8 crate（`clock-resolution`・`gemm-perf`・`kernel-accept`・`upper-dispatch` が加わった） | `measure/Cargo.toml` の `members` |

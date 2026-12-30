@@ -18,6 +18,8 @@
 //! `create_render_encoder` は、色の描画先を表から引いて照らし、command buffer と render encoder を作って記録先の表に置く（TASK-843 のポインタ）。投入はしない。
 //! `create_render_encoder_with_depth` は、色と深度の描画先を引いて照らし、深度の添え物と depth-stencil 状態を設定した記録先を同じ表に置く。
 //!
+//! `Device::bindings()` は束縛の組と 2 つの配置を作る口を返す（TASK-152 のポインタ）。
+//!
 //! macOS のとき公開するのは `MetalDeviceProvider` で、feature `fault-injection` の下では加えて、差し込みの provider
 //! （`MetalDefaultDeviceNoneProvider`・`MetalCommandQueueNoneProvider`）と、`request` の呼び出しの数を読む
 //! `request_call_count` も公開する。device の型 `MetalDevice` は非公開で、上・下-2 は
@@ -11118,6 +11120,9 @@ fn metal_capability_of(
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
     }
+    if let Some(q) = crate::binding_ops::create_query(snapshot.is_some(), feature) {
+        return q;
+    }
     if feature == API_DEVICE_AS_CUSTOM || feature == API_DEVICE_FROM_CUSTOM {
         return CUSTOM_PORT_AVAILABLE;
     }
@@ -12002,6 +12007,33 @@ mod capability_tests {
             Some(snap(Some(6))),
             Some(snap(Some(9))),
         ]
+    }
+
+    #[test]
+    fn the_binding_create_keys_follow_only_the_capture() {
+        for key in [
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_BIND_GROUP,
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_BIND_GROUP_LAYOUT,
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_PIPELINE_LAYOUT,
+        ] {
+            for s in captures() {
+                let level = if s.is_some() {
+                    CapabilityLevel::S2
+                } else {
+                    CapabilityLevel::S0
+                };
+                let expected = CapabilityQuery {
+                    level,
+                    unsupported_reason: None,
+                    evidence: None,
+                };
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), key),
+                    expected,
+                    "{key:?} {s:?}"
+                );
+            }
+        }
     }
 
     /// 捕捉の失敗は `S0` を返し `Unsupported` を返さない（DEV-83）。
@@ -24100,6 +24132,10 @@ mod imp {
             self.inner.compute()
         }
 
+        fn bindings(&self) -> Option<&dyn fandhe_silicon_core::binding::BindingOps> {
+            self.inner.bindings()
+        }
+
         fn query_sets(&self) -> Option<&dyn QuerySetOps> {
             self.inner.query_sets()
         }
@@ -29314,6 +29350,74 @@ mod imp {
         }
     }
 
+    /// 束縛の組と配置を作る本体へ渡す事実。
+    impl crate::binding_ops::BindingHost for MetalDevice {
+        fn backend_kind(&self) -> BackendKind {
+            BACKEND
+        }
+
+        fn device_id(&self) -> u64 {
+            self.id
+        }
+
+        fn ensure_not_lost(&self) -> Result<(), ContractError> {
+            self.check_not_lost()
+        }
+
+        fn has_graphics(&self) -> bool {
+            #[cfg(feature = "graphics")]
+            {
+                self.graphics_enabled
+            }
+            #[cfg(not(feature = "graphics"))]
+            {
+                false
+            }
+        }
+
+        fn live_buffer(
+            &self,
+            handle: &BufferHandle,
+        ) -> Result<crate::binding_ops::LiveBuffer, ContractError> {
+            let buffers = self.lock_buffers();
+            self.with_buffer(&buffers, handle, |entry| {
+                let byte_len = check_handle_record(
+                    handle.__backend_generation(),
+                    handle.size(),
+                    entry.generation,
+                    entry.allocation_len,
+                )?;
+                Ok(crate::binding_ops::LiveBuffer {
+                    byte_len,
+                    usage: entry.usage,
+                })
+            })
+        }
+    }
+
+    impl fandhe_silicon_core::binding::BindingOps for MetalDevice {
+        fn create_bind_group_layout(
+            &self,
+            desc: &fandhe_silicon_core::binding::BindGroupLayoutDescriptor<'_>,
+        ) -> Result<fandhe_silicon_core::binding::BindGroupLayout, ContractError> {
+            crate::binding_ops::create_bind_group_layout(self, desc)
+        }
+
+        fn create_pipeline_layout(
+            &self,
+            desc: &fandhe_silicon_core::binding::PipelineLayoutDescriptor<'_>,
+        ) -> Result<fandhe_silicon_core::binding::PipelineLayout, ContractError> {
+            crate::binding_ops::create_pipeline_layout(self, desc)
+        }
+
+        fn create_bind_group<'a>(
+            &self,
+            desc: &fandhe_silicon_core::binding::BindGroupDescriptor<'a>,
+        ) -> Result<fandhe_silicon_core::binding::BindGroup<'a>, ContractError> {
+            crate::binding_ops::create_bind_group(self, desc)
+        }
+    }
+
     impl Device for MetalDevice {
         fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
             &self.errors
@@ -29378,6 +29482,11 @@ mod imp {
 
         #[cfg(feature = "artifact-inspection")]
         fn artifact_hooks(&self) -> Option<&dyn ArtifactHooks> {
+            Some(self)
+        }
+
+        /// 束縛の組と配置を作る操作（この型自身）を返す。プロファイルによらない。
+        fn bindings(&self) -> Option<&dyn fandhe_silicon_core::binding::BindingOps> {
             Some(self)
         }
 

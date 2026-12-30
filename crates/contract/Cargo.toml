@@ -74,6 +74,10 @@ api-validation = ["fandhe-silicon-core/api-validation"]
 shader-validation = ["fandhe-silicon-core/shader-validation", "objc2-metal?/MTLPipeline"]
 
 [[test]]
+name = "backend_cuda_bindings"
+required-features = ["backend-cuda"]
+
+[[test]]
 name = "backend_cuda_capability"
 required-features = ["backend-cuda", "test-support"]
 
@@ -224,6 +228,10 @@ required-features = ["backend-cuda", "fault-injection", "native-blocking-wait"]
 [[test]]
 name = "backend_metal_allocate_sizes"
 required-features = ["backend-metal", "native-blocking-wait"]
+
+[[test]]
+name = "backend_metal_bindings"
+required-features = ["backend-metal"]
 
 [[test]]
 name = "backend_metal_cache_key_fields"
@@ -448,6 +456,10 @@ required-features = ["backend-metal", "native-blocking-wait"]
 [[test]]
 name = "backend_request_call_count"
 required-features = ["backend-vulkan", "backend-cuda", "fault-injection"]
+
+[[test]]
+name = "backend_vulkan_bindings"
+required-features = ["backend-vulkan"]
 
 [[test]]
 name = "backend_vulkan_spirv_operands"
