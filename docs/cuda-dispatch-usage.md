@@ -68,12 +68,13 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 | `copy_and_clear_without_the_needed_usage_are_rejected_and_keep_the_contents` | `DOWNLOAD` の無いコピーの元、`UPLOAD` の無いコピーの先とクリアの対象。対照に必要な用途を持つ組 | 前者は `InvalidArgument` で内容は変わらない。対照は `Ok` で、コピーとクリアが効く |
 | `a_copy_length_that_is_not_a_multiple_of_four_is_rejected` | 長さ 6、元の offset 2、先の offset 2。続けて長さ 8・offset 4 | 前の 3 つは `InvalidArgument`。後の 1 つは `Ok` で、同じ記録先で投入できる |
 | `declared_uniform_and_storage_usages_are_accepted_and_the_query_returns_them` | `UNIFORM`、`STORAGE`、`UNIFORM \| STORAGE` | `allocate` が `Ok`。`BufferHandle::usage()` が渡した値を返す |
+| `a_uniform_binding_without_uniform_is_rejected_and_the_device_stays_usable` | uniform の宣言の配置に、`STORAGE \| UPLOAD \| DOWNLOAD` のバッファで `create_bind_group`。続けて `UNIFORM \| UPLOAD \| DOWNLOAD` のバッファ | 前者は `InvalidArgument`（`UNIFORM`・`uniform-binding` を含む）でバッファの内容は変わらない。後者は `Ok` で、書き込み・空の記録の投入・読み出しが通る |
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --test backend_cuda_usage_binding
 ```
 
-device が無い環境では 6 件が `ignored` と数えられる。
+device が無い環境では 7 件が `ignored` と数えられる。
 
 ## `UNIFORM` を申告したバッファをカーネルの引数で渡す device の要る試験（3/4）
 
