@@ -85,6 +85,72 @@ Metal・Vulkan・CUDA の device は `Some` を返す（本体は `crates/contra
 - 鍵 3 つは `S2`（Metal・Vulkan は能力の捕捉が無いと `S0`）。
 - 試験: `binding_ops.rs` の単体試験、`tests/binding_ops_wiring.rs`、`tests/backend_{metal,vulkan,cuda}_bindings.rs`（`#[ignore]`）。
 
+## 値を作る操作の口の確かめ（TASK-152 の 4/4）
+
+下の件数は `cargo test` の出力の件数で、`fc56a0d358c9537cf919cd1e2b7fabb4accb35fc` の `crates`・`Cargo.lock`（3/4 の squash `0defc306eb081fbf4ad073ad2a5ae845e6abc1f1` と同じ内容）で測った。
+
+### 試験の名前と所在
+
+| ファイル | 名前 |
+| -------- | ---- |
+| `crates/core/tests/stub_device_bindings.rs` | `bindings_is_none_for_cpu_only`・`the_three_operations_return_what_was_described`・`the_descriptors_take_a_label`・`a_label_does_not_change_a_layout`・`bindings_is_callable_through_dyn_device`・`the_capability_keys_are_fixed` |
+| `crates/core/tests/binding_device_default.rs` | `bindings_defaults_to_none` |
+| `crates/contract/src/binding_ops.rs` の単体試験 | `a_lost_device_is_reported_first`・`layouts_and_resources_of_another_device_are_refused`・`a_repeated_binding_number_is_refused`・`a_contradictory_declaration_is_refused`・`a_binding_type_the_device_does_not_offer_is_refused`・`missing_extra_and_repeated_entries_are_refused`・`a_range_past_the_buffer_is_refused`・`a_released_buffer_is_refused`・`a_buffer_without_the_usage_is_refused`・`a_uniform_declaration_asks_for_the_uniform_usage`・`a_label_with_a_nul_is_refused_without_its_text`・`an_immediate_size_is_refused_unless_it_is_zero`・`a_stage_the_device_does_not_offer_is_refused`・`the_create_keys_have_two_values` |
+| `crates/contract/tests/binding_ops_wiring.rs` | `each_backend_returns_its_device_as_the_port`・`the_shared_metal_device_forwards_the_port` |
+| `crates/contract/tests/backend_{metal,vulkan,cuda}_bindings.rs` | 各ファイルに `the_device_makes_a_layout_a_pipeline_layout_and_a_group`・`a_freed_buffer_and_a_foreign_layout_are_refused` |
+
+### 試験の件数
+
+表の `core`・`contract` は `cargo test -p fandhe-silicon-core`・`cargo test -p fandhe-silicon-contract` の略。どれも終了コードは 0。
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `core --features test-support --test stub_device_bindings` | 6 | 0 | 0 |
+| `core --features test-support --test binding_device_default` | 1 | 0 | 0 |
+| `core --features test-support,api-validation --test scoped_device_forward` | 19 | 0 | 0 |
+| `core --features test-support,api-validation --test scoped_device_scopes` | 11 | 0 | 0 |
+| `core --features test-support,api-validation --test validation_layer_forward` | 21 | 0 | 0 |
+| `core --features test-support --test device_trace_ops binding_labels_are_not_written` | 1 | 0 | 0 |
+| `core --test binding_group_check` | 13 | 0 | 0 |
+| `core --doc binding::ops` | 7 | 0 | 0 |
+| `contract --features backend-vulkan,backend-cuda --lib binding_ops::` | 14 | 0 | 0 |
+| `contract --test binding_ops_wiring` | 2 | 0 | 0 |
+| `contract --features backend-vulkan,backend-cuda --test backend_vulkan_bindings` | 0 | 0 | 2 |
+| `contract --features backend-vulkan,backend-cuda --test backend_cuda_bindings` | 0 | 0 | 2 |
+
+`backend_{metal,vulkan,cuda}_bindings.rs` の 6 本は device が要る `#[ignore]` の試験（行頭の属性は各ファイルに 2）で、ここでは流していない。`backend_metal_bindings.rs` は macOS 向けだけで、`make darwin-clippy` の型検査に含まれる。
+
+### ほかの検査
+
+次はどれも終了コードが 0。
+
+```bash
+make check && make verify && make deny && make deps-check
+make public-api-check && make public-api-webgpu-check && make public-name-check
+make doctest-error-code-check && make profile-test-count-check && make exec-surface-check
+make darwin-clippy && make wasm-verify && make build-profiles
+```
+
+### 依存と unsafe の差
+
+各段の squash そのものの差で測った。
+
+| 段 | squash | 依存の差（ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml`） | `crates` の変更行のうち `unsafe` を含む行 | 行頭が `#[ignore` の追加行 |
+| -- | ------ | ------------------------------------------------------------------ | ------------------------------------------ | -------------------------- |
+| 1/4 | `42653265` | 0 行 | 0 | 0 |
+| 2/4 | `2ff141ab` | 0 行 | 0 | 0 |
+| 3/4 | `0defc306` | 0 行 | 1（`binding_ops.rs` の doc コメント） | 6 |
+
+### CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 3/4 を祖先に持つ main の push の run | `52672172077` |
+| run の head | `91a46001733a28e44accd6ea1a27347ef02bb218` |
+| 結論 | success |
+
+3/4 の squash 自身の push の run（`52670897489`）の結論は cancelled。
+
 ## 可視性の値の口と照らしの関数（TASK-2000）
 
 置き場は `crates/core/src/binding/visibility_check.rs`（`ShaderStageSet` の 2 つの口は `binding.rs`）。公開のパスは `binding::`。
