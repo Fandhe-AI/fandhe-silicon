@@ -5808,7 +5808,8 @@ impl RenderStage {
 ///
 /// 頂点の分類とコンパイルのオプション、フラグメントの同じもの、`slots` の重複、頂点の function constant、
 /// フラグメントの function constant の順。2 つの段の入力の variant が違っていても通る。
-/// `create_render_pipeline`・`create_render_pipeline_with_depth` が Metal の呼び出しの前に通す。device に触らない。
+/// `create_render_pipeline`・`create_render_pipeline_with_depth`・`create_render_pipeline_with_descriptor`
+/// （`render_descriptor_plan` も通す）が Metal の呼び出しの前に通す。device に触らない。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_render_inputs(
@@ -5924,6 +5925,7 @@ struct TexturePlan {
 /// `Rg32Sint` は `STORAGE_ATOMIC` を受けない。Metal がこの形式の `ShaderAtomic` をエラーの値で返さず、作成の中で
 /// プロセスを止めるので、呼ぶ前に断る。
 /// `None` の形式はこの背後実装が作らない。
+/// `texture_plan` と、`render_descriptor` の描画先の可否の照らし（`renderable`）が使う。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u64)> {
@@ -5996,7 +5998,7 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
     Some(row)
 }
 
-/// 形式ごとに、`create_texture` が受ける最も低い Apple GPU family の世代を返す。`texture_plan` が使う。
+/// 形式ごとに、`create_texture` が受ける最も低い Apple GPU family の世代を返す。`texture_plan` と `render_descriptor` の `renderable` が使う。
 /// ETC2・EAC と ASTC の LDR（`Unorm`・`UnormSrgb`）は 2、ASTC の `Hdr` は 6、16 ビット正規化の 6 形式と depth-stencil の 5 形式（`Stencil8`・`Depth16Unorm`・`Depth24Plus`・`Depth24PlusStencil8`・`Depth32FloatStencil8`）は 2、ほかは 1。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
