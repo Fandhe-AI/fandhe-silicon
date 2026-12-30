@@ -1,11 +1,11 @@
 //! 頂点形式のバイト列から、頂点シェーダーが受ける値を計算する CPU の参照（TASK-2212）。試験から呼ばれる。
 //!
 //! feature `test-support` と `graphics` の両方があるときだけ公開される。
-//! 扱うのは整数の形式と、8・16 ビット成分の正規化の形式（`Unorm8x4Bgra` を除く）。
-//! 浮動小数・詰めた形式（`Unorm10_10_10_2`）・64 ビット・`Unorm8x4Bgra` と、長さの合わない入力は `Err` を返す。
+//! 64 ビットの形式と、長さの合わない入力は `Err` を返す。
 
 use crate::error::ContractError;
 use crate::graphics::VertexFormat;
+use crate::parity::binary16::binary16_bits_to_f32;
 
 /// 参照が返す値。成分は形式の並びの順。
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +22,8 @@ pub enum VertexValue {
 ///
 /// 多バイトの成分はリトルエンディアンで読む。整数は 32 ビットへ広げる。
 /// 正規化は型の最大値で割り、符号つきの結果は -1.0 を下限にする。
+/// `Float32` 系はビットのまま返し、`Float16` 系は `f32` へ広げる。
+/// `Unorm10_10_10_2` は 1 語の下位から x・y・z・w を取り、`Unorm8x4Bgra` は R・G・B・A の順で返す。
 ///
 /// ```
 /// use fandhe_silicon_core::graphics::VertexFormat;
@@ -36,7 +38,7 @@ pub enum VertexValue {
 /// 次のときは [`ContractError::InvalidArgument`]。
 ///
 /// - `bytes` の長さが `format.byte_size()` と違う
-/// - `format` が浮動小数・詰めた形式（`Unorm10_10_10_2`）・64 ビット・`Unorm8x4Bgra`
+/// - `format` が 64 ビット
 pub fn reference_vertex_value(
     format: VertexFormat,
     bytes: &[u8],
@@ -82,24 +84,33 @@ pub fn reference_vertex_value(
         F::Snorm16 | F::Snorm16x2 | F::Snorm16x4 => VertexValue::F32(components(bytes, |b| {
             (f32::from(i16::from_le_bytes(b)) / 32767.0).max(-1.0)
         })),
-        F::Float16
-        | F::Float16x2
-        | F::Float16x4
-        | F::Float32
-        | F::Float32x2
-        | F::Float32x3
-        | F::Float32x4
-        | F::Float64
-        | F::Float64x2
-        | F::Float64x3
-        | F::Float64x4
-        | F::Unorm10_10_10_2
-        | F::Unorm8x4Bgra => {
+        F::Float16 | F::Float16x2 | F::Float16x4 => VertexValue::F32(components(bytes, |b| {
+            binary16_bits_to_f32(u16::from_le_bytes(b))
+        })),
+        F::Float32 | F::Float32x2 | F::Float32x3 | F::Float32x4 => {
+            VertexValue::F32(components(bytes, f32::from_le_bytes))
+        }
+        F::Unorm10_10_10_2 => VertexValue::F32(
+            components(bytes, |b| unpack_unorm10_10_10_2(u32::from_le_bytes(b))).concat(),
+        ),
+        F::Unorm8x4Bgra => VertexValue::F32(
+            components(bytes, |[b, g, r, a]: [u8; 4]| {
+                [r, g, b, a].map(|v| f32::from(v) / 255.0)
+            })
+            .concat(),
+        ),
+        F::Float64 | F::Float64x2 | F::Float64x3 | F::Float64x4 => {
             return Err(ContractError::InvalidArgument(format!(
                 "unsupported vertex format: {format:?}"
             )));
         }
     })
+}
+
+/// 1 語を下位から 10・10・10・2 ビットの欄に分け、各欄の最大値で割る。
+fn unpack_unorm10_10_10_2(word: u32) -> [f32; 4] {
+    let ten = |shift: u32| ((word >> shift) & 0x3ff) as f32 / 1023.0;
+    [ten(0), ten(10), ten(20), (word >> 30) as f32 / 3.0]
 }
 
 /// `bytes` を `N` バイトずつ読む。長さは呼び出し元が検査済みで、余りは出ない。
@@ -114,28 +125,24 @@ mod tests {
 
     const SIXTY_FOUR_BIT: [F; 4] = [F::Float64, F::Float64x2, F::Float64x3, F::Float64x4];
 
-    const OTHER_UNSUPPORTED: [F; 9] = [
-        F::Float16,
-        F::Float16x2,
-        F::Float16x4,
-        F::Float32,
-        F::Float32x2,
-        F::Float32x3,
-        F::Float32x4,
-        F::Unorm10_10_10_2,
-        F::Unorm8x4Bgra,
-    ];
-
     fn supported() -> Vec<F> {
         VertexFormat::ALL
             .iter()
             .copied()
-            .filter(|f| !SIXTY_FOUR_BIT.contains(f) && !OTHER_UNSUPPORTED.contains(f))
+            .filter(|f| !SIXTY_FOUR_BIT.contains(f))
             .collect()
     }
 
     fn read(format: F, bytes: &[u8]) -> VertexValue {
         reference_vertex_value(format, bytes).unwrap()
+    }
+
+    /// `F32` の成分をビット列で返す。NaN と負の零を区別して照らすため。
+    fn read_bits(format: F, bytes: &[u8]) -> Vec<u32> {
+        match read(format, bytes) {
+            VertexValue::F32(v) => v.into_iter().map(f32::to_bits).collect(),
+            other => panic!("{format:?}: {other:?}"),
+        }
     }
 
     fn assert_rejected(format: F, len: usize) {
@@ -224,11 +231,66 @@ mod tests {
     }
 
     #[test]
+    fn half_floats_are_widened_to_f32() {
+        // 1.0・-0.0・最小の非正規化数・無限大
+        assert_eq!(
+            read_bits(
+                F::Float16x4,
+                &[0x00, 0x3c, 0x00, 0x80, 0x01, 0x00, 0x00, 0x7c]
+            ),
+            [0x3f80_0000, 0x8000_0000, 0x3380_0000, 0x7f80_0000]
+        );
+        assert_eq!(
+            read_bits(F::Float16x2, &[0x01, 0x7e, 0x00, 0xc0]),
+            [0x7fc0_2000, 0xc000_0000]
+        );
+    }
+
+    #[test]
+    fn single_floats_keep_their_bits() {
+        // -0.0・最小の非正規化数・無限大・下位ビットのある NaN
+        let words: [u32; 4] = [0x8000_0000, 0x0000_0001, 0x7f80_0000, 0x7fc0_0001];
+        let bytes = words.map(u32::to_le_bytes).concat();
+        assert_eq!(read_bits(F::Float32x4, &bytes), words);
+    }
+
+    #[test]
+    fn packed_10_10_10_2_fields_are_independent() {
+        let cases: [([u8; 4], [f32; 4]); 4] = [
+            ([0xff, 0x03, 0x00, 0x00], [1.0, 0.0, 0.0, 0.0]),
+            ([0x00, 0xfc, 0x0f, 0x00], [0.0, 1.0, 0.0, 0.0]),
+            ([0x00, 0x00, 0xf0, 0x3f], [0.0, 0.0, 1.0, 0.0]),
+            ([0x00, 0x00, 0x00, 0xc0], [0.0, 0.0, 0.0, 1.0]),
+        ];
+        for (bytes, expected) in cases {
+            assert_eq!(
+                read(F::Unorm10_10_10_2, &bytes),
+                VertexValue::F32(expected.to_vec()),
+                "{bytes:02x?}"
+            );
+        }
+        // どの欄も値は 1
+        let unit = 1.0 / 1023.0;
+        assert_eq!(
+            read(F::Unorm10_10_10_2, &[0x01, 0x04, 0x10, 0x40]),
+            VertexValue::F32(vec![unit, unit, unit, 1.0 / 3.0])
+        );
+    }
+
+    #[test]
+    fn bgra_bytes_are_returned_in_rgba_order() {
+        assert_eq!(
+            read(F::Unorm8x4Bgra, &[51, 102, 255, 0]),
+            VertexValue::F32(vec![1.0, 0.4, 0.2, 0.0])
+        );
+    }
+
+    #[test]
     fn value_type_and_count_match_shader_input() {
         use crate::graphics::VertexShaderScalar as S;
 
         let formats = supported();
-        assert_eq!(formats.len(), 32);
+        assert_eq!(formats.len(), 41);
         for format in formats {
             let input = format.shader_input().unwrap();
             let (scalar, count) = match read(format, &vec![0; byte_len(format)]) {
@@ -257,13 +319,6 @@ mod tests {
     #[test]
     fn sixty_four_bit_formats_are_rejected() {
         for format in SIXTY_FOUR_BIT {
-            assert_rejected(format, byte_len(format));
-        }
-    }
-
-    #[test]
-    fn float_and_packed_formats_are_rejected() {
-        for format in OTHER_UNSUPPORTED {
             assert_rejected(format, byte_len(format));
         }
     }
