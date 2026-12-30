@@ -31,7 +31,8 @@ use crate::feature_key::{FEATURE_PIPELINE_CACHE, FEATURE_TIMESTAMP_QUERY_INSIDE_
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
     DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageHandle, ExternalInterop,
-    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle, IpcEventHandle,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ExternalSharedEventHandle, ImportedImageHandle,
+    IpcEventHandle,
 };
 #[cfg(all(feature = "ext-interop", unix))]
 use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle, ShareableMemoryHandle};
@@ -942,6 +943,40 @@ impl ExternalInterop for ScopedDevice {
                 None => Err(self.unsupported("export_ipc_event")),
             },
             |_| Vec::new(),
+        )
+    }
+
+    // ハンドルの中身は記録に書かない。
+    fn export_shared_event(
+        &self,
+        token: SubmitToken,
+    ) -> Result<(ExternalSharedEventHandle, u64), ContractError> {
+        let fields = self.fields(|| vec![("sequence", token.sequence)]);
+        self.run(
+            "external_interop.export_shared_event",
+            fields,
+            |d| match d.external_interop() {
+                Some(ops) => ops.export_shared_event(token),
+                None => Err(self.unsupported("export_shared_event")),
+            },
+            |v| vec![("value", v.1)],
+        )
+    }
+
+    fn import_shared_event(
+        &self,
+        external: ExternalSharedEventHandle,
+        wait_value: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        let fields = self.fields(|| vec![("value", wait_value)]);
+        self.run(
+            "external_interop.import_shared_event",
+            fields,
+            |d| match d.external_interop() {
+                Some(ops) => ops.import_shared_event(external, wait_value),
+                None => Err(self.unsupported("import_shared_event")),
+            },
+            |v| vec![("id", v.__backend_id())],
         )
     }
 

@@ -32,6 +32,9 @@ pub use same_gpu::{
     import_semaphore_timeline_checked,
 };
 
+mod shared_event;
+pub use shared_event::ExternalSharedEventHandle;
+
 /// 物理 GPU の識別子。同じ物理 GPU かどうかを背後実装をまたいで照らすために `Device::physical_gpu_id` が返す。
 ///
 /// `driver_uuid` は、背後実装が値を持たないとき `None`。
@@ -462,6 +465,29 @@ pub trait ExternalInterop {
     fn export_ipc_event(&self, _token: &SubmitToken) -> Result<IpcEventHandle, ContractError> {
         Err(ContractError::UnsupportedExtensionDefault {
             op: "export_ipc_event",
+        })
+    }
+
+    /// 投入のトークンに対応する共有イベントをハンドルにし、`u64` の値と対で返す。
+    /// 既定は `UnsupportedExtensionDefault { op: "export_shared_event" }`。
+    fn export_shared_event(
+        &self,
+        _token: SubmitToken,
+    ) -> Result<(ExternalSharedEventHandle, u64), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "export_shared_event",
+        })
+    }
+
+    /// 共有イベントのハンドルを取り込み、投入に結べるハンドルを返す。`external` は値で渡され、戻らない。
+    /// 既定は `UnsupportedExtensionDefault { op: "import_shared_event" }`。
+    fn import_shared_event(
+        &self,
+        _external: ExternalSharedEventHandle,
+        _wait_value: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "import_shared_event",
         })
     }
 

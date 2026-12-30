@@ -19,7 +19,8 @@ use fandhe_silicon_core::interop::{
     ExternalImageDescriptor, ExternalImageFormat, ExternalImageLayout, ExternalImageTiling,
 };
 use fandhe_silicon_core::interop::{
-    ExternalMemoryHandle, ExternalSemaphoreHandle, check_same_physical_gpu,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ExternalSharedEventHandle,
+    check_same_physical_gpu,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::texture_format::TextureFormat;
@@ -135,6 +136,26 @@ fn process_exports_are_unsupported() {
             unsupported("export_memory_shareable")
         );
     }
+}
+
+/// 共有イベントの export と import は、呼んだ操作の名前つきの `Unsupported` を返す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn shared_event_ops_are_unsupported() {
+    let device = new_device();
+    let interop = device.external_interop().expect("external_interop");
+    assert_eq!(
+        interop
+            .export_shared_event(SubmitToken::__backend_new(1, 1, 1))
+            .unwrap_err(),
+        unsupported("export_shared_event")
+    );
+    assert_eq!(
+        interop
+            .import_shared_event(ExternalSharedEventHandle::__backend_new((), None), 1)
+            .unwrap_err(),
+        unsupported("import_shared_event")
+    );
 }
 
 /// `export_semaphore_timeline` は trait の既定の本体の `UnsupportedExtensionDefault`。

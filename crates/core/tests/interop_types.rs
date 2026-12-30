@@ -9,9 +9,12 @@ use fandhe_silicon_core::execution::{ImportedSemaphoreHandle, SubmitToken};
 use fandhe_silicon_core::interop::{
     DrmDeviceNumber, DrmFormatModifier, DrmNode, ExportedImageHandle, ExternalImageDescriptor,
     ExternalImageFormat, ExternalImageHandle, ExternalImageLayout, ExternalImageTiling,
-    ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, IpcEventHandle, PhysicalGpuId,
+    ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, ExternalSharedEventHandle,
+    IpcEventHandle, PhysicalGpuId,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// 必須の 4 操作だけを実装するダミー。取り込みはハンドルの値を使って結果を作る。
 struct MinimalBackend;
@@ -159,6 +162,82 @@ fn ipc_event_handle_debug_omits_the_bytes() {
     let shown = format!("{:?}", IpcEventHandle::__backend_new([0xAB; 64], Some(id)));
     assert!(shown.contains("source_gpu"));
     assert!(!shown.contains("171"), "{shown}");
+}
+
+/// drop された回数を数える中身。
+struct DropCounted(Arc<AtomicU32>);
+
+impl Drop for DropCounted {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn shared_event(source_gpu: Option<PhysicalGpuId>) -> (ExternalSharedEventHandle, Arc<AtomicU32>) {
+    let drops = Arc::new(AtomicU32::new(0));
+    let payload = DropCounted(Arc::clone(&drops));
+    let handle = ExternalSharedEventHandle::__backend_new(payload, source_gpu);
+    (handle, drops)
+}
+
+#[test]
+fn shared_event_handle_drops_its_payload_once() {
+    let (handle, drops) = shared_event(None);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(handle);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn shared_event_handle_gives_its_payload_to_the_same_type() {
+    let (handle, drops) = shared_event(None);
+    let payload = handle
+        .__backend_into_payload::<DropCounted>()
+        .expect("same type");
+    assert!(Arc::ptr_eq(&payload.0, &drops));
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(payload);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn shared_event_handle_refuses_another_type() {
+    let (handle, drops) = shared_event(None);
+    assert!(handle.__backend_into_payload::<u64>().is_none());
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn shared_event_handle_debug_omits_the_payload() {
+    #[derive(Debug)]
+    struct Secret(#[allow(dead_code)] u32);
+    let id = PhysicalGpuId {
+        device_uuid: [1; 16],
+        driver_uuid: None,
+    };
+    let shown = format!(
+        "{:?}",
+        ExternalSharedEventHandle::__backend_new(Secret(424_242), Some(id))
+    );
+    assert!(shown.contains("source_gpu"));
+    assert!(!shown.contains("payload"), "{shown}");
+    assert!(!shown.contains("424242"), "{shown}");
+}
+
+#[test]
+fn shared_event_handle_carries_source_gpu() {
+    let id = PhysicalGpuId {
+        device_uuid: [1; 16],
+        driver_uuid: Some([2; 16]),
+    };
+    assert_eq!(shared_event(Some(id)).0.__backend_source_gpu(), Some(&id));
+    assert_eq!(shared_event(None).0.__backend_source_gpu(), None);
+}
+
+#[test]
+fn shared_event_handle_is_send_and_sync() {
+    fn check<T: Send + Sync>() {}
+    check::<ExternalSharedEventHandle>();
 }
 
 #[test]

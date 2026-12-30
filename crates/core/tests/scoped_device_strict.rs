@@ -84,6 +84,8 @@ const INTEROP_OPS: &[&str] = &[
     "drm_format_modifiers",
     "drm_node",
     "export_ipc_event",
+    "export_shared_event",
+    "import_shared_event",
     "export_image_drm",
     "export_memory_dma_buf",
     "export_memory_shareable",
@@ -192,7 +194,7 @@ fn strict_rejects_only_the_listed_operations_before_the_inner_device() {
         }
     }
     assert_eq!(gated, GATED_OPS.len());
-    let expected = 11 * usize::from(cfg!(feature = "ext-interop"))
+    let expected = 13 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)));
     assert_eq!(hidden, expected);
     for (name, call) in others() {
