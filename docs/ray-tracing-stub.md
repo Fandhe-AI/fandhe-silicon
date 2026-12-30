@@ -36,7 +36,7 @@
 
 - `prepare_compaction` に渡した callback は、`prepare_compaction`・`poll`・`submit_build`・`free_blas` のどれかから呼ばれる場合、実行が 1 度になる。その時点でスタブは内部の錠を持たないので、callback からスタブの口を呼べる。
 - 照らす順は、模擬のロスト（`DeviceLost`）、種類による不在（`Unsupported`）、handle（別の device は `DeviceMismatch`、知らない識別子と別の世代は `InvalidArgument`）、段階の不足（`CapabilityInsufficient`）、状態。段階を照らすのは `prepare_compaction` と `ready_for_compaction` だけ。`QueryFailed` は BLAS を払い出さないので、公開の口から呼ぶと handle のエラーが先に返る。
-- `WithoutCompaction`・`NotSupported`・`NotEnabled`・`SameGpuVulkan` では、圧縮の口が `Unsupported` を返す。`submit_build`・`end_build` は作成と同じ種類を断る。
+- `WithoutCompaction`・`NotSupported`・`NotEnabled`・`SameGpuVulkan` では、圧縮の口が `Unsupported` を返す。`submit_build`・`end_build` は、種類による不在（`NotSupported`・`NotEnabled`・`SameGpuVulkan`）を断る。
 - `prepare_compaction` が受け付けるのは、準備を始めていない BLAS のうち、圧縮を許して作り、構築を投入したものに限る。ほか（`compact` で作った BLAS を含む）は `InvalidArgument`。
 - `end_build` にエラーを渡した構築では callback がそのエラーを受け、大きさ 0 を渡した構築では `BackendFailure` を受ける。次の `submit_build` より前に `prepare_compaction` を呼び直しても、結果は変わらない。
 

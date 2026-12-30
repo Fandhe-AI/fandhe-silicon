@@ -233,8 +233,9 @@ impl StubRayTracing {
     ///
     /// # Errors
     ///
-    /// 模擬のロストの後は `DeviceLost`、作れない種類は `Unsupported`、別の device の handle は
-    /// `DeviceMismatch`、知らない handle は `InvalidArgument`。構築の番号が尽きたら `BackendFailure`。
+    /// 模擬のロストの後は `DeviceLost`、`NotSupported`・`NotEnabled`・`SameGpuVulkan` は
+    /// `Unsupported`、別の device の handle は `DeviceMismatch`、知らない handle は
+    /// `InvalidArgument`。構築の番号が尽きたら `BackendFailure`。
     pub fn submit_build(&self, blas: &BlasHandle) -> Result<(), ContractError> {
         deliver(self.record_build(blas)?);
         Ok(())
@@ -477,7 +478,7 @@ impl StubRayTracing {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 作成の鍵の値。
+    /// 種類ごとの共通の問合せの値。
     fn creation_query(&self) -> CapabilityQuery {
         match self.support {
             RayTracingSupport::Available
