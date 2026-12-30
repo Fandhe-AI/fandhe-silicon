@@ -397,7 +397,7 @@ impl ArrayLayoutConstraint {
     }
 }
 
-/// 組を作る。定数の初期化でだけ呼び、範囲の外の値はビルドを止める。
+/// 組を作る。定数の初期化でだけ呼び、合わない値はビルドを止める。
 const fn array_layout_constraint(
     min_rank: u32,
     max_rank: u32,
