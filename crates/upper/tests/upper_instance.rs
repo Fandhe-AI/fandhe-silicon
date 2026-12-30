@@ -9,7 +9,9 @@ use fandhe_silicon_core::backend_set::BackendSet;
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
 };
-use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
+use fandhe_silicon_core::device::{
+    Device, DeviceOwnership, DeviceRequest, NativeDeviceHandle, Profile,
+};
 use fandhe_silicon_core::diagnostic_message::{DiagnosticMessage, LogKind};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::{
@@ -34,8 +36,28 @@ enum Call {
         adapter: BackendKind,
         backend: BackendKind,
         profile: Profile,
-        product_independent: bool,
+        ownership: SeenOwnership,
     },
+}
+
+/// 模擬が受けた所有形態。`Imported` は包んだ値も残す。
+#[derive(Debug, PartialEq)]
+enum SeenOwnership {
+    ProductIndependent,
+    Shared,
+    Imported(Option<u32>),
+}
+
+fn seen_ownership(ownership: &DeviceOwnership) -> SeenOwnership {
+    match ownership {
+        DeviceOwnership::ProductIndependent => SeenOwnership::ProductIndependent,
+        DeviceOwnership::Shared => SeenOwnership::Shared,
+        // 模擬の adapter は背後実装の役なので、包んだ値を読む。
+        DeviceOwnership::Imported { native } => {
+            SeenOwnership::Imported(native.__backend_downcast_ref::<u32>().copied())
+        }
+        other => panic!("unexpected ownership: {other:?}"),
+    }
 }
 
 type Log = Arc<Mutex<Vec<Call>>>;
@@ -80,19 +102,35 @@ impl Adapter for MockAdapter {
 
 impl SyncAdapter for MockAdapter {
     fn request_device(&self, req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
+        // `..` を書かずに分解し、要求の項目が増えたらコンパイルで気づけるようにする。
+        let DeviceRequest {
+            backend,
+            profile,
+            ownership,
+        } = &req;
         self.log.lock().unwrap().push(Call::RequestDevice {
             adapter: self.info.backend,
-            backend: req.backend,
-            profile: req.profile,
-            product_independent: matches!(req.ownership, DeviceOwnership::ProductIndependent),
+            backend: *backend,
+            profile: *profile,
+            ownership: seen_ownership(ownership),
         });
         Ok(Box::new(StubDevice::new(req)))
     }
 }
 
-/// Vulkan と Metal の adapter を列挙し、選択では Cuda の adapter を返す模擬。
+/// `listed` の adapter を列挙し、選択では Cuda の adapter を返す模擬。
 struct MockInstance {
+    listed: Vec<BackendKind>,
     log: Log,
+}
+
+impl MockInstance {
+    fn new(log: &Log) -> Self {
+        Self {
+            listed: vec![BackendKind::Vulkan, BackendKind::Metal],
+            log: Arc::clone(log),
+        }
+    }
 }
 
 fn listed_errors() -> Vec<BackendError> {
@@ -127,9 +165,12 @@ impl Instance for MockInstance {
 impl SyncInstance for MockInstance {
     fn enumerate_adapters(&self) -> Result<AdapterList, ContractError> {
         self.log.lock().unwrap().push(Call::Enumerate);
-        let adapters = [BackendKind::Vulkan, BackendKind::Metal]
-            .map(|kind| Box::new(MockAdapter::new(kind, &self.log)) as Box<dyn SyncAdapter>);
-        Ok(AdapterList::new(adapters.into(), listed_errors()).with_messages(listed_messages()))
+        let adapters = self
+            .listed
+            .iter()
+            .map(|&kind| Box::new(MockAdapter::new(kind, &self.log)) as Box<dyn SyncAdapter>)
+            .collect();
+        Ok(AdapterList::new(adapters, listed_errors()).with_messages(listed_messages()))
     }
 
     fn request_adapter(
@@ -147,9 +188,7 @@ impl SyncInstance for MockInstance {
 #[test]
 fn enumerate_adapters_calls_the_instance_once_and_returns_the_list_as_is() {
     let log = Log::default();
-    let mock = MockInstance {
-        log: Arc::clone(&log),
-    };
+    let mock = MockInstance::new(&log);
     let list = UpperInstance::new(&mock)
         .enumerate_adapters()
         .expect("list");
@@ -161,11 +200,51 @@ fn enumerate_adapters_calls_the_instance_once_and_returns_the_list_as_is() {
 }
 
 #[test]
+fn enumerate_adapters_keeps_an_empty_list_with_its_errors() {
+    let log = Log::default();
+    let mut mock = MockInstance::new(&log);
+    mock.listed.clear();
+    let list = UpperInstance::new(&mock)
+        .enumerate_adapters()
+        .expect("list");
+    assert_eq!(taken(&log), vec![Call::Enumerate]);
+    assert!(list.adapters.is_empty());
+    assert_eq!(list.errors, listed_errors());
+    assert_eq!(list.messages, listed_messages());
+}
+
+#[test]
+fn a_listed_adapter_receives_the_device_request() {
+    let log = Log::default();
+    let mock = MockInstance::new(&log);
+    let instance = UpperInstance::new(&mock);
+    let list = instance.enumerate_adapters().expect("list");
+    let req = DeviceRequest {
+        backend: BackendKind::Metal,
+        profile: Profile::ComputeOnly,
+        ownership: DeviceOwnership::ProductIndependent,
+    };
+    instance
+        .request_device(&*list.adapters[1], req)
+        .expect("device");
+    assert_eq!(
+        taken(&log),
+        vec![
+            Call::Enumerate,
+            Call::RequestDevice {
+                adapter: BackendKind::Metal,
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: SeenOwnership::ProductIndependent,
+            },
+        ]
+    );
+}
+
+#[test]
 fn request_adapter_passes_the_options_once_and_returns_the_adapter() {
     let log = Log::default();
-    let mock = MockInstance {
-        log: Arc::clone(&log),
-    };
+    let mock = MockInstance::new(&log);
     let mut options = AdapterOptions::default();
     options.power_preference = PowerPreference::HighPerformance;
     options.force_fallback_adapter = true;
@@ -182,9 +261,7 @@ fn request_adapter_passes_the_options_once_and_returns_the_adapter() {
 fn request_device_calls_only_the_given_adapter_and_the_device_wraps() {
     let instance_log = Log::default();
     let adapter_log = Log::default();
-    let mock = MockInstance {
-        log: Arc::clone(&instance_log),
-    };
+    let mock = MockInstance::new(&instance_log);
     let adapter = MockAdapter::new(BackendKind::Metal, &adapter_log);
     let req = DeviceRequest {
         backend: BackendKind::Metal,
@@ -200,7 +277,7 @@ fn request_device_calls_only_the_given_adapter_and_the_device_wraps() {
             adapter: BackendKind::Metal,
             backend: BackendKind::Metal,
             profile: Profile::ComputeOnly,
-            product_independent: true,
+            ownership: SeenOwnership::ProductIndependent,
         }]
     );
     assert_eq!(taken(&instance_log), vec![]);
@@ -209,6 +286,90 @@ fn request_device_calls_only_the_given_adapter_and_the_device_wraps() {
     let queue = UpperDevice::new(&*device).queue();
     let submitted = queue.submit(queue.create_command_encoder().finish());
     assert!(submitted.is_ok());
+}
+
+/// `Metal` の adapter に渡す要求と、adapter に届くはずの記録の組。
+fn requests() -> [(DeviceRequest, Call); 3] {
+    [
+        (
+            DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::CpuOnly,
+                ownership: DeviceOwnership::Shared,
+            },
+            Call::RequestDevice {
+                adapter: BackendKind::Metal,
+                backend: BackendKind::Metal,
+                profile: Profile::CpuOnly,
+                ownership: SeenOwnership::Shared,
+            },
+        ),
+        (
+            DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::Graphics,
+                ownership: DeviceOwnership::Imported {
+                    native: NativeDeviceHandle::new(7u32),
+                },
+            },
+            Call::RequestDevice {
+                adapter: BackendKind::Metal,
+                backend: BackendKind::Metal,
+                profile: Profile::Graphics,
+                ownership: SeenOwnership::Imported(Some(7)),
+            },
+        ),
+        // 背後実装が adapter と違う要求も、上の層は判定せず adapter に任せる。
+        (
+            DeviceRequest {
+                backend: BackendKind::Vulkan,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            },
+            Call::RequestDevice {
+                adapter: BackendKind::Metal,
+                backend: BackendKind::Vulkan,
+                profile: Profile::ComputeOnly,
+                ownership: SeenOwnership::ProductIndependent,
+            },
+        ),
+    ]
+}
+
+#[test]
+fn request_device_passes_every_field_as_is() {
+    for (req, expected) in requests() {
+        let instance_log = Log::default();
+        let adapter_log = Log::default();
+        let mock = MockInstance::new(&instance_log);
+        let adapter = MockAdapter::new(BackendKind::Metal, &adapter_log);
+        let (backend, ownership) = (req.backend, seen_ownership(&req.ownership));
+        let device = UpperInstance::new(&mock)
+            .request_device(&adapter, req)
+            .expect("device");
+        assert_eq!(taken(&adapter_log), vec![expected]);
+        assert_eq!(taken(&instance_log), vec![]);
+        assert_eq!(device.backend(), backend);
+        assert_eq!(seen_ownership(device.ownership()), ownership);
+    }
+}
+
+/// 値を変えずに返すことを確かめる失敗の値。
+fn errors() -> [ContractError; 5] {
+    [
+        ContractError::DeviceUnavailable("unavailable".into()),
+        ContractError::InvalidArgument("invalid".into()),
+        ContractError::Timeout,
+        ContractError::Unsupported {
+            op: "mock_op",
+            backend: BackendKind::Vulkan,
+        },
+        ContractError::BackendFailure {
+            op: "mock_op",
+            backend: BackendKind::Cuda,
+            detail: "mock detail".into(),
+        },
+    ]
 }
 
 /// 呼ばれたことを記録して、持っている値で失敗する instance の模擬。
@@ -285,61 +446,64 @@ impl SyncAdapter for FailingAdapter {
 
 #[test]
 fn enumerate_adapters_returns_the_instance_error_as_is() {
-    let log = Log::default();
-    let error = ContractError::DeviceUnavailable("enumerate failed".into());
-    let mock = FailingInstance {
-        error: error.clone(),
-        log: Arc::clone(&log),
-    };
-    let got = UpperInstance::new(&mock).enumerate_adapters().err();
-    assert_eq!(got, Some(error));
-    assert_eq!(taken(&log), vec![Call::Enumerate]);
+    for error in errors() {
+        let log = Log::default();
+        let mock = FailingInstance {
+            error: error.clone(),
+            log: Arc::clone(&log),
+        };
+        let got = UpperInstance::new(&mock).enumerate_adapters().err();
+        assert_eq!(got, Some(error));
+        assert_eq!(taken(&log), vec![Call::Enumerate]);
+    }
 }
 
 #[test]
 fn request_adapter_returns_the_instance_error_as_is() {
-    let log = Log::default();
-    let error = ContractError::DeviceUnavailable("request_adapter failed".into());
-    let mock = FailingInstance {
-        error: error.clone(),
-        log: Arc::clone(&log),
-    };
-    let options = AdapterOptions::default();
-    let got = UpperInstance::new(&mock).request_adapter(&options).err();
-    assert_eq!(got, Some(error));
-    assert_eq!(taken(&log), vec![Call::RequestAdapter(options)]);
+    for error in errors() {
+        let log = Log::default();
+        let mock = FailingInstance {
+            error: error.clone(),
+            log: Arc::clone(&log),
+        };
+        let options = AdapterOptions::default();
+        let got = UpperInstance::new(&mock).request_adapter(&options).err();
+        assert_eq!(got, Some(error));
+        assert_eq!(taken(&log), vec![Call::RequestAdapter(options)]);
+    }
 }
 
 #[test]
 fn request_device_returns_the_adapter_error_as_is() {
-    let instance_log = Log::default();
-    let adapter_log = Log::default();
-    let error = ContractError::DeviceUnavailable("request_device failed".into());
-    let mock = FailingInstance {
-        error: ContractError::DeviceUnavailable("instance must not be called".into()),
-        log: Arc::clone(&instance_log),
-    };
-    let adapter = FailingAdapter {
-        inner: MockAdapter::new(BackendKind::Metal, &adapter_log),
-        error: error.clone(),
-    };
-    let req = DeviceRequest {
-        backend: BackendKind::Metal,
-        profile: Profile::ComputeOnly,
-        ownership: DeviceOwnership::ProductIndependent,
-    };
-    let got = UpperInstance::new(&mock)
-        .request_device(&adapter, req)
-        .err();
-    assert_eq!(got, Some(error));
-    assert_eq!(
-        taken(&adapter_log),
-        vec![Call::RequestDevice {
-            adapter: BackendKind::Metal,
+    for error in errors() {
+        let instance_log = Log::default();
+        let adapter_log = Log::default();
+        let mock = FailingInstance {
+            error: ContractError::DeviceUnavailable("instance must not be called".into()),
+            log: Arc::clone(&instance_log),
+        };
+        let adapter = FailingAdapter {
+            inner: MockAdapter::new(BackendKind::Metal, &adapter_log),
+            error: error.clone(),
+        };
+        let req = DeviceRequest {
             backend: BackendKind::Metal,
             profile: Profile::ComputeOnly,
-            product_independent: true,
-        }]
-    );
-    assert_eq!(taken(&instance_log), vec![]);
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        let got = UpperInstance::new(&mock)
+            .request_device(&adapter, req)
+            .err();
+        assert_eq!(got, Some(error));
+        assert_eq!(
+            taken(&adapter_log),
+            vec![Call::RequestDevice {
+                adapter: BackendKind::Metal,
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: SeenOwnership::ProductIndependent,
+            }]
+        );
+        assert_eq!(taken(&instance_log), vec![]);
+    }
 }
