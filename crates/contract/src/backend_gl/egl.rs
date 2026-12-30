@@ -2525,6 +2525,37 @@ mod tests {
     }
 
     #[test]
+    fn a_holder_dropped_on_another_thread_leaves_a_context_in_use() {
+        SURFACE.set(SURFACE_AT.as_ptr());
+        let functions = Box::leak(Box::new(functions(None)));
+        let uses = Box::leak(Box::new(DisplayUses::new()));
+        let shared = ready(functions, uses, NEEDS_SURFACE)
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
+            .unwrap()
+            .into_shared()
+            .unwrap();
+        let part = Arc::new(GlPart::new(shared));
+        let other = Arc::clone(&part);
+        LIFE.take();
+
+        let entered = part.context.enter().unwrap();
+        // 呼び出しの記録はスレッドごとなので、落とした側の記録を返して受ける。順は join で決まる。
+        let on_the_other_thread = std::thread::spawn(move || {
+            drop(other);
+            LIFE.take()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(on_the_other_thread, Vec::<&str>::new());
+        assert_eq!(LIFE.take(), ["current"]);
+
+        drop(entered);
+        assert_eq!(LIFE.take(), ["release"]);
+        drop(part);
+        assert_eq!(LIFE.take(), ["destroy surface", "destroy", "terminate"]);
+    }
+
+    #[test]
     fn a_bundled_instance_makes_the_context_current_each_time_it_lists_adapters() {
         fn gl(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
             part_from(
