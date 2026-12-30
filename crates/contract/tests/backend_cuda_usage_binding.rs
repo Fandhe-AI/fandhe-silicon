@@ -4,6 +4,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_cuda::CudaDeviceProvider;
+use fandhe_silicon_core::binding::{
+    BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor, BindingDeclaration,
+    BindingResource, BindingType, BufferBinding, BufferBindingType, ShaderStageSet,
+};
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
@@ -325,5 +329,52 @@ fn declared_uniform_and_storage_usages_are_accepted_and_the_query_returns_them()
             assert_eq!(buffer.usage(), usage);
             memory.free(buffer);
         }
+    });
+}
+
+/// `UNIFORM` の無いバッファは uniform の束縛の組にできず、拒否の後も内容と device はそのまま使える。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_uniform_binding_without_uniform_is_rejected_and_the_device_stays_usable() {
+    within(|| {
+        let device = new_device();
+        let memory = device.memory();
+        let ops = device
+            .bindings()
+            .expect("a CUDA device must expose bindings()");
+        let declarations = [BindingDeclaration::new(
+            0,
+            ShaderStageSet::COMPUTE,
+            BindingType::buffer(BufferBindingType::Uniform),
+        )];
+        let layout = ops
+            .create_bind_group_layout(&BindGroupLayoutDescriptor::new(&declarations))
+            .expect("layout");
+        let group = |buffer: &BufferHandle| {
+            let entries = [BindGroupEntry::new(
+                0,
+                BindingResource::Buffer(BufferBinding::new(buffer, 0, None)),
+            )];
+            ops.create_bind_group(&BindGroupDescriptor::new(&layout, &entries))
+                .map(drop)
+        };
+
+        let weak = memory
+            .allocate(LEN, BufferUsage::STORAGE | ud())
+            .expect("allocate");
+        let bytes: Vec<u8> = (1..=LEN as u8).collect();
+        memory.upload(&weak, 0, &bytes).expect("upload");
+        invalid_with(group(&weak), &["UNIFORM", "uniform-binding"]);
+        assert_eq!(read(device.as_ref(), &weak), bytes);
+
+        let strong = memory
+            .allocate(LEN, BufferUsage::UNIFORM | ud())
+            .expect("allocate");
+        group(&strong).expect("a buffer with UNIFORM makes a group");
+        memory.upload(&strong, 0, &bytes).expect("upload");
+        flush(device.as_ref(), device.queue().create_encoder());
+        assert_eq!(read(device.as_ref(), &strong), bytes);
+        memory.free(weak);
+        memory.free(strong);
     });
 }
