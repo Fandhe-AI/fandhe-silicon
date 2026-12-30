@@ -42,23 +42,40 @@ pub(super) struct TranslatedBuffer {
     pub(super) align: u32,
 }
 
-/// `input` を照らし、WGSL を検証して、context の版の GLSL にする。GL は呼ばない。
+/// `translate_compute` に渡す、1 回の変換の入力。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TranslationRequest<'a> {
+    /// シェーダーの入力。
+    pub(super) input: &'a PipelineInput<'a>,
+    /// 受ける `@binding`。
+    pub(super) slots: &'a [u32],
+    /// `override` に与える値。
+    pub(super) constants: &'a [PipelineConstant<'a>],
+    /// （`@binding`、ソースに書く番号）。GLES だけが使う。
+    pub(super) numbers: &'a [(u32, u32)],
+    /// context の種類と版。
+    pub(super) context: ContextVersion,
+    /// context から読んだシェーダー言語の版。
+    pub(super) shading_language: u16,
+}
+
+/// 入力を照らし、WGSL を検証して、context の版の GLSL にする。GL は呼ばない。
 ///
-/// - 引数: `slots` は受ける `@binding`、`numbers` は（`@binding`、ソースに書く番号）で GLES だけが使う。
-///   `constants` は `override` に与える値。`shading_language` は context から読んだシェーダー言語の版。
-/// - 入力の種類の失敗は `accept_pipeline_input`、検証の失敗は検証の値のまま、変換できない版・番号・語は
-///   `ArtifactRejected`（`kind: "wgsl-translate"`）。
-#[allow(clippy::too_many_arguments)]
+/// 入力の種類の失敗は `accept_pipeline_input`、検証の失敗は検証の値のまま、変換できない版・番号・語は
+/// `ArtifactRejected`（`kind: "wgsl-translate"`）。
 pub(super) fn translate_compute<C: Capabilities + ?Sized>(
     op: &'static str,
-    input: &PipelineInput<'_>,
-    slots: &[u32],
-    constants: &[PipelineConstant<'_>],
-    numbers: &[(u32, u32)],
-    context: ContextVersion,
-    shading_language: u16,
+    request: TranslationRequest<'_>,
     capabilities: &C,
 ) -> Result<TranslatedCompute, ContractError> {
+    let TranslationRequest {
+        input,
+        slots,
+        constants,
+        numbers,
+        context,
+        shading_language,
+    } = request;
     let wgsl = accept_pipeline_input(op, input)?;
     let validated = validate_compute_for_slots(
         wgsl.source,
@@ -209,8 +226,15 @@ mod tests {
         context: ContextVersion,
         version: u16,
     ) -> Result<TranslatedCompute, ContractError> {
-        let (slots, numbers) = (&[0], &[(0, 3)]);
-        translate_compute(OP, input, slots, &[], numbers, context, version, &Limits)
+        let request = TranslationRequest {
+            input,
+            slots: &[0],
+            constants: &[],
+            numbers: &[(0, 3)],
+            context,
+            shading_language: version,
+        };
+        translate_compute(OP, request, &Limits)
     }
 
     const WGSL: PipelineInput<'static> = PipelineInput::Wgsl {
@@ -283,9 +307,15 @@ mod tests {
             source,
             entry_point: "main",
         };
-        let context = ContextVersion::Es((3, 1));
-        let numbers = &[(0, 3)];
-        translate_compute(OP, &input, &[0], constants, numbers, context, 310, &Limits)
+        let request = TranslationRequest {
+            input: &input,
+            slots: &[0],
+            constants,
+            numbers: &[(0, 3)],
+            context: ContextVersion::Es((3, 1)),
+            shading_language: 310,
+        };
+        translate_compute(OP, request, &Limits)
     }
 
     fn constant(name: &str, value: u32) -> PipelineConstant<'_> {
