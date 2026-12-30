@@ -117,7 +117,11 @@ pub mod backend_cuda;
 #[cfg(any(
     feature = "backend-metal",
     all(
-        any(feature = "backend-vulkan", feature = "backend-cuda"),
+        any(
+            feature = "backend-vulkan",
+            feature = "backend-cuda",
+            feature = "backend-gl"
+        ),
         not(target_arch = "wasm32")
     )
 ))]
@@ -131,7 +135,11 @@ mod object_label;
 #[cfg(any(
     feature = "backend-metal",
     all(
-        any(feature = "backend-vulkan", feature = "backend-cuda"),
+        any(
+            feature = "backend-vulkan",
+            feature = "backend-cuda",
+            feature = "backend-gl"
+        ),
         not(target_arch = "wasm32")
     )
 ))]
@@ -140,13 +148,22 @@ mod object_label;
     not(any(
         all(feature = "backend-metal", target_os = "macos"),
         all(
-            any(feature = "backend-vulkan", feature = "backend-cuda"),
+            any(
+                feature = "backend-vulkan",
+                feature = "backend-cuda",
+                feature = "backend-gl"
+            ),
             not(target_arch = "wasm32")
         )
     )),
     allow(dead_code)
 )]
 mod binding_ops;
+
+// 束縛の口の試験の手順。結合テストと同じファイルを、模擬の device の GL の試験が取り込む（TASK-2655 のポインタ）。
+#[cfg(all(test, feature = "backend-gl", not(target_arch = "wasm32")))]
+#[path = "../tests/common/bindings.rs"]
+mod binding_port_checks;
 
 // バッファの確保と解放の数え上げと、下位の確保の台帳（TASK-204 のポインタ）。
 #[cfg(all(

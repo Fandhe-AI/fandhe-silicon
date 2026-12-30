@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "no product code creates a GL bind group")
+    expect(dead_code, reason = "no product code creates a GL-internal bind group")
 )]
 
 use std::collections::BTreeMap;
