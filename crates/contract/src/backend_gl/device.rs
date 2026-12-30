@@ -1,6 +1,6 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
 //! 束縛の組は子の `bind_groups`、テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets`、
-//! 組ごとに共有するプログラムは子の `programs`、計算のパイプラインは子の `compute_pipelines`、
+//! 組ごとに共有するプログラムは子の `programs`、計算のパイプラインは子の `compute_pipelines`、dispatch の記録と実行は子の `compute_dispatch`、
 //! 投入は子の `submission`、CPU 側のメモリは子の `readback` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
@@ -14,7 +14,8 @@
 //! 対応付けの写しの読みと書き戻し（子の `map_copy`）は、順番を取ったままバッファの表の錠を持ち、その中で GL を呼ぶ。
 //! そこでロストへ移すことがある。
 
-#![forbid(unsafe_code)]
+// `unsafe` を持つ子は `compute_dispatch` だけ。`forbid` は子で外せないので `deny` にし、ほかの子は各自が `forbid` する。
+#![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
     expect(
@@ -24,6 +25,7 @@
 )]
 
 mod bind_groups;
+mod compute_dispatch;
 mod compute_pipelines;
 mod compute_ranges;
 mod compute_shaders;
@@ -40,6 +42,7 @@ mod transfers;
 mod transitions;
 mod views;
 
+pub(super) use compute_ranges::CheckedRange;
 pub(super) use texture_copies::TextureCopy;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -352,12 +355,17 @@ struct Buffers {
 }
 
 impl Buffers {
-    /// `id` のバッファ。解放を受け付けていても、消すまでは在る。消した後と知らない識別子では panic する。
-    fn held(&self, id: u64) -> &LiveBuffer {
+    /// `id` のバッファ。解放を受け付けていても、消すまでは在る。消した後と知らない識別子では `None`。
+    fn find(&self, id: u64) -> Option<&LiveBuffer> {
         let doomed = || self.doomed.iter().find(|buffer| buffer.id == id);
         self.live
             .get(&id)
             .or_else(|| doomed().map(|buffer| &buffer.buffer))
+    }
+
+    /// `find` と同じで、無ければ panic する。
+    fn held(&self, id: u64) -> &LiveBuffer {
+        self.find(id)
             .expect("a checked buffer stays in the table while the turn is held")
     }
 

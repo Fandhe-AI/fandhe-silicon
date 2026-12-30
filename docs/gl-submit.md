@@ -7,7 +7,7 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 投入と状態の問合せ | `crates/contract/src/backend_gl/device/submission.rs` の `GlDevice::submit_recorded`・`submission_state`。`#![forbid(unsafe_code)]` の `device.rs` の子で、公開の項目を持たない | 同ファイル |
+| 投入と状態の問合せ | `crates/contract/src/backend_gl/device/submission.rs` の `GlDevice::submit_recorded`・`submission_state`。`device.rs` の子。`#![forbid(unsafe_code)]` で、公開の項目を持たない | 同ファイル |
 | 待ちと周期 | 同じファイルの `wait_submission`・`wait_idle`・`timestamp_period` | 同ファイル |
 | 呼ぶ所 | 公開の `CommandQueue` の `submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking` と、`Device` の `poll_device`・`wait_device`（[device 全体の確かめと待ち](#device-全体の確かめと待ち)）。`wait_idle` と `timestamp_period` を呼ぶのは試験だけで、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_to_the_end\|device_state\|wait_for_device\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
 | 投入の表 | `Submissions`。番号・完了を確かめた番号・fence（[gl-fence](gl-fence.md)）・失敗を控えた投入を持つ | 同ファイル |

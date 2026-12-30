@@ -14,6 +14,8 @@
 
 use std::ops::BitOr;
 
+use fandhe_silicon_core::memory::BufferUsage;
+
 use super::buffer::Target;
 
 /// バッファの用途の集合。device の中の順序づけに使い、作成のときの用途（`BufferUsage`）とは別。
@@ -166,6 +168,24 @@ const TEXTURE_ROWS: [(TextureUses, u32); 9] = [
     (TextureUses::DEPTH_STENCIL_WRITE, FRAMEBUFFER),
 ];
 
+/// 申告した用途に対応する `BufferUses` の和。`COPY_DST` は、申告に依らず含む。
+pub(super) fn declared_buffer_uses(usage: BufferUsage) -> BufferUses {
+    [
+        (BufferUsage::STORAGE, BufferUses::STORAGE_READ_WRITE),
+        (BufferUsage::UPLOAD, BufferUses::COPY_DST),
+        (BufferUsage::DOWNLOAD, BufferUses::COPY_SRC),
+        (BufferUsage::MAP_READ, BufferUses::MAP_READ),
+        (BufferUsage::MAP_WRITE, BufferUses::MAP_WRITE),
+        (BufferUsage::INDIRECT, BufferUses::INDIRECT),
+        (BufferUsage::VERTEX, BufferUses::VERTEX),
+        (BufferUsage::INDEX, BufferUses::INDEX),
+        (BufferUsage::UNIFORM, BufferUses::UNIFORM),
+    ]
+    .into_iter()
+    .filter(|(declared, _)| usage.contains(*declared))
+    .fold(BufferUses::COPY_DST, |all, (_, used)| all | used)
+}
+
 /// バッファを `to` の用途で使う前に送る旗。
 pub(super) fn buffer_barrier_bits(to: BufferUses) -> u32 {
     BUFFER_ROWS
@@ -304,6 +324,35 @@ mod tests {
             assert_eq!(buffer_barrier_bits(to), bits, "{to:?}");
             let targets: Vec<u32> = buffer_barrier_targets(to).map(|t| t as u32).collect();
             assert_eq!(targets, Vec::from_iter(target), "{to:?}");
+        }
+    }
+
+    #[test]
+    fn declared_usages_become_the_bits_of_every_later_use() {
+        let bits = |usage| buffer_barrier_bits(declared_buffer_uses(usage));
+        // 申告が無くても、`COPY_DST` の旗が入る。
+        assert_eq!(bits(BufferUsage::empty()), 0x0280);
+        assert_eq!(bits(BufferUsage::STORAGE), 0x2280);
+        // `QUERY_RESOLVE` は旗を足さない。
+        assert_eq!(
+            bits(BufferUsage::STORAGE | BufferUsage::QUERY_RESOLVE),
+            0x2280
+        );
+        for (usage, used) in [
+            (BufferUsage::UPLOAD, BufferUses::COPY_DST),
+            (BufferUsage::DOWNLOAD, BufferUses::COPY_SRC),
+            (BufferUsage::MAP_READ, BufferUses::MAP_READ),
+            (BufferUsage::MAP_WRITE, BufferUses::MAP_WRITE),
+            (BufferUsage::INDIRECT, BufferUses::INDIRECT),
+            (BufferUsage::VERTEX, BufferUses::VERTEX),
+            (BufferUsage::INDEX, BufferUses::INDEX),
+            (BufferUsage::UNIFORM, BufferUses::UNIFORM),
+        ] {
+            assert_eq!(
+                declared_buffer_uses(usage),
+                BufferUses::COPY_DST | used,
+                "{usage:?}"
+            );
         }
     }
 

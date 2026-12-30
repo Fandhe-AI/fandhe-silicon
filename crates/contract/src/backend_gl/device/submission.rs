@@ -103,6 +103,7 @@ fn unrun_reason(op: &str) -> &'static str {
     match op {
         "resolve_query_set" => "the query results were not written to the buffer",
         "copy_buffer_to_texture" => "the buffer contents were not written to the texture",
+        "dispatch" => "the dispatch was not run",
         _ => "a recorded range does not fit the buffer",
     }
 }
@@ -272,7 +273,7 @@ impl GlDevice {
 
         let gl = self.enter()?;
         let number = self.start_submission(&gl, &recordings)?;
-        // 範囲が合わなくて実行しなかった最初の命令の操作の名前。残りの命令は続ける。
+        // 実行しなかった最初の命令の操作の名前。残りの命令は続ける。
         let mut unfit = None;
         for (recording, label) in recordings.iter().zip(&labels) {
             self.restore_state(&gl);
@@ -306,6 +307,8 @@ impl GlDevice {
         if is_fatal(&errors) {
             return Err(self.allocation_failure(OP, &errors));
         }
+        // 命令の実行の中で読んだ、続けられないエラーは、上の読みには残らない。
+        self.check_not_lost()?;
         let context = &self.part.context;
         context.keep_errors(&errors);
         let errors = context.take_kept_errors();
@@ -440,7 +443,7 @@ impl GlDevice {
 
     /// 命令を 1 つ実行する。使う物は `start_submission` が確かめていて、順番を放すまで消えない。
     ///
-    /// `Err` は、範囲が表の長さに収まらず、何も書かなかった命令の操作の名前。
+    /// `Err` は、実行しなかった命令の操作の名前（範囲が表の長さに収まらない、dispatch を呼べないなど）。
     pub(super) fn run(&self, gl: &Current<'_>, command: &Command) -> Result<(), &'static str> {
         match *command {
             Command::Bind { .. } => unreachable!("start_submission refuses it"),
@@ -471,8 +474,14 @@ impl GlDevice {
             Command::CopyBufferToTexture(copy) => return self.run_buffer_to_texture(gl, copy),
             Command::BufferBarrier { buffer, to } => self.run_buffer_barrier(gl, buffer, to),
             Command::TextureBarrier { bits } => send_barrier(gl, bits),
+            Command::Dispatch {
+                pipeline,
+                ref ranges,
+                groups,
+            } => return self.run_dispatch(gl, pipeline, ranges, groups),
+            Command::Use(_) => {}
             #[cfg(test)]
-            Command::Numbered(_) | Command::Use(_) => {}
+            Command::Numbered(_) => {}
             #[cfg(test)]
             Command::BindBuffer(id) => {
                 gl.bind_buffer(Target::CopyRead, self.lock_buffers().name(id));
