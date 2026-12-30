@@ -36,7 +36,7 @@
 
 - `prepare_compaction` に渡した callback は、`prepare_compaction`・`poll`・`submit_build`・`free_blas` のどれかから呼ばれる場合、実行が 1 度になる。その時点でスタブは内部の錠を持たないので、callback からスタブの口を呼べる。
 - 照らす順は、模擬のロスト（`DeviceLost`）、種類による不在（`Unsupported`）、handle（別の device は `DeviceMismatch`、知らない識別子と別の世代は `InvalidArgument`）、状態。
-- `WithoutCompaction`・`NotSupported`・`SameGpuVulkan` では、圧縮の口が `Unsupported` を返す。`submit_build`・`end_build` は作成と同じ種類を断る。
+- `WithoutCompaction`・`NotSupported`・`NotEnabled`・`SameGpuVulkan` では、圧縮の口が `Unsupported` を返す。`submit_build`・`end_build` は作成と同じ種類を断る。
 - `prepare_compaction` が受け付けるのは、準備を始めていない BLAS のうち、圧縮を許して作り、構築を投入したものに限る。ほか（`compact` で作った BLAS を含む）は `InvalidArgument`。
 - `end_build` にエラーを渡した構築では callback がそのエラーを受け、大きさ 0 を渡した構築では `BackendFailure` を受ける。次の `submit_build` より前に `prepare_compaction` を呼び直しても、結果は変わらない。
 
@@ -64,7 +64,7 @@
 | -------- | ---- |
 | `crates/core/tests/ray_tracing_stub.rs` | 作成と解放・スタブの BLAS を指すインスタンス・種類ごとの問合せの値・作れない種類の返し・照らしの順 |
 | `crates/core/tests/ray_tracing_stub_compaction.rs` | 圧縮の準備の順・callback の回数と値・問合せの値・handle の照らし・模擬のロスト・圧縮できない種類・圧縮 |
-| `crates/core/src/fault/ray_tracing.rs`（単体試験） | 識別子と構築の番号が尽きたときの返し |
+| `crates/core/src/fault/ray_tracing.rs`（単体試験） | 識別子と構築の番号が尽きたときの返し・圧縮を許すかの値の保持 |
 
 ## 確かめ方
 

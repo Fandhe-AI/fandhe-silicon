@@ -541,6 +541,22 @@ mod tests {
     }
 
     #[test]
+    fn the_compaction_flag_is_kept_per_blas() {
+        let stub = stub();
+        let allowed = stub.create_blas(true, || Ok(())).unwrap();
+        let refused = stub.create_blas(false, || Ok(())).unwrap();
+        let state = stub.lock();
+        let flag = |blas: &BlasHandle| {
+            state
+                .blases
+                .get(&blas.__backend_id())
+                .map(|record| record.allow_compaction)
+        };
+        assert_eq!(flag(&allowed), Some(true));
+        assert_eq!(flag(&refused), Some(false));
+    }
+
+    #[test]
     fn exhausted_identifiers_refuse_compaction_without_side_effects() {
         let stub = stub();
         let blas = stub.create_blas(true, || Ok(())).unwrap();

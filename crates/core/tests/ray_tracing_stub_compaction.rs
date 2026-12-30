@@ -413,6 +413,7 @@ fn devices_without_compaction_refuse_both_calls() {
     for support in [
         RayTracingSupport::WithoutCompaction,
         RayTracingSupport::NotSupported,
+        RayTracingSupport::NotEnabled,
         RayTracingSupport::SameGpuVulkan,
     ] {
         let stub = stub_of(support);
