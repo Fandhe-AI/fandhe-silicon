@@ -562,9 +562,10 @@ mod tests {
         let fixture = Fixture::with_limit(&[71, 72], LONG);
         let device = fixture.open();
         let id = acquire(&device, &device.enter().unwrap(), key()).unwrap();
+        // 受け口は scope の外に置き、時間切れの後の送信も受けられるようにする。
+        let (send, receive) = mpsc::channel();
         let outcome = std::thread::scope(|scope| {
             let held = device.programs.lock().unwrap();
-            let (send, receive) = mpsc::channel();
             let (fixture, device) = (&fixture, &device);
             scope.spawn(move || {
                 let gl = device.enter().unwrap();
