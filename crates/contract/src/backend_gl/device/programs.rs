@@ -19,7 +19,7 @@ use super::super::gl::{Program, ShaderStage};
 use super::*;
 
 /// 定数の鍵の所有の形。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum ConstantKey {
     Id(u32),
     Name(String),
@@ -42,6 +42,7 @@ pub(super) struct ProgramKey {
     source: String,
     entry_point: String,
     zero_initialize_workgroup: bool,
+    /// 鍵の順に並べる。呼び手の並びは組を区別しない。
     constants: Vec<(ConstantKey, ConstantBits)>,
     slots: Vec<u32>,
     /// （`@binding`、ソースに書く番号）。
@@ -58,7 +59,7 @@ impl ProgramKey {
         slots: &[u32],
         numbers: &[(u32, u32)],
     ) -> Option<Self> {
-        let constants = constants
+        let mut constants = constants
             .iter()
             .map(|constant| {
                 let key = match constant.key {
@@ -76,6 +77,7 @@ impl ProgramKey {
                 Some((key, value))
             })
             .collect::<Option<Vec<_>>>()?;
+        constants.sort_by(|(a, _), (b, _)| a.cmp(b));
         Some(Self {
             stage: ShaderStage::Compute,
             source: source.to_owned(),
@@ -365,6 +367,15 @@ mod tests {
             ..key()
         };
         assert_ne!(key(), other);
+    }
+
+    #[test]
+    fn the_order_of_constants_does_not_tell_keys_apart() {
+        use FunctionConstantValue::U32;
+        let id = constant(PipelineConstantKey::Id(1), U32(1));
+        let other = constant(PipelineConstantKey::Id(2), U32(2));
+        let name = constant(PipelineConstantKey::Name("a"), U32(3));
+        assert_eq!(key_with(&[id, other, name]), key_with(&[name, other, id]));
     }
 
     #[test]
