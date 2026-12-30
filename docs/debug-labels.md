@@ -45,6 +45,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     - `S2` になるには、利用する側がプログラムの起動の前に `MTL_SHADER_VALIDATION=1` を付ける。基盤はこの変数を読まず、書かない。`Unsupported` の device では、`Enabled` の作成も `Unsupported`
     - 指定したパイプラインにだけ効かせるには、Metal の説明のとおり `MTL_SHADER_VALIDATION_DEFAULT_STATE=none` も付ける
     - `S2` でも、ラベルを指定する設定などで個別に打ち消されたパイプラインは、`Enabled` の作成が `BackendFailure`
+- `Enabled` で作ったパイプラインを 1 つでも使う投入の結果（Metal）
+    - Metal は検証の報告を command buffer の `Error` にせず、ログに残す。件はコマンドバッファの状態が完了になった後に入ることがあるので、確定の前に登録した完了の通知（`addCompletedHandler`）がログを読むまで、その投入は未完了と答える
+    - 報告があれば失敗した投入になる。`wait_blocking` は `ValidationFailed`、`poll`・`poll_ex`・`on_complete`・読み戻しは `Error` で終わった投入と同じ扱い（読み戻しの `BackendFailure` の説明は同じ文）。引き継いで失敗した後の投入は `BackendFailure`。device は使い続けられ、検証の受け口と診断の口へは出さない
+    - 説明は英語で、件の総数と、先頭の 4 件までの種類の文だけを持つ。関数名・ラベル・アドレス・確保の場所は載せない
+    - 完了を待ち終えた時点で通知の結果がまだ無ければ、待った側が同じ読み方でログを読む。ログを読めないとき（入れ物が配列でない、読む途中の panic）は、失敗にする
+    - ほかの投入と、feature `shader-validation` の無いビルドは変わらない
 - 鍵があることは、使えることを意味しない。行の無い表の答えは `UNLISTED_FEATURE_QUERY`
 - `STRICT_WEBGPU_COMPLIANCE` の旗があるとき、4 つとも非対応（理由 `NotSupported`）になる
 
@@ -86,6 +92,9 @@ GL の device は上書きする（[gl-submit](gl-submit.md) の「記録先の�
 | `backend_metal` の `the_last_label_stays_and_a_rejected_one_changes_nothing`・`a_submission_takes_the_first_label_in_the_given_order_and_removes_all`・`closing_and_discarding_encoders_drop_their_labels` | Metal の名前の表の動き（device に触らない） |
 | `backend_metal` の `label_delivery_is_available_for_every_capture` | Metal の鍵の答え（device に触らない） |
 | `crates/contract/src/backend_metal/imp/label_device_tests.rs` の 5 本（`both_captures_are_unsupported` のほか） | コマンドバッファに付いた名前（常駐の集合を付ける投入を含む）・`discard_labels`・別の device の記録先・名前の有無で結果が変わらないこと（Metal の device が要る。`#[ignore]`） |
+| `backend_metal` の `validation_report` の単体試験・`only_the_own_report_of_a_failed_submission_is_a_validation_failure` | 検証の報告の判定の順と説明の組み立て（device に触らない） |
+| `backend_metal_pipeline_validation_report` の 2 本 | 報告のある投入が失敗になること・範囲の中だけの投入と指定の無い投入が通ること・引き継ぎ（Metal の device が要る。`#[ignore]`） |
+| `crates/contract/src/backend_metal/imp/pipeline_validation_report.rs` の 2 本 | 戻り値で返した報告が検証の範囲に写り、受け口へ渡らないこと（同上） |
 
 ## 確かめ方
 
