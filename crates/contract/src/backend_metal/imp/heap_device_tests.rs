@@ -92,6 +92,65 @@ fn a_placed_buffer_starts_zeroed_and_keeps_its_length() {
     assert_eq!(held(&device), (HEAP, 0));
 }
 
+/// 状態を 2 回読んで同じ値になり、置いたバッファの中身は変わらない。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn reading_the_purgeable_state_does_not_change_it() {
+    let device = new_device();
+    let heap = heap(&device);
+    let placed = place(&device, &heap, 0, LEN);
+    device.upload(&placed, 0, &[0xA5; 4096]).expect("upload");
+    let first = device.heap_purgeable_state(&heap).expect("state");
+    let second = device.heap_purgeable_state(&heap).expect("state");
+    eprintln!("purgeable state: {first:?}, {second:?}");
+    assert_eq!(first, second);
+    assert_eq!(read(&device, &placed), vec![0xA5; 4096]);
+
+    let foreign = new_device().heap_purgeable_state(&heap);
+    assert_eq!(foreign.err(), Some(ContractError::DeviceMismatch));
+    let forged = HeapHandle::__backend_new(device.current_generation(), u64::MAX, device.id);
+    assert!(invalid(device.heap_purgeable_state(&forged)));
+    // 置いたバッファが残り、ヒープが手放される前でも、解放を受けたヒープは拒む。
+    let copy = HeapHandle::__backend_new(
+        heap.__backend_generation(),
+        heap.__backend_id(),
+        heap.__backend_device_id(),
+    );
+    device.release_heap(heap);
+    assert!(invalid(device.heap_purgeable_state(&copy)));
+    device.free(placed);
+}
+
+/// 途中を占めた状態で、続いた空きの最大の大きさに収まるバッファが置け、超える長さは置けない。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn the_largest_free_size_can_be_placed() {
+    let device = new_device();
+    let heap = heap(&device);
+    let align = need(&device, HEAP / 2).alignment();
+    let first = place(&device, &heap, HEAP / 4, LEN);
+    device.upload(&first, 0, &[0x5A; 4096]).expect("upload");
+    let start = (HEAP / 4 + need(&device, LEN).size()).next_multiple_of(align);
+    let largest = device.heap_max_available(&heap, align).expect("free");
+    assert_eq!(largest, HEAP - start);
+
+    // 要る大きさは長さより大きくてよいので、空きに収まる長さを選ぶ。
+    let len = (0..16)
+        .map(|step| largest - step * align)
+        .find(|&len| need(&device, len).size() <= largest)
+        .expect("a length that fits");
+    assert!(need(&device, len).alignment() <= align);
+    let over = device.place_buffer(&heap, start, largest + 1, usage());
+    assert!(invalid(over));
+    let placed = place(&device, &heap, start, len);
+    let bytes = vec![0xC3; usize::try_from(len).expect("len")];
+    device.upload(&placed, 0, &bytes).expect("upload");
+    assert_eq!(read(&device, &placed), bytes);
+    assert_eq!(read(&device, &first), vec![0x5A; 4096]);
+    device.free(placed);
+    device.free(first);
+}
+
 /// 重なる・ずれた・はみ出す位置、用途の外、別の device と偽ったハンドルは拒み、何も変えない。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -271,6 +330,10 @@ fn a_release_after_a_loss_leaves_the_heap_to_the_device() {
     );
     assert!(matches!(
         device.place_buffer(&heap, 0, LEN, usage()),
+        Err(ContractError::DeviceLost { .. })
+    ));
+    assert!(matches!(
+        device.heap_purgeable_state(&heap),
         Err(ContractError::DeviceLost { .. })
     ));
     device.release_heap(heap);
