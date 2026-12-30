@@ -242,6 +242,10 @@ name = "backend_metal_identifiers"
 required-features = ["backend-metal"]
 
 [[test]]
+name = "backend_metal_wgsl_extensions"
+required-features = ["backend-metal"]
+
+[[test]]
 name = "backend_metal_metallib_repro"
 required-features = ["backend-metal"]
 
