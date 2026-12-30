@@ -71,6 +71,7 @@ fn part_of(
             inner: Arc::new(
                 GlPart::new(context)
                     .with_debug_fns(options.debug_fns)
+                    .with_fence_behavior(options.fence_behavior)
                     .on_desktop(options),
             ),
             failures,
@@ -86,9 +87,9 @@ mod tests {
     use std::sync::{Mutex, PoisonError};
 
     use fandhe_silicon_core::capability::BackendKind;
-    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
     use fandhe_silicon_core::instance::{
-        GlDebugFns, Gles3MinorVersion, MemoryBudgetThresholds, ShaderLogOptions,
+        GlDebugFns, GlFenceBehavior, Gles3MinorVersion, MemoryBudgetThresholds, ShaderLogOptions,
     };
 
     use super::super::context::{Held, MarkSource};
@@ -99,7 +100,7 @@ mod tests {
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation};
     use super::super::values::{GlValues, SAMPLE};
     use super::*;
-    use crate::instance::part::PartContext;
+    use crate::instance::part::{AdapterPart, PartContext};
     #[cfg(feature = "sync-request")]
     use crate::instance::{BundledInstance, part::PartCtor};
     #[cfg(feature = "sync-request")]
@@ -349,6 +350,42 @@ mod tests {
         }
     }
 
+    /// `adapter` に、compute だけの device を作らせる。
+    fn create_compute(adapter: &dyn AdapterPart) -> Result<Box<dyn Device>, ContractError> {
+        let request = DeviceRequest {
+            backend: BackendKind::Gl,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        let context = PartContext {
+            flags: InstanceFlags::empty(),
+            memory_budget_thresholds: MemoryBudgetThresholds::default(),
+            shader_log: ShaderLogOptions::default(),
+        };
+        adapter.create_device(request, context)
+    }
+
+    // TASK-2609
+    #[test]
+    fn an_auto_finish_fence_opens_no_device() {
+        let (source, _) = source(false);
+        let shared = SharedContext::new(Arc::new(source));
+        let mut options = GlBackendOptions::default();
+        options.fence_behavior = GlFenceBehavior::AutoFinish;
+        let part = part_of(Ok(shared), InstanceFlags::empty(), leaked_store(), &options)
+            .map_err(drop)
+            .unwrap();
+        let adapters = part.adapters().unwrap().adapters;
+        assert_eq!(adapters.len(), 1);
+        assert_eq!(
+            create_compute(&*adapters[0]).err(),
+            Some(ContractError::Unsupported {
+                op: "request(GL auto finish fence)",
+                backend: BackendKind::Gl,
+            })
+        );
+    }
+
     // TASK-2609
     #[test]
     fn forced_debug_functions_open_no_device_on_mali_or_an_unnamed_gpu() {
@@ -362,18 +399,8 @@ mod tests {
                 .unwrap();
             let adapters = part.adapters().unwrap().adapters;
             assert_eq!(adapters.len(), 1, "{renderer:?}");
-            let request = DeviceRequest {
-                backend: BackendKind::Gl,
-                profile: Profile::ComputeOnly,
-                ownership: DeviceOwnership::ProductIndependent,
-            };
-            let context = PartContext {
-                flags: InstanceFlags::empty(),
-                memory_budget_thresholds: MemoryBudgetThresholds::default(),
-                shader_log: ShaderLogOptions::default(),
-            };
             assert_eq!(
-                adapters[0].create_device(request, context).err(),
+                create_compute(&*adapters[0]).err(),
                 Some(ContractError::Unsupported {
                     op: "request(forced GL debug functions)",
                     backend: BackendKind::Gl,
