@@ -744,6 +744,7 @@ fn pointer_access_rules_do_not_depend_on_the_directive() {
         "let p = &gv; p.x = 1.0; p[1] = 2.0;",
         "let p = &sb; p[1] = 1u;",
         "let p = &gs; let q = &p.v; q.x = 1.0;",
+        "let p = &gs.a; *p = 1.0; *p += 1.0;",
     ];
     let failing = [
         (
@@ -775,6 +776,26 @@ fn pointer_access_rules_do_not_depend_on_the_directive() {
             "let p = &ro; p.a = 1.0;",
             "9:14: assignment target cannot be written",
             "p.a",
+        ),
+        (
+            "let p = &ro; (*p).a = 1.0;",
+            "9:14: assignment target cannot be written",
+            "(*p).a",
+        ),
+        (
+            "let p = &ro.a; *p = 1.0;",
+            "9:16: assignment target cannot be written",
+            "*p",
+        ),
+        (
+            "let p = &ro.a; *p += 1.0;",
+            "9:16: target must be both readable and writable",
+            "*p",
+        ),
+        (
+            "let p: ptr<storage, f32, read_write> = &ro.a; *p = 1.0;",
+            "9:40: initializer type does not match the declared type",
+            "&ro.a",
         ),
         (
             "let p = &gv; p.xy = vec2<f32>();",
