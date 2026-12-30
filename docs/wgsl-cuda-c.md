@@ -73,7 +73,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 | `var`（モジュール） | `@group(0)` の `var<storage>`（`bool` を含まない型。実行時の長さの配列と、末尾にそれを持つ構造体を含む）と `var<private>` |
 | 関数 | 入口点と、そこから届く利用者の関数 |
 | 仮引数 | 入口は `@builtin` が `workgroup_id`・`local_invocation_id`・`num_workgroups`・`global_invocation_id`・`local_invocation_index`。利用者の関数は「型」の値 |
-| 文 | `let`・`var`・`const`・`const_assert`・`=`・`+=`・`-=`・`*=`・`/=`・`%=`・`<<=`・`>>=`・`&=`・`\|=`・`^=`・`++`・`--`・`_ =`・利用者の関数の呼び出し・`return`・`if`（`else if`・`else`）・`switch`・`loop`（`continuing`・`break if`）・`for`・`while`・`break`・`continue`。関数の中のポインタの `let p = &x;`（下の「ポインタ」） |
+| 文 | `let`・`var`・`const`・`const_assert`・`=`・`+=`・`-=`・`*=`・`/=`・`%=`・`<<=`・`>>=`・`&=`・`\|=`・`^=`・`++`・`--`・`_ =`・利用者の関数の呼び出し・`return`・`if`（`else if`・`else`）・`switch`・`loop`（`continuing`・`break if`）・`for`・`while`・`break`・`continue`。関数の中のポインタの `let p = &x;` |
 | 式 | 定数式と `override` の式、名前、括弧、利用者の関数の呼び出し、単項の `-`・`!`・`~`、二項の `+`・`-`・`*`・`/`・`%`（整数）・`<<`・`>>`・`&`・`\|`・`^`・`&&`・`\|\|` と比較、成分・メンバー・入れ替え、添字、下の表の組み込み関数、型の構築と変換、32 ビットの型の間の `bitcast`、ポインタの `*p`・`p.m`・`p[i]` |
 
 ポインタは、`&` の後の根が局所の `var`・`var<private>`・storage のバッファである `let`（型の明記と外側の括弧も可）だけを受ける。`*p`・`p.m`・`p[i]` を通して読み・代入・複合の代入・`++`・`--` ができる。添字は `let` の所で 1 回だけ求め、後で元の変数が変わっても同じ所を指す。照らしは直に書いた形と同じで、ポインタの宣言は出力に無い。次は断る: ポインタから作るポインタ（`let q = p;`・`&*p`・`&p.m`）、仮引数のポインタ、`workgroup`・`atomic` へのポインタ、`continuing` を持つ繰り返しの中で作るポインタ、`_ = p;`。
