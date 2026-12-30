@@ -130,7 +130,7 @@ type DebugProc = unsafe extern "system" fn(
 type DebugMessageControl =
     unsafe extern "system" fn(callback: Option<DebugProc>, attributes: *const isize) -> i32;
 
-/// `EGL_KHR_debug` で受けたメッセージと、破棄と終了の失敗の置き場。受け取る関数は値を運べないので、プロセスで 1 つ。
+/// `EGL_KHR_debug` で受けたメッセージの置き場。受け取る関数は値を運べないので、プロセスで 1 つ。
 static MESSAGES: MessageStore = MessageStore::new("EGL");
 
 /// surface と context の破棄と `eglTerminate` の失敗の置き場。どの instance の列挙も、旗に依らず取り出す。

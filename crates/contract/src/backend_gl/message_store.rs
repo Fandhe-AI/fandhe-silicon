@@ -61,10 +61,7 @@ impl MessageStore {
         let mut stored = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
         let dropped = std::mem::take(&mut stored.dropped);
         let note = (dropped > 0).then(|| {
-            let body = format!(
-                "{dropped} older {} debug messages were dropped",
-                self.origin
-            );
+            let body = format!("{dropped} older {} messages were dropped", self.origin);
             (LogKind::Warning, body)
         });
         note.into_iter().chain(stored.messages.drain(..)).collect()

@@ -117,7 +117,7 @@ mod tests {
         }
         let taken = store.take();
         assert_eq!(taken.len(), MESSAGE_LIMIT + 1);
-        assert_eq!(taken[0].1, "2 older EGL debug messages were dropped");
+        assert_eq!(taken[0].1, "2 older EGL messages were dropped");
         assert!(taken[1].1.ends_with(": 2"), "{}", taken[1].1);
         // 捨てた数は 1 回だけ出る。
         store.push(0x3000, None, 0x33BB, None);
