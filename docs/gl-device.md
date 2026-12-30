@@ -133,6 +133,7 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 | `glMemoryBarrier` | 4.2 以上 | 3.1 以上 |
 | `glGetProgramResourceIndex` | 4.3 以上 | 3.1 以上 |
 | `glShaderStorageBlockBinding` | 4.3 以上 | 入れない |
+| `glDispatchCompute` | 4.3 以上 | 3.1 以上 |
 
 | 事実 | 試験（`backend_gl::gl::load::tests`） |
 | ---- | ---- |
