@@ -85,7 +85,7 @@
 //! `create_pipeline`（TASK-773 のポインタ。`Device::compute()` から届く）は MSL のソースから compute パイプライン状態を作り、パイプラインの表に
 //! `layout` の写しと一緒に置く。コンパイルのオプション付きの 2 つの入力も受け付ける（TASK-774 のポインタ）。function constant の設定の `unsafe` ブロックは 1 つで、記録とは関係しない。
 //! `create_pipeline` の MSL のコンパイルの手順は `compile_function` にあり、`reflect_function` は同じ手順で作った関数から reflection 付きでパイプライン状態を作って、引数の数とバッファの引数ごとの slot・バイト長・型を取り出す（TASK-493 のポインタ）。
-//! キャッシュキーの口（`pipeline_cache_key`。TASK-501 のポインタ）は MSL の 4 つの入力でキーを返し、パイプラインを作らない。
+//! キャッシュキーの口（`pipeline_cache_key`。TASK-501・TASK-1635 のポインタ）は MSL の 4 つの入力と `Wgsl` でキーを返し、パイプラインを作らない。
 //! パイプラインのキャッシュの口（`Device::pipeline_caches`。TASK-506 のポインタ）は、GPU の世代と macOS の版が線に届く device だけで動き、中身を一時の置き場のファイル越しに取り出して封筒を付ける。
 //! 投入済みの表は device の錠の中に置き、記録先の後始末の hook は記録先の表だけを握る。描画の記録先の hook は、捨てられた識別子の一覧だけを握る。
 //! `on_complete` の登録の表は投入済みの表と同じ錠の中に置き、callback は錠を放してから呼ぶ。
@@ -235,7 +235,9 @@ use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_STENCIL8,
 };
 use fandhe_silicon_core::value_key::ValueKey;
-use fandhe_silicon_core::wgsl::{ValidatedCompute, validate_compute_for_slots};
+use fandhe_silicon_core::wgsl::{
+    __BACKEND_MSL_TRANSLATOR_VERSION, ValidatedCompute, validate_compute_for_slots,
+};
 #[cfg(all(target_os = "macos", feature = "graphics"))]
 use objc2_metal::MTLOrigin;
 
@@ -492,15 +494,43 @@ fn specialization_tag(entry_point: &str, constants: &[FunctionConstant]) -> Opti
     Some(tag)
 }
 
+/// `Wgsl` のキーの `options_hash` の材料。`TranslatedMsl::as_input` が渡す数学モードと、
+/// `Wgsl` の既定の選択（`WgslOptions::new()`）の繰り返しの上限に合わせる。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const METAL_WGSL_CACHE_OPTIONS: &str = "math_mode=Safe;loop_bounding=true";
+
+/// `Wgsl` の入力のキーを組み立てる（TASK-1635）。検証も変換もせず、device にも Metal の API にも触らない。
+///
+/// `compiler_id` は `"wgsl-msl"`、`compiler_version` は `translator_version`、`driver_version` は `version`。
+/// `target` は `"metal-msl"`。`source_hash`・`options_hash` は `source`・`options` の `sha256_u64`、
+/// `specialization_hash` は `entry=<入口名>` の `sha256_u64`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_wgsl_cache_key(
+    source: &str,
+    entry_point: &str,
+    bounds_checked: bool,
+    translator_version: u64,
+    options: &str,
+    version: u64,
+) -> CacheKey {
+    CacheKey {
+        source_hash: sha256_u64(source.as_bytes()),
+        compiler_id: "wgsl-msl",
+        compiler_version: translator_version,
+        target: "metal-msl",
+        options_hash: sha256_u64(options.as_bytes()),
+        bounds_checked,
+        specialization_hash: sha256_u64(format!("entry={entry_point}").as_bytes()),
+        driver_version: Some(version),
+    }
+}
+
 /// `pipeline_cache_key` のキーを組み立てる。device にも Metal の API にも触らない。
 ///
-/// MSL の 4 つの入力（`Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`）で `Some` を返し、
+/// MSL の 4 つの入力（`Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`）と `Wgsl` で `Some` を返し、
 /// ほかの入力と、知らない数学モード・関数の精度・定数の値の型を含む入力は `None` を返す。
-/// `compiler_id` は `"metal"`、`target` は `"metal-msl"`、`source_hash` はソースの `sha256_u64`。
-/// `options_hash` は、`Msl`・`MslSpecialized` が `fast-math(default)`、`MslWithOptions` が `math_mode=<語>`、
-/// `MslSpecializedWithOptions` が `math_mode=<語>;float_functions=<語>` の `sha256_u64`。
-/// `specialization_hash` は `specialization_tag` の `sha256_u64`。`compiler_version` と `driver_version` は
-/// どちらも `version`（`cache_key_version` の値）。`bounds_checked` は引数の値。
+/// `version` は `cache_key_version` の値、`bounds_checked` は引数の値がそのまま入る。
+/// `Wgsl` の欄は `metal_wgsl_cache_key`、MSL の入力の欄は `docs/pipeline-cache-key.md`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn metal_cache_key(
     input: &PipelineInput<'_>,
@@ -549,6 +579,19 @@ pub(crate) fn metal_cache_key(
             ),
             specialization_tag(entry_point, function_constants)?,
         ),
+        PipelineInput::Wgsl {
+            source,
+            entry_point,
+        } => {
+            return Some(metal_wgsl_cache_key(
+                source,
+                entry_point,
+                bounds_checked,
+                __BACKEND_MSL_TRANSLATOR_VERSION,
+                METAL_WGSL_CACHE_OPTIONS,
+                version,
+            ));
+        }
         _ => return None,
     };
     Some(CacheKey {
@@ -31671,9 +31714,9 @@ mod imp {
             )
         }
 
-        /// MSL の 4 つの入力のキャッシュキーを返す（TASK-501 のポインタ）。パイプラインは作らない。
+        /// MSL の 4 つの入力と `Wgsl` のキャッシュキーを返す（TASK-501・TASK-1635 のポインタ）。パイプラインは作らない。
         ///
-        /// 欄の作り方は `metal_cache_key`。`compiler_version`・`driver_version` は、OS の版の文字列
+        /// 欄の作り方は `metal_cache_key`。`driver_version` と MSL の入力の `compiler_version` は、OS の版の文字列
         /// （`NSProcessInfo` の `operatingSystemVersionString`）と device 名（`MTLDevice::name`）から作る。
         /// ログを受け取る device のキーは `logging_cache_key` で分ける。
         fn pipeline_cache_key(
@@ -42748,8 +42791,8 @@ mod imp {
             );
         }
 
-        /// 4 つの MSL の入力のキーが、組み立ての関数とこの device の版の値から決まる値と同じで、
-        /// MSL でない入力は `None`（TASK-501 のポインタ）。
+        /// 4 つの MSL の入力と `Wgsl` のキーが、組み立ての関数とこの device の版の値から決まる値と同じで、
+        /// `WgslWithOptions` は `None`（TASK-501・TASK-1635 のポインタ）。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn pipeline_cache_key_of_each_msl_input_matches_the_pure_key() {
@@ -42792,7 +42835,17 @@ mod imp {
                 source: "",
                 entry_point: "k",
             };
-            assert!(device.pipeline_cache_key(&wgsl, false).is_none());
+            for bounds_checked in [false, true] {
+                let key = device.pipeline_cache_key(&wgsl, bounds_checked);
+                assert!(key.is_some());
+                assert_eq!(key, metal_cache_key(&wgsl, bounds_checked, version));
+            }
+            let with_options = PipelineInput::WgslWithOptions {
+                source: "",
+                entry_point: "k",
+                options: fandhe_silicon_core::shader_runtime_checks::WgslOptions::new(),
+            };
+            assert!(device.pipeline_cache_key(&with_options, false).is_none());
             assert!(device.lock_pipelines().map.is_empty());
         }
     }
@@ -59709,7 +59762,7 @@ mod precheck_tests {
     const KEY_VERSION: u64 = 0x1234_5678_9abc_def0;
 
     fn key(input: &PipelineInput<'_>, bounds_checked: bool) -> CacheKey {
-        metal_cache_key(input, bounds_checked, KEY_VERSION).expect("an MSL input has a key")
+        metal_cache_key(input, bounds_checked, KEY_VERSION).expect("an MSL or WGSL input has a key")
     }
 
     fn with_options(source: &'static str, math_mode: MslMathMode) -> PipelineInput<'static> {
@@ -59892,9 +59945,157 @@ mod precheck_tests {
         }
     }
 
-    /// MSL でない入力にはキーが無い。
+    fn wgsl_input<'a>(source: &'a str, entry_point: &'a str) -> PipelineInput<'a> {
+        PipelineInput::Wgsl {
+            source,
+            entry_point,
+        }
+    }
+
+    // ART-180
     #[test]
-    fn non_msl_inputs_have_no_cache_key() {
+    fn cache_key_fields_for_a_wgsl_input() {
+        const SRC: &str = "fn k() {}";
+        for bounds_checked in [false, true] {
+            let k = key(&wgsl_input(SRC, "k"), bounds_checked);
+            assert_eq!(k.source_hash, sha256_u64(SRC.as_bytes()));
+            assert_eq!(k.compiler_id, "wgsl-msl");
+            assert_eq!(k.compiler_version, __BACKEND_MSL_TRANSLATOR_VERSION);
+            assert_ne!(k.compiler_version, KEY_VERSION);
+            assert_eq!(k.target, "metal-msl");
+            assert_eq!(
+                k.options_hash,
+                sha256_u64(b"math_mode=Safe;loop_bounding=true")
+            );
+            assert_eq!(k.bounds_checked, bounds_checked);
+            assert_eq!(k.specialization_hash, sha256_u64(b"entry=k"));
+            assert_eq!(k.driver_version, Some(KEY_VERSION));
+        }
+    }
+
+    /// `Wgsl` のキーの材料を 1 つだけ変えると、対応する欄だけが変わる。
+    #[test]
+    fn changing_one_wgsl_material_changes_only_its_field() {
+        let build = |source, entry, checked, translator, options, version| {
+            metal_wgsl_cache_key(source, entry, checked, translator, options, version)
+        };
+        let base = build("fn k() {}", "k", false, 1, "o", 10);
+
+        let k = build("fn k() { }", "k", false, 1, "o", 10);
+        assert_ne!(k.source_hash, base.source_hash);
+        let source_hash = base.source_hash;
+        assert_eq!(CacheKey { source_hash, ..k }, base);
+
+        let k = build("fn k() {}", "j", false, 1, "o", 10);
+        assert_ne!(k.specialization_hash, base.specialization_hash);
+        let specialization_hash = base.specialization_hash;
+        assert_eq!(
+            CacheKey {
+                specialization_hash,
+                ..k
+            },
+            base
+        );
+
+        let k = build("fn k() {}", "k", true, 1, "o", 10);
+        assert_ne!(k.bounds_checked, base.bounds_checked);
+        let bounds_checked = base.bounds_checked;
+        assert_eq!(
+            CacheKey {
+                bounds_checked,
+                ..k
+            },
+            base
+        );
+
+        let k = build("fn k() {}", "k", false, 2, "o", 10);
+        assert_ne!(k.compiler_version, base.compiler_version);
+        let compiler_version = base.compiler_version;
+        assert_eq!(
+            CacheKey {
+                compiler_version,
+                ..k
+            },
+            base
+        );
+
+        let k = build("fn k() {}", "k", false, 1, "p", 10);
+        assert_ne!(k.options_hash, base.options_hash);
+        let options_hash = base.options_hash;
+        assert_eq!(CacheKey { options_hash, ..k }, base);
+
+        let k = build("fn k() {}", "k", false, 1, "o", 11);
+        assert_ne!(k.driver_version, base.driver_version);
+        let driver_version = base.driver_version;
+        assert_eq!(
+            CacheKey {
+                driver_version,
+                ..k
+            },
+            base
+        );
+    }
+
+    /// `Wgsl` の枝は、変換の版の定数とオプションの定数を渡す。
+    #[test]
+    fn wgsl_cache_key_uses_the_translator_version_and_options() {
+        for bounds_checked in [false, true] {
+            assert_eq!(
+                key(&wgsl_input("fn k() {}", "k"), bounds_checked),
+                metal_wgsl_cache_key(
+                    "fn k() {}",
+                    "k",
+                    bounds_checked,
+                    __BACKEND_MSL_TRANSLATOR_VERSION,
+                    METAL_WGSL_CACHE_OPTIONS,
+                    KEY_VERSION,
+                )
+            );
+        }
+    }
+
+    /// 同じ文字列と入口名でも、MSL の入力と `Wgsl` のキーは別になる。
+    #[test]
+    fn msl_and_wgsl_keys_of_the_same_text_differ() {
+        const SRC: &str = "fn k() {}";
+        let wgsl = key(&wgsl_input(SRC, "k"), false);
+        let msl = [
+            key(
+                &PipelineInput::Msl {
+                    source: SRC,
+                    entry_point: "k",
+                },
+                false,
+            ),
+            key(&with_options(SRC, MslMathMode::Safe), false),
+        ];
+        for other in &msl {
+            assert_ne!(&wgsl, other);
+            assert_ne!(wgsl.compiler_id, other.compiler_id);
+        }
+    }
+
+    /// オプションの文字列の前提（変換した MSL の数学モードと、`Wgsl` の既定の繰り返しの上限）。
+    #[test]
+    fn wgsl_cache_options_match_the_translated_input_and_default_selection() {
+        let translated = TranslatedMsl {
+            source: String::new(),
+            entry_point: String::new(),
+            lengths: None,
+        };
+        assert!(matches!(
+            translated.as_input(),
+            PipelineInput::MslWithOptions {
+                math_mode: MslMathMode::Safe,
+                ..
+            }
+        ));
+        assert!(WgslOptions::new().runtime_checks.loop_bounding());
+    }
+
+    /// MSL の 4 つの入力と `Wgsl` のほかにはキーが無い。
+    #[test]
+    fn inputs_other_than_msl_and_wgsl_have_no_cache_key() {
         let inputs = [
             PipelineInput::SpirV {
                 words: &[],
@@ -59917,9 +60118,18 @@ mod precheck_tests {
                 entry_point: "k",
                 options: fandhe_silicon_core::execution::CudaCOptions::new(),
             },
-            PipelineInput::Wgsl {
+            PipelineInput::WgslWithOptions {
                 source: "",
                 entry_point: "k",
+                options: WgslOptions::new(),
+            },
+            PipelineInput::WgslWithOptions {
+                source: "",
+                entry_point: "k",
+                options: WgslOptions::new().with_runtime_checks(
+                    fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks::checked()
+                        .with_bounds_checks(false),
+                ),
             },
         ];
         for input in &inputs {
