@@ -145,7 +145,7 @@ pub enum Gles3MinorVersion {
 
 /// GL の背後実装が、物の名前とグループを GL に渡す関数を使うかの指定（TASK-2609 のポインタ）。
 ///
-/// 関数を持つかは context で決まり、持たない context では使わない。Mali かは、読んだ GPU の名前が `mali` を含むかで決める。
+/// 関数を持つかは context で決まり、持たない context では使わない。Mali かは、読んだ GPU の名前が大文字と小文字を区別せず `mali` を含むかで決める。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GlDebugFns {
