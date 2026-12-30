@@ -36920,7 +36920,7 @@ mod imp {
             use crate::backend_metal::translate_to_msl;
             use crate::wgsl_compute_cases::cases::{
                 Case, builtin_values, elementwise, matrix_product, outside,
-                outside_one_thread_at_a_time, top_k,
+                outside_one_thread_at_a_time, through_pointers, top_k,
             };
             use crate::wgsl_compute_cases::{
                 BUILTIN_VALUES, Computation, ELEMENTWISE, MARK, MATRIX_PRODUCT, REACH,
@@ -37117,6 +37117,13 @@ mod imp {
                     outside_one_thread_at_a_time(),
                     |case, after| case.check_contained(after),
                 );
+            }
+
+            /// ポインタを通した読み書きは CPU の参照と合い、範囲の外を指すポインタの読みは 0 で、書きは捨てられる。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn accesses_through_pointers_match_the_cpu_reference() {
+                run_outside(None, [through_pointers()], |case, after| case.check(after));
             }
 
             /// `cases` の投入を順に流し、束縛の前と、束縛しないバッファが変わらないことを見て、中身を `compare` に渡す。
