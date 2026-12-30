@@ -45082,6 +45082,73 @@ mod imp {
                 }
             }
 
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn unknown_and_freed_copy_operands_are_rejected_without_recording() {
+                let device = new_graphics_device();
+                let need = 64 * 64 * 4;
+                let target = color_target(&device);
+                clear(&device, &target);
+                let dst = guarded(&device, need);
+                let mut encoder = record(&device, &target, &dst, 0);
+                let recorded = || {
+                    let open = device.open.lock();
+                    open.values().map(Vec::len).collect::<Vec<_>>()
+                };
+                assert_eq!(recorded(), [1]);
+
+                // 破棄した描画先と、表に無い識別子。
+                let destroyed = color_target(&device);
+                let stale_target = RenderTargetHandle::__backend_new(
+                    destroyed.__backend_generation(),
+                    destroyed.__backend_id(),
+                    device.id,
+                );
+                let unknown_target = RenderTargetHandle::__backend_new(
+                    destroyed.__backend_generation(),
+                    u64::MAX,
+                    device.id,
+                );
+                device.destroy_offscreen_target(destroyed);
+                // 解放したバッファと同じ値のハンドル。
+                let freed = guarded(&device, need);
+                let stale_dst = BufferHandle::__backend_new(
+                    freed.__backend_generation(),
+                    freed.__backend_id(),
+                    device.id,
+                    freed.size(),
+                    freed.usage(),
+                );
+                device.free(freed);
+
+                let no_target =
+                    "copy_target_to_buffer: render target is not in this device's table";
+                let no_buffer = "buffer handle is not in this device's table";
+                for (target, dst, message) in [
+                    (&stale_target, &dst, no_target),
+                    (&unknown_target, &dst, no_target),
+                    (&target, &stale_dst, no_buffer),
+                ] {
+                    assert_eq!(
+                        device.copy_target_to_buffer(&mut encoder, target, dst, 0),
+                        Err(invalid(message))
+                    );
+                    assert_eq!(recorded(), [1]);
+                }
+
+                // この device で開いていない記録先。
+                let mut closed = CommandEncoder::__backend_new(u64::MAX, None);
+                assert_eq!(
+                    device.copy_target_to_buffer(&mut closed, &target, &dst, 0),
+                    Err(invalid("encoder is not open on this device"))
+                );
+                assert_eq!(recorded(), [1]);
+
+                // 拒否の後も、先に記録した写しは投入できて効く。
+                wait(&device, device.submit(encoder, &[]).expect("submit"));
+                assert!(contents(&device, &dst) == CLEARED.repeat(64 * 64));
+            }
+
             // TEX-13
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
