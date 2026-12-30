@@ -123,6 +123,22 @@ use crate::error::ContractError;
 /// }
 /// ```
 ///
+/// 組が借りたバッファは、組が生きている間は解放へ渡せない。
+///
+/// ```compile_fail,E0505
+/// use fandhe_silicon_core::binding::*;
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+/// fn f(ops: &dyn BindingOps, memory: &dyn MemoryOps, h: BufferHandle) -> Result<(), ContractError> {
+///     let layout = ops.create_bind_group_layout(&BindGroupLayoutDescriptor::new(&[]))?;
+///     let entries = [BindGroupEntry::new(0, BindingResource::Buffer(BufferBinding::new(&h, 0, None)))];
+///     let group = ops.create_bind_group(&BindGroupDescriptor::new(&layout, &entries))?;
+///     memory.free(h);
+///     let _ = group.entries();
+///     Ok(())
+/// }
+/// ```
+///
 /// method を持たない実装は拒まれる。
 ///
 /// ```compile_fail,E0046
