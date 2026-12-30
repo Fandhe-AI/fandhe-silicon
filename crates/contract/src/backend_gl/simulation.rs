@@ -66,6 +66,7 @@ calls! {
         CompileShader = "glCompileShader",
         GetShaderiv = "glGetShaderiv",
         DeleteShader = "glDeleteShader",
+        GetShaderInfoLog = "glGetShaderInfoLog",
         CreateProgram = "glCreateProgram",
         AttachShader = "glAttachShader",
         LinkProgram = "glLinkProgram",
@@ -238,6 +239,7 @@ struct State {
     planned: Vec<Planned>,
     answers: Vec<(Call, u64)>,
     log: Vec<Logged>,
+    info_log: Vec<u8>,
 }
 
 /// 模擬。失敗の差し込み・返す値・呼び出しの記録を持つ。複数のスレッドから使える。
@@ -296,6 +298,21 @@ impl Simulation {
                 .extend(values.iter().map(|value| (call, *value)));
         });
         self
+    }
+
+    /// コンパイルの記録として書くバイトを決める。長さは `GetShaderInfoLog` の値で別に返す。
+    pub(super) fn with_info_log(self, log: &[u8]) -> Self {
+        self.with_state(|state| state.info_log = log.to_vec());
+        self
+    }
+
+    /// 決めた記録を、`buffer` に入る分だけ写す。
+    pub(super) fn copy_info_log(&self, buffer: &mut [u8]) {
+        self.with_state(|state| {
+            for (to, from) in buffer.iter_mut().zip(&state.info_log) {
+                *to = *from;
+            }
+        });
     }
 
     /// `call` の次の回に返す値を、残っている値の前に足す。

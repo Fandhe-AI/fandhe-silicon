@@ -66,6 +66,7 @@ fn with_shader<T>(
     let (object, step) = match stage {
         ShaderStage::Vertex => ("clear vertex shader", "compile the vertex stage"),
         ShaderStage::Fragment => ("clear fragment shader", "compile the fragment stage"),
+        ShaderStage::Compute => ("clear compute shader", "compile the compute stage"),
     };
     let shader = gl.create_shader(stage).ok_or(Fault::Missing(object))?;
     let result = if gl.compile_shader(&shader, source) {
