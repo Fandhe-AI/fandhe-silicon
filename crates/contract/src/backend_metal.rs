@@ -26163,6 +26163,9 @@ mod imp {
         /// 製品のビルドには存在しない。
         #[cfg(all(test, feature = "graphics"))]
         target_creation: TargetCreationProbe,
+        /// 試験専用。描画の記録先を作る呼び出しの失敗の差し込み（TASK-846 のポインタ）。製品のビルドには存在しない。
+        #[cfg(all(test, feature = "graphics"))]
+        recording_creation: RecordingCreationProbe,
         /// 試験用の門の値と共有の event（TASK-319）。門の上限の見張りのスレッドと共有する。
         #[cfg(feature = "fault-injection")]
         gate: Arc<Mutex<GateInner>>,
@@ -26207,6 +26210,38 @@ mod imp {
         fn fail_nth_from_now(&self, nth: u64) {
             let call = self.calls.load(Ordering::SeqCst) + nth;
             self.fail_at.store(call, Ordering::SeqCst);
+        }
+    }
+
+    /// 試験専用。描画の記録先を作る呼び出しのうち、次に作れなかったことにする 1 つ。device ごとに持つ。
+    #[cfg(all(test, feature = "graphics"))]
+    #[derive(Default)]
+    struct RecordingCreationProbe {
+        /// 仕込んだ呼び出しの名前。`None` は差し込みなし。
+        fail: Mutex<Option<&'static str>>,
+    }
+
+    #[cfg(all(test, feature = "graphics"))]
+    // 仕込む側の試験の module は `native-blocking-wait` も要るので、無い組では仕込む口を呼ぶ所が無い。
+    #[cfg_attr(not(feature = "native-blocking-wait"), allow(dead_code))]
+    impl RecordingCreationProbe {
+        fn lock(&self) -> MutexGuard<'_, Option<&'static str>> {
+            self.fail.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// `call` の次の 1 回を、作れなかったことにする。
+        fn fail_next(&self, call: &'static str) {
+            *self.lock() = Some(call);
+        }
+
+        /// 使われていない仕込みが残っているか。
+        fn armed(&self) -> bool {
+            self.lock().is_some()
+        }
+
+        /// `call` が仕込んだ呼び出しなら、仕込みを消費して `true`。呼び出し側は下位の呼び出しをせずに失敗を返す。
+        fn take(&self, call: &str) -> bool {
+            self.lock().take_if(|armed| *armed == call).is_some()
         }
     }
 
@@ -28699,6 +28734,8 @@ mod imp {
                 buffers_lock_calls: AtomicU64::new(0),
                 #[cfg(all(test, feature = "graphics"))]
                 target_creation: TargetCreationProbe::default(),
+                #[cfg(all(test, feature = "graphics"))]
+                recording_creation: RecordingCreationProbe::default(),
                 #[cfg(all(test, feature = "graphics"))]
                 target_fill_calls: AtomicU64::new(0),
                 #[cfg(feature = "fault-injection")]
@@ -32719,35 +32756,48 @@ mod imp {
                     let stencil = MTLDepthStencilDescriptor::new();
                     stencil.setDepthCompareFunction(input.compare);
                     stencil.setDepthWriteEnabled(input.write_enabled);
+                    let unavailable = || ContractError::BackendFailure {
+                        op: "newDepthStencilStateWithDescriptor",
+                        backend: BACKEND,
+                        detail: format!("{op}: newDepthStencilStateWithDescriptor returned None"),
+                    };
+                    #[cfg(test)]
+                    if self
+                        .recording_creation
+                        .take("newDepthStencilStateWithDescriptor")
+                    {
+                        return Err(unavailable());
+                    }
                     let state = self
                         .device
                         .newDepthStencilStateWithDescriptor(&stencil)
-                        .ok_or_else(|| ContractError::BackendFailure {
-                            op: "newDepthStencilStateWithDescriptor",
-                            backend: BACKEND,
-                            detail: format!(
-                                "{op}: newDepthStencilStateWithDescriptor returned None"
-                            ),
-                        })?;
+                        .ok_or_else(unavailable)?;
                     Some(state)
                 }
                 None => None,
             };
-            let command_buffer =
-                self.queue
-                    .commandBuffer()
-                    .ok_or_else(|| ContractError::BackendFailure {
-                        op: "commandBuffer",
-                        backend: BACKEND,
-                        detail: format!("{op}: commandBuffer returned None"),
-                    })?;
+            let unavailable = || ContractError::BackendFailure {
+                op: "commandBuffer",
+                backend: BACKEND,
+                detail: format!("{op}: commandBuffer returned None"),
+            };
+            #[cfg(test)]
+            if self.recording_creation.take("commandBuffer") {
+                return Err(unavailable());
+            }
+            let command_buffer = self.queue.commandBuffer().ok_or_else(unavailable)?;
+            let unavailable = || ContractError::BackendFailure {
+                op: RENDER_ENCODER_CALL,
+                backend: BACKEND,
+                detail: format!("{op}: {RENDER_ENCODER_CALL} returned None"),
+            };
+            #[cfg(test)]
+            if self.recording_creation.take(RENDER_ENCODER_CALL) {
+                return Err(unavailable());
+            }
             let encoder = command_buffer
                 .renderCommandEncoderWithDescriptor(&descriptor)
-                .ok_or_else(|| ContractError::BackendFailure {
-                    op: RENDER_ENCODER_CALL,
-                    backend: BACKEND,
-                    detail: format!("{op}: {RENDER_ENCODER_CALL} returned None"),
-                })?;
+                .ok_or_else(unavailable)?;
             if let Some(state) = &depth_state {
                 encoder.setDepthStencilState(Some(state));
             }
@@ -45616,6 +45666,145 @@ mod imp {
                 }
                 assert_eq!(listed(), ([false, false], before), "poll_ex: {ex}");
             }
+        }
+
+        /// 記録先を作る呼び出しの失敗の組（深度の有無, 呼び出し）。深度の設定の呼び出しは深度つきにだけある。
+        const CREATION_FAILURES: [(bool, &str); 5] = [
+            (false, "commandBuffer"),
+            (false, RENDER_ENCODER_CALL),
+            (true, "newDepthStencilStateWithDescriptor"),
+            (true, "commandBuffer"),
+            (true, RENDER_ENCODER_CALL),
+        ];
+
+        /// `call` を 1 回失敗させて記録先を作り、仕込みが使われたことと、記録先が持つ値を照らす。
+        fn failed_encoder(
+            device: &MetalDevice,
+            with_depth: bool,
+            call: &'static str,
+            color: &RenderTargetHandle,
+            depth: &RenderTargetHandle,
+        ) -> (RenderEncoder, ContractError) {
+            device.recording_creation.fail_next(call);
+            let (op, encoder) = if with_depth {
+                (
+                    "create_render_encoder_with_depth",
+                    device.create_render_encoder_with_depth(color, depth, [0.0; 4]),
+                )
+            } else {
+                ("create_render_encoder", device.create_render_encoder(color))
+            };
+            assert!(!device.recording_creation.armed(), "{op}: {call}");
+            let expected = ContractError::BackendFailure {
+                op: call,
+                backend: BackendKind::Metal,
+                detail: format!("{op}: {call} returned None"),
+            };
+            assert_eq!(encoder.__backend_rejected(), Some(&expected));
+            (encoder, expected)
+        }
+
+        /// 記録先の表の識別子を昇順で返す。
+        fn recording_ids(device: &MetalDevice) -> Vec<u64> {
+            let mut ids: Vec<u64> = device.lock_render_encoders().map.keys().copied().collect();
+            ids.sort_unstable();
+            ids
+        }
+
+        // TASK-846
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_recording_api_failure_is_kept_by_the_encoder() {
+            let device = new_graphics_device();
+            let flat = pipeline(&device);
+            let deep = depth_pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let target = color_target(&device);
+            let (color, depth) = depth_targets(&device);
+            for (with_depth, call) in CREATION_FAILURES {
+                println!("depth: {with_depth}, {call}");
+                let held = HeldCommits::new(&device);
+                // 失敗の間も開いたままの記録先。
+                let mut open = [
+                    color_encoder(&device, &target),
+                    depth_encoder(&device, &color, &depth),
+                ];
+                draw(&device, &mut open[0], &flat, &buffer);
+                draw(&device, &mut open[1], &deep, &buffer);
+                let state = || {
+                    (
+                        recording_ids(&device),
+                        open.each_ref().map(|e| device.recorded_draws(e)),
+                        device.test_submitted_count(),
+                        held_len(&device),
+                    )
+                };
+                let before = state();
+                let target_of_failure = if with_depth { &color } else { &target };
+                let (mut failed, expected) =
+                    failed_encoder(&device, with_depth, call, target_of_failure, &depth);
+                assert_eq!(state(), before);
+                let pipeline = if with_depth { &deep } else { &flat };
+                assert_eq!(
+                    device.draw(&mut failed, pipeline, &buffer, 3),
+                    Err(expected.clone())
+                );
+                assert_eq!(
+                    device.draw_ex(&mut failed, pipeline, &buffer, 3, &[]),
+                    Err(expected.clone())
+                );
+                assert_eq!(state(), before);
+                assert_refused(&device, failed, &[], expected);
+                assert_eq!(state(), before);
+                // 同じ device で、記録先の作成と描画ができる。
+                let mut next = if with_depth {
+                    depth_encoder(&device, &color, &depth)
+                } else {
+                    color_encoder(&device, &target)
+                };
+                draw(&device, &mut next, pipeline, &buffer);
+                drop(held);
+                for encoder in open.into_iter().chain([next]) {
+                    let token = device.submit_render(encoder, &[]).expect("submit render");
+                    let group = group_of(&device, token);
+                    wait(&device, token);
+                    assert_finished(&group);
+                }
+            }
+        }
+
+        // TASK-846
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_recording_api_failure_releases_what_it_made() {
+            /// command buffer が残ると次の作成が戻らなくなる回数（queue の既定の上限の 64 より多い）。
+            const REPEATS: usize = 100;
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let device = new_graphics_device();
+                let target = color_target(&device);
+                let (color, depth) = depth_targets(&device);
+                let textures = [&target, &color, &depth].map(|handle| {
+                    let targets = device.lock_targets();
+                    let entry = targets.map.get(&handle.__backend_id()).expect("target");
+                    entry.texture.clone()
+                });
+                for (with_depth, call) in CREATION_FAILURES {
+                    let counts = || textures.each_ref().map(|texture| texture.retainCount());
+                    let before = counts();
+                    let target_of_failure = if with_depth { &color } else { &target };
+                    for _ in 0..REPEATS {
+                        failed_encoder(&device, with_depth, call, target_of_failure, &depth);
+                    }
+                    assert_eq!(counts(), before, "depth: {with_depth}, {call}");
+                    assert!(recording_ids(&device).is_empty());
+                }
+                assert_next_submission_completes(&device);
+                done.send(()).expect("send");
+            });
+            finished
+                .recv_timeout(Duration::from_secs(60))
+                .expect("recording creation must finish after many failures");
         }
 
         /// 描画先からバッファへの写しの中身・順序・拒否・手放しの遅延を確かめる試験（TASK-597 のポインタ）。
