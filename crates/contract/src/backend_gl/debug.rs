@@ -563,7 +563,7 @@ mod tests {
         }
         assert_eq!(
             registration.store.take()[0].1,
-            "1 older GL debug messages were dropped"
+            "1 older GL messages were dropped"
         );
     }
 

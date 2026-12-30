@@ -16,6 +16,7 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
 use super::super::gl::HoldsCurrent;
+use super::super::message_store::MessageStore;
 
 thread_local! {
     /// このスレッドに `make_current` の値（`Binding`）が在るか。最初の context が current なことは数えない。
@@ -137,6 +138,9 @@ pub(super) trait ContextCalls {
     fn make_current(&self, dc: NonZeroUsize, context: NonZeroUsize) -> Result<(), String>;
 
     fn delete_context(&self, context: NonZeroUsize) -> Result<(), String>;
+
+    /// context の削除の失敗を積む置き場。
+    fn failures(&self) -> &'static MessageStore;
 }
 
 fn unavailable(step: &str, cause: String) -> ContractError {
@@ -198,8 +202,11 @@ pub(super) struct OwnedContext<C: ContextCalls> {
 
 impl<C: ContextCalls> Drop for OwnedContext<C> {
     fn drop(&mut self) {
-        // 返せる先が無いので、失敗は捨てる。
-        let _ = self.calls.delete_context(self.context);
+        // 返せる先が無いので、失敗は置き場に積んで、後の列挙に出す。
+        if let Err(cause) = self.calls.delete_context(self.context) {
+            let body = format!("wglDeleteContext failed: {cause}");
+            self.calls.failures().warn(body);
+        }
     }
 }
 
@@ -429,6 +436,8 @@ mod tests {
         with_attributes: bool,
         /// 属性で作るときに受けた並び。
         attributes: RefCell<Vec<i32>>,
+        /// 削除の失敗の置き場。
+        failures: &'static MessageStore,
     }
 
     impl Simulation {
@@ -451,6 +460,7 @@ mod tests {
                 extensions,
                 with_attributes,
                 attributes: RefCell::default(),
+                failures: Box::leak(Box::new(MessageStore::new("WGL"))),
             })
         }
 
@@ -464,6 +474,10 @@ mod tests {
     }
 
     impl ContextCalls for Rc<Simulation> {
+        fn failures(&self) -> &'static MessageStore {
+            self.failures
+        }
+
         fn choose_pixel_format(
             &self,
             _: NonZeroUsize,
@@ -851,6 +865,24 @@ mod tests {
         drop(context);
         assert_eq!(simulation.log.take(), ["delete"]);
         assert_eq!(simulation.bound.get(), None);
+        assert_eq!(simulation.failures.take(), []);
+    }
+
+    // GL-31
+    #[test]
+    fn a_context_that_is_not_deleted_is_warned() {
+        let simulation = Simulation::new("");
+        let context = create_initial_context(Rc::clone(&simulation), DC).unwrap();
+        simulation.log.take();
+        simulation.fails.set("delete");
+        drop(context);
+        assert_eq!(simulation.log.take(), ["delete"]);
+        let warning = "wglDeleteContext failed: delete failed".to_owned();
+        let expected = (
+            fandhe_silicon_core::diagnostic_message::LogKind::Warning,
+            warning,
+        );
+        assert_eq!(simulation.failures.take(), [expected]);
     }
 
     #[test]
