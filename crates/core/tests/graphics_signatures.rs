@@ -1,6 +1,6 @@
 //! `GraphicsOps` の操作の引数と戻りの型を、関数ポインタの型への強制で固定する統合テスト（TASK-908 のポインタ）。
 //! 公開のパスだけを使い、`dyn GraphicsOps` 越しの各操作と `RenderEncoder::__backend_rejected` の型を 1 行ずつ固定する。
-//! 固定するのは `destroy_offscreen_target` を除く 10 操作。
+//! 固定するのは `destroy_offscreen_target` を除く 11 操作。
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
@@ -8,7 +8,7 @@ use fandhe_silicon_core::execution::{
     PipelineInput, SubmitToken,
 };
 use fandhe_silicon_core::graphics::{
-    DepthConfig, DepthFormat, GraphicsOps, PixelFormat, RenderEncoder,
+    DepthConfig, DepthFormat, GraphicsOps, PixelFormat, RenderEncoder, RenderPipelineDescriptor,
 };
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -34,6 +34,8 @@ fn pipeline_and_target_creation_signatures() {
         DepthFormat,
     ) -> Result<PipelineHandle, ContractError> =
         <G as GraphicsOps>::create_render_pipeline_with_depth;
+    let _: fn(&G, &RenderPipelineDescriptor<'_>) -> Result<PipelineHandle, ContractError> =
+        <G as GraphicsOps>::create_render_pipeline_with_descriptor;
     let _: fn(&G, u32, u32, PixelFormat) -> Result<RenderTargetHandle, ContractError> =
         <G as GraphicsOps>::create_offscreen_target;
     let _: fn(&G, u32, u32, PixelFormat, DepthConfig) -> Result<TargetPair, ContractError> =

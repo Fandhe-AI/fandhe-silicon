@@ -537,6 +537,45 @@ fn strict_checks_both_stages_of_a_render_pipeline() {
 }
 
 // DEV-234
+#[cfg(feature = "graphics")]
+#[test]
+fn strict_checks_the_modules_of_a_render_pipeline_descriptor() {
+    use fandhe_silicon_core::graphics::{
+        FragmentState, RenderPipelineDescriptor, ShaderModuleSource, VertexState,
+    };
+
+    const OP: &str = "create_render_pipeline_with_descriptor";
+    let msl = || ShaderModuleSource::Msl { source: "s" };
+    let wgsl = || ShaderModuleSource::Wgsl { source: "s" };
+    let create = |device: &dyn Device, vs, fs: Option<ShaderModuleSource<'static>>| {
+        let mut desc = RenderPipelineDescriptor::new(VertexState::new(vs));
+        desc.fragment = fs.map(FragmentState::new);
+        device
+            .graphics()
+            .unwrap()
+            .create_render_pipeline_with_descriptor(&desc)
+            .map(drop)
+    };
+
+    let (device, ops) = flagged(STRICT);
+    ops.borrow_mut().clear();
+    for (vs, fs) in [(msl(), Some(wgsl())), (wgsl(), Some(msl())), (msl(), None)] {
+        assert_eq!(create(&*device, vs, fs), Err(unsupported(OP)));
+    }
+    assert!(ops.borrow().is_empty());
+    for fs in [Some(wgsl()), None] {
+        ops.borrow_mut().clear();
+        assert_eq!(create(&*device, wgsl(), fs), Ok(()));
+        assert_eq!(*ops.borrow(), vec![OP]);
+    }
+
+    let (device, ops) = flagged(InstanceFlags::empty());
+    ops.borrow_mut().clear();
+    assert_eq!(create(&*device, msl(), Some(msl())), Ok(()));
+    assert_eq!(*ops.borrow(), vec![OP]);
+}
+
+// DEV-234
 #[test]
 fn strict_lists_only_the_wgsl_kinds_as_accepted() {
     let (device, _) = flagged(STRICT);

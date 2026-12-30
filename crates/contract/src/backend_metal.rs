@@ -23548,7 +23548,8 @@ mod imp {
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::graphics::{
         CompareFunction, DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat,
-        IndexedDrawRange, PixelFormat, RenderEncoder, ScissorRect, Viewport,
+        IndexedDrawRange, PixelFormat, RenderEncoder, RenderPipelineDescriptor, ScissorRect,
+        Viewport,
     };
     use fandhe_silicon_core::instance::MemoryBudgetThresholds;
     #[cfg(feature = "native-blocking-wait")]
@@ -34080,6 +34081,13 @@ mod imp {
                 Some(depth_format),
                 requirements,
             )
+        }
+
+        fn create_render_pipeline_with_descriptor(
+            &self,
+            _desc: &RenderPipelineDescriptor<'_>,
+        ) -> Result<PipelineHandle, ContractError> {
+            graphics_unsupported("create_render_pipeline_with_descriptor")
         }
 
         fn render_pipeline_binding_layout(
