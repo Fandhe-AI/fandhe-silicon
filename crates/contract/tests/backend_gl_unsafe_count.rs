@@ -65,6 +65,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/device/compute_shaders.rs",
+        source: include_str!("../src/backend_gl/device/compute_shaders.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_gl/device/map_copy.rs",
         source: include_str!("../src/backend_gl/device/map_copy.rs"),
         expected: UnsafeCounts::ZERO,
@@ -176,8 +181,8 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 77,
-            func: 68,
+            block: 79,
+            func: 70,
             ..UnsafeCounts::ZERO
         },
     },

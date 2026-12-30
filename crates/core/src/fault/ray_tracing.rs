@@ -2,6 +2,7 @@
 //!
 //! 背後実装も `Device` も使わない。模擬する device の種類ごとに、能力の問合せの値と作成の成否を返す。
 //! BLAS の圧縮の準備は、構築の投入と終わりを呼ぶ側が起こして模擬する。
+//! スタブを手放すとき（`destroy`・`Drop`）は、待っている callback を呼び切る。
 //! 模擬のロストは `inject` で起こす。実際の背後実装の振る舞いを示すものではない。
 
 use std::collections::BTreeMap;
@@ -212,7 +213,7 @@ impl StubRayTracing {
     /// BLAS を解放する。別の device・別の世代・知らない識別子の handle には何もしない。
     ///
     /// 圧縮の準備を待っている BLAS なら、その callback に `InvalidArgument` を渡してから戻る。
-    /// 模擬のロストの後に [`Self::poll`] より先に解放した場合も同じで、`DeviceLost` は渡らない。
+    /// 模擬のロストの後も、ほかの呼び出しが `DeviceLost` を渡すより先に解放すれば同じ値を渡す。
     pub fn free_blas(&self, blas: BlasHandle) {
         deliver(self.remove_blas(&blas));
     }
@@ -228,8 +229,8 @@ impl StubRayTracing {
 
     /// BLAS の構築を含む投入が立ったことを模擬する。
     ///
-    /// 前の構築の結果と準備は消える。準備を待っていた callback には、この呼び出しの中で
-    /// `InvalidArgument` を渡す。
+    /// 前の構築の結果と準備は消える。この BLAS の準備を待っていた callback には、この呼び出しの中で
+    /// `InvalidArgument` を渡す。続けて [`Self::poll`] と同じ駆動をし、`Err` を返すときも同じ。
     ///
     /// # Errors
     ///
@@ -237,13 +238,15 @@ impl StubRayTracing {
     /// `Unsupported`、別の device の handle は `DeviceMismatch`、知らない handle は
     /// `InvalidArgument`。構築の番号が尽きたら `BackendFailure`。
     pub fn submit_build(&self, blas: &BlasHandle) -> Result<(), ContractError> {
-        deliver(self.record_build(blas)?);
-        Ok(())
+        let result = self.record_build(blas).map(deliver);
+        self.drive();
+        result
     }
 
     /// 最後の構築の GPU の終わりを模擬する。`size` は圧縮後の大きさかエラー。
     ///
-    /// callback は呼ばない（[`Self::poll`] が呼ぶ）。大きさ 0 は `BackendFailure` として覚える。
+    /// callback は呼ばない（呼ぶ口は [`Self::prepare_compaction`] を参照）。大きさ 0 は
+    /// `BackendFailure` として覚える。
     ///
     /// # Errors
     ///
@@ -271,8 +274,10 @@ impl StubRayTracing {
 
     /// BLAS の圧縮の準備を始め、成否を `callback` に渡す。
     ///
-    /// 断るときと構築が終わっているときは、この呼び出しの中で呼ぶ。ほかは [`Self::poll`]・
-    /// [`Self::submit_build`]・[`Self::free_blas`] の中で呼ぶ。これらの口では、錠を放して 1 度呼ぶ。
+    /// 断るときと構築が終わっているときは、この呼び出しの中で呼ぶ。ほかは、駆動する口
+    /// （[`Self::poll`]・[`Self::poll_ex`]・[`Self::submit`]・[`Self::allocate`]・`wait_blocking`・
+    /// [`Self::submit_build`]）、[`Self::free_blas`]、[`Self::destroy`]、`Drop` の中で呼ぶ。
+    /// どの口でも、錠を放して 1 度呼ぶ。
     ///
     /// 渡す値は、成功が `Ok(())`、構築の失敗がそのエラー。断りと取り消しは `DeviceLost`・
     /// `Unsupported`・`DeviceMismatch`・`InvalidArgument`・`CapabilityInsufficient`。
@@ -295,13 +300,40 @@ impl StubRayTracing {
         Ok(record.compaction.is_ready())
     }
 
-    /// 駆動を模擬し、構築が終わった準備の callback を呼ぶ。
+    /// 駆動を模擬し、構築が終わった準備の callback を呼んだスレッドで呼ぶ。
     ///
     /// 模擬のロストの後は、待っている callback の全部に `DeviceLost` を渡す。
     pub fn poll(&self) {
-        for answer in self.collect_answers() {
-            deliver(Some(answer));
-        }
+        self.drive();
+    }
+
+    /// [`Self::poll`] と同じ駆動をする。
+    pub fn poll_ex(&self) {
+        self.drive();
+    }
+
+    /// 加速構造の構築を含まない投入を模擬し、[`Self::poll`] と同じ駆動をする。
+    pub fn submit(&self) {
+        self.drive();
+    }
+
+    /// 確保の呼び出しを模擬し、[`Self::poll`] と同じ駆動をする。何も確保しない。
+    pub fn allocate(&self) {
+        self.drive();
+    }
+
+    /// 待ちの呼び出しを模擬し、[`Self::poll`] と同じ駆動をする。構築の終わりは待たない。
+    #[cfg(feature = "native-blocking-wait")]
+    pub fn wait_blocking(&self) {
+        self.drive();
+    }
+
+    /// スタブを破棄する。
+    ///
+    /// 待っている callback の全部に、この呼び出しの中で `DeviceLost` を渡す。構築が終わって
+    /// いるものも同じ。
+    pub fn destroy(self) {
+        self.answer_waiting(true);
     }
 
     /// 準備が完了した BLAS から、圧縮後の新しい BLAS を作る。元の BLAS は変えない。
@@ -372,9 +404,20 @@ impl StubRayTracing {
         }
     }
 
-    /// 駆動で呼ぶ callback を集める。
-    fn collect_answers(&self) -> Vec<Answer> {
-        let lost = self.faults.is_lost();
+    /// 駆動を模擬する。
+    fn drive(&self) {
+        self.answer_waiting(self.faults.is_lost());
+    }
+
+    /// 渡せる値がある callback を、錠を放してから呼ぶ。
+    fn answer_waiting(&self, lost: bool) {
+        for answer in self.collect_answers(lost) {
+            deliver(Some(answer));
+        }
+    }
+
+    /// 呼ぶ callback を集める。`lost` なら、待っている全部に `DeviceLost` を組む。
+    fn collect_answers(&self, lost: bool) -> Vec<Answer> {
         let mut state = self.lock();
         state
             .blases
@@ -495,6 +538,25 @@ impl StubRayTracing {
                 None,
             ),
             RayTracingSupport::QueryFailed => ProbeOutcome::Failed.to_query(),
+        }
+    }
+}
+
+/// 待っている callback を呼び切る。
+///
+/// 模擬のロストの後は `DeviceLost`、ほかは終わった構築の結果を渡す。終わりを起こしていない
+/// 構築は、この模擬では成功で終わったとして `Ok(())` を渡す。
+impl Drop for StubRayTracing {
+    fn drop(&mut self) {
+        self.drive();
+        let unfinished: Vec<PrepareCallback> = self
+            .lock()
+            .blases
+            .values_mut()
+            .filter_map(|record| record.compaction.cancel())
+            .collect();
+        for callback in unfinished {
+            callback(Ok(()));
         }
     }
 }
