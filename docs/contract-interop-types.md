@@ -14,7 +14,6 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 | ---- | ---- |
 | `PhysicalGpuId` | 構造体（`device_uuid`・`driver_uuid: Option<..>` が公開。`Clone`・`Copy`） |
 | `ExternalMemoryHandle`・`ExternalSemaphoreHandle`・`ExternalImageHandle` | 構造体（フィールド非公開。`Clone`・`Copy` なし。unix では `OwnedFd`、Windows では `OwnedHandle` を持つ） |
-| `AdapterLuid`（TASK-2129） | 全 target。feature の裏に無い（`crates/core/src/adapter.rs` の `adapter` モジュール）。構造体（8 バイト。フィールド非公開。`Clone`・`Copy`・`Eq`・`Hash`） |
 | `NtHandleKind`（TASK-2129） | Windows だけ。`#[doc(hidden)]`・`#[non_exhaustive]` の enum（`OpaqueNt`・`D3D12Resource`・`D3D12Heap`） |
 | `ExportedImageHandle` | 構造体（識別子だけ。`Clone`・`Copy`） |
 | `ImportedImageHandle` | 構造体（識別子だけ。`Clone`・`Copy` なし。`import_image` の戻り値） |
@@ -31,6 +30,7 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 `ImportedSemaphoreHandle` は `crates/core/src/execution.rs` にあるものを使い、動かしていない。
 
 関係する名前のうち `BufferUsage::EXPORTABLE_DMA_BUF`（[buffer-usage-check](buffer-usage-check.md)）と `external_sync_key` モジュールは、feature `ext-interop` の裏に無い（TASK-2129）。
+`AdapterLuid` も feature の裏に無い（TASK-2129）。全 target で、`crates/core/src/adapter.rs` の `adapter` モジュールにある。構造体（8 バイト。フィールド非公開。`Clone`・`Copy`・`Eq`・`Hash`）。
 
 ## 本リポの現状
 
