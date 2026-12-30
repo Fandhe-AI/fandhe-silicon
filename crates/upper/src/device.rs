@@ -4,7 +4,7 @@
 //! 契約の `CommandQueue` の操作をちょうど 1 回呼んで、結果を値のまま返す。
 //! `UpperDevice` の `poll`・`wait` も契約の `Device` の操作を 1 回呼んで値のまま返す。
 //! `UpperDevice` の `push_error_scope`・`on_uncaptured_error` も契約の `errors()` の部品の操作を 1 回呼んで値のまま渡す。
-//! `compute_ops` は契約の操作の口を返し、持たない device では `Unsupported` を返す。
+//! `compute_ops`・`graphics_ops`（feature `graphics`）は契約の操作の口を返し、持たない device では `Unsupported` を返す。
 
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
@@ -12,6 +12,8 @@ use fandhe_silicon_core::error_scope::{
     ErrorFilter, ErrorScope, ErrorScopes, UncapturedErrorCallback, UncapturedErrorNotify,
 };
 use fandhe_silicon_core::execution::{ComputeOps, GpuTiming};
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::graphics::GraphicsOps;
 use fandhe_silicon_exec::{Exec, OptIn};
 
 use crate::encoder::{CommandBuffer, CommandEncoder, Recording, SubmitId};
@@ -85,6 +87,23 @@ impl<'d> UpperDevice<'d> {
             .compute()
             .ok_or_else(|| ContractError::Unsupported {
                 op: "compute_ops",
+                backend: self.device.backend(),
+            })
+    }
+
+    /// device の描画の操作の口を返す。返る借用は、包んだ device が生きる間使える。
+    /// feature `graphics` のビルドにある。
+    ///
+    /// # Errors
+    ///
+    /// device が口を持たないときは `ContractError::Unsupported`（`op` は `"graphics_ops"`、
+    /// `backend` は device の `backend()`）。
+    #[cfg(feature = "graphics")]
+    pub fn graphics_ops(&self) -> Result<&'d dyn GraphicsOps, ContractError> {
+        self.device
+            .graphics()
+            .ok_or_else(|| ContractError::Unsupported {
+                op: "graphics_ops",
                 backend: self.device.backend(),
             })
     }

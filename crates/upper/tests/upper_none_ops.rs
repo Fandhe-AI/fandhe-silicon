@@ -97,3 +97,43 @@ fn compute_ops_returns_the_operations_of_the_device() {
     let expected = dev.compute().expect("stub compute");
     assert!(std::ptr::addr_eq(ops, expected));
 }
+
+#[cfg(feature = "graphics")]
+#[test]
+fn graphics_ops_without_graphics_is_unsupported_and_calls_nothing_else() {
+    for backend in BACKENDS {
+        let dev = NoOpsDevice(backend);
+        assert_eq!(
+            UpperDevice::new(&dev).graphics_ops().err(),
+            Some(ContractError::Unsupported {
+                op: "graphics_ops",
+                backend,
+            })
+        );
+    }
+}
+
+#[cfg(feature = "graphics")]
+#[test]
+fn compute_only_device_has_compute_ops_but_no_graphics_ops() {
+    let dev = stub(Profile::ComputeOnly);
+    let upper = UpperDevice::new(&dev);
+    assert!(upper.compute_ops().is_ok());
+    assert_eq!(
+        upper.graphics_ops().err(),
+        Some(ContractError::Unsupported {
+            op: "graphics_ops",
+            backend: BackendKind::Metal,
+        })
+    );
+}
+
+#[cfg(feature = "graphics")]
+#[test]
+fn graphics_ops_returns_the_operations_of_the_device() {
+    let dev = stub(Profile::Graphics);
+    // `UpperDevice` の一時値が消えた後も使える。
+    let ops = UpperDevice::new(&dev).graphics_ops().ok();
+    let expected = dev.graphics().expect("stub graphics");
+    assert!(ops.is_some_and(|ops| std::ptr::addr_eq(ops, expected)));
+}
