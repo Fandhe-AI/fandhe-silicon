@@ -12,7 +12,7 @@ impl MetalDevice {
     /// ヒープを作り、全体を 0 で埋めて一覧に載せる。
     ///
     /// 大きさ 0 と `limits().max_buffer_bytes` 超えは `InvalidArgument`、export の用途を含む指定は `Unsupported`。
-    /// 使用量の上限はヒープの全長で照らす。置くときは増えない。
+    /// 使用量の上限はヒープの全長で照らして押さえる。置くときは増えない。
     pub(super) fn create_explicit_heap(
         &self,
         desc: &HeapDescriptor,
@@ -33,10 +33,17 @@ impl MetalDevice {
         let failed = || ContractError::AllocationFailed {
             requested_bytes: byte_len,
         };
-        self.lock_buffers().blocks.check_limit(byte_len, byte_len)?;
+        // 増える量は常に全長なので、入口で照らすのと同じ錠の中で押さえる。ヒープは錠の外で作る。
+        let reservation = Reservation::hold(
+            self.lock_buffers(),
+            &self.buffers,
+            Buffers::ledger,
+            byte_len,
+            byte_len,
+        )?;
         self.release_finished();
         let heap = transient_heap::new_zeroed_heap(&self.device, byte_len).ok_or_else(failed)?;
-        let mut buffers = self.lock_buffers();
+        let mut buffers = reservation.settle();
         // ヒープの番号は台帳の鍵と同じ源から払い出し、使い直さない。
         let number = buffers.next_slot;
         buffers.next_slot = number.checked_add(1).ok_or_else(failed)?;

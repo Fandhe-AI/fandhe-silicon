@@ -74,6 +74,11 @@ fn the_limit_is_reserved_before_the_lower_allocation() {
     for (source, start, lower) in [
         (SOURCE, "fn issue_buffer(", ".newBufferWithLength_options("),
         (
+            HEAP,
+            "fn create_explicit_heap(",
+            "new_zeroed_heap(&self.device, byte_len)",
+        ),
+        (
             TRANSIENT,
             "fn allocate_transient_buffer(",
             "new_zeroed_heap(&self.device, REGION_BYTES)",
