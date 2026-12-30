@@ -51,6 +51,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     - 説明は英語で、件の総数と、先頭の 4 件までの種類の文だけを持つ。関数名・ラベル・アドレス・確保の場所は載せない（種類の文は、番地の空間の名前でない一重引用符の前でも切る）
     - ログを読むのは通知だけ。完了を待ち終えた側は、通知の結果がまだ無ければ待ち、期限が切れたら失敗にする。期限は待つ投入ごとに 10 秒まで（破棄と `Drop` が投入済みの列を待つ所は全体で 1 つ）。ログを読めないとき（入れ物が配列でない、読む途中の panic）も失敗にする
     - ほかの投入と、feature `shader-validation` の無いビルドは変わらない
+    - dispatch を含む投入が通るのはこの crate の単体試験のビルドだけなので、報告で失敗になるのもそのビルド（それ以外のビルドは、投入を `Unsupported` で拒む）
 - 鍵があることは、使えることを意味しない。行の無い表の答えは `UNLISTED_FEATURE_QUERY`
 - `STRICT_WEBGPU_COMPLIANCE` の旗があるとき、4 つとも非対応（理由 `NotSupported`）になる
 
@@ -93,8 +94,7 @@ GL の device は上書きする（[gl-submit](gl-submit.md) の「記録先の�
 | `backend_metal` の `label_delivery_is_available_for_every_capture` | Metal の鍵の答え（device に触らない） |
 | `crates/contract/src/backend_metal/imp/label_device_tests.rs` の 5 本（`both_captures_are_unsupported` のほか） | コマンドバッファに付いた名前（常駐の集合を付ける投入を含む）・`discard_labels`・別の device の記録先・名前の有無で結果が変わらないこと（Metal の device が要る。`#[ignore]`） |
 | `backend_metal` の `validation_report` の単体試験・`only_the_own_report_of_a_failed_submission_is_a_validation_failure` | 検証の報告の判定の順と説明の組み立て（device に触らない） |
-| `backend_metal_pipeline_validation_report` の 2 本 | 報告のある投入が失敗になること・範囲の中だけの投入と指定の無い投入が通ること・引き継ぎ（Metal の device が要る。`#[ignore]`） |
-| `crates/contract/src/backend_metal/imp/pipeline_validation_report.rs` の 2 本 | 戻り値で返した報告が検証の範囲に写り、受け口へ渡らないこと（同上） |
+| `crates/contract/src/backend_metal/imp/pipeline_validation_report.rs` の 4 本（うち 2 本はほかの 2 本が起動する子） | 報告のある投入が失敗になること・範囲の中だけの投入と指定の無い投入が通ること・引き継ぎ・戻り値で返した報告が検証の範囲に写り受け口へ渡らないこと（Metal の device が要る。`#[ignore]`） |
 
 ## 確かめ方
 

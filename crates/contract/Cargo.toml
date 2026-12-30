@@ -378,10 +378,6 @@ name = "backend_metal_pipeline_validation"
 required-features = ["backend-metal", "shader-validation"]
 
 [[test]]
-name = "backend_metal_pipeline_validation_report"
-required-features = ["backend-metal", "shader-validation", "native-blocking-wait"]
-
-[[test]]
 name = "backend_metal_query_set"
 required-features = ["backend-metal", "fault-injection", "native-blocking-wait"]
 
