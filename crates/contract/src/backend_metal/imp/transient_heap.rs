@@ -116,13 +116,12 @@ impl MetalDevice {
         if placed.is_none() {
             // 入口の照らしの後に別のスレッドが空きを使い得るので、領域を足すと決めた錠の中で全長を押さえる。
             let reservation = Reservation::hold(
-                &mut *buffers,
+                buffers,
                 &self.buffers,
                 Buffers::ledger,
                 REGION_BYTES,
                 byte_len,
             )?;
-            drop(buffers);
             let heap = new_region(&self.device).ok_or_else(failed)?;
             buffers = reservation.settle();
             let number = buffers.next_slot;

@@ -126,7 +126,8 @@ impl BlockLedger {
 /// 照らしを通って押さえた長さ。下位の確保の間は表の錠を放すので、その間の別の確保は、この分を引いた残りで
 /// 照らされる。
 ///
-/// [`Self::settle`] せずに落とすと、長さを戻す。戻すときに `state` の錠を取るので、その錠を持ったまま落とさない。
+/// [`Self::settle`] せずに落とすと、長さを戻す。戻すときに `state` の錠を取る。[`Self::hold`] が錠を受け取って放すので、
+/// 押さえたときの錠を持ったまま落とすことは無い。
 #[cfg_attr(
     not(all(feature = "backend-metal", target_os = "macos")),
     allow(dead_code)
@@ -142,15 +143,16 @@ pub(crate) struct Reservation<'a, S> {
     allow(dead_code)
 )]
 impl<'a, S> Reservation<'a, S> {
-    /// `held`（`state` の錠の中身）の台帳で照らして押さえる。超えるときは何も変えずに `AllocationFailed`。
+    /// `held`（`state` の錠）の中の台帳で照らして押さえ、錠を放す。超えるときは台帳を変えずに `AllocationFailed`。
     pub(crate) fn hold(
-        held: &mut S,
+        mut held: MutexGuard<'a, S>,
         state: &'a Mutex<S>,
         ledger: fn(&mut S) -> &mut BlockLedger,
         length: u64,
         requested: u64,
     ) -> Result<Self, ContractError> {
-        ledger(held).reserve(length, requested)?;
+        ledger(&mut held).reserve(length, requested)?;
+        drop(held);
         Ok(Self {
             state,
             ledger,
@@ -452,8 +454,7 @@ mod tests {
     }
 
     fn hold(state: &Mutex<BlockLedger>) -> Result<Reservation<'_, BlockLedger>, ContractError> {
-        let mut held = state.lock().expect("lock");
-        Reservation::hold(&mut held, state, itself, 64, 64)
+        Reservation::hold(state.lock().expect("lock"), state, itself, 64, 64)
     }
 
     fn limited(limit: u64) -> Mutex<BlockLedger> {

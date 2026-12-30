@@ -35053,14 +35053,13 @@ mod imp {
                 Some(pooled) => pooled,
                 None => {
                     let reservation = Reservation::hold(
-                        &mut *buffers,
+                        buffers,
                         &self.buffers,
                         Buffers::ledger,
                         byte_len,
                         byte_len,
                     )?;
-                    // 錠を放してから確保し、取り直す。
-                    drop(buffers);
+                    // 錠は `hold` が放した。確保してから取り直す。
                     #[cfg(test)]
                     self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
                     let buffer = self
