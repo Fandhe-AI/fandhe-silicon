@@ -7,7 +7,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "no product code creates a GL pipeline layout or bind group layout"
+        reason = "the GL layout constructors have no caller in product code"
     )
 )]
 

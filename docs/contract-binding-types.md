@@ -78,12 +78,12 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 
 確かめ方は `cargo test -p fandhe-silicon-core --features test-support --test stub_device_bindings --test binding_device_default`。
 
-Metal・Vulkan・CUDA の device は `Some` を返す（本体は `crates/contract/src/binding_ops.rs`）。
+Metal・Vulkan・CUDA・GL の device は `Some` を返す（本体は `crates/contract/src/binding_ops.rs`。GL だけの違いは [gl-bind-group](gl-bind-group.md)）。
 
 - エラー: ロストは `DeviceLost`、別の device の配置と資源は `DeviceMismatch`。`label` の NUL・番号の重なり・項目の食い違い・範囲・解放済みのバッファ・用途の不足・宣言の種類の誤り（`check_binding_type`）は `InvalidArgument`。段の能力の不足は `Unsupported` か `CapabilityInsufficient`。加速構造・外部テクスチャの束縛の能力の不足は `CapabilityInsufficient`。
 - 長さと用途は device の表の値で照らす。上限と `offset` の整列は照らさない。0 でない `immediate_size` は `Unsupported`（4 の倍数でなければ `InvalidArgument`）。
 - 鍵 3 つは `S2`（Metal・Vulkan は能力の捕捉が無いと `S0`）。
-- 試験: `binding_ops.rs` の単体試験、`tests/binding_ops_wiring.rs`、`tests/backend_{metal,vulkan,cuda}_bindings.rs`（`#[ignore]`）。
+- 試験: `binding_ops.rs` の単体試験、`tests/binding_ops_wiring.rs`。背後実装をまたぐ手順は `tests/common/bindings.rs` にあり、`tests/backend_{metal,vulkan,cuda}_bindings.rs`（`#[ignore]`）と GL の単体試験（`backend_gl::device::bind_groups::tests`。模擬の device）が呼ぶ。
 
 ## 値を作る操作の口の確かめ（TASK-152 の 4/4）
 

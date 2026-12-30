@@ -73,6 +73,14 @@ GL の操作も、呼んだスレッドの current の context を置き換え�
 検証の旗で受け取りを登録した部品は、最後の持ち主が落ちるときに解除のために context を current にする。落としたスレッドの current の context は置き換わり、戻さない。
 解除できないことがあるので、この crate を含むライブラリを途中で外さないことを前提にする。
 
+## GLES の minor の版の指定（TASK-2609 のポインタ）
+
+WGL の context はデスクトップの GL なので、記述子の `gl.gles_minor_version` は context の作り方を変えない。
+
+| 事実 | 確かめ方（試験） |
+| ---- | ---------------- |
+| `Automatic` 以外が指定されていれば、部品の列挙が警告を返す | `a_wgl_part_warns_when_a_gles_minor_version_is_specified` |
+
 ## Win32 と WGL の宣言
 
 `crates/contract/src/backend_gl/wgl/system.rs` にある。Windows の target だけでコンパイルし、試験は無い（`make gl-windows-clippy` は型検査だけ）。次は、コードの形の説明。

@@ -1,5 +1,6 @@
 //! instance と adapter の trait と、その値の型を持つ（TASK-2967）。
-//! `InstanceDescriptor`・`MemoryBudgetThresholds`・`ShaderLogOptions` の 3 つの型は値を持つだけで、背後実装を呼ぶ動きは持たない。
+//! `InstanceDescriptor` と、その欄の型（`MemoryBudgetThresholds`・`ShaderLogOptions`・`GlBackendOptions`・`Gles3MinorVersion`）は
+//! 値を持つだけで、背後実装を呼ぶ動きは持たない。
 //! trait の `Instance`・`Adapter` は結果をコールバックで受ける口で、feature の条件なしで公開される。
 //! その場で結果を返す `SyncInstance`・`SyncAdapter` と `AdapterList` は feature `sync-request` の裏にある。
 //! 無効な構成では解決できず、下の例はコンパイルに失敗する。
@@ -126,6 +127,51 @@ impl Default for ShaderLogOptions {
     }
 }
 
+/// GL の背後実装が GLES の context に求める、GLES 3 の minor の版（TASK-2609 のポインタ）。
+///
+/// デスクトップの GL の context には当たらない。`Automatic` 以外を指定してデスクトップの GL になったときは、
+/// adapter の列挙の警告になる。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Gles3MinorVersion {
+    /// minor の版を指定しない。
+    #[default]
+    Automatic,
+    /// GLES 3.0 を求める。
+    Version0,
+    /// GLES 3.2 を求める。
+    Version2,
+}
+
+/// GL の背後実装への指定。
+///
+/// 外の crate は `default()` の後に欄へ代入して組み立てる。
+///
+/// ```
+/// use fandhe_silicon_core::instance::{Gles3MinorVersion, GlBackendOptions};
+///
+/// let mut options = GlBackendOptions::default();
+/// assert_eq!(options.gles_minor_version, Gles3MinorVersion::Automatic);
+/// options.gles_minor_version = Gles3MinorVersion::Version2;
+/// assert_eq!(options.gles_minor_version, Gles3MinorVersion::Version2);
+/// ```
+///
+/// 構造体の式では作れない。
+///
+/// ```compile_fail,E0639
+/// use fandhe_silicon_core::instance::{Gles3MinorVersion, GlBackendOptions};
+///
+/// let _options = GlBackendOptions {
+///     gles_minor_version: Gles3MinorVersion::Automatic,
+/// };
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GlBackendOptions {
+    /// GLES の context に求める minor の版。既定は `Automatic`。
+    pub gles_minor_version: Gles3MinorVersion,
+}
+
 /// instance を作るときに渡す記述子。
 ///
 /// 外の crate は `default()` の後に欄へ代入して組み立てる。
@@ -133,7 +179,7 @@ impl Default for ShaderLogOptions {
 /// ```
 /// use fandhe_silicon_core::backend_set::BackendSet;
 /// use fandhe_silicon_core::instance::{
-///     InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
+///     GlBackendOptions, InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
 /// };
 /// use fandhe_silicon_core::instance_flags::InstanceFlags;
 ///
@@ -142,6 +188,7 @@ impl Default for ShaderLogOptions {
 /// assert_eq!(descriptor.flags, InstanceFlags::empty());
 /// assert_eq!(descriptor.memory_budget_thresholds, MemoryBudgetThresholds::default());
 /// assert_eq!(descriptor.shader_log, ShaderLogOptions::default());
+/// assert_eq!(descriptor.gl, GlBackendOptions::default());
 /// descriptor.backends = BackendSet::VULKAN;
 /// assert_eq!(descriptor.backends, BackendSet::VULKAN);
 /// ```
@@ -151,7 +198,7 @@ impl Default for ShaderLogOptions {
 /// ```compile_fail,E0639
 /// use fandhe_silicon_core::backend_set::BackendSet;
 /// use fandhe_silicon_core::instance::{
-///     InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
+///     GlBackendOptions, InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
 /// };
 /// use fandhe_silicon_core::instance_flags::InstanceFlags;
 ///
@@ -160,6 +207,7 @@ impl Default for ShaderLogOptions {
 ///     flags: InstanceFlags::empty(),
 ///     memory_budget_thresholds: MemoryBudgetThresholds::default(),
 ///     shader_log: ShaderLogOptions::default(),
+///     gl: GlBackendOptions::default(),
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +221,8 @@ pub struct InstanceDescriptor {
     pub memory_budget_thresholds: MemoryBudgetThresholds,
     /// シェーダーのログの受け取りの指定。既定は受け取らない。
     pub shader_log: ShaderLogOptions,
+    /// GL の背後実装への指定。
+    pub gl: GlBackendOptions,
 }
 
 // `BackendSet` は `Default` を持たないため、derive にせず手で書く。
@@ -183,6 +233,7 @@ impl Default for InstanceDescriptor {
             flags: InstanceFlags::empty(),
             memory_budget_thresholds: MemoryBudgetThresholds::default(),
             shader_log: ShaderLogOptions::default(),
+            gl: GlBackendOptions::default(),
         }
     }
 }

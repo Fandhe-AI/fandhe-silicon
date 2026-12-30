@@ -18,7 +18,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "bind group, query set, sampler, texture and object label operations have no caller in product code"
+        reason = "bind group setting, query set, sampler, texture and object label operations have no caller in product code"
     )
 )]
 
@@ -843,7 +843,7 @@ impl Capabilities for GlDevice {
         if feature == LABEL_DELIVERY && self.label_delivery {
             return CUSTOM_PORT_AVAILABLE;
         }
-        NOT_SUPPORTED
+        crate::binding_ops::create_query(true, feature).unwrap_or(NOT_SUPPORTED)
     }
 }
 
@@ -866,6 +866,10 @@ impl Device for GlDevice {
 
     fn queue(&self) -> &dyn CommandQueue {
         self
+    }
+
+    fn bindings(&self) -> Option<&dyn fandhe_silicon_core::binding::BindingOps> {
+        Some(self)
     }
 
     fn diagnostics(&self) -> DeviceDiagnostics {
@@ -1477,9 +1481,7 @@ mod tests {
         fn with_values(simulation: Simulation, values: GlValues) -> Self {
             let source = Arc::new(SimulatedMarks { simulation, values });
             let context = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
-            let part = Arc::new(GlPart {
-                context: context.with_limit(Duration::from_millis(20)),
-            });
+            let part = Arc::new(GlPart::new(context.with_limit(Duration::from_millis(20))));
             Self {
                 source,
                 part,

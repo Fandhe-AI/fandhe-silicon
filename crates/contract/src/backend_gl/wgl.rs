@@ -13,6 +13,7 @@ mod window;
 use std::sync::Arc;
 
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance::GlBackendOptions;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
 use super::adapter::GlPart;
@@ -45,7 +46,7 @@ fn open_libraries<L>(
 #[cfg(target_os = "windows")]
 static FAILURES: MessageStore = MessageStore::new("WGL");
 
-/// 作った context か、作るまでの失敗から、GL の部品を作る。検証の旗があれば、context の debug のメッセージの受け取りも
+/// 作った context か、作るまでの失敗から、デスクトップの GL の部品を作る。検証の旗があれば、context の debug のメッセージの受け取りも
 /// 登録する。失敗は理由の文だけを返す（種類は束ねた側が付ける）。
 ///
 /// 受け取りの解除は、部品の最後の持ち主が落ちるときに `SharedContext` が行う。context を持つ印の口が落ちるより前になる。
@@ -54,6 +55,7 @@ fn part_of(
     context: Result<SharedContext, ContractError>,
     flags: InstanceFlags,
     failures: &'static MessageStore,
+    options: &GlBackendOptions,
 ) -> Result<Arc<dyn BackendPart>, String> {
     let context = context.and_then(|mut context| {
         debug::receive_messages(&mut context, flags).map_err(|_| {
@@ -66,7 +68,7 @@ fn part_of(
     });
     match context {
         Ok(context) => Ok(Arc::new(LoggedPart {
-            inner: Arc::new(GlPart { context }),
+            inner: Arc::new(GlPart::new(context).on_desktop(options)),
             failures,
             received: None,
         })),
@@ -78,6 +80,8 @@ fn part_of(
 #[cfg(test)]
 mod tests {
     use std::sync::{Mutex, PoisonError};
+
+    use fandhe_silicon_core::instance::Gles3MinorVersion;
 
     use super::super::context::{Held, MarkSource};
     use super::super::debug::is_registered;
@@ -181,7 +185,9 @@ mod tests {
             failures.warn("wglDeleteContext failed: x".to_owned());
             let (source, _marks) = source(false);
             let shared = SharedContext::new(Arc::new(source));
-            let part = part_of(Ok(shared), flags, failures).map_err(drop).unwrap();
+            let part = part_of(Ok(shared), flags, failures, &GlBackendOptions::default())
+                .map_err(drop)
+                .unwrap();
             let warning = (LogKind::Warning, "wglDeleteContext failed: x".to_owned());
             assert_eq!(part.take_logs(), [warning], "{flags:?}");
             assert_eq!(part.take_logs(), [], "{flags:?}");
@@ -194,9 +200,14 @@ mod tests {
         let (source, marks) = source(false);
         let at_drop = Arc::clone(&source.at_drop);
         let shared = SharedContext::new(Arc::new(source));
-        let part = part_of(Ok(shared), InstanceFlags::VALIDATION, leaked_store())
-            .map_err(drop)
-            .unwrap();
+        let part = part_of(
+            Ok(shared),
+            InstanceFlags::VALIDATION,
+            leaked_store(),
+            &GlBackendOptions::default(),
+        )
+        .map_err(drop)
+        .unwrap();
         let [id] = callbacks(&marks)[..] else {
             panic!("{:?}", callbacks(&marks));
         };
@@ -223,6 +234,7 @@ mod tests {
                 Ok(SharedContext::new(Arc::new(source))),
                 flags,
                 leaked_store(),
+                &GlBackendOptions::default(),
             )
             .map_err(drop)
             .unwrap();
@@ -236,9 +248,14 @@ mod tests {
     fn a_wgl_context_that_is_not_released_after_registering_gives_no_part() {
         let (source, marks) = source(true);
         let shared = SharedContext::new(Arc::new(source));
-        let reason = part_of(Ok(shared), InstanceFlags::VALIDATION, leaked_store())
-            .map(drop)
-            .unwrap_err();
+        let reason = part_of(
+            Ok(shared),
+            InstanceFlags::VALIDATION,
+            leaked_store(),
+            &GlBackendOptions::default(),
+        )
+        .map(drop)
+        .unwrap_err();
         assert_eq!(
             reason,
             "unable to create OpenGL context: wglMakeCurrent failed to release the context"
@@ -252,9 +269,14 @@ mod tests {
     #[test]
     fn a_wgl_context_that_is_not_created_gives_its_reason_without_a_part() {
         let failure = ContractError::DeviceUnavailable("no window".into());
-        let reason = part_of(Err(failure), InstanceFlags::VALIDATION, leaked_store())
-            .map(drop)
-            .unwrap_err();
+        let reason = part_of(
+            Err(failure),
+            InstanceFlags::VALIDATION,
+            leaked_store(),
+            &GlBackendOptions::default(),
+        )
+        .map(drop)
+        .unwrap_err();
         assert_eq!(reason, "no window");
     }
 
@@ -266,6 +288,7 @@ mod tests {
             Ok(SharedContext::new(Arc::new(source))),
             InstanceFlags::VALIDATION,
             leaked_store(),
+            &GlBackendOptions::default(),
         )
         .map_err(drop)
         .unwrap();
@@ -285,6 +308,31 @@ mod tests {
             )]
         );
         assert!(instance.enumerate_adapters().unwrap().messages.is_empty());
+    }
+
+    // TASK-2609
+    #[test]
+    fn a_wgl_part_warns_when_a_gles_minor_version_is_specified() {
+        for (version, expected) in [
+            (Gles3MinorVersion::Automatic, false),
+            (Gles3MinorVersion::Version0, true),
+            (Gles3MinorVersion::Version2, true),
+        ] {
+            let (source, _) = source(false);
+            let shared = SharedContext::new(Arc::new(source));
+            let mut options = GlBackendOptions::default();
+            options.gles_minor_version = version;
+            let part = part_of(Ok(shared), InstanceFlags::empty(), leaked_store(), &options)
+                .map_err(drop)
+                .unwrap();
+            let warnings = part.adapters().unwrap().warnings;
+            let warned = "Ignoring specified GLES minor version as OpenGL is used";
+            assert_eq!(
+                warnings.iter().any(|w| w == warned),
+                expected,
+                "{version:?}"
+            );
+        }
     }
 
     // GL-32

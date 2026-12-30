@@ -13,6 +13,7 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 | 件数 | 列挙ごとに順番を取って `GL_VERSION` を読み、下限（デスクトップ 3.3、ES 3.0）を満たし、シェーダー言語の版も読めれば adapter を 1 つ返す | `tests::an_adapter_is_listed_only_at_or_above_the_minimum_version` |
 | 版が読めないとき | 0 件で、失敗にしない | `tests::a_failed_version_query_lists_nothing`・`tests::an_unreadable_shading_language_version_lists_nothing` |
 | adapter を出さない理由 | 列挙の結果の `messages` に、出どころが GL の警告として 1 件載る | `tests::an_unlisted_context_leaves_its_reason`・`bundled_tests::the_reason_of_an_unlisted_adapter_is_a_warning` |
+| GLES の minor の版の指定の無視 | デスクトップの GL の部品で記述子の指定が `Automatic` 以外なら、列挙のたびに `Ignoring specified GLES minor version as OpenGL is used` の警告を 1 件積む。adapter を出さないときは、その理由の警告と両方が載る | `tests::a_minor_version_ignored_on_desktop_gl_is_warned_at_every_listing` |
 | 版の保持 | adapter は、context の種類と版・profile・シェーダー言語の版を持つ | `tests::the_adapter_keeps_the_versions_it_was_listed_with` |
 | 印を作れないとき | 列挙の失敗（口の理由の文字列） | `tests::a_missing_mark_is_a_failure_and_not_an_empty_list`・`bundled_tests::a_missing_mark_is_reported_with_the_other_adapters` |
 | 順番が来ないとき | 上限まで待って列挙の失敗にし、呼び出しは 1 回もしない | `tests::a_turn_that_never_comes_is_a_failure_and_makes_no_call` |

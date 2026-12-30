@@ -21,7 +21,7 @@ use std::ptr::{self, NonNull};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::instance::InstanceDescriptor;
+use fandhe_silicon_core::instance::{GlBackendOptions, Gles3MinorVersion, InstanceDescriptor};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use libloading::Library;
 
@@ -35,7 +35,7 @@ use super::message_store::{LoggedPart, MessageStore};
 use super::version::enable_framebuffer_srgb;
 
 use self::creation::{
-    ClientApi, ContextCalls, Created, DisplayFacts, PBUFFER_ATTRIBUTES, create_context,
+    ClientApi, ContextCalls, Created, DisplayFacts, PBUFFER_ATTRIBUTES, create_context, es_minor,
     needs_pbuffer,
 };
 use self::display::{DisplayCalls, OpenFailure, Route, WindowSystem, open_display, open_library};
@@ -855,11 +855,13 @@ impl ContextCalls for ContextDriver<'_, '_, '_> {
 }
 
 impl<'f, 'w> EglDisplay<'f, 'w> {
-    /// この display の上に context を作る。失敗したら display を手放す。
+    /// この display の上に context を作る。失敗したら display を手放す。`gles_minor_version` は GLES の context にだけ当たる。
     pub(super) fn into_context(
         self,
         flags: InstanceFlags,
+        gles_minor_version: Gles3MinorVersion,
     ) -> Result<EglContext<'f, 'w>, ContractError> {
+        let es_minor = es_minor(gles_minor_version)?;
         let functions = self.initialized.functions;
         // 読めない文字列は空とする。番号は `string` が読み切る。
         let client_extensions = functions.string(None, EGL_EXTENSIONS).unwrap_or_default();
@@ -879,7 +881,7 @@ impl<'f, 'w> EglDisplay<'f, 'w> {
             initialized: &self.initialized,
             config: self.setup.config,
         };
-        let created = create_context(&calls, facts, flags)?;
+        let created = create_context(&calls, facts, flags, es_minor)?;
         // この後の失敗では、値を落として context と display を手放す。
         let mut context = EglContext {
             created,
@@ -951,6 +953,7 @@ pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPar
         |failures| open(None, flags, failures),
         flags,
         &FAILURES,
+        &descriptor.gl,
     )
 }
 
@@ -963,12 +966,13 @@ fn part_with_logs(
     display: impl FnOnce(&'static MessageStore) -> Result<EglDisplay<'static, 'static>, ContractError>,
     flags: InstanceFlags,
     failures: &'static MessageStore,
+    options: &GlBackendOptions,
 ) -> Result<Arc<dyn BackendPart>, String> {
     let (display, store) = match logs {
         Ok(store) => (display(failures), store),
         Err(failure) => (Err(failure), None),
     };
-    let part = part_from(display, flags)?;
+    let part = part_from(display, flags, options)?;
     Ok(Arc::new(LoggedPart {
         inner: part,
         failures,
@@ -1075,18 +1079,28 @@ unsafe fn copy_bounded(text: *const c_char, limit: usize) -> Option<Vec<u8>> {
 }
 
 /// 得た display か、得るまでの失敗から、GL の部品を作る。検証の旗があれば、context の debug のメッセージの受け取りも登録する。
+/// `options` の GLES への指定は GLES の context に当て、デスクトップの GL では部品の警告にする。
 fn part_from(
     display: Result<EglDisplay<'static, 'static>, ContractError>,
     flags: InstanceFlags,
+    options: &GlBackendOptions,
 ) -> Result<Arc<dyn BackendPart>, String> {
     let context = display.and_then(|display| {
-        let mut context = display.into_context(flags)?.into_shared()?;
+        let context = display.into_context(flags, options.gles_minor_version)?;
+        let api = context.created.api;
+        let mut context = context.into_shared()?;
         debug::receive_messages(&mut context, flags)
             .map_err(|_| unusable(RELEASE_FAILURE.into()))?;
-        Ok(context)
+        Ok((context, api))
     });
     match context {
-        Ok(context) => Ok(Arc::new(GlPart { context })),
+        Ok((context, api)) => {
+            let part = GlPart::new(context);
+            Ok(Arc::new(match api {
+                ClientApi::Desktop => part.on_desktop(options),
+                ClientApi::Es => part,
+            }))
+        }
         // 種類は束ねた側が付けるので、文だけを返す。
         Err(ContractError::DeviceUnavailable(reason)) => Err(reason),
         Err(other) => Err(other.to_string()),
@@ -1803,7 +1817,9 @@ mod tests {
     fn a_context_is_created_on_the_chosen_config_and_destroyed_before_the_display() {
         let (functions, uses) = (functions(None), DisplayUses::new());
         let display = ready(&functions, &uses, LOOKUP);
-        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        let context = display
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
+            .unwrap();
         assert_eq!(context.created.context, Handle(CONTEXT_AT));
         assert_eq!(context.created.api, ClientApi::Desktop);
         assert_eq!(BOUND.take(), [EGL_OPENGL_API]);
@@ -1826,7 +1842,9 @@ mod tests {
         let (functions, uses) = (functions(None), DisplayUses::new());
         CLIENT_APIS.set(c"OpenGL_ES");
         let display = ready(&functions, &uses, LOOKUP);
-        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        let context = display
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
+            .unwrap();
         assert_eq!(context.created.api, ClientApi::Es);
         assert_eq!(BOUND.take(), [EGL_OPENGL_ES_API]);
     }
@@ -1837,7 +1855,9 @@ mod tests {
         let (functions, uses) = (functions(None), DisplayUses::new());
         let display = ready(&functions, &uses, LOOKUP);
         CONTEXT.set(ptr::null_mut());
-        let failure = display.into_context(InstanceFlags::empty()).unwrap_err();
+        let failure = display
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
+            .unwrap_err();
         assert!(failure.to_string().contains("0x3003"), "{failure}");
         assert_eq!(LIFE.take(), ["create", "create", "terminate"]);
         assert_eq!(ERROR.get(), EGL_SUCCESS);
@@ -1857,7 +1877,7 @@ mod tests {
         ] {
             EXTENSIONS.set(Some(client));
             let display = ready(&functions, &uses, surfaceless);
-            let made = display.into_context(InstanceFlags::empty());
+            let made = display.into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic);
             assert_eq!(made.is_ok(), lives.len() > 1);
             drop(made);
             assert_eq!(LIFE.take(), lives);
@@ -1869,7 +1889,9 @@ mod tests {
     fn a_failed_destruction_leaves_no_error_behind() {
         let (functions, uses) = (functions(None), DisplayUses::new());
         let display = ready(&functions, &uses, LOOKUP);
-        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        let context = display
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
+            .unwrap();
         // 後の終了は成功するので、番号を読むのは context の破棄だけ。
         DESTROY_FAILS.set(true);
         drop(context);
@@ -1897,9 +1919,13 @@ mod tests {
         let functions = Box::leak(Box::new(functions(None)));
         let uses = Box::leak(Box::new(DisplayUses::new()));
         let display = ready(functions, uses, NEEDS_SURFACE);
-        let part = part_from(Ok(display), InstanceFlags::VALIDATION)
-            .map_err(drop)
-            .unwrap();
+        let part = part_from(
+            Ok(display),
+            InstanceFlags::VALIDATION,
+            &GlBackendOptions::default(),
+        )
+        .map_err(drop)
+        .unwrap();
         LIFE.take();
         drop(part);
         assert_eq!(
@@ -1928,7 +1954,9 @@ mod tests {
             SURFACE.set(SURFACE_AT.as_ptr());
             let mut display = ready(&functions, &uses, NEEDS_SURFACE);
             display.initialized.report = Some(store);
-            let context = display.into_context(InstanceFlags::empty()).unwrap();
+            let context = display
+                .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
+                .unwrap();
             LIFE.take();
             fails.set(true);
             drop(context);
@@ -1974,6 +2002,7 @@ mod tests {
             },
             InstanceFlags::empty(),
             failures,
+            &GlBackendOptions::default(),
         )
         .map_err(drop)
         .unwrap();
@@ -1992,9 +2021,16 @@ mod tests {
         ] {
             let failures = leaked_store();
             failures.warn("eglTerminate failed: 0x3003".to_owned());
-            let part = part_with_logs(Ok(None), |_| Ok(lasting_display()), flags, failures)
-                .map_err(drop)
-                .unwrap();
+            let options = GlBackendOptions::default();
+            let part = part_with_logs(
+                Ok(None),
+                |_| Ok(lasting_display()),
+                flags,
+                failures,
+                &options,
+            )
+            .map_err(drop)
+            .unwrap();
             let warning = (LogKind::Warning, "eglTerminate failed: 0x3003".to_owned());
             assert_eq!(part.take_logs(), [warning], "{flags:?}");
             assert_eq!(part.take_logs(), [], "{flags:?}");
@@ -2010,7 +2046,9 @@ mod tests {
         let (functions, uses) = (functions(None), DisplayUses::new());
         SURFACE.set(SURFACE_AT.as_ptr());
         let display = ready(&functions, &uses, NEEDS_SURFACE);
-        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        let context = display
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
+            .unwrap();
         assert_eq!(LIFE.take(), ["create", "pbuffer"]);
         drop(make_current(&context).unwrap());
         let at = SURFACE_AT.addr().get();
@@ -2026,7 +2064,9 @@ mod tests {
         let (functions, uses) = (functions(None), DisplayUses::new());
         SURFACE.set(ptr::null_mut());
         let display = ready(&functions, &uses, NEEDS_SURFACE);
-        let failure = display.into_context(InstanceFlags::empty()).unwrap_err();
+        let failure = display
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
+            .unwrap_err();
         assert!(matches!(failure, ContractError::DeviceUnavailable(_)));
         let text = failure.to_string();
         assert!(text.contains("error in create_pbuffer_surface"), "{text}");
@@ -2054,7 +2094,7 @@ mod tests {
         let functions = Box::leak(Box::new(functions(None)));
         let uses = Box::leak(Box::new(DisplayUses::new()));
         let context = ready(functions, uses, LOOKUP)
-            .into_context(InstanceFlags::empty())
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
             .unwrap();
         LIFE.take();
         BOUND.take();
@@ -2070,7 +2110,7 @@ mod tests {
         let functions = Box::leak(Box::new(functions(None)));
         let uses = Box::leak(Box::new(DisplayUses::new()));
         let context = ready(functions, uses, extensions)
-            .into_context(InstanceFlags::empty())
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
             .unwrap();
         LIFE.take();
         let shared = context.into_shared();
@@ -2272,7 +2312,9 @@ mod tests {
         let (functions, uses) = (functions(None), DisplayUses::new());
         SURFACE.set(SURFACE_AT.as_ptr());
         let display = ready(&functions, &uses, NEEDS_SURFACE);
-        let context = display.into_context(InstanceFlags::empty()).unwrap();
+        let context = display
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
+            .unwrap();
         LIFE.take();
         SURFACE_DESTROY_FAILS.set(true);
         drop(context);
@@ -2308,7 +2350,7 @@ mod tests {
         let functions = Box::leak(Box::new(table));
         let uses = Box::leak(Box::new(DisplayUses::new()));
         let context = ready(functions, uses, LOOKUP)
-            .into_context(InstanceFlags::empty())
+            .into_context(InstanceFlags::empty(), Gles3MinorVersion::Automatic)
             .unwrap();
         // 別のスレッドへ渡して、そこで読み込む。
         let shared = thread::spawn(move || context.into_shared().unwrap())
@@ -2380,6 +2422,7 @@ mod tests {
             |_| Ok(lasting_display()),
             InstanceFlags::VALIDATION,
             leaked_store(),
+            &GlBackendOptions::default(),
         )
         .map_err(drop)
         .unwrap();
@@ -2423,9 +2466,13 @@ mod tests {
         DEBUG_CALLBACK_BREAKS_RELEASE.set(true);
         let display = lasting_display();
         LIFE.take();
-        let failure = part_from(Ok(display), InstanceFlags::VALIDATION)
-            .map(drop)
-            .unwrap_err();
+        let failure = part_from(
+            Ok(display),
+            InstanceFlags::VALIDATION,
+            &GlBackendOptions::default(),
+        )
+        .map(drop)
+        .unwrap_err();
         assert_eq!(
             failure,
             "unable to create OpenGL or GLES 3.x context: eglMakeCurrent failed to release the context"
@@ -2452,9 +2499,13 @@ mod tests {
 
     #[test]
     fn a_display_becomes_a_part_that_lists_one_adapter() {
-        let part = part_from(Ok(lasting_display()), InstanceFlags::empty())
-            .map_err(drop)
-            .unwrap();
+        let part = part_from(
+            Ok(lasting_display()),
+            InstanceFlags::empty(),
+            &GlBackendOptions::default(),
+        )
+        .map_err(drop)
+        .unwrap();
         // 作成は、読み込みの間だけ context を current にする。
         assert!(LIFE.take().ends_with(&["current", "release"]));
         let list = Arc::clone(&part).adapters().unwrap();
@@ -2471,7 +2522,11 @@ mod tests {
     #[test]
     fn a_bundled_instance_makes_the_context_current_each_time_it_lists_adapters() {
         fn gl(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
-            part_from(Ok(lasting_display()), descriptor.flags)
+            part_from(
+                Ok(lasting_display()),
+                descriptor.flags,
+                &GlBackendOptions::default(),
+            )
         }
         let mut descriptor = InstanceDescriptor::default();
         descriptor.backends = BackendSet::GL;
@@ -2493,7 +2548,11 @@ mod tests {
     /// EGL のライブラリを開けないときの部品の口。
     fn without_library(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
         let failure = open_library(false, |_| Err::<(), _>("missing")).unwrap_err();
-        part_from(Err(failure.into()), descriptor.flags)
+        part_from(
+            Err(failure.into()),
+            descriptor.flags,
+            &GlBackendOptions::default(),
+        )
     }
 
     /// display を得られないときの部品の口。
@@ -2502,7 +2561,11 @@ mod tests {
             route: Route::Default,
             code: EGL_BAD_ALLOC,
         };
-        part_from(Err(failure.into()), descriptor.flags)
+        part_from(
+            Err(failure.into()),
+            descriptor.flags,
+            &GlBackendOptions::default(),
+        )
     }
 
     // GL-8
@@ -2539,7 +2602,11 @@ mod tests {
             panic!("{name} is opened")
         })
         .unwrap_err();
-        part_from(Err(failure.into()), descriptor.flags)
+        part_from(
+            Err(failure.into()),
+            descriptor.flags,
+            &GlBackendOptions::default(),
+        )
     }
 
     /// GL でない側の部品。自分と同じ中身の adapter を 1 つ返す。
@@ -2825,6 +2892,7 @@ mod tests {
                 |_| Ok(lasting_display()),
                 InstanceFlags::VALIDATION,
                 leaked_store(),
+                &GlBackendOptions::default(),
             )
             .map_err(drop)
             .unwrap();
@@ -2848,6 +2916,7 @@ mod tests {
             |_| panic!("the display is not opened"),
             InstanceFlags::VALIDATION,
             leaked_store(),
+            &GlBackendOptions::default(),
         )
         .map(drop)
         .unwrap_err();
@@ -2865,6 +2934,7 @@ mod tests {
             |_| Err(ContractError::DeviceUnavailable("no display".into())),
             InstanceFlags::VALIDATION,
             leaked_store(),
+            &GlBackendOptions::default(),
         )
         .map(drop)
         .unwrap_err();
@@ -2875,9 +2945,13 @@ mod tests {
     fn a_context_that_is_not_created_gives_its_reason_without_a_part() {
         let display = lasting_display();
         CONTEXT.set(ptr::null_mut());
-        let reason = part_from(Ok(display), InstanceFlags::empty())
-            .map(drop)
-            .unwrap_err();
+        let reason = part_from(
+            Ok(display),
+            InstanceFlags::empty(),
+            &GlBackendOptions::default(),
+        )
+        .map(drop)
+        .unwrap_err();
         let failure = ContractError::DeviceUnavailable(reason.clone()).to_string();
         // 理由の文は、種類の名前を重ねて持たない。
         assert_eq!(failure.matches("unavailable").count(), 1, "{failure}");
@@ -2903,9 +2977,90 @@ mod tests {
             let uses = Box::leak(Box::new(DisplayUses::new()));
             let display = ready(functions, uses, DEBUGGABLE);
             CREATED.take();
-            part_from(Ok(display), flags).map_err(drop).unwrap();
+            part_from(Ok(display), flags, &GlBackendOptions::default())
+                .map_err(drop)
+                .unwrap();
             let created = CREATED.take();
             assert_eq!(created[0].2.contains(&FLAGS_KHR), debug, "{flags:?}");
+        }
+    }
+
+    // TASK-2609
+    #[test]
+    fn the_gles_minor_version_of_the_descriptor_reaches_the_context() {
+        const ES_3: [i32; 2] = [0x3098, 3];
+        const MINOR: i32 = 0x30FB;
+        CLIENT_APIS.set(c"OpenGL_ES");
+        GL_VERSION_TEXT.set(c"OpenGL ES 3.2");
+        for (version, minor) in [
+            (Gles3MinorVersion::Automatic, None),
+            (Gles3MinorVersion::Version0, Some(0)),
+            (Gles3MinorVersion::Version2, Some(2)),
+        ] {
+            let mut descriptor = InstanceDescriptor::default();
+            descriptor.gl.gles_minor_version = version;
+            let display = lasting_display();
+            CREATED.take();
+            part_from(Ok(display), descriptor.flags, &descriptor.gl)
+                .map_err(drop)
+                .unwrap();
+            let mut expected = ES_3.to_vec();
+            if let Some(minor) = minor {
+                expected.extend([MINOR, minor]);
+            }
+            expected.push(EGL_CONFIG_NONE);
+            assert_eq!(CREATED.take()[0].2, expected, "{version:?}");
+        }
+    }
+
+    // TASK-2609
+    #[cfg(feature = "sync-request")]
+    #[test]
+    fn the_ignored_minor_version_is_warned_only_on_desktop_gl() {
+        let warned = DiagnosticMessage::from_log(
+            BackendKind::Gl,
+            LogKind::Warning,
+            "Ignoring specified GLES minor version as OpenGL is used",
+        );
+        for (apis, gl_version, version, expected) in [
+            (
+                c"OpenGL OpenGL_ES",
+                c"4.3",
+                Gles3MinorVersion::Version0,
+                true,
+            ),
+            (
+                c"OpenGL OpenGL_ES",
+                c"4.3",
+                Gles3MinorVersion::Version2,
+                true,
+            ),
+            (
+                c"OpenGL OpenGL_ES",
+                c"4.3",
+                Gles3MinorVersion::Automatic,
+                false,
+            ),
+            (
+                c"OpenGL_ES",
+                c"OpenGL ES 3.2",
+                Gles3MinorVersion::Version2,
+                false,
+            ),
+        ] {
+            CLIENT_APIS.set(apis);
+            GL_VERSION_TEXT.set(gl_version);
+            fn gl(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
+                part_from(Ok(lasting_display()), descriptor.flags, &descriptor.gl)
+            }
+            let mut descriptor = InstanceDescriptor::default();
+            descriptor.backends = BackendSet::GL;
+            descriptor.gl.gles_minor_version = version;
+            let parts = [(BackendKind::Gl, &gl as &PartCtor)];
+            let instance =
+                BundledInstance::from_parts(&descriptor, BackendSet::GL, &parts).expect("instance");
+            let messages = instance.enumerate_adapters().expect("adapters").messages;
+            assert_eq!(messages.contains(&warned), expected, "{apis:?} {version:?}");
         }
     }
 
@@ -2925,6 +3080,7 @@ mod tests {
         use fandhe_silicon_core::capability::BackendKind;
         use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
         use fandhe_silicon_core::error::CompletionState;
+        use fandhe_silicon_core::instance::Gles3MinorVersion;
         use fandhe_silicon_core::instance::InstanceDescriptor;
         use fandhe_silicon_core::instance_flags::InstanceFlags;
         use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode};
@@ -3222,7 +3378,9 @@ mod tests {
         fn a_real_gl_context_registers_the_debug_callback_and_releases_it() {
             let flags = InstanceFlags::VALIDATION;
             let display = open(None, flags, leaked_store()).expect("display");
-            let context = display.into_context(flags).expect("context");
+            let context = display
+                .into_context(flags, Gles3MinorVersion::Automatic)
+                .expect("context");
             let mut context = context.into_shared().expect("shared context");
             debug::receive_messages(&mut context, flags).expect("release");
             assert!(context.debug_registration().is_some());
