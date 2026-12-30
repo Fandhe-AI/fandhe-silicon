@@ -607,10 +607,11 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-graphics-device.md` | Vulkan の背後実装の描画の device の要件（TASK-870）の所在と、本リポの現状の事実・要件を照らす関数の入力と返す値・差し込みの入口・試験・完了の条件の確かめ（4/4） |
 | `docs/gl-adapter.md` | GL の背後実装の adapter の列挙（TASK-2596）・版の読み方（TASK-2603）・情報の読み方（TASK-2604）・sRGB のクリアの判定（TASK-2608）・debug の関数の選び方（TASK-2610）の所在と、模擬の部品で確かめた動き・完了の条件の確かめ（TASK-2596 の 4/4・TASK-2603 の 6/6・TASK-2604 の 6/6） |
 | `docs/gl-backend-skeleton.md` | GL の背後実装の骨格（TASK-2583）の feature・モジュール・target ごとの子と、型検査と `unsafe` の個数の試験の所在 |
-| `docs/gl-device.md` | GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）・sRGB のクリアのプログラム（TASK-2608）・名前を送るかの門（TASK-2610）・GL の関数の読み込み（TASK-2599）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2607 の 4/4・TASK-2610 の 4/4） |
+| `docs/gl-device.md` | GL の背後実装の context の順番と、device を開く処理・片付け（TASK-2607）・sRGB のクリアのプログラム（TASK-2608）・名前を送るかの門（TASK-2610）・GL の関数の読み込み（TASK-2599）の所在と、模擬で確かめた動き・完了の条件の確かめ（TASK-2607 の 4/4・TASK-2610 の 4/4・TASK-2608 の 4/4） |
 | `docs/gl-submit.md` | GL の背後実装の投入と完了の確かめ・待ち・使用中のバッファの解放（TASK-2694）の所在と、模擬で確かめた動き |
 | `docs/gl-buffer-transfer.md` | GL の背後実装のバッファの 0 クリアとコピー（TASK-2680）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-egl-context.md` | GL の背後実装の EGL の context の作成（TASK-2599）の所在と、模擬で確かめた動き・完了の条件の確かめ |
+| `docs/gl-egl-context-lifetime.md` | GL の背後実装の EGL の context の sRGB の有効化・debug のメッセージ・順番・破棄の、完了の条件の確かめ（TASK-2600） |
 | `docs/gl-pipeline-input.md` | GL の背後実装が受けるパイプラインの入力の種類の照らし（TASK-2656）の所在と動き・完了の条件の確かめ |
 | `docs/gl-egl-setup.md` | GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8） |
 | `docs/gl-command-encoder.md` | GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ |
@@ -688,7 +689,7 @@ direnv allow  # direnv を使う場合のみ。.envrc の読み込みを許可�
 | `make darwin-clippy` | `scripts/darwin-clippy.sh` | macOS 向け（`aarch64-apple-darwin`）の clippy（`-D warnings`）を Linux でも流す型検査（workspace の `--all-features` と契約の crate の `backend-metal` だけの組の 2 回）。`rustup target add aarch64-apple-darwin` が要る（未導入は失敗）。ソースは変更しない。CI の `verify` ジョブも実行する |
 | `make gl-target-check` | `scripts/gl-target-check.sh` | GL の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに出す。`x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の target（`rustup target add`）が要る（未導入は失敗）。型検査だけでリンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
 | `make test-gl-target-check` | `scripts/test-gl-target-check.sh` | `gl-target-check` 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・陽性対照）。`x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の target が要る（未導入は失敗）。依存が取得済みならネットワーク不要。リポジトリのファイルは変更しない。CI の `verify` ジョブも実行する |
-| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | Windows 向け（`x86_64-pc-windows-msvc`）の clippy（`-D warnings`）を、契約の crate の `backend-gl` だけの組で Linux でも流す型検査。`rustup target add x86_64-pc-windows-msvc` が要る（未導入は失敗）。リンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
+| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | Windows 向け（`x86_64-pc-windows-msvc`）の clippy（`-D warnings`）を、契約の crate の `backend-gl` だけの組と共通の crate の `ext-interop` だけの組で Linux でも流す型検査。`rustup target add x86_64-pc-windows-msvc` が要る（未導入は失敗）。リンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
 | `make test-gl-windows-clippy` | `scripts/test-gl-windows-clippy.sh` | `gl-windows-clippy` 自体の回帰テスト（偽の cargo・rustup と、一時 workspace の実物の cargo・陽性対照）。`x86_64-pc-windows-msvc` の target が要る（未導入は失敗）。ネットワーク不要。リポジトリのファイルは変更しない。CI の `verify` ジョブも実行する |
 | `make build-profiles` | `scripts/build-profiles.sh` | contract crate の feature の組ごとに build / clippy / test、exec・upper の feature なしと `native-blocking-wait` 付きの clippy / test（exec は `fault-injection` 付きも）、wasm32 は check（contract・exec・upper。exec は `fault-injection` 付きも）と `crates/wasm-abi` の 2 版の release ビルド、core crate は feature なしで clippy / test（target は `rust-toolchain.toml` で導入。未導入なら失敗） |
 | `make build-profiles-shard-1`・`make build-profiles-shard-2` | `scripts/build-profiles.sh --shard <n>` | `build-profiles` の分担。2 つを合わせると全部になる（CI の `build-profiles-1`・`build-profiles-2` ジョブが実行する） |

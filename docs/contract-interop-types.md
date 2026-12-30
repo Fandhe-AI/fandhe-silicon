@@ -13,7 +13,8 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 | 名前 | 種類 |
 | ---- | ---- |
 | `PhysicalGpuId` | 構造体（`device_uuid`・`driver_uuid: Option<..>` が公開。`Clone`・`Copy`） |
-| `ExternalMemoryHandle`・`ExternalSemaphoreHandle`・`ExternalImageHandle` | 構造体（フィールド非公開。`Clone`・`Copy` なし。unix では `OwnedFd` を持つ） |
+| `ExternalMemoryHandle`・`ExternalSemaphoreHandle`・`ExternalImageHandle` | 構造体（フィールド非公開。`Clone`・`Copy` なし。unix では `OwnedFd`、Windows では `OwnedHandle` を持つ） |
+| `NtHandleKind`（TASK-2129） | Windows だけ。`#[doc(hidden)]`・`#[non_exhaustive]` の enum（`OpaqueNt`・`D3D12Resource`・`D3D12Heap`） |
 | `ExportedImageHandle` | 構造体（識別子だけ。`Clone`・`Copy`） |
 | `ImportedImageHandle` | 構造体（識別子だけ。`Clone`・`Copy` なし。`import_image` の戻り値） |
 | `ExternalImageDescriptor`・`DedicatedInfo` | 構造体（公開の欄。`Clone`・`Copy`） |
@@ -29,13 +30,16 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 `ImportedSemaphoreHandle` は `crates/core/src/execution.rs` にあるものを使い、動かしていない。
 
 関係する名前のうち `BufferUsage::EXPORTABLE_DMA_BUF`（[buffer-usage-check](buffer-usage-check.md)）と `external_sync_key` モジュールは、feature `ext-interop` の裏に無い（TASK-2129）。
+`AdapterLuid` も feature の裏に無い（TASK-2129）。全 target で、`crates/core/src/adapter.rs` の `adapter` モジュールにある。構造体（8 バイト。フィールド非公開。`Clone`・`Copy`・`Eq`・`Hash`）。
 
 ## 本リポの現状
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 組み立ての口 | 4 種のハンドルとも `__backend_new`（`#[doc(hidden)]`・safe）。unix では fd を `__backend_with_fd` で載せ、`__backend_take_fd` で 1 回だけ取り出す。fd の口以外は全 target で使える | `crates/core/tests/interop_types.rs` |
+| 組み立ての口 | 4 種のハンドルとも `__backend_new`（`#[doc(hidden)]`・safe）。unix では fd を `__backend_with_fd` で載せ、`__backend_take_fd` で 1 回だけ取り出す。fd の口と Windows の NT ハンドルの口のほかは全 target で使える | `crates/core/tests/interop_types.rs` |
 | TASK-2129 のハンドルの組み立てと取り出し | 5 種とも `__backend_new`（`#[doc(hidden)]`・safe）で組み立てる。unix の 3 種は fd を `__backend_new` で受けて `into_fd` で渡し、`IpcEventHandle` は `into_bytes` で渡す。`ExternalSharedEventHandle` の中身は `__backend_into_payload`（`#[doc(hidden)]`）がハンドルを消費して取り出し、型が違えば `None` を返して中身を drop する。`IpcEventHandle`・`ShareableMemoryHandle`・`ExternalSharedEventHandle` は export 元の `Option<PhysicalGpuId>` を非公開の欄に持つ | `crates/core/tests/interop_types.rs` |
+| Windows の NT ハンドル（TASK-2129） | `ExternalMemoryHandle`・`ExternalSemaphoreHandle`・`ExternalImageHandle` は Windows の target でだけ `Option<OwnedHandle>` の非公開の欄を持つ。`__backend_with_nt` で載せ、`__backend_take_nt` で 1 回だけ取り出す（どちらも `#[doc(hidden)]`）。`ExternalMemoryHandle` は種類と組で持つ | `crates/core/tests/interop_types.rs` の `nt_ownership`（Windows の target でだけコンパイルする。`make gl-windows-clippy` が型検査する） |
+| adapter の LUID の欄（TASK-2129） | `ExternalMemoryHandle` が export 元の `Option<AdapterLuid>` を非公開の欄に持つ（`__backend_with_exporter_luid`・`__backend_exporter_luid`。全 target） | `crates/core/tests/interop_types.rs` |
 | 識別子の運び方 | `ExternalMemoryHandle`・`IpcEventHandle`・`ShareableMemoryHandle`（unix）・`ExternalSharedEventHandle` が export 元の `Option<PhysicalGpuId>` を非公開の欄に持つ。trait の既定の本体と包む型の転送は照合しない（照らしてから取り込む関数は「同一 GPU の判定」の節の表の物だけ） | 同上 |
 | 拡張の操作 | 上書きしない型では `UnsupportedExtensionDefault { op }`（`op` は操作の名前）を返す。`export_shared_event` の `Ok` の組は、1 つ目がハンドル、2 つ目がイベントの値（`u64`） | `crates/core/tests/interop_extension_defaults.rs`、`crates/core/tests/interop_types.rs`（`export_image` から `import_semaphore_timeline` までの 4 操作） |
 | `Device` の口 | 既定は `None`。`Box<dyn Device>` 越しに上書きした値が届く。既存の `Device` の実装は変更不要 | `crates/core/tests/interop_device_accessors.rs` |
@@ -71,6 +75,7 @@ feature `ext-interop` の裏。場所は `crates/core/src/interop/same_gpu.rs`�
 | `import_image_checked(interop, source_gpu, target_gpu, external, desc)` | `ExternalImageHandle` は export 元の識別子を運ばないので、export 元の識別子 `source_gpu` を引数で受ける（export 元 device の `Device::physical_gpu_id` の値を渡す前提）。`check_same_physical_gpu(source_gpu, target_gpu)` が `Ok` のときだけ `interop.import_image` を呼ぶ。拒否のときは呼ばず、ハンドルは消費される |
 | `import_semaphore_checked(interop, source_gpu, target_gpu, external)` | 同じ形で `interop.import_semaphore` の前に照らす |
 | `import_semaphore_timeline_checked(interop, source_gpu, target_gpu, external, wait_value)` | 同じ形で `interop.import_semaphore_timeline` の前に照らす |
+| `check_same_adapter_luid(left, right)`（TASK-2129） | `Option<&AdapterLuid>` を 2 つ受ける。一致は `Ok(())`、不一致は `DeviceIdentityMismatch { reason: Mismatch }`、どちらかが `None` は `Undeterminable`。上の取り込みの入口はこの関数を呼ばない |
 
 判定されない経路と信頼の水準は入口ごとに違う。
 - `import_memory_checked`: 照らす export 元の識別子は、ハンドルが運ぶ値（export 元が付けた値）。この関数は真正性を確かめない。
@@ -83,6 +88,8 @@ feature `ext-interop` の裏。場所は `crates/core/src/interop/same_gpu.rs`�
 同じファイルの追加の試験（TASK-719）: `device_uuid` の 16 バイトすべてが違う組が引数の順によらず `Mismatch` になること、第 1 引数だけ・第 2 引数だけ・両方が `None` の 3 通りがそれぞれ `Undeterminable` になること。`driver_uuid` の組は上の行の試験が受け持つ。
 
 同じファイルの追加の試験（取り込みの入口の照らし）: 計数つきのスタブが 4 つの取り込み（`import_memory`・`import_image`・`import_semaphore`・`import_semaphore_timeline`）を数え、`Mismatch`・取り込み先が `None`・export 元が `None` の拒否のそれぞれで、4 つの入口が同じ `DeviceIdentityMismatch { reason }` を返し 4 つとも 0 回であること、一致では 3 つの入口がそれぞれ自分の取り込みを 1 回だけ呼ぶこと、unix で拒否された image・semaphore・timeline semaphore のハンドルの fd が閉じること。
+
+同じファイルの追加の試験（TASK-2129）: `adapter_luids_match_only_when_every_byte_is_equal`・`a_missing_adapter_luid_is_undeterminable`・`import_memory_checked_does_not_consult_the_exporter_luid`。
 
 ```bash
 cargo test -p fandhe-silicon-core --features ext-interop --test interop_same_gpu
