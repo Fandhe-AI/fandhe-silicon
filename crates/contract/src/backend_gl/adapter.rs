@@ -15,7 +15,7 @@ use fandhe_silicon_core::device::{Device, DeviceRequest};
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::diagnostic_message::LogKind;
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
-use fandhe_silicon_core::instance::{GlBackendOptions, Gles3MinorVersion};
+use fandhe_silicon_core::instance::{GlBackendOptions, GlDebugFns, Gles3MinorVersion};
 
 use super::clear::{self, Dialect};
 use super::context::SharedContext;
@@ -49,15 +49,24 @@ pub(super) struct GlPart {
     pub(super) context: SharedContext,
     /// 列挙のたびに警告に積む文。
     warning: Option<&'static str>,
+    /// 列挙が使う、debug の関数の指定。
+    debug_fns: GlDebugFns,
 }
 
 impl GlPart {
-    /// context から、警告を持たない部品を作る。
+    /// context から、警告を持たず、debug の関数の指定が既定の部品を作る。
     pub(super) fn new(context: SharedContext) -> Self {
         Self {
             context,
             warning: None,
+            debug_fns: GlDebugFns::default(),
         }
+    }
+
+    /// debug の関数の指定を持たせる。
+    pub(super) fn with_debug_fns(mut self, debug_fns: GlDebugFns) -> Self {
+        self.debug_fns = debug_fns;
+        self
     }
 
     /// context がデスクトップの GL の部品にする。GLES への指定が既定でなければ、警告を持たせる。
@@ -72,7 +81,8 @@ impl GlPart {
     ///
     /// 順番は版・情報と、debug の関数の選び方に要る拡張の名前を読む間だけ取る。情報は、出せる context のときだけ読む。順番か印を得られないときは、外側の `Err` で理由を返す。
     fn adapter(self: Arc<Self>) -> Result<Result<Arc<GlAdapter>, Rejection>, String> {
-        self.adapter_with(DebugFns::Auto)
+        let debug_fns = DebugFns::from(self.debug_fns);
+        self.adapter_with(debug_fns)
     }
 
     /// debug の関数の使い方を指定して、`adapter` と同じことをする。
@@ -293,6 +303,23 @@ mod tests {
             let source = marks(Simulation::new(), version);
             assert_eq!(count(&source), Ok(listed), "{version:?}");
             assert_calls(&source.simulation.log(), calls);
+        }
+    }
+
+    // TASK-2609
+    #[test]
+    fn the_given_setting_chooses_the_debug_functions_of_the_listed_adapter() {
+        use DebugChoice::{Skip, Use};
+        for (setting, expected) in [
+            (GlDebugFns::Auto, Use),
+            (GlDebugFns::ForceEnabled, Use),
+            (GlDebugFns::Disabled, Skip),
+        ] {
+            let source = marks(Simulation::new(), SAMPLE.gl.version);
+            let context = SharedContext::new(source);
+            let part = Arc::new(GlPart::new(context).with_debug_fns(setting));
+            let adapter = part.adapter().unwrap().unwrap();
+            assert_eq!(adapter.debug, expected, "{setting:?}");
         }
     }
 
@@ -879,11 +906,13 @@ mod bundled_tests {
     use fandhe_silicon_core::diagnostic_message::{DiagnosticMessage, LogKind};
     use fandhe_silicon_core::instance::{BackendError, Instance, InstanceDescriptor, SyncInstance};
 
-    use super::super::simulation::{Call, EglCall, SimulatedMarks, Simulation, When};
+    use super::super::checks::rejected_before_gl;
+    use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation, When};
     use super::super::values::{GlValues, SAMPLE};
     use super::*;
     use crate::instance::BundledInstance;
     use crate::instance::part::PartCtor;
+    use fandhe_silicon_core::device::{DeviceOwnership, Profile};
 
     /// GL でない側の部品。自分と同じ中身の adapter を 1 つ返す。
     struct Metal(AdapterInfo);
@@ -1096,5 +1125,64 @@ mod bundled_tests {
                 vec![unavailable("simulated eglMakeCurrent failed: 0x3009")]
             )
         );
+    }
+
+    // TASK-2609
+    #[test]
+    fn the_debug_functions_of_the_descriptor_reach_the_device_creation() {
+        const FORCED: GlDebugFns = GlDebugFns::ForceEnabled;
+        const PLAIN: &str = "Simulated Renderer";
+        for (setting, renderer, opens) in [
+            (FORCED, Some("Mali-G78"), false),
+            (FORCED, None, false),
+            (FORCED, Some(PLAIN), true),
+            (GlDebugFns::Auto, Some("Mali-G78"), true),
+            (GlDebugFns::Auto, None, true),
+            (GlDebugFns::Auto, Some(PLAIN), true),
+            (GlDebugFns::Disabled, Some("Mali-G78"), true),
+            (GlDebugFns::Disabled, None, true),
+            (GlDebugFns::Disabled, Some(PLAIN), true),
+        ] {
+            let simulation = Simulation::new()
+                .answering(Call::Gl(GlCall::GenVertexArrays), &[1])
+                .answering(Call::Gl(GlCall::GenBuffers), &[2])
+                .answering(Call::Gl(GlCall::GenFramebuffers), &[3, 4])
+                .answering(Call::Gl(GlCall::GetError), &[0]);
+            let mut source = marks(simulation, SAMPLE.gl.version);
+            Arc::get_mut(&mut source).unwrap().values.renderer = renderer;
+            let for_part = Arc::clone(&source);
+            let gl_ctor: Box<PartCtor> = Box::new(move |descriptor| {
+                let context = SharedContext::new(Arc::clone(&for_part) as _);
+                let part = GlPart::new(context).with_debug_fns(descriptor.gl.debug_fns);
+                Ok(Arc::new(part))
+            });
+            let mut descriptor = InstanceDescriptor::default();
+            descriptor.backends = BackendSet::GL;
+            descriptor.gl.debug_fns = setting;
+            let parts = [(BackendKind::Gl, &*gl_ctor)];
+            let instance =
+                BundledInstance::from_parts(&descriptor, BackendSet::GL, &parts).unwrap();
+            let adapters = instance.enumerate_adapters().unwrap().adapters;
+            assert_eq!(adapters.len(), 1, "{setting:?} {renderer:?}");
+            let request = || {
+                adapters[0].request_device(DeviceRequest {
+                    backend: BackendKind::Gl,
+                    profile: Profile::ComputeOnly,
+                    ownership: DeviceOwnership::ProductIndependent,
+                })
+            };
+            if opens {
+                assert!(request().is_ok(), "{setting:?} {renderer:?}");
+                continue;
+            }
+            assert_eq!(
+                rejected_before_gl(&source.simulation, request),
+                ContractError::Unsupported {
+                    op: "request(forced GL debug functions)",
+                    backend: BackendKind::Gl,
+                },
+                "{renderer:?}"
+            );
+        }
     }
 }

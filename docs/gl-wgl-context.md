@@ -81,6 +81,12 @@ WGL の context はデスクトップの GL なので、記述子の `gl.gles_mi
 | ---- | ---------------- |
 | `Automatic` 以外が指定されていれば、部品の列挙が警告を返す | `a_wgl_part_warns_when_a_gles_minor_version_is_specified` |
 
+## debug の関数の指定（TASK-2609 のポインタ）
+
+| 事実 | 確かめ方（試験） |
+| ---- | ---------------- |
+| 記述子の `gl.debug_fns` は部品の列挙に届く。`ForceEnabled` は、GPU の名前が `mali` を含むか読めなければ、device の作成が `Unsupported` | `forced_debug_functions_open_no_device_on_mali_or_an_unnamed_gpu` |
+
 ## Win32 と WGL の宣言
 
 `crates/contract/src/backend_gl/wgl/system.rs` にある。Windows の target だけでコンパイルし、試験は無い（`make gl-windows-clippy` は型検査だけ）。次は、コードの形の説明。

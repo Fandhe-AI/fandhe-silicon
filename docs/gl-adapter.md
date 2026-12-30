@@ -87,13 +87,14 @@ sRGB のテクスチャを、GL の clear の代わりにシェーダーでク�
 ## debug の関数の選び方
 
 `crates/contract/src/backend_gl/debug.rs` の `DebugFns` にある（TASK-2610 のポインタ）。`#![forbid(unsafe_code)]`。
-物の名前とグループを GL に渡す関数を使うかを、列挙のときに決め、結果を adapter が持つ。指定は `Auto`・`ForceEnabled`・`Disabled` の 3 つで、`BackendPart::adapters` の列挙はいつも `Auto` を使う。
+物の名前とグループを GL に渡す関数を使うかを、列挙のときに決め、結果を adapter が持つ。指定は `Auto`・`ForceEnabled`・`Disabled` の 3 つで、`BackendPart::adapters` の列挙は、記述子の `gl.debug_fns`（`GlDebugFns`。既定は `Auto`。TASK-2609 のポインタ）を使う。
 
 | 項目 | 事実 | 試験（`backend_gl::adapter::tests`） |
 | ---- | ---- | ---- |
 | `Auto` | context が関数を持つと示し、小文字の `GL_RENDERER` が `mali` を含まないときだけ使う | `debug_functions_follow_the_setting_the_renderer_and_the_context`・`listing_chooses_the_debug_functions_automatically` |
 | `ForceEnabled` | `mali` を含む GPU では、device を開くと、GL を呼ばずに `Unsupported`。ほかの GPU では、context が関数を持つと示せば使い、示さなければ使わない | `debug_functions_follow_the_setting_the_renderer_and_the_context`・`forcing_the_debug_functions_on_mali_opens_no_device` |
 | `Disabled` | 使わない | `debug_functions_follow_the_setting_the_renderer_and_the_context` |
+| 記述子の指定 | 部品が持つ指定で列挙した adapter が選ぶ。`ForceEnabled` は、GPU の名前が `mali` を含むか読めなければ、device の作成が `Unsupported`。指定に依らず adapter は列挙する | `the_given_setting_chooses_the_debug_functions_of_the_listed_adapter`・`backend_gl::adapter::bundled_tests::the_debug_functions_of_the_descriptor_reach_the_device_creation` |
 | 関数を持つと示す条件 | デスクトップの GL 4.3 以上、GLES 3.2 以上、拡張 `GL_KHR_debug` のどれか | `the_context_offers_debug_functions_by_version_or_extension` |
 | 拡張の問い合わせ | 版だけで決まらず、答えで結果が変わるときだけ読む | `extensions_are_read_only_when_they_change_the_choice` |
 | 読めないとき | `GL_RENDERER` が読めなければ `mali` を含むときと同じ。拡張の名前が 1 つでも読めなければ、拡張は無いものとする | `an_unreadable_string_never_turns_the_debug_functions_on` |

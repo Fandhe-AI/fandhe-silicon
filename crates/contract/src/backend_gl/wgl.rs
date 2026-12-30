@@ -68,7 +68,11 @@ fn part_of(
     });
     match context {
         Ok(context) => Ok(Arc::new(LoggedPart {
-            inner: Arc::new(GlPart::new(context).on_desktop(options)),
+            inner: Arc::new(
+                GlPart::new(context)
+                    .with_debug_fns(options.debug_fns)
+                    .on_desktop(options),
+            ),
             failures,
             received: None,
         })),
@@ -81,7 +85,11 @@ fn part_of(
 mod tests {
     use std::sync::{Mutex, PoisonError};
 
-    use fandhe_silicon_core::instance::Gles3MinorVersion;
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::instance::{
+        GlDebugFns, Gles3MinorVersion, MemoryBudgetThresholds, ShaderLogOptions,
+    };
 
     use super::super::context::{Held, MarkSource};
     use super::super::debug::is_registered;
@@ -91,12 +99,12 @@ mod tests {
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation};
     use super::super::values::{GlValues, SAMPLE};
     use super::*;
+    use crate::instance::part::PartContext;
     #[cfg(feature = "sync-request")]
     use crate::instance::{BundledInstance, part::PartCtor};
     #[cfg(feature = "sync-request")]
     use fandhe_silicon_core::{
         backend_set::BackendSet,
-        capability::BackendKind,
         diagnostic_message::{DiagnosticMessage, LogKind},
         instance::{InstanceDescriptor, SyncInstance},
     };
@@ -152,11 +160,17 @@ mod tests {
     }
 
     fn source(stuck: bool) -> (Source, Arc<SimulatedMarks>) {
+        source_named(stuck, SAMPLE.gl.renderer)
+    }
+
+    /// GPU の名前を指定する `source`。
+    fn source_named(stuck: bool, renderer: Option<&'static str>) -> (Source, Arc<SimulatedMarks>) {
         let marks = Arc::new(SimulatedMarks {
             simulation: Simulation::new(),
             values: GlValues {
                 version: Some("4.6"),
                 extensions: &[],
+                renderer,
                 ..SAMPLE.gl
             },
         });
@@ -331,6 +345,40 @@ mod tests {
                 warnings.iter().any(|w| w == warned),
                 expected,
                 "{version:?}"
+            );
+        }
+    }
+
+    // TASK-2609
+    #[test]
+    fn forced_debug_functions_open_no_device_on_mali_or_an_unnamed_gpu() {
+        for renderer in [Some("Mali-G78"), None] {
+            let (source, _) = source_named(false, renderer);
+            let shared = SharedContext::new(Arc::new(source));
+            let mut options = GlBackendOptions::default();
+            options.debug_fns = GlDebugFns::ForceEnabled;
+            let part = part_of(Ok(shared), InstanceFlags::empty(), leaked_store(), &options)
+                .map_err(drop)
+                .unwrap();
+            let adapters = part.adapters().unwrap().adapters;
+            assert_eq!(adapters.len(), 1, "{renderer:?}");
+            let request = DeviceRequest {
+                backend: BackendKind::Gl,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            };
+            let context = PartContext {
+                flags: InstanceFlags::empty(),
+                memory_budget_thresholds: MemoryBudgetThresholds::default(),
+                shader_log: ShaderLogOptions::default(),
+            };
+            assert_eq!(
+                adapters[0].create_device(request, context).err(),
+                Some(ContractError::Unsupported {
+                    op: "request(forced GL debug functions)",
+                    backend: BackendKind::Gl,
+                }),
+                "{renderer:?}"
             );
         }
     }

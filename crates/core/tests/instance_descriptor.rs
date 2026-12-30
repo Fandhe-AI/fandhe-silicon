@@ -3,7 +3,7 @@
 use fandhe_silicon_core::backend_set::BackendSet;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::{
-    Gles3MinorVersion, InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
+    GlDebugFns, Gles3MinorVersion, InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
@@ -54,8 +54,12 @@ fn values_differing_in_one_field_are_not_equal() {
     log_bytes.shader_log.buffer_bytes = 1;
     let mut gl = base.clone();
     gl.gl.gles_minor_version = Gles3MinorVersion::Version0;
+    let mut gl_debug = base.clone();
+    gl_debug.gl.debug_fns = GlDebugFns::Disabled;
 
-    let all = [base, backends, flags, creation, loss, log, log_bytes, gl];
+    let all = [
+        base, backends, flags, creation, loss, log, log_bytes, gl, gl_debug,
+    ];
     for (i, a) in all.iter().enumerate() {
         for (j, b) in all.iter().enumerate() {
             assert_eq!(a == b, i == j, "{i} {j}");
@@ -110,5 +114,20 @@ fn the_gles_minor_version_is_automatic_by_default_and_keeps_an_assigned_value() 
     for version in [Gles3MinorVersion::Version0, Gles3MinorVersion::Version2] {
         d.gl.gles_minor_version = version;
         assert_eq!(d.gl.gles_minor_version, version);
+    }
+}
+
+// TASK-2609
+#[test]
+fn the_debug_functions_are_automatic_by_default_and_keep_an_assigned_value() {
+    let mut d = InstanceDescriptor::default();
+    assert_eq!(d.gl.debug_fns, GlDebugFns::Auto);
+    for setting in [
+        GlDebugFns::ForceEnabled,
+        GlDebugFns::Disabled,
+        GlDebugFns::Auto,
+    ] {
+        d.gl.debug_fns = setting;
+        assert_eq!(d.gl.debug_fns, setting);
     }
 }
