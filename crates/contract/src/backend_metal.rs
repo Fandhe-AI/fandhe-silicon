@@ -85,7 +85,7 @@
 //! `create_pipeline`（TASK-773 のポインタ。`Device::compute()` から届く）は MSL のソースから compute パイプライン状態を作り、パイプラインの表に
 //! `layout` の写しと一緒に置く。コンパイルのオプション付きの 2 つの入力も受け付ける（TASK-774 のポインタ）。function constant の設定の `unsafe` ブロックは 1 つで、記録とは関係しない。
 //! `create_pipeline` の MSL のコンパイルの手順は `compile_function` にあり、`reflect_function` は同じ手順で作った関数から reflection 付きでパイプライン状態を作って、引数の数とバッファの引数ごとの slot・バイト長・型を取り出す（TASK-493 のポインタ）。
-//! キャッシュキーの口（`pipeline_cache_key`。TASK-501 のポインタ）は MSL の 4 つの入力でキーを返し、パイプラインを作らない。
+//! キャッシュキーの口（`pipeline_cache_key`。TASK-501・TASK-1635 のポインタ）は MSL の 4 つの入力と `Wgsl` でキーを返し、パイプラインを作らない。
 //! パイプラインのキャッシュの口（`Device::pipeline_caches`。TASK-506 のポインタ）は、GPU の世代と macOS の版が線に届く device だけで動き、中身を一時の置き場のファイル越しに取り出して封筒を付ける。
 //! 投入済みの表は device の錠の中に置き、記録先の後始末の hook は記録先の表だけを握る。描画の記録先の hook は、捨てられた識別子の一覧だけを握る。
 //! `on_complete` の登録の表は投入済みの表と同じ錠の中に置き、callback は錠を放してから呼ぶ。
@@ -235,7 +235,9 @@ use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_STENCIL8,
 };
 use fandhe_silicon_core::value_key::ValueKey;
-use fandhe_silicon_core::wgsl::{ValidatedCompute, validate_compute_for_slots};
+use fandhe_silicon_core::wgsl::{
+    __BACKEND_MSL_TRANSLATOR_VERSION, ValidatedCompute, validate_compute_for_slots,
+};
 #[cfg(all(target_os = "macos", feature = "graphics"))]
 use objc2_metal::MTLOrigin;
 
@@ -250,6 +252,10 @@ mod shader_log;
 // 追加の queue の順序の判定（TASK-326 のポインタ）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod multi_queue;
+
+// 検証を有効にした投入の報告の判定と説明（TASK-1570 のポインタ）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod validation_report;
 
 use self::indirect_dispatch::DispatchGrid;
 
@@ -492,15 +498,43 @@ fn specialization_tag(entry_point: &str, constants: &[FunctionConstant]) -> Opti
     Some(tag)
 }
 
+/// `Wgsl` のキーの `options_hash` の材料。`TranslatedMsl::as_input` が渡す数学モードと、
+/// `Wgsl` の既定の選択（`WgslOptions::new()`）の繰り返しの上限に合わせる。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const METAL_WGSL_CACHE_OPTIONS: &str = "math_mode=Safe;loop_bounding=true";
+
+/// `Wgsl` の入力のキーを組み立てる（TASK-1635）。検証も変換もせず、device にも Metal の API にも触らない。
+///
+/// `compiler_id` は `"wgsl-msl"`、`compiler_version` は `translator_version`、`driver_version` は `version`。
+/// `target` は `"metal-msl"`。`source_hash`・`options_hash` は `source`・`options` の `sha256_u64`、
+/// `specialization_hash` は `entry=<入口名>` の `sha256_u64`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_wgsl_cache_key(
+    source: &str,
+    entry_point: &str,
+    bounds_checked: bool,
+    translator_version: u64,
+    options: &str,
+    version: u64,
+) -> CacheKey {
+    CacheKey {
+        source_hash: sha256_u64(source.as_bytes()),
+        compiler_id: "wgsl-msl",
+        compiler_version: translator_version,
+        target: "metal-msl",
+        options_hash: sha256_u64(options.as_bytes()),
+        bounds_checked,
+        specialization_hash: sha256_u64(format!("entry={entry_point}").as_bytes()),
+        driver_version: Some(version),
+    }
+}
+
 /// `pipeline_cache_key` のキーを組み立てる。device にも Metal の API にも触らない。
 ///
-/// MSL の 4 つの入力（`Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`）で `Some` を返し、
+/// MSL の 4 つの入力（`Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`）と `Wgsl` で `Some` を返し、
 /// ほかの入力と、知らない数学モード・関数の精度・定数の値の型を含む入力は `None` を返す。
-/// `compiler_id` は `"metal"`、`target` は `"metal-msl"`、`source_hash` はソースの `sha256_u64`。
-/// `options_hash` は、`Msl`・`MslSpecialized` が `fast-math(default)`、`MslWithOptions` が `math_mode=<語>`、
-/// `MslSpecializedWithOptions` が `math_mode=<語>;float_functions=<語>` の `sha256_u64`。
-/// `specialization_hash` は `specialization_tag` の `sha256_u64`。`compiler_version` と `driver_version` は
-/// どちらも `version`（`cache_key_version` の値）。`bounds_checked` は引数の値。
+/// `version` は `cache_key_version` の値、`bounds_checked` は引数の値がそのまま入る。
+/// `Wgsl` の欄は `metal_wgsl_cache_key`、MSL の入力の欄は `docs/pipeline-cache-key.md`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn metal_cache_key(
     input: &PipelineInput<'_>,
@@ -549,6 +583,19 @@ pub(crate) fn metal_cache_key(
             ),
             specialization_tag(entry_point, function_constants)?,
         ),
+        PipelineInput::Wgsl {
+            source,
+            entry_point,
+        } => {
+            return Some(metal_wgsl_cache_key(
+                source,
+                entry_point,
+                bounds_checked,
+                __BACKEND_MSL_TRANSLATOR_VERSION,
+                METAL_WGSL_CACHE_OPTIONS,
+                version,
+            ));
+        }
         _ => return None,
     };
     Some(CacheKey {
@@ -2708,7 +2755,14 @@ struct Submissions<G, C = Callback> {
     /// CPU の解決の失敗は command buffer の状態に出ないので、番号で引き継ぐ。解決に連ならない投入は載らない。
     /// 行は回収で消す。
     linked: HashMap<u64, Vec<u64>>,
+    /// 回収で列を 1 つ表から外すたびに呼ぶ。残った列を渡す。外した列を落とす前に、表の錠の中で呼ばれる。
+    #[cfg(any(test, feature = "shader-validation"))]
+    released: Option<ReleaseHook<G>>,
 }
+
+/// `Submissions` の回収の後に呼ぶ物。引数は未回収の列の表。
+#[cfg(any(test, feature = "shader-validation"))]
+type ReleaseHook<G> = Box<dyn Fn(&BTreeMap<u64, G>) + Send>;
 
 /// 失敗として回収した通し番号の集合。説明を持つ失敗は説明も持ち、回収の後も読める。
 /// 件数は失敗の件数と同じで、説明の記憶もその範囲に収まる。
@@ -2768,7 +2822,15 @@ impl<G, C> Submissions<G, C> {
             armed: HashMap::new(),
             added_queues: BTreeMap::new(),
             linked: HashMap::new(),
+            #[cfg(any(test, feature = "shader-validation"))]
+            released: None,
         }
+    }
+
+    /// 回収で列を 1 つ外すたびに呼ぶ物を置く。
+    #[cfg(any(test, feature = "shader-validation"))]
+    fn on_release(&mut self, hook: impl Fn(&BTreeMap<u64, G>) + Send + 'static) {
+        self.released = Some(Box::new(hook));
     }
 
     /// 確定する投入を連なりの表に載せる。`dependencies` は答えを引き継ぐ先の番号、`resolves` はこの投入が CPU の解決を持つか。
@@ -3137,10 +3199,16 @@ impl<G, C> Submissions<G, C> {
                     self.failed.insert_with_detail(sequence, detail);
                 }
             }
-            self.pending.pop_first();
+            // 外した列は、この回の終わりまで持つ。
+            let _popped = self.pending.pop_first();
             self.linked.remove(&sequence);
             self.added_queues.remove(&sequence);
             self.watermark = sequence;
+            // 1 つ外すたびに呼ぶ。後の列の分類が panic しても登録を残さず、列の物が解放される前に番地の登録を消す。
+            #[cfg(any(test, feature = "shader-validation"))]
+            if let Some(released) = &self.released {
+                released(&self.pending);
+            }
         }
         None
     }
@@ -3667,6 +3735,46 @@ fn wait_result(state: CompletionState, detail: Option<&str>) -> Result<(), Contr
             backend: BackendKind::Metal,
             detail: "submission is still pending after the wait".into(),
         }),
+    }
+}
+
+/// `poll` が `Pending` でない値を返すまで 1 ms 間隔で呼ぶ。`limit` を過ぎても `Pending` なら `None`。
+///
+/// 期限が 0 でも 1 回は呼ぶ。期限付きの `wait_blocking` が使う。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn poll_until(
+    limit: std::time::Duration,
+    mut poll: impl FnMut() -> CompletionState,
+) -> Option<CompletionState> {
+    let started = std::time::Instant::now();
+    loop {
+        match poll() {
+            CompletionState::Pending => {}
+            done => return Some(done),
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= limit {
+            return None;
+        }
+        std::thread::sleep((limit - elapsed).min(std::time::Duration::from_millis(1)));
+    }
+}
+
+/// `wait_result` に、検証の報告を足した値。
+///
+/// `report` はその投入の command buffer 自身の報告で、あれば失敗した投入は `ValidationFailed` にする。
+/// 連なる先の報告で失敗した投入には `report` が無いので、`wait_result` のとおり。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn reported_wait_result(
+    state: CompletionState,
+    detail: Option<&str>,
+    report: Option<String>,
+) -> Result<(), ContractError> {
+    match (state, report) {
+        (CompletionState::Lost, Some(message)) => Err(ContractError::ValidationFailed(message)),
+        (state, _) => wait_result(state, detail),
     }
 }
 
@@ -23487,9 +23595,10 @@ mod imp {
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
-    #[cfg(feature = "native-blocking-wait")]
-    use super::{WaitedState, blocking_read_result, judge_read, wait_result};
+    use super::{WaitedState, validation_report::ValidationWatch};
     use super::{WgslDispatch, check_wgsl_dispatch};
+    #[cfg(feature = "native-blocking-wait")]
+    use super::{blocking_read_result, judge_read, poll_until, reported_wait_result};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::map_ledger::MapLedger;
@@ -23504,8 +23613,8 @@ mod imp {
     use fandhe_silicon_core::execution::ConstantBinding;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::graphics::{
-        CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
-        RenderEncoder, ScissorRect, Viewport,
+        CompareFunction, DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat,
+        IndexedDrawRange, PixelFormat, RenderEncoder, ScissorRect, Viewport,
     };
     use fandhe_silicon_core::instance::MemoryBudgetThresholds;
     #[cfg(feature = "native-blocking-wait")]
@@ -25884,6 +25993,9 @@ mod imp {
         /// 識別子から、パイプラインの中身の出どころへの表。`map` と同じ錠の下で同時に入れ、投入の時の照らしが読む。
         /// 破棄の口も上限も無いのは `map` と同じ。
         origins: HashMap<u64, PipelineOrigin>,
+        /// 検証を有効にして作ったパイプラインの識別子。これを使う投入だけ、完了の後にログを読む（TASK-1570 のポインタ）。
+        #[cfg(feature = "shader-validation")]
+        validated: HashSet<u64>,
         /// 識別子から描画のパイプラインへの表（TASK-842 のポインタ）。`map` とは別なので、描画の handle を
         /// dispatch に渡すと `map` に無い handle として拒まれる。破棄の口も上限も無いのは `map` と同じ。
         #[cfg(feature = "graphics")]
@@ -26064,6 +26176,9 @@ mod imp {
         on_queue_wait: Mutex<Option<QueueWaitHook>>,
         /// 次に作る追加の queue の番号。
         next_queue: AtomicU64,
+        /// 検証を有効にした投入の、ログの報告を待つ command buffer の表（TASK-1570 のポインタ）。
+        /// 錠はほかの錠を取らない葉で、投入済みの表の錠の中から取る。回収で外れた列の登録は、投入済みの表が消させる。
+        report_watch: Arc<ValidationWatch>,
         /// シェーダーのログの受け取り。受け取らない device は `None` で、ログの状態も受け皿も作らない。
         /// 欄は宣言の順に落ちる。ログの状態を使うキューとコマンドバッファより後に落とすので、最後の欄に置く。
         shader_log: Option<ShaderLog>,
@@ -26200,8 +26315,46 @@ mod imp {
     /// 列の各コマンドバッファの `status()` を写して、列の状態を求める。ロストの印は立てない。
     ///
     /// 回収する分類は、印を立てる `MetalDevice::observe_group` を使う。
-    fn group_state(group: &Vec<CommandBuffer>) -> GroupState {
-        submission_state_of(group.iter().map(buffer_state))
+    ///
+    /// 検証を有効にした投入の報告は、`watch` の判定に通す（`judged_state`）。
+    fn group_state(watch: &ValidationWatch, group: &Vec<CommandBuffer>) -> GroupState {
+        submission_state_of(group.iter().map(|buffer| judged_state(watch, buffer)))
+    }
+
+    /// コマンドバッファ 1 つの、投入の状態に使う値。`status()` に検証の報告の判定を掛ける。
+    fn judged_state(watch: &ValidationWatch, buffer: &CommandBuffer) -> BufState {
+        watch.judge(resolve_key(buffer), buffer_state(buffer))
+    }
+
+    /// 完了の通知の結果を待つ時間の残り。区切りは `REPORT_WAIT` の説明のとおり。
+    #[cfg(feature = "shader-validation")]
+    type ReportBudget = std::cell::Cell<std::time::Duration>;
+    /// 報告を待たないビルドの、中身の無い値。
+    #[cfg(not(feature = "shader-validation"))]
+    struct ReportBudget;
+
+    fn report_budget() -> ReportBudget {
+        #[cfg(feature = "shader-validation")]
+        {
+            ReportBudget::new(super::validation_report::REPORT_WAIT)
+        }
+        #[cfg(not(feature = "shader-validation"))]
+        {
+            ReportBudget
+        }
+    }
+
+    /// `waitUntilCompleted` が戻った command buffer の、完了の通知の結果を `budget` の残りまで待つ。
+    ///
+    /// ふつうは、待ちが戻った時点で通知は終わっている。`Error` で終わった物は状態が失敗を決めるので待たない。
+    /// 投入済みの表の錠を持たずに呼ぶ。
+    fn seal_report(watch: &ValidationWatch, buffer: &CommandBuffer, budget: &ReportBudget) {
+        #[cfg(feature = "shader-validation")]
+        if buffer.status() == MTLCommandBufferStatus::Completed {
+            watch.seal(resolve_key(buffer), budget);
+        }
+        #[cfg(not(feature = "shader-validation"))]
+        let _ = (watch, buffer, budget);
     }
 
     /// コマンドバッファ 1 つの `status()` を写す。
@@ -27003,7 +27156,7 @@ mod imp {
                     if loss {
                         self.loss_seen.store(true, Ordering::Release);
                     }
-                    state
+                    self.report_watch.judge(resolve_key(buffer), state)
                 })
                 .collect();
             self.settled_state(group, submission_state_of(states))
@@ -27014,7 +27167,7 @@ mod imp {
         /// 投入済みの表の錠の中から呼ばれる。完了と見えた列を、解決を済ませずに利用者へ返す経路を作らないため、
         /// 解決の予定を持ちうる列の分類は、`group_state` ではなくこの関数か `observe_group` を通す。
         fn group_state_settled(&self, group: &Vec<CommandBuffer>) -> GroupState {
-            self.settled_state(group, group_state(group))
+            self.settled_state(group, group_state(&self.report_watch, group))
         }
 
         /// 列の分類 `observed` が完了なら、その列の CPU の解決（標本の入れ物から読んだ値を解決先へ置く）を 1 回だけ済ませる。
@@ -27066,8 +27219,10 @@ mod imp {
                 if waiting.is_empty() {
                     return;
                 }
+                let budget = report_budget();
                 for buffer in &waiting {
                     buffer.waitUntilCompleted();
+                    seal_report(&self.report_watch, buffer, &budget);
                 }
                 for buffer in &waiting {
                     self.observe_group(std::slice::from_ref(buffer));
@@ -27265,8 +27420,10 @@ mod imp {
 
         /// 列の全部の command buffer と、その解決が頼る先の投入の終わりを待つ。期限は無い。どの錠も持たない所から呼ぶ。
         fn wait_group(&self, group: &[CommandBuffer]) {
+            let budget = report_budget();
             for buffer in group {
                 buffer.waitUntilCompleted();
+                seal_report(&self.report_watch, buffer, &budget);
             }
             // 解決を含む投入は、依存の投入が GPU で終わるまで完了と答えないので、それも待つ（確定していない依存は待たない）。
             let deps = match group.first() {
@@ -27280,6 +27437,7 @@ mod imp {
             };
             for dep in &deps {
                 dep.waitUntilCompleted();
+                seal_report(&self.report_watch, dep, &budget);
             }
         }
 
@@ -27412,9 +27570,8 @@ mod imp {
                 let mut reads = self.lock_reads();
                 let subs = self.lock_submissions();
                 let current = self.current_generation();
-                let settled = reads.take_settled(current, |sequence| {
-                    subs.waited_state(sequence, |group| self.group_state_settled(group))
-                });
+                let settled =
+                    reads.take_settled(current, |sequence| self.waited_in(&subs, sequence));
                 // 内容を読み出すまで、upload が通らないようにする。
                 reads.hold_delivering(
                     settled
@@ -27443,9 +27600,7 @@ mod imp {
             let mut waits = self.lock_map_waits();
             let subs = self.lock_submissions();
             let current = self.current_generation();
-            waits.take_settled(current, |sequence| {
-                subs.waited_state(sequence, |group| self.group_state_settled(group))
-            })
+            waits.take_settled(current, |sequence| self.waited_in(&subs, sequence))
         }
 
         /// 対応付けの結果を決め、状態を進めるか取り下げる。どの錠も持たずに呼ぶ。
@@ -27602,7 +27757,7 @@ mod imp {
             let current = self.current_generation();
             Ok(list
                 .register(id, generation, current, waits, request, |sequence| {
-                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                    self.waited_in(&subs, sequence)
                 })
                 .map(|(request, outcome)| (id, request, outcome)))
         }
@@ -27762,9 +27917,8 @@ mod imp {
                 let mut reads = self.lock_reads();
                 let subs = self.lock_submissions();
                 let current = self.current_generation();
-                let settled = reads.take_settled(current, |sequence| {
-                    subs.waited_state(sequence, |group| self.group_state_settled(group))
-                });
+                let settled =
+                    reads.take_settled(current, |sequence| self.waited_in(&subs, sequence));
                 // 内容を読み出すまで、upload が通らないようにする。
                 reads.hold_delivering(
                     settled
@@ -27794,11 +27948,27 @@ mod imp {
             }
         }
 
+        /// 投入済みの表の `waited_state`。失敗の説明が表に無ければ、検証の報告の説明を載せる。
+        ///
+        /// 表の錠を持つ所から呼ぶ。
+        fn waited_in(
+            &self,
+            subs: &Submissions<Vec<CommandBuffer>>,
+            sequence: u64,
+        ) -> WaitedState<Option<String>> {
+            match subs.waited_state(sequence, |group| self.group_state_settled(group)) {
+                WaitedState::Failed(None) => {
+                    WaitedState::Failed(self.report_watch.report_of(sequence))
+                }
+                other => other,
+            }
+        }
+
         /// 失敗した投入の説明（差し込みの失敗の物か、引き継いだ物）。錠は読む間だけ持つ。
         #[cfg(feature = "native-blocking-wait")]
         fn failure_detail_of(&self, sequence: u64) -> Option<String> {
             let subs = self.lock_submissions();
-            match subs.waited_state(sequence, |group| self.group_state_settled(group)) {
+            match self.waited_in(&subs, sequence) {
                 WaitedState::Failed(detail) => detail,
                 _ => None,
             }
@@ -28071,6 +28241,9 @@ mod imp {
             }
             // encoder を開く前に、失敗しうる変換と表の引き直しを済ませる。
             let mut steps: Vec<Step> = Vec::new();
+            // 検証を有効にして作ったパイプラインを 1 つでも使う投入か。
+            #[cfg(feature = "shader-validation")]
+            let mut validated = false;
             // この投入の中で、積んだ順に標本を取る添字。後の解決が、取った添字の区間だけを解決するのに使う。
             let mut written_in_submission: HashSet<(u64, u32)> = HashSet::new();
             // この投入の完了の後に CPU が行う解決。記録の順。
@@ -28081,6 +28254,12 @@ mod imp {
                     match segment {
                         RecordSegment::Compute(dispatches) => {
                             let groups = prepare_groups(&buffers, &pipelines, vec![dispatches])?;
+                            #[cfg(feature = "shader-validation")]
+                            {
+                                validated |= groups.iter().flatten().any(|dispatch| {
+                                    pipelines.validated.contains(&dispatch.pipeline_id)
+                                });
+                            }
                             steps.push(Step::Compute(encode_plan(
                                 groups,
                                 |dispatch| dispatch.pipeline_id,
@@ -28267,7 +28446,7 @@ mod imp {
             let (upstream, inherited_failure) = subs.inherited(
                 after.iter().chain(&earlier.sequences).copied(),
                 |group| self.group_state_settled(group),
-                buffer_state,
+                |item| judged_state(&self.report_watch, item),
                 |a, b| resolve_key(a) == resolve_key(b),
             );
             // 門の上限の見張りを始めてから確定する。始められなければ確定せず、仕込みも残す。
@@ -28318,6 +28497,12 @@ mod imp {
             let mut group = vec![buffer.clone()];
             group.extend(upstream);
             subs.pending.insert(sequence, group);
+            // 確定の前に、ログを読む完了の通知を登録する。表の錠の中なので、登録の前の列を分類する呼び出しは無い。
+            #[cfg(feature = "shader-validation")]
+            if validated {
+                let cell = self.report_watch.watch(resolve_key(&buffer), sequence);
+                pipeline_validation_report::report_on_completion(&buffer, cell);
+            }
             subs.attach_armed_failure(sequence);
             if let Some(detail) = inherited_failure {
                 subs.armed.entry(sequence).or_insert(detail);
@@ -28408,6 +28593,17 @@ mod imp {
                     .to_string(),
                 &device.name().to_string(),
             );
+            let report_watch = Arc::new(ValidationWatch::new());
+            #[cfg_attr(not(feature = "shader-validation"), allow(unused_mut))]
+            let mut submissions: Submissions<Vec<CommandBuffer>> = Submissions::new();
+            // 回収で列が外れたら、どの列も持たない command buffer の登録を消す。
+            #[cfg(feature = "shader-validation")]
+            {
+                let watch = Arc::clone(&report_watch);
+                submissions.on_release(move |pending| {
+                    watch.retain_referenced(pending.values().flatten().map(resolve_key));
+                });
+            }
             let mut created = Self {
                 id,
                 generation: AtomicU64::new(generation),
@@ -28450,11 +28646,14 @@ mod imp {
                     map: IdMap::default(),
                     entry_names: HashMap::new(),
                     origins: HashMap::new(),
+                    #[cfg(feature = "shader-validation")]
+                    validated: HashSet::new(),
                     #[cfg(feature = "graphics")]
                     render: HashMap::new(),
                 }),
                 open: Arc::new(OpenEncoders::new()),
-                submissions: Mutex::new(Submissions::new()),
+                submissions: Mutex::new(submissions),
+                report_watch,
                 #[cfg(test)]
                 on_queue_wait: Mutex::new(None),
                 next_queue: AtomicU64::new(1),
@@ -28684,27 +28883,17 @@ mod imp {
                     // ロストの照らし（`check_not_lost`）。
                     self.check_not_lost()?;
                     let detail = self.failure_detail_of(token.sequence);
-                    wait_result(done, detail.as_deref())
+                    let report = self.report_watch.report_of(token.sequence);
+                    reported_wait_result(done, detail.as_deref(), report)
                 }
                 Some(limit) => {
-                    let started = std::time::Instant::now();
-                    loop {
-                        match self.poll_state(token) {
-                            CompletionState::Pending => {}
-                            done => {
-                                self.check_not_lost()?;
-                                let detail = self.failure_detail_of(token.sequence);
-                                return wait_result(done, detail.as_deref());
-                            }
-                        }
-                        let elapsed = started.elapsed();
-                        if elapsed >= limit {
-                            return Err(ContractError::Timeout);
-                        }
-                        std::thread::sleep(
-                            (limit - elapsed).min(std::time::Duration::from_millis(1)),
-                        );
-                    }
+                    let Some(done) = poll_until(limit, || self.poll_state(token)) else {
+                        return Err(ContractError::Timeout);
+                    };
+                    self.check_not_lost()?;
+                    let detail = self.failure_detail_of(token.sequence);
+                    let report = self.report_watch.report_of(token.sequence);
+                    reported_wait_result(done, detail.as_deref(), report)
                 }
             }
         }
@@ -28784,7 +28973,7 @@ mod imp {
             let outcome = {
                 let subs = self.lock_submissions();
                 judge_read(src.__backend_generation(), current, &waits, |sequence| {
-                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                    self.waited_in(&subs, sequence)
                 })
             };
             blocking_read_result(outcome, current)?;
@@ -29249,21 +29438,28 @@ mod imp {
                     .unwrap_or_else(|e| e.into_inner()),
             );
             let failed = &failed;
+            let validation = &self.report_watch;
             let generation = self.generation.load(Ordering::Acquire);
             let subs = self
                 .submissions
                 .get_mut()
                 .unwrap_or_else(|e| e.into_inner());
+            let budget = report_budget();
             finish_all(
                 subs,
                 generation,
                 |group| {
                     for buffer in group {
                         buffer.waitUntilCompleted();
+                        seal_report(validation, buffer, &budget);
                     }
                 },
                 |group: &Vec<CommandBuffer>| {
-                    fail_if_listed(failed, group.first().map(resolve_key), group_state(group))
+                    fail_if_listed(
+                        failed,
+                        group.first().map(resolve_key),
+                        group_state(validation, group),
+                    )
                 },
                 |callback: Callback, state| callback(state),
             );
@@ -29877,6 +30073,19 @@ mod imp {
                         buffer.waitUntilCompleted();
                     }
                 });
+                // 表の錠を放してから、完了の通知の結果を待つ。
+                let waited: Vec<CommandBuffer> = d
+                    .lock_submissions()
+                    .pending
+                    .values()
+                    .flatten()
+                    .filter(|buffer| dep_finished(buffer))
+                    .cloned()
+                    .collect();
+                let budget = report_budget();
+                for buffer in &waited {
+                    seal_report(&d.report_watch, buffer, &budget);
+                }
             };
             #[cfg(feature = "fault-injection")]
             let notify = |d: &Self| {
@@ -31671,9 +31880,9 @@ mod imp {
             )
         }
 
-        /// MSL の 4 つの入力のキャッシュキーを返す（TASK-501 のポインタ）。パイプラインは作らない。
+        /// MSL の 4 つの入力と `Wgsl` のキャッシュキーを返す（TASK-501・TASK-1635 のポインタ）。パイプラインは作らない。
         ///
-        /// 欄の作り方は `metal_cache_key`。`compiler_version`・`driver_version` は、OS の版の文字列
+        /// 欄の作り方は `metal_cache_key`。`driver_version` と MSL の入力の `compiler_version` は、OS の版の文字列
         /// （`NSProcessInfo` の `operatingSystemVersionString`）と device 名（`MTLDevice::name`）から作る。
         /// ログを受け取る device のキーは `logging_cache_key` で分ける。
         fn pipeline_cache_key(
@@ -34326,6 +34535,22 @@ mod imp {
             )
         }
 
+        fn draw_range(
+            &self,
+            _encoder: &mut RenderEncoder,
+            _range: DrawRange,
+        ) -> Result<(), ContractError> {
+            graphics_unsupported("draw_range")
+        }
+
+        fn draw_indexed(
+            &self,
+            _encoder: &mut RenderEncoder,
+            _range: IndexedDrawRange,
+        ) -> Result<(), ContractError> {
+            graphics_unsupported("draw_indexed")
+        }
+
         fn draw_mesh_tasks(
             &self,
             _encoder: &mut RenderEncoder,
@@ -34734,7 +34959,7 @@ mod imp {
                     current,
                     waits,
                     request,
-                    |sequence| subs.waited_state(sequence, |group| self.group_state_settled(group)),
+                    |sequence| self.waited_in(&subs, sequence),
                 )))
             });
             match checked {
@@ -35527,6 +35752,8 @@ mod imp {
     // 指定したパイプラインにだけ検証を効かせる作成（TASK-1570 のポインタ）。
     #[cfg(feature = "shader-validation")]
     mod pipeline_validation;
+    #[cfg(feature = "shader-validation")]
+    mod pipeline_validation_report;
 
     mod transient_heap;
 
@@ -42748,8 +42975,8 @@ mod imp {
             );
         }
 
-        /// 4 つの MSL の入力のキーが、組み立ての関数とこの device の版の値から決まる値と同じで、
-        /// MSL でない入力は `None`（TASK-501 のポインタ）。
+        /// 4 つの MSL の入力と `Wgsl` のキーが、組み立ての関数とこの device の版の値から決まる値と同じで、
+        /// `WgslWithOptions` は `None`（TASK-501・TASK-1635 のポインタ）。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn pipeline_cache_key_of_each_msl_input_matches_the_pure_key() {
@@ -42792,7 +43019,17 @@ mod imp {
                 source: "",
                 entry_point: "k",
             };
-            assert!(device.pipeline_cache_key(&wgsl, false).is_none());
+            for bounds_checked in [false, true] {
+                let key = device.pipeline_cache_key(&wgsl, bounds_checked);
+                assert!(key.is_some());
+                assert_eq!(key, metal_cache_key(&wgsl, bounds_checked, version));
+            }
+            let with_options = PipelineInput::WgslWithOptions {
+                source: "",
+                entry_point: "k",
+                options: fandhe_silicon_core::shader_runtime_checks::WgslOptions::new(),
+            };
+            assert!(device.pipeline_cache_key(&with_options, false).is_none());
             assert!(device.lock_pipelines().map.is_empty());
         }
     }
@@ -57418,6 +57655,25 @@ mod precheck_tests {
     }
 
     #[test]
+    fn only_the_own_report_of_a_failed_submission_is_a_validation_failure() {
+        let report = || Some("r".to_owned());
+        assert_eq!(
+            super::reported_wait_result(CompletionState::Lost, None, report()),
+            Err(ContractError::ValidationFailed("r".into()))
+        );
+        for state in [CompletionState::Complete, CompletionState::Pending] {
+            assert_eq!(
+                super::reported_wait_result(state, None, report()),
+                super::wait_result(state, None)
+            );
+        }
+        assert_eq!(
+            super::reported_wait_result(CompletionState::Lost, Some("d"), None),
+            super::wait_result(CompletionState::Lost, Some("d"))
+        );
+    }
+
+    #[test]
     fn wait_result_does_not_report_a_failure_as_device_lost() {
         assert!(wait_result(CompletionState::Complete, None).is_ok());
         let lost = wait_result(CompletionState::Lost, None);
@@ -59709,7 +59965,7 @@ mod precheck_tests {
     const KEY_VERSION: u64 = 0x1234_5678_9abc_def0;
 
     fn key(input: &PipelineInput<'_>, bounds_checked: bool) -> CacheKey {
-        metal_cache_key(input, bounds_checked, KEY_VERSION).expect("an MSL input has a key")
+        metal_cache_key(input, bounds_checked, KEY_VERSION).expect("an MSL or WGSL input has a key")
     }
 
     fn with_options(source: &'static str, math_mode: MslMathMode) -> PipelineInput<'static> {
@@ -59892,9 +60148,157 @@ mod precheck_tests {
         }
     }
 
-    /// MSL でない入力にはキーが無い。
+    fn wgsl_input<'a>(source: &'a str, entry_point: &'a str) -> PipelineInput<'a> {
+        PipelineInput::Wgsl {
+            source,
+            entry_point,
+        }
+    }
+
+    // ART-180
     #[test]
-    fn non_msl_inputs_have_no_cache_key() {
+    fn cache_key_fields_for_a_wgsl_input() {
+        const SRC: &str = "fn k() {}";
+        for bounds_checked in [false, true] {
+            let k = key(&wgsl_input(SRC, "k"), bounds_checked);
+            assert_eq!(k.source_hash, sha256_u64(SRC.as_bytes()));
+            assert_eq!(k.compiler_id, "wgsl-msl");
+            assert_eq!(k.compiler_version, __BACKEND_MSL_TRANSLATOR_VERSION);
+            assert_ne!(k.compiler_version, KEY_VERSION);
+            assert_eq!(k.target, "metal-msl");
+            assert_eq!(
+                k.options_hash,
+                sha256_u64(b"math_mode=Safe;loop_bounding=true")
+            );
+            assert_eq!(k.bounds_checked, bounds_checked);
+            assert_eq!(k.specialization_hash, sha256_u64(b"entry=k"));
+            assert_eq!(k.driver_version, Some(KEY_VERSION));
+        }
+    }
+
+    /// `Wgsl` のキーの材料を 1 つだけ変えると、対応する欄だけが変わる。
+    #[test]
+    fn changing_one_wgsl_material_changes_only_its_field() {
+        let build = |source, entry, checked, translator, options, version| {
+            metal_wgsl_cache_key(source, entry, checked, translator, options, version)
+        };
+        let base = build("fn k() {}", "k", false, 1, "o", 10);
+
+        let k = build("fn k() { }", "k", false, 1, "o", 10);
+        assert_ne!(k.source_hash, base.source_hash);
+        let source_hash = base.source_hash;
+        assert_eq!(CacheKey { source_hash, ..k }, base);
+
+        let k = build("fn k() {}", "j", false, 1, "o", 10);
+        assert_ne!(k.specialization_hash, base.specialization_hash);
+        let specialization_hash = base.specialization_hash;
+        assert_eq!(
+            CacheKey {
+                specialization_hash,
+                ..k
+            },
+            base
+        );
+
+        let k = build("fn k() {}", "k", true, 1, "o", 10);
+        assert_ne!(k.bounds_checked, base.bounds_checked);
+        let bounds_checked = base.bounds_checked;
+        assert_eq!(
+            CacheKey {
+                bounds_checked,
+                ..k
+            },
+            base
+        );
+
+        let k = build("fn k() {}", "k", false, 2, "o", 10);
+        assert_ne!(k.compiler_version, base.compiler_version);
+        let compiler_version = base.compiler_version;
+        assert_eq!(
+            CacheKey {
+                compiler_version,
+                ..k
+            },
+            base
+        );
+
+        let k = build("fn k() {}", "k", false, 1, "p", 10);
+        assert_ne!(k.options_hash, base.options_hash);
+        let options_hash = base.options_hash;
+        assert_eq!(CacheKey { options_hash, ..k }, base);
+
+        let k = build("fn k() {}", "k", false, 1, "o", 11);
+        assert_ne!(k.driver_version, base.driver_version);
+        let driver_version = base.driver_version;
+        assert_eq!(
+            CacheKey {
+                driver_version,
+                ..k
+            },
+            base
+        );
+    }
+
+    /// `Wgsl` の枝は、変換の版の定数とオプションの定数を渡す。
+    #[test]
+    fn wgsl_cache_key_uses_the_translator_version_and_options() {
+        for bounds_checked in [false, true] {
+            assert_eq!(
+                key(&wgsl_input("fn k() {}", "k"), bounds_checked),
+                metal_wgsl_cache_key(
+                    "fn k() {}",
+                    "k",
+                    bounds_checked,
+                    __BACKEND_MSL_TRANSLATOR_VERSION,
+                    METAL_WGSL_CACHE_OPTIONS,
+                    KEY_VERSION,
+                )
+            );
+        }
+    }
+
+    /// 同じ文字列と入口名でも、MSL の入力と `Wgsl` のキーは別になる。
+    #[test]
+    fn msl_and_wgsl_keys_of_the_same_text_differ() {
+        const SRC: &str = "fn k() {}";
+        let wgsl = key(&wgsl_input(SRC, "k"), false);
+        let msl = [
+            key(
+                &PipelineInput::Msl {
+                    source: SRC,
+                    entry_point: "k",
+                },
+                false,
+            ),
+            key(&with_options(SRC, MslMathMode::Safe), false),
+        ];
+        for other in &msl {
+            assert_ne!(&wgsl, other);
+            assert_ne!(wgsl.compiler_id, other.compiler_id);
+        }
+    }
+
+    /// オプションの文字列の前提（変換した MSL の数学モードと、`Wgsl` の既定の繰り返しの上限）。
+    #[test]
+    fn wgsl_cache_options_match_the_translated_input_and_default_selection() {
+        let translated = TranslatedMsl {
+            source: String::new(),
+            entry_point: String::new(),
+            lengths: None,
+        };
+        assert!(matches!(
+            translated.as_input(),
+            PipelineInput::MslWithOptions {
+                math_mode: MslMathMode::Safe,
+                ..
+            }
+        ));
+        assert!(WgslOptions::new().runtime_checks.loop_bounding());
+    }
+
+    /// MSL の 4 つの入力と `Wgsl` のほかにはキーが無い。
+    #[test]
+    fn inputs_other_than_msl_and_wgsl_have_no_cache_key() {
         let inputs = [
             PipelineInput::SpirV {
                 words: &[],
@@ -59917,9 +60321,18 @@ mod precheck_tests {
                 entry_point: "k",
                 options: fandhe_silicon_core::execution::CudaCOptions::new(),
             },
-            PipelineInput::Wgsl {
+            PipelineInput::WgslWithOptions {
                 source: "",
                 entry_point: "k",
+                options: WgslOptions::new(),
+            },
+            PipelineInput::WgslWithOptions {
+                source: "",
+                entry_point: "k",
+                options: WgslOptions::new().with_runtime_checks(
+                    fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks::checked()
+                        .with_bounds_checks(false),
+                ),
             },
         ];
         for input in &inputs {

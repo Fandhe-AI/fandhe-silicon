@@ -89,7 +89,7 @@
 
 | 型 | 事実 | 試験（`backend_gl::gl::tests`） |
 | -- | ---- | ---- |
-| `Functions` | GL の関数ポインタの表。情報を読む関数 3 つ、エラーを読む `glGetError`、画素の行をそろえる `glPixelStorei`、vertex array object・バッファ・framebuffer を作る・使う・消す関数 9 つ、シェーダーとプログラムを作る・確かめる（記録を読むものを含む）・位置と番号を問う・設定する・消す関数 15 個、sync を作る・確かめる・待つ・消す関数 4 つ、`glFlush`・`glFinish`、`glMemoryBarrier`（[gl-device](gl-device.md)）、テクスチャと renderbuffer の関数 15 個（[gl-texture-create](gl-texture-create.md)）、テクスチャへ書く関数 4 つ、sampler を作る・設定する・消す関数 4 つ（[gl-sampler-create](gl-sampler-create.md)）、query の関数 7 つ（[gl-query-set](gl-query-set.md)）を持つ。`unsafe fn` の `new` で作り、呼ぶには `Current` が要る | `driver_strings_are_copied` |
+| `Functions` | GL の関数ポインタの表。情報を読む関数 3 つ、エラーを読む `glGetError`、画素の行をそろえる `glPixelStorei`、vertex array object・バッファ・framebuffer を作る・使う・消す関数 9 つ、シェーダーとプログラムを作る・確かめる（記録を読むものを含む）・位置と番号を問う・設定する・使う・走らせる・消す関数 19 個（storage の範囲の束縛を含む）、sync を作る・確かめる・待つ・消す関数 4 つ、`glFlush`・`glFinish`、`glMemoryBarrier`（[gl-device](gl-device.md)）、テクスチャと renderbuffer の関数 15 個（[gl-texture-create](gl-texture-create.md)）、テクスチャへ書く関数 4 つ、sampler を作る・設定する・消す関数 4 つ（[gl-sampler-create](gl-sampler-create.md)）、query の関数 7 つ（[gl-query-set](gl-query-set.md)）を持つ。`unsafe fn` の `new` で作り、呼ぶには `Current` が要る | `driver_strings_are_copied` |
 | `Current` | このスレッドで context が current であることの印。`unsafe fn` の `new` で作り、`Send` でも `Sync` でもない。drop で、渡された `HoldsCurrent` の値を捨てる。同じ `Functions` で作る印は、同じ context の印に限る（`new` の条件） | `the_mark_stays_on_its_thread`・`dropping_the_mark_releases_the_holder` |
 | 作った物の名前の型 | [gl-texture-create](gl-texture-create.md) の「作った物の名前の型」 | - |
 | `IntegerName` | 整数の問い合わせの名前。値を 1 つだけ書く名前の定数だけを持ち、ほかの番号からは作れない | `driver_integer_is_zero_when_nothing_is_written` |

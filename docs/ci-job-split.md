@@ -132,3 +132,12 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 - `verify` は `make build-profiles` の代わりに `make build-profiles-shard-check` と `make test-build-profiles-shard-check` を呼ぶ
 - `ci-complete` の `needs` は 11 件になった。`verify-macos` は引き続き `make build-profiles`（全部）を流す
 
+## 今の値の補い（macOS の `build-profiles` の分割）
+
+記録時点の表と既存の節は書き換えない。以下は本 PR の変更を当てた今の値。ほかの文書の記録で、`verify-macos` が `make build-profiles` を呼ぶと書いた箇所は記録時点の値である。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| `verify-macos` の「呼ぶ make」 | `make build-profiles`（全部） → `make build-profiles-shard-2`（check 名は変えていない） | `grep -n 'run: make build-profiles-shard-' .github/workflows/ci.yml` |
+| `test-hooks-macos` の「呼んでいるもの」 | フックと手順のスクリプトの試験 → 続けて toolchain の導入と `make build-profiles-shard-1`（check 名と `ci-complete` の `needs` は変えていない） | 同上 |
+

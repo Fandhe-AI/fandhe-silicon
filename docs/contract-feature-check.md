@@ -207,4 +207,4 @@ feature の一覧は `[features]` を正とし、本書に全部を列挙し直�
 
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
-| `shader-validation` の定義 | `["fandhe-silicon-core/shader-validation"]` → `"objc2-metal?/MTLPipeline"` が加わる。`backend-metal` を付けない組の依存は変わらない | `git grep -n '^shader-validation' -- crates/contract/Cargo.toml` |
+| `shader-validation` の定義 | `["fandhe-silicon-core/shader-validation"]` → `"objc2-metal?/MTLPipeline"`・`"objc2-metal?/MTLFunctionLog"`が加わる。`backend-metal` を付けない組の依存は変わらない | `git grep -n '^shader-validation' -- crates/contract/Cargo.toml` |

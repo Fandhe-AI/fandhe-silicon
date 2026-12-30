@@ -215,3 +215,10 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignore
 
 - 「今の値の補い（base ad1e625）」が引く「所在」の表の `unsafe` の行の文言は、記録時点のものである。今の行は使い道だけを書く。場所と個数は `crates/contract/tests/backend_metal_unsafe_count.rs` の表が持つ
 - 「今の値の補い（base d533488）」の依存の記録の件数は、記録時点の値である。その後に `block2`・`ash`・`libloading` の記録が加わった。今の記録は `deps-approved.toml` を見る
+
+## 今の値の補い（検証を有効にしたパイプラインを使う投入、TASK-1570 のポインタ）
+
+記録時点の表と既存の節は書き換えない。feature `shader-validation` のビルドで、`Enabled` で作ったパイプラインを 1 つでも使う投入にだけ当たる。
+
+- 冒頭の「振る舞い」の `on_complete` の行の「完了ハンドラも使わない」は当たらない。ログを読む完了の通知を、確定の前に登録する。callback はその通知の中では呼ばず、今までどおり駆動の呼び出しの中で呼ぶ
+- `wait_blocking` の「失敗した投入は `BackendFailure`」に、検証の報告があった投入は `ValidationFailed` で返す、が加わる。詳しくは [debug-labels](debug-labels.md)

@@ -3,7 +3,8 @@
 # （upper は sync-request だけ・graphics だけでも）通ることと、core crate が feature なし・test-support だけ（試験の枠の
 # test-support を外した形と足した形）で clippy と test を通ることを確かめる（非破壊。core の spec 対応は TASK-470）。
 # native では build / clippy（-D warnings）/ test、wasm32 では contract の check と clippy（scalar・simd128 の 2 構成）と wasm-abi の 2 版（scalar・simd128）の release ビルドを回す。
-# 呼び出し元: `make build-profiles`（CI の verify-macos ジョブ。PR では分担して build-profiles-1・build-profiles-2 ジョブ）。verify ジョブは --all-features しか見ないため、
+# 呼び出し元: `make build-profiles`（手元で全部を流す）。CI は分担して流す（ubuntu は build-profiles-1・build-profiles-2 ジョブ、
+# macOS は test-hooks-macos〔分担 1〕・verify-macos〔分担 2〕ジョブ）。verify ジョブは --all-features しか見ないため、
 # feature の組でだけ出るビルド失敗・未使用警告をここで拾う。
 # 組の spec 対応は ID のポインタだけを添える（本文は転記しない）。
 # wasm32 の target が無い場合は skip せず失敗する（導入は rust-toolchain.toml / rustup の役割）。
@@ -13,7 +14,7 @@
 # exec は fault-injection 付きの clippy・test と wasm32 の check も回す（TASK-921 のポインタ）。
 #
 # 使い方: scripts/build-profiles.sh [--shard <1..SHARD_COUNT>]
-#   引数なしは全部を流す（`make build-profiles`。手元と CI の verify-macos）。`--shard` は CI の PR の所要を縮めるための分担で、
+#   引数なしは全部を流す（`make build-profiles`。手元用）。`--shard` は CI の 1 ジョブの所要を縮めるための分担で、
 #   `make build-profiles-shard-<n>` から呼ぶ。分担 1 は NATIVE_SETS の偶数番目（0 始まり）と core、分担 2 は残りの NATIVE_SETS と
 #   それ以外（既定の組・全 feature・exec・upper・wasm32）。配列へ足した組は自動でどちらかに入る。
 #   新しい節は必ず `if in_shard <n>; then ... fi` で 1 つの分担に入れる。漏れ・重複・空の分担と ci.yml の呼び忘れは

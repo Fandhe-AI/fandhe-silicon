@@ -17,7 +17,7 @@
 | `test-hooks` | `make test-publish-check` | `scripts/test-publish-check.sh` | crate を公開する前に流す照合 `scripts/publish-check.sh` の回帰テスト（合成の workspace と文書だけ。[publish-check](./publish-check.md)） |
 | `verify` | `make verify` | `scripts/verify.sh` | fmt・clippy・workspace の試験。試験の枠の記録から集計の表をジョブのログに出す（[test-frame](./test-frame.md)） |
 | `build-profiles-1`・`build-profiles-2` | `make build-profiles-shard-1`・`make build-profiles-shard-2` | `scripts/build-profiles.sh` | feature の組ごとの build・clippy・test と wasm32 の check、`crates/wasm-abi` の scalar 版・simd128 版の release ビルド（成果物の在りかと wasm の先頭 4 バイトの確かめ）、core の feature なしの clippy・test、core の `test-support` だけの clippy・test |
-| `verify` | `make build-profiles-shard-check` | `scripts/build-profiles-shard-check.sh` | 上の 2 ジョブの分担に漏れ・重複・空が無く `ci.yml` が全部を呼ぶことの検査（偽の cargo。何もビルドしない） |
+| `verify` | `make build-profiles-shard-check` | `scripts/build-profiles-shard-check.sh` | `build-profiles` の分担に漏れ・重複・空が無く `ci.yml` が ubuntu と macOS の両方で全部を呼ぶことの検査（偽の cargo。何もビルドしない） |
 | `verify` | `make test-build-profiles-shard-check` | `scripts/test-build-profiles-shard-check.sh` | 上の回帰テスト（合成の木と偽の cargo） |
 | `verify` | `make darwin-clippy` | `scripts/darwin-clippy.sh` | macOS 向け（`aarch64-apple-darwin`）の clippy（`-D warnings`）を Linux で流す型検査。workspace の `--all-features` と、契約の crate の `backend-metal` だけの組の 2 回 |
 | `verify` | `make gl-target-check` | `scripts/gl-target-check.sh` | GL の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに出す（リンクしない） |
@@ -27,7 +27,8 @@
 | `verify` | `make profile-test-count-check` | `scripts/profile-test-count-check.sh` | 契約の crate の試験 `stub_device_profiles` を、`build-profiles.sh` の 3 つのプロファイルの組に `test-support` を足した組で流し、通った本数と `graphics_` の試験の本数を期待と照らす（`record:` の行がログに残る。[profile-switch-check](./profile-switch-check.md)） |
 | `verify` | `make test-profile-test-count-check` | `scripts/test-profile-test-count-check.sh` | 上の回帰テスト（合成の `build-profiles.sh` と偽の cargo）。本体と同じジョブで流す |
 | `verify-macos` | `make verify` | `scripts/verify.sh` | `verify` と同じ fmt・clippy・workspace の試験を macOS で流す（`--all-features` に `backend-metal` が入る。`--ignored` は付けない） |
-| `verify-macos` | `make build-profiles` | `scripts/build-profiles.sh` | `verify` と同じ feature の組ごとの確かめを macOS で流す（`backend-metal` 単独の組と `--all-features` の組を含む。Linux では macOS 向けの依存がビルドされない） |
+| `verify-macos` | `make build-profiles-shard-2` | `scripts/build-profiles.sh` | `build-profiles-2` と同じ分担を macOS で流す（`--all-features` の組を含む。Linux では macOS 向けの依存がビルドされない） |
+| `test-hooks-macos` | `make build-profiles-shard-1` | `scripts/build-profiles.sh` | `build-profiles-1` と同じ分担を macOS で流す（`backend-metal` 単独の組を含む。フックの試験の後） |
 | `verify-macos` | `make profile-test-count-check` | `scripts/profile-test-count-check.sh` | `verify` と同じ照合を macOS で流す（ComputeOnly の組が Metal の依存を実際にビルドする） |
 | `verify-macos` | `make measure-verify` | `scripts/measure-verify.sh` | `deny-wasm` と同じ測定専用の別 workspace（`measure/`）の fmt / clippy / test / 依存の検査を macOS で流す（回帰テストは持たない） |
 | `deny` | `make deny` | `scripts/deny.sh` | 依存（ライセンス・ソース・禁止対象）と workspace の path の検査、製品の依存グラフの wgpu 系 crate の検査（`record:` の件数がログに残る）、契約の crate のプロファイルごとの依存グラフの検査と陽性対照（`record:`・`positive-control:` の行がログに残る） |

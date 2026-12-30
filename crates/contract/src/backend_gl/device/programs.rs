@@ -206,7 +206,9 @@ impl GlDevice {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
 
     use fandhe_silicon_core::instance_flags::InstanceFlags;
 
@@ -220,6 +222,9 @@ mod tests {
     const CREATE: Call = Call::Gl(GlCall::CreateProgram);
     const DELETE: Call = Call::Gl(GlCall::DeleteProgram);
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
+    /// 固まりを失敗に変える上限。合否は長さで決めない。
+    const LONG: Duration = Duration::from_secs(60);
+    const THREADS: usize = 8;
 
     struct Fixture {
         source: Arc<SimulatedMarks>,
@@ -229,6 +234,11 @@ mod tests {
     impl Fixture {
         /// `names` は、`glCreateProgram` が順に返す名前。
         fn new(names: &[u64]) -> Self {
+            Self::with_limit(names, Duration::from_millis(20))
+        }
+
+        /// `new` と同じで、順番を待つ上限を指定する。
+        fn with_limit(names: &[u64], limit: Duration) -> Self {
             let simulation = Simulation::new()
                 .answering(Call::Gl(GlCall::GenVertexArrays), &[11])
                 .answering(Call::Gl(GlCall::GenBuffers), &[22])
@@ -240,7 +250,7 @@ mod tests {
                 values: SAMPLE.gl,
             });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
-            let part = Arc::new(GlPart::new(marks.with_limit(Duration::from_millis(20))));
+            let part = Arc::new(GlPart::new(marks.with_limit(limit)));
             Self { source, part }
         }
 
@@ -299,6 +309,41 @@ mod tests {
     ) -> Result<ProgramId, ContractError> {
         device.acquire_program(OP, gl, key, || {
             gl.create_program().ok_or(ContractError::Timeout)
+        })
+    }
+
+    /// 組ごとに 1 スレッドで同時に取得し、識別子と、その間の作成と削除を返す。
+    fn acquire_at_once(
+        fixture: &Fixture,
+        device: &GlDevice,
+        keys: Vec<ProgramKey>,
+    ) -> (Vec<ProgramId>, Vec<(Call, String)>) {
+        let part = Arc::clone(&fixture.part);
+        let others = keys.len() - 1;
+        // 最初の作成を、残りのスレッドが全部順番を待つまで止めて、取得を重ねる。
+        fixture.source.simulation.before_next(CREATE, move || {
+            let start = Instant::now();
+            while part.context.waiting_threads() < others {
+                assert!(start.elapsed() < LONG, "the other threads never waited");
+                std::thread::yield_now();
+            }
+        });
+        fixture.during(|| {
+            std::thread::scope(|scope| {
+                let threads: Vec<_> = keys
+                    .into_iter()
+                    .map(|key| {
+                        scope.spawn(move || {
+                            let gl = device.enter().unwrap();
+                            acquire(device, &gl, key).unwrap()
+                        })
+                    })
+                    .collect();
+                threads
+                    .into_iter()
+                    .map(|thread| thread.join().unwrap())
+                    .collect()
+            })
         })
     }
 
@@ -466,5 +511,121 @@ mod tests {
         }
         let ((), calls) = fixture.during(|| drop(device));
         assert_eq!(calls, [deleted(71), deleted(72)]);
+    }
+
+    // GL-322
+    #[test]
+    fn threads_acquiring_one_key_at_once_create_one_program() {
+        let fixture = Fixture::with_limit(&[71], LONG);
+        let device = fixture.open();
+        let (ids, calls) = acquire_at_once(&fixture, &device, vec![key(); THREADS]);
+        assert_eq!(ids, [ids[0]; THREADS]);
+        assert_eq!(calls, [created()]);
+        assert_eq!(fixture.source.simulation.unused_answers(), []);
+        let ((), calls) = fixture.during(|| {
+            std::thread::scope(|scope| {
+                for &id in &ids {
+                    let device = &device;
+                    scope.spawn(move || {
+                        let gl = device.enter().unwrap();
+                        device.release_program(OP, &gl, id).unwrap();
+                    });
+                }
+            });
+        });
+        assert_eq!(calls, [deleted(71)]);
+    }
+
+    // GL-322
+    #[test]
+    fn threads_acquiring_different_keys_at_once_create_one_program_each() {
+        let names: Vec<u64> = (71..).take(THREADS).collect();
+        let fixture = Fixture::with_limit(&names, LONG);
+        let device = fixture.open();
+        let keys = (0..THREADS)
+            .map(|index| ProgramKey {
+                entry_point: format!("main{index}"),
+                ..key()
+            })
+            .collect();
+        let (ids, calls) = acquire_at_once(&fixture, &device, keys);
+        for (index, id) in ids.iter().enumerate() {
+            assert!(!ids[..index].contains(id), "{index}: {ids:?}");
+        }
+        assert_eq!(calls, vec![created(); THREADS]);
+        assert_eq!(fixture.source.simulation.unused_answers(), []);
+    }
+
+    // GL-322
+    #[test]
+    fn a_busy_table_fails_without_waiting_or_calling_gl() {
+        let fixture = Fixture::with_limit(&[71, 72], LONG);
+        let device = fixture.open();
+        let id = acquire(&device, &device.enter().unwrap(), key()).unwrap();
+        // 受け口は scope の外に置き、時間切れの後の送信も受けられるようにする。
+        let (send, receive) = mpsc::channel();
+        let outcome = std::thread::scope(|scope| {
+            let held = device.programs.lock().unwrap();
+            let (fixture, device) = (&fixture, &device);
+            scope.spawn(move || {
+                let gl = device.enter().unwrap();
+                let outcome = fixture.source.simulation.during(|| {
+                    let found = acquire(device, &gl, key());
+                    let other = ProgramKey {
+                        entry_point: "other".to_owned(),
+                        ..key()
+                    };
+                    let mut created = 0;
+                    let missing = device.acquire_program(OP, &gl, other, || {
+                        created += 1;
+                        Err(ContractError::Timeout)
+                    });
+                    let released = device.release_program(OP, &gl, id);
+                    (found, missing, created, released)
+                });
+                send.send(outcome).unwrap();
+            });
+            let outcome = receive.recv_timeout(LONG);
+            // 照らす前に錠を放す。錠を待つ実装でも、固まらずに失敗する。
+            drop(held);
+            outcome
+        });
+        let ((found, missing, created, released), calls) = outcome.expect("waited for the table");
+        let busy = failure(OP, "the program table is busy");
+        assert_eq!(found, Err(busy.clone()));
+        assert_eq!(missing, Err(busy.clone()));
+        assert_eq!(released, Err(busy));
+        assert_eq!(created, 0);
+        assert_eq!(calls, []);
+        assert_eq!(device.check_not_lost(), Ok(()));
+        let gl = device.enter().unwrap();
+        let release = fixture.during(|| device.release_program(OP, &gl, id));
+        assert_eq!(release, (Ok(()), vec![deleted(71)]));
+    }
+
+    // GL-322
+    #[test]
+    fn a_poisoned_table_keeps_working() {
+        let fixture = Fixture::new(&[71, 72]);
+        let device = fixture.open();
+        let gl = device.enter().unwrap();
+        let id = acquire(&device, &gl, key()).unwrap();
+        let other = ProgramKey {
+            entry_point: "other".to_owned(),
+            ..key()
+        };
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            device.acquire_program(OP, &gl, other.clone(), || panic!("creation panics"))
+        }));
+        assert!(panicked.is_err());
+        assert!(device.programs.is_poisoned());
+        let (again, calls) = fixture.during(|| acquire(&device, &gl, other));
+        assert!(again.is_ok(), "{again:?}");
+        assert_eq!(calls, [created()]);
+        let release = fixture.during(|| device.release_program(OP, &gl, id));
+        assert_eq!(release, (Ok(()), vec![deleted(71)]));
+        drop(gl);
+        let ((), calls) = fixture.during(|| drop(device));
+        assert_eq!(calls, [deleted(72)]);
     }
 }

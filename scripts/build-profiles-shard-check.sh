@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `scripts/build-profiles.sh` の分担（`--shard`）に漏れ・重複・空が無く、CI が全部の分担を呼ぶことを確かめる。
+# `scripts/build-profiles.sh` の分担（`--shard`）に漏れ・重複・空が無く、CI が ubuntu と macOS の両方で全部の分担を呼ぶことを確かめる。
 # 呼び出し元: `make build-profiles-shard-check`、CI の `verify` ジョブ、回帰テスト `scripts/test-build-profiles-shard-check.sh`。
 #
 # 使い方: scripts/build-profiles-shard-check.sh [--root <dir>]
@@ -12,7 +12,8 @@
 #   S1 全部の実行に同じ呼び出しが 2 回無い
 #   S2 どの分担も 1 件以上を流す
 #   S3 分担を合わせた呼び出しが、全部の実行の呼び出しと過不足なく一致する
-#   S4 ci.yml が `run: make build-profiles-shard-<n>` を 1..SHARD_COUNT の各 1 回だけ持つ（ほかの番号は無い）
+#   S4 ci.yml の `run: make build-profiles-shard-<n>` を呼ぶジョブの `runs-on` ごとに数え、`ubuntu-latest` と `macos-latest` の
+#      それぞれが 1..SHARD_COUNT を各 1 回だけ呼ぶ（ほかの番号・ほかの `runs-on`・`runs-on` が読めないジョブの呼び出しは無い）
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib.sh
@@ -115,11 +116,22 @@ if ! cmp -s "${work}/all.sorted" "${work}/union.sorted"; then
   fail "S3 the shards together differ from 'make build-profiles' ('<' missing, '>' duplicated or extra)"
 fi
 
-# コメントの行は先頭が # なので、次の綴りに当たらない。
-called="$(sed -n 's/^[[:space:]]*run:[[:space:]]*make build-profiles-shard-\([0-9][0-9]*\)[[:space:]]*$/\1/p' "${workflow}" | LC_ALL=C sort)"
-expected="$(seq 1 "${count}")"
+# ジョブ ID の行（2 字下げ）で runs-on を忘れ、そのジョブの `runs-on:`（4 字下げ）を覚えて、呼び出しを「runner 番号」の行にする。
+# matrix・配列・`runs-on` より前の呼び出しは期待の行に一致しないので違反になる。コメントの行は先頭が # なので当たらない。
+called="$(awk '
+  /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { runner = "unknown" }
+  /^    runs-on:/ { runner = $2 }
+  /^[[:space:]]*run:[[:space:]]*make build-profiles-shard-[0-9]+[[:space:]]*$/ {
+    n = $NF
+    sub(/^.*-/, "", n)
+    print (runner == "" ? "unknown" : runner), n
+  }
+' "${workflow}" | LC_ALL=C sort)"
+expected="$(for runner in macos-latest ubuntu-latest; do
+  seq 1 "${count}" | sed "s/^/${runner} /"
+done)"
 [ "${called}" = "${expected}" ] ||
-  fail "S4 ci.yml must run each of shards 1..${count} exactly once (found: $(echo "${called}" | tr '\n' ' '))"
+  fail "S4 ci.yml must run each of shards 1..${count} exactly once on each of ubuntu-latest and macos-latest (found: $(echo "${called}" | tr '\n' ',' ))"
 
 [ "${status}" -eq 0 ] || exit 1
 echo "ok: build-profiles shards cover every command exactly once (${count} shards)"

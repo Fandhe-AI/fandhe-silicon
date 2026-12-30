@@ -8,7 +8,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ---- |
 | ファイル | `crates/core/src/wgsl/` の `msl.rs`（入口の宣言・長さの列の番号・入口の名前にしない綴り）・`dialect.rs`（組み立てから分けた字句。一覧は CUDA C への変換の表）。文と式の組み立ては [CUDA C への変換](./wgsl-cuda-c.md) と同じ `cuda_c.rs`・`cuda_c_expr.rs`。試験は `msl_tests.rs` |
 | 公開 | 背後実装だけが使う `__backend_translate_msl` と、変換の版の定数 `__BACKEND_MSL_TRANSLATOR_VERSION`（どちらも `#[doc(hidden)]`）。feature `wgsl` の裏 |
-| 呼び出し元 | Metal の背後実装の `translate_to_msl` と試験 |
+| 呼び出し元 | Metal の背後実装の `translate_to_msl` と試験。版の定数は `metal_cache_key` が `Wgsl` のキーの `compiler_version` に使う |
 | 入力と出力 | `ValidatedCompute` を受け、MSL のソース、ソースに書いた入口の名前、長さの列を受ける引数の番号（storage のバッファが無ければ `None`）を返す。失敗は固定の英語の句で、入力の綴りと位置を持たない |
 
 受けるもの・動き・添字の照らし・繰り返しの上限・整数の守り・断る句は、CUDA C への変換と同じ。下の表の綴りと入口の宣言だけが違う。

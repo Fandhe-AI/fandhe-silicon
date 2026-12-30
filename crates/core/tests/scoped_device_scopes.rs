@@ -28,7 +28,7 @@ fn failable_ops() -> usize {
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
-        + 29 * usize::from(cfg!(feature = "graphics"))
+        + 31 * usize::from(cfg!(feature = "graphics"))
 }
 
 fn alloc_failed() -> ContractError {
@@ -115,7 +115,7 @@ fn every_operation_copies_one_failure_once() {
     ))]
     assert_eq!(
         names.len(),
-        121 + 3 * usize::from(cfg!(unix)) + 2 * usize::from(cfg!(feature = "shader-validation"))
+        123 + 3 * usize::from(cfg!(unix)) + 2 * usize::from(cfg!(feature = "shader-validation"))
     );
 }
 
