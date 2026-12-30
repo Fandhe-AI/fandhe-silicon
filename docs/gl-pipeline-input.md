@@ -4,7 +4,7 @@
 
 ## 所在と動き
 
-`crates/contract/src/backend_gl/pipeline_input.rs` にある（TASK-2656 のポインタ）。`#![forbid(unsafe_code)]` で、GL を呼ばず、物を作らない。GL の device の作る操作は、まだこの子を呼ばない。呼ぶのは下の計算のシェーダーの変換で、これを呼ぶのも試験だけ。
+`crates/contract/src/backend_gl/pipeline_input.rs` にある（TASK-2656 のポインタ）。`#![forbid(unsafe_code)]` で、GL を呼ばず、物を作らない。GL の公開の作る操作は、まだこの子を呼ばない。呼ぶのは下の計算のシェーダーの変換と、計算のパイプラインを作る内側の関数。
 
 | 事実 | 確かめ方（試験） |
 | ---- | ---------------- |
@@ -15,7 +15,7 @@
 ## 計算のシェーダーの変換とコンパイル
 
 `crates/contract/src/backend_gl/device/compute_shaders.rs` にある（TASK-2657 のポインタ）。`#![forbid(unsafe_code)]`。
-どれも呼ぶのは試験だけで、パイプラインを作る操作にはつないでいない。この module はプログラムをリンクしない。
+呼ぶのは下の「計算のパイプラインを作る内側の関数」と試験。この module はプログラムをリンクしない。
 `translate_compute` は GL を呼ばず、入力の種類の照らし、WGSL の検証、[GLSL への変換](wgsl-glsl.md) の順に進む。`override` に与える定数を受け、束縛するバッファを `TranslatedBuffer` の一覧で返す。
 `compile_compute_shader` は変換したソースを計算のシェーダーとしてコンパイルする。`in_compile_turn` が取った順番の中で呼び、返したシェーダーは呼び手が同じ順番の中で消す。
 
@@ -40,6 +40,31 @@
 
 試験は、検証が読む計算の上限を答える能力を `translate_compute` に渡す。
 試験は模擬の口と関数だけを使い、本物の GL ではコンパイルしていない。
+
+## 計算のパイプラインを作る内側の関数
+
+`crates/contract/src/backend_gl/device/compute_pipelines.rs` にある（TASK-2664 のポインタ）。`#![forbid(unsafe_code)]`。
+`create_compute_pipeline` は、能力の照らし、変換、コンパイル、リンク、組ごとの共有（TASK-2661 のポインタ）の順に進み、`PipelineHandle` を返す。引く `compute_pipeline` と、外す `release_compute_pipeline` がある。
+呼ぶのは試験だけで、GL の device は `ComputeOps` を実装せず、実行にはつながらない。能力と計算の上限は引数で受ける。
+
+| 事実 | 確かめ方（試験。`backend_gl::device::compute_pipelines::tests`） |
+| ---- | ---- |
+| コンパイル、リンク、シェーダーの削除の順に呼び、表に 1 件入れる | `a_pipeline_is_compiled_linked_and_kept_in_the_table` |
+| 同じ組はプログラムを共有してハンドルは別になり、最後に外したときだけプログラムを消す | `the_same_request_shares_one_program_until_the_last_release` |
+| 定数の値・入口・slot の並び・番号のどれかが違えば、別のプログラムになる | `a_request_that_differs_gets_its_own_program` |
+| 計算の対応が `Unsupported` か `S0` の能力と、GL の device 自身を渡すと、GL を呼ばずに `Unsupported` | `a_device_without_compute_is_refused_without_a_gl_call` |
+| 版が 300 の GLSL、ほかの言語の入力、壊れた WGSL、`var<workgroup>`、上限を超える `@workgroup_size`、上限に答えない能力は、GL を呼ばずに失敗 | `an_input_that_cannot_be_translated_is_refused_without_a_gl_call` |
+| コンパイルの失敗は `kind: "glsl"` で、プログラムを作らず、シェーダーを消し、同じ組を作り直せる | `a_compile_failure_leaves_nothing_behind` |
+| リンクの失敗は `kind: "compute-pipeline"` で記録を上限まで載せ（空なら `(no log)`）、シェーダーとプログラムを消し、同じ組を作り直せる | `a_link_failure_carries_the_log_and_leaves_nothing_behind` |
+| リンクの後に GL のエラーがあれば、成否にかかわらずソースの拒否にしない。context のロストは device のロストにする | `an_error_after_linking_is_not_reported_as_a_rejected_source` |
+| プログラムの名前が 0 でも、シェーダーを消す | `a_program_that_is_not_created_still_deletes_the_shader` |
+| 前から溜まっていたエラーは、作る失敗にしない | `an_earlier_error_is_kept_and_not_charged_to_the_creation` |
+| 別の device のハンドルは `DeviceMismatch`、外した後のハンドルは `InvalidArgument` | `a_handle_that_is_not_in_the_table_is_refused` |
+| 識別子が尽きたら、GL を呼ばずに `BackendFailure` | `an_exhausted_id_space_fails_without_a_gl_call` |
+| ロストした device は、順番を待たずに `DeviceLost` | `a_lost_device_answers_without_waiting_for_the_turn` |
+| 複数のスレッドから同じ組を作ってもプログラムは 1 つで、device を落とすと 1 回だけ消す | `concurrent_creations_share_one_program_and_drop_deletes_it_once` |
+
+試験は模擬の GL を使い、本物の GL ではコンパイルもリンクもしていない。
 
 ## 計算の分の確かめ（TASK-2657 の 8/8）
 

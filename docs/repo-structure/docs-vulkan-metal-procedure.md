@@ -56,7 +56,7 @@
 ├── docs/gl-buffer-to-texture.md  # GL の背後実装のバッファからテクスチャへのコピー（TASK-2681）の所在と、模擬で確かめた動き・完了の条件の確かめ
 ├── docs/gl-egl-context.md  # GL の背後実装の EGL の context の作成（TASK-2599）の所在と動き・完了の条件の確かめ
 ├── docs/gl-egl-context-lifetime.md  # GL の背後実装の EGL の context の sRGB の有効化・debug のメッセージ・順番・破棄の、完了の条件の確かめ（TASK-2600）
-├── docs/gl-pipeline-input.md  # GL の背後実装が受けるパイプラインの入力の種類の照らし（TASK-2656）・計算のシェーダーの変換とコンパイル（TASK-2657）の所在と動き・完了の条件の確かめ
+├── docs/gl-pipeline-input.md  # GL の背後実装が受けるパイプラインの入力の種類の照らし（TASK-2656）・計算のシェーダーの変換とコンパイル（TASK-2657）・計算のパイプラインを作る内側の関数（TASK-2664）の所在と動き・TASK-2656 と TASK-2657 の完了の条件の確かめ
 ├── docs/gl-egl-setup.md  # GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8）
 ├── docs/gl-command-encoder.md  # GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ
 ├── docs/gl-fence.md  # GL の背後実装の fence（TASK-2692）と待ち（TASK-2693）の所在と、模擬で確かめた動き・完了の条件の確かめ

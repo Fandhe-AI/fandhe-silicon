@@ -27,7 +27,7 @@ module `cache_key_specialization_tests` の 1 本 `changing_only_a_function_cons
 
 ### device の要る試験
 
-2 本とも `#[ignore]` が付く。入口は `MetalDeviceProvider::request`（`Metal`・`ComputeOnly`・`ProductIndependent`）で作った device の `Device::compute()` の `pipeline_cache_key`（パイプラインは作らず、投入もしない）。
+下の表の 2 本はどちらも `#[ignore]` が付く。入口は `MetalDeviceProvider::request`（`Metal`・`ComputeOnly`・`ProductIndependent`）で作った device の `Device::compute()` の `pipeline_cache_key`（パイプラインは作らず、投入もしない）。
 
 | 試験 | 入力 | 照らす値 |
 | ---- | ---- | -------- |
@@ -35,6 +35,8 @@ module `cache_key_specialization_tests` の 1 本 `changing_only_a_function_cons
 | `version_fields_are_stable_and_come_from_the_os_version_and_the_device_name` | MSL の 4 つの入力（`Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`） | 入力ごとに 2 回呼んだキーが等しい。`compiler_version` が期待の値、`driver_version` が `Some(期待の値)` |
 
 期待の値は試験の中で作る。`NSProcessInfo` の `operatingSystemVersionString` と `MTLCreateSystemDefaultDevice` の `name()` を NUL でつないだ文字列の `sha256_u64`。
+
+同じファイルの `Wgsl` の入力の 2 本は [pipeline-cache-key.md](pipeline-cache-key.md) の「device の要る試験（3/4）」の節にある。
 
 ## 確かめ方
 
@@ -44,7 +46,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_me
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal -- -D warnings
 ```
 
-1 本目はどの OS でも 1 件。2 本目は macOS 以外では `running 0 tests`、macOS では `ignored` の件数が 2 になる。
+1 本目はどの OS でも 1 件。2 本目は macOS 以外では `running 0 tests`、macOS では `ignored` の件数が 4 になる。
 
 ## 完了の条件の確かめ（2/2）
 

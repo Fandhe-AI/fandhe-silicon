@@ -501,7 +501,7 @@ const CUDA_EXTRA: [ExpectedFile; 19] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 20] = [
+const METAL_EXTRA: [ExpectedFile; 22] = [
     ExpectedFile {
         path: "src/backend_metal/imp/buffer_map_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/buffer_map_device_tests.rs"),
@@ -542,6 +542,14 @@ const METAL_EXTRA: [ExpectedFile; 20] = [
         source: include_str!("../src/backend_metal/imp/pipeline_validation.rs"),
         expected: UnsafeCounts {
             block: 1,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/pipeline_validation_report.rs",
+        source: include_str!("../src/backend_metal/imp/pipeline_validation_report.rs"),
+        expected: UnsafeCounts {
+            block: 2,
             ..UnsafeCounts::ZERO
         },
     },
@@ -610,6 +618,11 @@ const METAL_EXTRA: [ExpectedFile; 20] = [
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/validation_report.rs",
+        source: include_str!("../src/backend_metal/validation_report.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/shader_log.rs",
         source: include_str!("../src/backend_metal/shader_log.rs"),
         expected: UnsafeCounts::ZERO,
@@ -617,7 +630,7 @@ const METAL_EXTRA: [ExpectedFile; 20] = [
 ];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 49] = [
+const GL_EXTRA: [ExpectedFile; 50] = [
     ExpectedFile {
         path: "src/backend_gl/egl/creation.rs",
         source: include_str!("../src/backend_gl/egl/creation.rs"),
@@ -686,6 +699,11 @@ const GL_EXTRA: [ExpectedFile; 49] = [
     ExpectedFile {
         path: "src/backend_gl/device/bind_groups.rs",
         source: include_str!("../src/backend_gl/device/bind_groups.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/device/compute_pipelines.rs",
+        source: include_str!("../src/backend_gl/device/compute_pipelines.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

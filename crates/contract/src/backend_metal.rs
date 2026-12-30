@@ -253,6 +253,10 @@ mod shader_log;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod multi_queue;
 
+// 検証を有効にした投入の報告の判定と説明（TASK-1570 のポインタ）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod validation_report;
+
 use self::indirect_dispatch::DispatchGrid;
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
@@ -2751,7 +2755,14 @@ struct Submissions<G, C = Callback> {
     /// CPU の解決の失敗は command buffer の状態に出ないので、番号で引き継ぐ。解決に連ならない投入は載らない。
     /// 行は回収で消す。
     linked: HashMap<u64, Vec<u64>>,
+    /// 回収で列を 1 つ表から外すたびに呼ぶ。残った列を渡す。外した列を落とす前に、表の錠の中で呼ばれる。
+    #[cfg(any(test, feature = "shader-validation"))]
+    released: Option<ReleaseHook<G>>,
 }
+
+/// `Submissions` の回収の後に呼ぶ物。引数は未回収の列の表。
+#[cfg(any(test, feature = "shader-validation"))]
+type ReleaseHook<G> = Box<dyn Fn(&BTreeMap<u64, G>) + Send>;
 
 /// 失敗として回収した通し番号の集合。説明を持つ失敗は説明も持ち、回収の後も読める。
 /// 件数は失敗の件数と同じで、説明の記憶もその範囲に収まる。
@@ -2811,7 +2822,15 @@ impl<G, C> Submissions<G, C> {
             armed: HashMap::new(),
             added_queues: BTreeMap::new(),
             linked: HashMap::new(),
+            #[cfg(any(test, feature = "shader-validation"))]
+            released: None,
         }
+    }
+
+    /// 回収で列を 1 つ外すたびに呼ぶ物を置く。
+    #[cfg(any(test, feature = "shader-validation"))]
+    fn on_release(&mut self, hook: impl Fn(&BTreeMap<u64, G>) + Send + 'static) {
+        self.released = Some(Box::new(hook));
     }
 
     /// 確定する投入を連なりの表に載せる。`dependencies` は答えを引き継ぐ先の番号、`resolves` はこの投入が CPU の解決を持つか。
@@ -3180,10 +3199,16 @@ impl<G, C> Submissions<G, C> {
                     self.failed.insert_with_detail(sequence, detail);
                 }
             }
-            self.pending.pop_first();
+            // 外した列は、この回の終わりまで持つ。
+            let _popped = self.pending.pop_first();
             self.linked.remove(&sequence);
             self.added_queues.remove(&sequence);
             self.watermark = sequence;
+            // 1 つ外すたびに呼ぶ。後の列の分類が panic しても登録を残さず、列の物が解放される前に番地の登録を消す。
+            #[cfg(any(test, feature = "shader-validation"))]
+            if let Some(released) = &self.released {
+                released(&self.pending);
+            }
         }
         None
     }
@@ -3710,6 +3735,46 @@ fn wait_result(state: CompletionState, detail: Option<&str>) -> Result<(), Contr
             backend: BackendKind::Metal,
             detail: "submission is still pending after the wait".into(),
         }),
+    }
+}
+
+/// `poll` が `Pending` でない値を返すまで 1 ms 間隔で呼ぶ。`limit` を過ぎても `Pending` なら `None`。
+///
+/// 期限が 0 でも 1 回は呼ぶ。期限付きの `wait_blocking` が使う。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn poll_until(
+    limit: std::time::Duration,
+    mut poll: impl FnMut() -> CompletionState,
+) -> Option<CompletionState> {
+    let started = std::time::Instant::now();
+    loop {
+        match poll() {
+            CompletionState::Pending => {}
+            done => return Some(done),
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= limit {
+            return None;
+        }
+        std::thread::sleep((limit - elapsed).min(std::time::Duration::from_millis(1)));
+    }
+}
+
+/// `wait_result` に、検証の報告を足した値。
+///
+/// `report` はその投入の command buffer 自身の報告で、あれば失敗した投入は `ValidationFailed` にする。
+/// 連なる先の報告で失敗した投入には `report` が無いので、`wait_result` のとおり。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn reported_wait_result(
+    state: CompletionState,
+    detail: Option<&str>,
+    report: Option<String>,
+) -> Result<(), ContractError> {
+    match (state, report) {
+        (CompletionState::Lost, Some(message)) => Err(ContractError::ValidationFailed(message)),
+        (state, _) => wait_result(state, detail),
     }
 }
 
@@ -23530,9 +23595,10 @@ mod imp {
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
-    #[cfg(feature = "native-blocking-wait")]
-    use super::{WaitedState, blocking_read_result, judge_read, wait_result};
+    use super::{WaitedState, validation_report::ValidationWatch};
     use super::{WgslDispatch, check_wgsl_dispatch};
+    #[cfg(feature = "native-blocking-wait")]
+    use super::{blocking_read_result, judge_read, poll_until, reported_wait_result};
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use crate::map_ledger::MapLedger;
@@ -25928,6 +25994,9 @@ mod imp {
         /// 識別子から、パイプラインの中身の出どころへの表。`map` と同じ錠の下で同時に入れ、投入の時の照らしが読む。
         /// 破棄の口も上限も無いのは `map` と同じ。
         origins: HashMap<u64, PipelineOrigin>,
+        /// 検証を有効にして作ったパイプラインの識別子。これを使う投入だけ、完了の後にログを読む（TASK-1570 のポインタ）。
+        #[cfg(feature = "shader-validation")]
+        validated: HashSet<u64>,
         /// 識別子から描画のパイプラインへの表（TASK-842 のポインタ）。`map` とは別なので、描画の handle を
         /// dispatch に渡すと `map` に無い handle として拒まれる。破棄の口も上限も無いのは `map` と同じ。
         #[cfg(feature = "graphics")]
@@ -26108,6 +26177,9 @@ mod imp {
         on_queue_wait: Mutex<Option<QueueWaitHook>>,
         /// 次に作る追加の queue の番号。
         next_queue: AtomicU64,
+        /// 検証を有効にした投入の、ログの報告を待つ command buffer の表（TASK-1570 のポインタ）。
+        /// 錠はほかの錠を取らない葉で、投入済みの表の錠の中から取る。回収で外れた列の登録は、投入済みの表が消させる。
+        report_watch: Arc<ValidationWatch>,
         /// シェーダーのログの受け取り。受け取らない device は `None` で、ログの状態も受け皿も作らない。
         /// 欄は宣言の順に落ちる。ログの状態を使うキューとコマンドバッファより後に落とすので、最後の欄に置く。
         shader_log: Option<ShaderLog>,
@@ -26244,8 +26316,46 @@ mod imp {
     /// 列の各コマンドバッファの `status()` を写して、列の状態を求める。ロストの印は立てない。
     ///
     /// 回収する分類は、印を立てる `MetalDevice::observe_group` を使う。
-    fn group_state(group: &Vec<CommandBuffer>) -> GroupState {
-        submission_state_of(group.iter().map(buffer_state))
+    ///
+    /// 検証を有効にした投入の報告は、`watch` の判定に通す（`judged_state`）。
+    fn group_state(watch: &ValidationWatch, group: &Vec<CommandBuffer>) -> GroupState {
+        submission_state_of(group.iter().map(|buffer| judged_state(watch, buffer)))
+    }
+
+    /// コマンドバッファ 1 つの、投入の状態に使う値。`status()` に検証の報告の判定を掛ける。
+    fn judged_state(watch: &ValidationWatch, buffer: &CommandBuffer) -> BufState {
+        watch.judge(resolve_key(buffer), buffer_state(buffer))
+    }
+
+    /// 完了の通知の結果を待つ時間の残り。区切りは `REPORT_WAIT` の説明のとおり。
+    #[cfg(feature = "shader-validation")]
+    type ReportBudget = std::cell::Cell<std::time::Duration>;
+    /// 報告を待たないビルドの、中身の無い値。
+    #[cfg(not(feature = "shader-validation"))]
+    struct ReportBudget;
+
+    fn report_budget() -> ReportBudget {
+        #[cfg(feature = "shader-validation")]
+        {
+            ReportBudget::new(super::validation_report::REPORT_WAIT)
+        }
+        #[cfg(not(feature = "shader-validation"))]
+        {
+            ReportBudget
+        }
+    }
+
+    /// `waitUntilCompleted` が戻った command buffer の、完了の通知の結果を `budget` の残りまで待つ。
+    ///
+    /// ふつうは、待ちが戻った時点で通知は終わっている。`Error` で終わった物は状態が失敗を決めるので待たない。
+    /// 投入済みの表の錠を持たずに呼ぶ。
+    fn seal_report(watch: &ValidationWatch, buffer: &CommandBuffer, budget: &ReportBudget) {
+        #[cfg(feature = "shader-validation")]
+        if buffer.status() == MTLCommandBufferStatus::Completed {
+            watch.seal(resolve_key(buffer), budget);
+        }
+        #[cfg(not(feature = "shader-validation"))]
+        let _ = (watch, buffer, budget);
     }
 
     /// コマンドバッファ 1 つの `status()` を写す。
@@ -27047,7 +27157,7 @@ mod imp {
                     if loss {
                         self.loss_seen.store(true, Ordering::Release);
                     }
-                    state
+                    self.report_watch.judge(resolve_key(buffer), state)
                 })
                 .collect();
             self.settled_state(group, submission_state_of(states))
@@ -27058,7 +27168,7 @@ mod imp {
         /// 投入済みの表の錠の中から呼ばれる。完了と見えた列を、解決を済ませずに利用者へ返す経路を作らないため、
         /// 解決の予定を持ちうる列の分類は、`group_state` ではなくこの関数か `observe_group` を通す。
         fn group_state_settled(&self, group: &Vec<CommandBuffer>) -> GroupState {
-            self.settled_state(group, group_state(group))
+            self.settled_state(group, group_state(&self.report_watch, group))
         }
 
         /// 列の分類 `observed` が完了なら、その列の CPU の解決（標本の入れ物から読んだ値を解決先へ置く）を 1 回だけ済ませる。
@@ -27110,8 +27220,10 @@ mod imp {
                 if waiting.is_empty() {
                     return;
                 }
+                let budget = report_budget();
                 for buffer in &waiting {
                     buffer.waitUntilCompleted();
+                    seal_report(&self.report_watch, buffer, &budget);
                 }
                 for buffer in &waiting {
                     self.observe_group(std::slice::from_ref(buffer));
@@ -27309,8 +27421,10 @@ mod imp {
 
         /// 列の全部の command buffer と、その解決が頼る先の投入の終わりを待つ。期限は無い。どの錠も持たない所から呼ぶ。
         fn wait_group(&self, group: &[CommandBuffer]) {
+            let budget = report_budget();
             for buffer in group {
                 buffer.waitUntilCompleted();
+                seal_report(&self.report_watch, buffer, &budget);
             }
             // 解決を含む投入は、依存の投入が GPU で終わるまで完了と答えないので、それも待つ（確定していない依存は待たない）。
             let deps = match group.first() {
@@ -27324,6 +27438,7 @@ mod imp {
             };
             for dep in &deps {
                 dep.waitUntilCompleted();
+                seal_report(&self.report_watch, dep, &budget);
             }
         }
 
@@ -27456,9 +27571,8 @@ mod imp {
                 let mut reads = self.lock_reads();
                 let subs = self.lock_submissions();
                 let current = self.current_generation();
-                let settled = reads.take_settled(current, |sequence| {
-                    subs.waited_state(sequence, |group| self.group_state_settled(group))
-                });
+                let settled =
+                    reads.take_settled(current, |sequence| self.waited_in(&subs, sequence));
                 // 内容を読み出すまで、upload が通らないようにする。
                 reads.hold_delivering(
                     settled
@@ -27487,9 +27601,7 @@ mod imp {
             let mut waits = self.lock_map_waits();
             let subs = self.lock_submissions();
             let current = self.current_generation();
-            waits.take_settled(current, |sequence| {
-                subs.waited_state(sequence, |group| self.group_state_settled(group))
-            })
+            waits.take_settled(current, |sequence| self.waited_in(&subs, sequence))
         }
 
         /// 対応付けの結果を決め、状態を進めるか取り下げる。どの錠も持たずに呼ぶ。
@@ -27646,7 +27758,7 @@ mod imp {
             let current = self.current_generation();
             Ok(list
                 .register(id, generation, current, waits, request, |sequence| {
-                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                    self.waited_in(&subs, sequence)
                 })
                 .map(|(request, outcome)| (id, request, outcome)))
         }
@@ -27806,9 +27918,8 @@ mod imp {
                 let mut reads = self.lock_reads();
                 let subs = self.lock_submissions();
                 let current = self.current_generation();
-                let settled = reads.take_settled(current, |sequence| {
-                    subs.waited_state(sequence, |group| self.group_state_settled(group))
-                });
+                let settled =
+                    reads.take_settled(current, |sequence| self.waited_in(&subs, sequence));
                 // 内容を読み出すまで、upload が通らないようにする。
                 reads.hold_delivering(
                     settled
@@ -27838,11 +27949,27 @@ mod imp {
             }
         }
 
+        /// 投入済みの表の `waited_state`。失敗の説明が表に無ければ、検証の報告の説明を載せる。
+        ///
+        /// 表の錠を持つ所から呼ぶ。
+        fn waited_in(
+            &self,
+            subs: &Submissions<Vec<CommandBuffer>>,
+            sequence: u64,
+        ) -> WaitedState<Option<String>> {
+            match subs.waited_state(sequence, |group| self.group_state_settled(group)) {
+                WaitedState::Failed(None) => {
+                    WaitedState::Failed(self.report_watch.report_of(sequence))
+                }
+                other => other,
+            }
+        }
+
         /// 失敗した投入の説明（差し込みの失敗の物か、引き継いだ物）。錠は読む間だけ持つ。
         #[cfg(feature = "native-blocking-wait")]
         fn failure_detail_of(&self, sequence: u64) -> Option<String> {
             let subs = self.lock_submissions();
-            match subs.waited_state(sequence, |group| self.group_state_settled(group)) {
+            match self.waited_in(&subs, sequence) {
                 WaitedState::Failed(detail) => detail,
                 _ => None,
             }
@@ -28115,6 +28242,9 @@ mod imp {
             }
             // encoder を開く前に、失敗しうる変換と表の引き直しを済ませる。
             let mut steps: Vec<Step> = Vec::new();
+            // 検証を有効にして作ったパイプラインを 1 つでも使う投入か。
+            #[cfg(feature = "shader-validation")]
+            let mut validated = false;
             // この投入の中で、積んだ順に標本を取る添字。後の解決が、取った添字の区間だけを解決するのに使う。
             let mut written_in_submission: HashSet<(u64, u32)> = HashSet::new();
             // この投入の完了の後に CPU が行う解決。記録の順。
@@ -28125,6 +28255,12 @@ mod imp {
                     match segment {
                         RecordSegment::Compute(dispatches) => {
                             let groups = prepare_groups(&buffers, &pipelines, vec![dispatches])?;
+                            #[cfg(feature = "shader-validation")]
+                            {
+                                validated |= groups.iter().flatten().any(|dispatch| {
+                                    pipelines.validated.contains(&dispatch.pipeline_id)
+                                });
+                            }
                             steps.push(Step::Compute(encode_plan(
                                 groups,
                                 |dispatch| dispatch.pipeline_id,
@@ -28311,7 +28447,7 @@ mod imp {
             let (upstream, inherited_failure) = subs.inherited(
                 after.iter().chain(&earlier.sequences).copied(),
                 |group| self.group_state_settled(group),
-                buffer_state,
+                |item| judged_state(&self.report_watch, item),
                 |a, b| resolve_key(a) == resolve_key(b),
             );
             // 門の上限の見張りを始めてから確定する。始められなければ確定せず、仕込みも残す。
@@ -28362,6 +28498,12 @@ mod imp {
             let mut group = vec![buffer.clone()];
             group.extend(upstream);
             subs.pending.insert(sequence, group);
+            // 確定の前に、ログを読む完了の通知を登録する。表の錠の中なので、登録の前の列を分類する呼び出しは無い。
+            #[cfg(feature = "shader-validation")]
+            if validated {
+                let cell = self.report_watch.watch(resolve_key(&buffer), sequence);
+                pipeline_validation_report::report_on_completion(&buffer, cell);
+            }
             subs.attach_armed_failure(sequence);
             if let Some(detail) = inherited_failure {
                 subs.armed.entry(sequence).or_insert(detail);
@@ -28452,6 +28594,17 @@ mod imp {
                     .to_string(),
                 &device.name().to_string(),
             );
+            let report_watch = Arc::new(ValidationWatch::new());
+            #[cfg_attr(not(feature = "shader-validation"), allow(unused_mut))]
+            let mut submissions: Submissions<Vec<CommandBuffer>> = Submissions::new();
+            // 回収で列が外れたら、どの列も持たない command buffer の登録を消す。
+            #[cfg(feature = "shader-validation")]
+            {
+                let watch = Arc::clone(&report_watch);
+                submissions.on_release(move |pending| {
+                    watch.retain_referenced(pending.values().flatten().map(resolve_key));
+                });
+            }
             let mut created = Self {
                 id,
                 generation: AtomicU64::new(generation),
@@ -28494,11 +28647,14 @@ mod imp {
                     map: IdMap::default(),
                     entry_names: HashMap::new(),
                     origins: HashMap::new(),
+                    #[cfg(feature = "shader-validation")]
+                    validated: HashSet::new(),
                     #[cfg(feature = "graphics")]
                     render: HashMap::new(),
                 }),
                 open: Arc::new(OpenEncoders::new()),
-                submissions: Mutex::new(Submissions::new()),
+                submissions: Mutex::new(submissions),
+                report_watch,
                 #[cfg(test)]
                 on_queue_wait: Mutex::new(None),
                 next_queue: AtomicU64::new(1),
@@ -28728,27 +28884,17 @@ mod imp {
                     // ロストの照らし（`check_not_lost`）。
                     self.check_not_lost()?;
                     let detail = self.failure_detail_of(token.sequence);
-                    wait_result(done, detail.as_deref())
+                    let report = self.report_watch.report_of(token.sequence);
+                    reported_wait_result(done, detail.as_deref(), report)
                 }
                 Some(limit) => {
-                    let started = std::time::Instant::now();
-                    loop {
-                        match self.poll_state(token) {
-                            CompletionState::Pending => {}
-                            done => {
-                                self.check_not_lost()?;
-                                let detail = self.failure_detail_of(token.sequence);
-                                return wait_result(done, detail.as_deref());
-                            }
-                        }
-                        let elapsed = started.elapsed();
-                        if elapsed >= limit {
-                            return Err(ContractError::Timeout);
-                        }
-                        std::thread::sleep(
-                            (limit - elapsed).min(std::time::Duration::from_millis(1)),
-                        );
-                    }
+                    let Some(done) = poll_until(limit, || self.poll_state(token)) else {
+                        return Err(ContractError::Timeout);
+                    };
+                    self.check_not_lost()?;
+                    let detail = self.failure_detail_of(token.sequence);
+                    let report = self.report_watch.report_of(token.sequence);
+                    reported_wait_result(done, detail.as_deref(), report)
                 }
             }
         }
@@ -28828,7 +28974,7 @@ mod imp {
             let outcome = {
                 let subs = self.lock_submissions();
                 judge_read(src.__backend_generation(), current, &waits, |sequence| {
-                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                    self.waited_in(&subs, sequence)
                 })
             };
             blocking_read_result(outcome, current)?;
@@ -29293,21 +29439,28 @@ mod imp {
                     .unwrap_or_else(|e| e.into_inner()),
             );
             let failed = &failed;
+            let validation = &self.report_watch;
             let generation = self.generation.load(Ordering::Acquire);
             let subs = self
                 .submissions
                 .get_mut()
                 .unwrap_or_else(|e| e.into_inner());
+            let budget = report_budget();
             finish_all(
                 subs,
                 generation,
                 |group| {
                     for buffer in group {
                         buffer.waitUntilCompleted();
+                        seal_report(validation, buffer, &budget);
                     }
                 },
                 |group: &Vec<CommandBuffer>| {
-                    fail_if_listed(failed, group.first().map(resolve_key), group_state(group))
+                    fail_if_listed(
+                        failed,
+                        group.first().map(resolve_key),
+                        group_state(validation, group),
+                    )
                 },
                 |callback: Callback, state| callback(state),
             );
@@ -29921,6 +30074,19 @@ mod imp {
                         buffer.waitUntilCompleted();
                     }
                 });
+                // 表の錠を放してから、完了の通知の結果を待つ。
+                let waited: Vec<CommandBuffer> = d
+                    .lock_submissions()
+                    .pending
+                    .values()
+                    .flatten()
+                    .filter(|buffer| dep_finished(buffer))
+                    .cloned()
+                    .collect();
+                let budget = report_budget();
+                for buffer in &waited {
+                    seal_report(&d.report_watch, buffer, &budget);
+                }
             };
             #[cfg(feature = "fault-injection")]
             let notify = |d: &Self| {
@@ -34801,7 +34967,7 @@ mod imp {
                     current,
                     waits,
                     request,
-                    |sequence| subs.waited_state(sequence, |group| self.group_state_settled(group)),
+                    |sequence| self.waited_in(&subs, sequence),
                 )))
             });
             match checked {
@@ -35594,6 +35760,8 @@ mod imp {
     // 指定したパイプラインにだけ検証を効かせる作成（TASK-1570 のポインタ）。
     #[cfg(feature = "shader-validation")]
     mod pipeline_validation;
+    #[cfg(feature = "shader-validation")]
+    mod pipeline_validation_report;
 
     mod transient_heap;
 
@@ -57492,6 +57660,25 @@ mod precheck_tests {
             "the submission ended with an error"
         );
         assert_eq!(detail(None), "a submission is still pending after the wait");
+    }
+
+    #[test]
+    fn only_the_own_report_of_a_failed_submission_is_a_validation_failure() {
+        let report = || Some("r".to_owned());
+        assert_eq!(
+            super::reported_wait_result(CompletionState::Lost, None, report()),
+            Err(ContractError::ValidationFailed("r".into()))
+        );
+        for state in [CompletionState::Complete, CompletionState::Pending] {
+            assert_eq!(
+                super::reported_wait_result(state, None, report()),
+                super::wait_result(state, None)
+            );
+        }
+        assert_eq!(
+            super::reported_wait_result(CompletionState::Lost, Some("d"), None),
+            super::wait_result(CompletionState::Lost, Some("d"))
+        );
     }
 
     #[test]
