@@ -195,10 +195,12 @@ mod tests {
 
     #[test]
     fn rejects_a_range_longer_than_u32() {
-        let max = u64::from(u32::MAX);
+        // 32 bit の対象では `isize` の上限が先に効く。
+        let max = u64::from(u32::MAX).min(u64::try_from(isize::MAX).unwrap());
+        let length = u32::try_from(max).unwrap();
         assert_eq!(
             check_one(4, 4, max, 0),
-            Ok(vec![range(3, 7, 0, max, u32::MAX)])
+            Ok(vec![range(3, 7, 0, max, length)])
         );
         assert_eq!(check_one(4, 4, max + 1, 0), rejected(TOO_LARGE));
     }
