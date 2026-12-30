@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # プロファイルごとの feature の組で contract crate がビルドできることと、exec・upper が feature なしと native-blocking-wait 付きで
-# 通ることと、core crate が feature なし・test-support だけ（試験の枠の
+# （upper は sync-request だけ・graphics だけでも）通ることと、core crate が feature なし・test-support だけ（試験の枠の
 # test-support を外した形と足した形）で clippy と test を通ることを確かめる（非破壊。core の spec 対応は TASK-470）。
 # native では build / clippy（-D warnings）/ test、wasm32 では contract の check と clippy（scalar・simd128 の 2 構成）と wasm-abi の 2 版（scalar・simd128）の release ビルドを回す。
 # 呼び出し元: `make build-profiles`（CI の verify-macos ジョブ。PR では分担して build-profiles-1・build-profiles-2 ジョブ）。verify ジョブは --all-features しか見ないため、
@@ -154,6 +154,12 @@ if in_shard 2; then
     run cargo test -p "${pkg}"
     run cargo clippy -p "${pkg}" --all-targets --features native-blocking-wait -- -D warnings
     run cargo test -p "${pkg}" --features native-blocking-wait
+  done
+
+  # upper を sync-request だけ・graphics だけで（転送する feature を 1 つずつ見る。instance の窓口の試験は sync-request の下でだけ組まれる）
+  for feats in sync-request graphics; do
+    run cargo clippy -p "${UPPER_PKG}" --all-targets --features "${feats}" -- -D warnings
+    run cargo test -p "${UPPER_PKG}" --features "${feats}"
   done
 
   # exec を fault-injection 付きで（TASK-921 のポインタ。upper は exec の fault-injection を転送しない）
