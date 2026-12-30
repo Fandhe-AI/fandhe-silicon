@@ -47,7 +47,7 @@
 `create_compute_pipeline` は、能力の照らし、変換、コンパイル、リンク、組ごとの共有（TASK-2661 のポインタ）の順に進み、`PipelineHandle` を返す。引く `compute_pipeline` と、外す `release_compute_pipeline` がある。
 storage block の番号は、配置の slot から `storage_numbers` が決める（[gl-binding-slots](gl-binding-slots.md)）。GLES ではソースに書き、デスクトップではプログラムを作るときに、リンクの後で block ごとに設定する（TASK-2659 のポインタ）。
 プログラムを得た後、バッファごとに長さの uniform の位置を取り、番号と一緒にパイプラインに持つ。
-呼ぶのは試験だけで、GL の device は `ComputeOps` を実装せず、実行にはつながらない。能力と計算の上限は引数で受ける。
+作る・外すを呼ぶのは試験だけで、GL の device は `ComputeOps` を実装しない。能力と計算の上限は引数で受ける。
 
 | 事実 | 確かめ方（試験。`backend_gl::device::compute_pipelines::tests`） |
 | ---- | ---- |
@@ -77,6 +77,33 @@ storage block の番号は、配置の slot から `storage_numbers` が決め�
 | GL に渡せない名前と、番号の無い `@binding` は `BackendFailure` | `a_name_or_a_number_that_cannot_be_used_is_refused` |
 
 試験は模擬の GL を使い、本物の GL ではコンパイルもリンクもしていない。
+
+## 直接の dispatch を記録して実行する内側の関数
+
+`crates/contract/src/backend_gl/device/compute_dispatch.rs` にある（TASK-2665 のポインタ）。
+`record_compute_dispatch` を呼ぶのは試験だけで、公開の `dispatch_ex` は `Unsupported` のまま。`glBindBufferRange` に渡す前の範囲と整列の照らしは `compute_ranges.rs`、実行は投入の中の `run_dispatch`。
+
+| 事実 | 確かめ方（試験。`backend_gl::device::compute_dispatch::tests`） |
+| ---- | ---- |
+| プログラム、番号ごとの束縛と長さ、エラーの読み、dispatch、プログラムを外す、の順に呼び、束縛した全部のバッファの barrier が続く。使わない slot は束縛しない | `a_dispatch_binds_dispatches_and_places_a_barrier_in_order` |
+| 使ったこと、dispatch、barrier の順に記録し、512 バイトのバッファを offset 256 と 0 で束縛した長さは 256 と 512 | `a_dispatch_records_the_uses_then_the_dispatch_then_the_barriers` |
+| 次の dispatch とコピーの前に barrier が入り、後の投入で読み戻せる | `a_barrier_comes_before_the_next_dispatch_copy_and_readback` |
+| 整列の合わない位置と、最小の大きさに満たない範囲は、何も記録しない | `a_small_or_misaligned_range_records_nothing` |
+| 次元のどれかが 0 なら、照らした後、GL を呼ばず何も記録しない | `a_zero_dimension_is_checked_and_records_nothing` |
+| 別の device の物、解放したバッファ、storage でない用途、GL の buffer の無いバッファ、slot の過不足、`threads` の違い、`memory`、`constants`、時刻の書き込みは断る | `each_record_check_refuses_without_a_command` |
+| プログラム・束縛・長さの設定の後にエラーがあれば dispatch せず、投入の失敗にする | `a_failed_binding_or_length_stops_the_dispatch_and_fails_the_submission` |
+| そのエラーがメモリ不足なら、投入は `DeviceLost` で、後の dispatch も呼ばない | `a_fatal_error_while_binding_loses_the_device_without_a_dispatch` |
+| 前から溜まっていたエラーがあっても dispatch し、投入の失敗にする | `an_earlier_error_does_not_stop_the_dispatch` |
+| `u32::MAX` の次元もそのまま GL に渡し、dispatch の後の GL のエラーは投入の失敗に載る | `a_count_over_the_limit_is_passed_to_gl_and_its_error_fails_the_submission` |
+| 投入の前に解放したバッファは投入を断り、解放したパイプラインは dispatch せず投入の失敗にする | `a_buffer_released_before_the_submission_refuses_it`・`a_pipeline_released_before_the_submission_is_not_dispatched` |
+| 投入の後に解放したバッファは、完了まで消さない | `a_buffer_released_after_the_submission_is_kept_until_it_completes` |
+| storage のバッファは対応付けできず、台帳が対応付け中なら投入を断る | `a_storage_buffer_is_never_mapped_and_a_mapping_in_the_ledger_refuses_the_submission` |
+| `dispatch_ex` は断る | `the_public_dispatch_is_still_refused` |
+| 実行は束縛の前に、範囲がパイプラインの宣言と 1 対 1 で、最小の大きさ以上、今のバッファの長さの内であることを照らし、外れれば束縛も dispatch もせず投入の失敗にする | `ranges_that_do_not_fit_the_pipeline_or_the_buffers_are_not_dispatched` |
+| パイプラインを作った context でない印では、GL を呼ばない | `a_mark_of_another_context_calls_no_gl_function` |
+
+barrier の旗は `declared_buffer_uses` の値から決まる（`backend_gl::transition::tests` の `declared_usages_become_the_bits_of_every_later_use`）。
+試験は模擬の GL を使い、本物の GL では dispatch していない。
 
 ## 計算の分の確かめ（TASK-2657 の 8/8）
 

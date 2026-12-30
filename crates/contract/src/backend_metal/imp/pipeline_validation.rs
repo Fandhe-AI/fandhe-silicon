@@ -92,21 +92,32 @@ impl MetalDevice {
         )?;
         let handle =
             self.create_pipeline_by(input, layout, PipelineOrigin::Caller, |function| {
-                let state = self
-                    .device
-                    .newComputePipelineStateWithDescriptor_options_reflection_error(
-                        &validated_descriptor(function),
-                        MTLPipelineOption::None,
-                        None,
-                    )
-                    .map_err(|e| ContractError::ArtifactRejected {
-                        kind: "compute-pipeline",
-                        reason: format!("pipeline state creation failed: {}", describe(&e)),
-                    })?;
-                check_created_state(OP, &state)?;
-                Ok(state)
+                self.create_read_back_state(OP, &validated_descriptor(function))
             })?;
         Ok(self.note_validated(handle))
+    }
+
+    /// `descriptor` から状態を作り、検証の値を読み戻して照らす。
+    ///
+    /// 呼び出し側は `check_pipeline_validation_available` を通した後に、`validated_descriptor` の記述子を渡す。
+    fn create_read_back_state(
+        &self,
+        op: &'static str,
+        descriptor: &MTLComputePipelineDescriptor,
+    ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, ContractError> {
+        let state = self
+            .device
+            .newComputePipelineStateWithDescriptor_options_reflection_error(
+                descriptor,
+                MTLPipelineOption::None,
+                None,
+            )
+            .map_err(|e| ContractError::ArtifactRejected {
+                kind: "compute-pipeline",
+                reason: format!("pipeline state creation failed: {}", describe(&e)),
+            })?;
+        check_created_state(op, &state)?;
+        Ok(state)
     }
 
     /// `create_pipeline_checked_with_validation` の `Enabled` の本体。
@@ -139,3 +150,7 @@ impl MetalDevice {
         handle
     }
 }
+
+// 検証を打ち消したパイプラインの、device の要る試験（TASK-1570 のポインタ）。
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod disabled_tests;

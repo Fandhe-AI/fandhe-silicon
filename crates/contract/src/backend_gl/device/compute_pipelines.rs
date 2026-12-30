@@ -1,7 +1,7 @@
 //! GL の device の、計算のパイプラインを作る内側の関数と表（TASK-2664）。
 //!
 //! 変換、コンパイル、リンク、storage block の番号の設定、組ごとの共有、長さの uniform の位置の取得の順につなぐ。
-//! 作る・引く・外すを呼ぶのは試験だけで、実行にはつながない。
+//! 作る・外すを呼ぶのは試験だけ。引くのは dispatch の記録と実行。
 //! 表はプログラムの識別子だけを持ち、GL の物はプログラムの表が消す。
 //! 錠の順は「context の順番 → この表」で、表の錠を持ったままプログラムの取得と解放を呼ばない。
 
@@ -52,6 +52,10 @@ pub(super) struct ComputePipeline {
     pub(super) buffers: Vec<TranslatedBuffer>,
     /// 配置の slot の並び。
     pub(super) slots: Vec<u32>,
+    /// プログラムを得た印の context の識別子（`Current::context_id`）。
+    pub(super) context: u64,
+    /// シェーダーの `@workgroup_size`。
+    pub(super) workgroup_size: [u32; 3],
     /// （`@binding`、storage block の番号）。`storage_numbers` が `slots` から決める。
     pub(super) numbers: Vec<(u32, u32)>,
     /// （`@binding`、長さの uniform の位置）。並びは `buffers` と同じ。`None` はシェーダーが長さを使わない。
@@ -211,6 +215,8 @@ impl GlDevice {
                 program,
                 buffers: translated.buffers,
                 slots: layout.slots.clone(),
+                context: gl.context_id(),
+                workgroup_size: translated.workgroup_size,
                 numbers,
                 length_locations,
             };
@@ -283,6 +289,11 @@ impl GlDevice {
         let pipelines = self.lock_compute_pipelines();
         let found = pipelines.live.get(&handle.__backend_id());
         found.cloned().ok_or_else(|| unknown("compute pipeline"))
+    }
+
+    /// 識別子のパイプライン。表に無ければ `None`。
+    pub(super) fn compute_pipeline_by_id(&self, id: u64) -> Option<Arc<ComputePipeline>> {
+        self.lock_compute_pipelines().live.get(&id).cloned()
     }
 
     /// パイプラインを表から除き、プログラムの使う数を 1 減らす。失敗したときは表に残す。

@@ -266,7 +266,7 @@ fn check_limit<C: Capabilities + ?Sized>(
             check_component(limit, u64::from(width), u64::from(actual_width))?;
             check_component(limit, u64::from(height), u64::from(actual_height))
         }
-        (_, Some(LimitValue::Float(_)))
+        (_, Some(LimitValue::Float(_) | LimitValue::ArrayLayout(_)))
         | (RequiredLimitValue::Integer(_), Some(LimitValue::Extent { .. }))
         | (RequiredLimitValue::Extent { .. }, Some(LimitValue::Integer(_))) => {
             Err(ContractError::InvalidArgument(format!(

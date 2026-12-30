@@ -25,6 +25,8 @@ pub(super) struct TranslatedCompute {
     /// 使う側は、長さの変数に束縛した範囲のバイト数を入れ、最小の大きさに満たない範囲と整列の合わない位置を
     /// 処理の前に断る。
     pub(super) buffers: Vec<TranslatedBuffer>,
+    /// `override` を代入した後の `@workgroup_size`。
+    pub(super) workgroup_size: [u32; 3],
 }
 
 /// 変換したソースが束縛するバッファ 1 件。
@@ -104,7 +106,11 @@ pub(super) fn translate_compute<C: Capabilities + ?Sized>(
             },
         )
         .collect();
-    Ok(TranslatedCompute { source, buffers })
+    Ok(TranslatedCompute {
+        source,
+        buffers,
+        workgroup_size: validated.workgroup_size(),
+    })
 }
 
 /// ドライバーの記録を失敗の理由に載せる形にする。空なら `(no log)`。
