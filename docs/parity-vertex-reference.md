@@ -53,7 +53,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `single_float_formats_keep_their_bits` | `Float32` の系がビットを保つ。符号つきの零・非正規化数・無限大・NaN を含む |
 | `packed_10_10_10_2_fields_are_independent` | `Unorm10_10_10_2` の 4 つの欄が互いに独立 |
 | `bgra_bytes_are_independent_and_returned_in_rgba_order` | `Unorm8x4Bgra` の 4 バイトが独立で、R・G・B・A の順で返る |
-| `every_format_matches_its_shader_input_or_is_rejected` | `VertexFormat::ALL` の 41 値は `shader_input()` どおりの型と成分の数を返し、`Float64` の系の 4 値は拒む |
+| `every_format_matches_its_shader_input_or_is_rejected` | `VertexFormat::ALL` の全 45 値のうち、41 値は `shader_input()` どおりの型と成分の数を返し、残る `Float64` の系の 4 値は拒む |
 | `wrong_lengths_are_rejected_for_every_format` | 全部の形式で、長さが 0・1 少ない・1 多い入力を拒む |
 
 ## 確かめ方
