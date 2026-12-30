@@ -3046,7 +3046,8 @@ impl<G> Submissions<G> {
         self.is_unfinished(sequence) || self.has_wait_failure(sequence)
     }
 
-    /// 終わりを確かめていない通し番号を昇順で返す。表に残る番号と、`wait_blocking` の待ちが失敗した番号。
+    /// device 全体の照らし（`poll_device`・`wait_device`）が見る通し番号を昇順で返す。表に残る番号と、`wait_blocking` の
+    /// 待ちが失敗した番号。後のものは資源を手放した後も残り、`state_of` は `Lost`、`wait_step` は印の値を返す。
     fn unfinished_sequences(&self) -> Vec<u64> {
         let all: BTreeSet<u64> = self
             .pending

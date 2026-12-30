@@ -68,7 +68,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `wait_step_rejects_zero_and_unissued_numbers_with_the_last_issued_number` | 0・最後の番号 + 1・`u64::MAX` は `Unissued`、`last` は最後に払い出した番号（無ければ 0） |
 | `wait_step_covers_pending_reclaimed_failed_and_marked_numbers` | 回収済みは `Done`、失敗の集合は渡した世代の `DeviceLost`、未完了は `Wait`、印の番号は印の値 |
 | `a_marked_number_keeps_the_first_value_and_reads_as_lost` | 2 回印を付けても最初の値のまま。`state_of` は `Lost` |
-| `a_marked_number_is_held_aside_and_later_numbers_are_reclaimed` | 完了した 3 つのうち 2 つ目に印があると、回収は 1 つ目と 3 つ目を手放し `watermark` は 3、2 つ目は `held` に残る。2 つ目は `Lost` と印の値、3 つ目は `Complete` と `Done` |
+| `a_marked_number_is_held_aside_and_later_numbers_are_reclaimed` | 1 つ目と 3 つ目が完了し、未完了の 2 つ目に印があると、回収は 1 つ目と 3 つ目を手放し `watermark` は 3、2 つ目は `held` に残る。2 つ目は `Lost` と印の値、3 つ目は `Complete` と `Done` |
 | `a_held_submission_is_released_once_its_own_fence_completes` | 待避した資源は自身の状態が完了のときに 1 回だけ手放し、`state_of`・`wait_step`・`unfinished_sequences` の値は変わらない |
 | `a_held_submission_stays_on_loss_or_a_failed_status_query` | `ERROR_DEVICE_LOST` とほかの状態の取得の失敗では手放さない |
 | `a_held_submission_stays_while_the_loss_is_known` | ロストを知っていれば完了した待避の資源も手放さない。同じ回収の照らしが立てた印も拾う |
