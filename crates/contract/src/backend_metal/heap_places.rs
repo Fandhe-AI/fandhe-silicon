@@ -6,9 +6,11 @@
 
 use std::collections::BTreeMap;
 
+use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{
-    BufferUsage, PoolRange, PoolRangeTable, PoolStrategy, ReleasedRange, ZeroingRange,
+    BufferUsage, PoolRange, PoolRangeTable, PoolStrategy, PurgeableState, ReleasedRange,
+    ZeroingRange,
 };
 
 /// 置いたバッファ 1 つの場所。`release` → `begin_zeroing` → `finish` の順に 1 度ずつ進め、`finish` した場所だけが次に渡る。
@@ -51,6 +53,20 @@ struct Heap<H> {
     held: usize,
     /// 解放を受けたか。受けた後は新しい場所を渡さない。
     released: bool,
+}
+
+/// Metal の purgeable の状態の生の値を写す。3 つの状態のほかの値は `BackendFailure`。
+pub(super) fn purgeable_state(raw: u64) -> Result<PurgeableState, ContractError> {
+    match raw {
+        2 => Ok(PurgeableState::NonVolatile),
+        3 => Ok(PurgeableState::Volatile),
+        4 => Ok(PurgeableState::Empty),
+        _ => Err(ContractError::BackendFailure {
+            op: "heap_purgeable_state",
+            backend: BackendKind::Metal,
+            detail: format!("unknown purgeable state value {raw}"),
+        }),
+    }
 }
 
 /// ヒープの一覧。鍵は背後実装が払い出す番号で、使い直さない。`H` は下位の確保の物。
@@ -106,6 +122,11 @@ impl<H> HeapList<H> {
             ));
         }
         Ok(heap)
+    }
+
+    /// ハンドルが指す、解放を受けていないヒープの下位の物。
+    pub(super) fn native(&mut self, number: u64, generation: u64) -> Result<&H, ContractError> {
+        Ok(&self.open(number, generation)?.native)
     }
 
     /// ヒープを作ったときの用途。
@@ -368,6 +389,7 @@ mod tests {
         assert!(is_invalid(take(&mut heaps, 64, 64)));
         assert!(is_invalid(heaps.usage(1, 7)));
         assert!(is_invalid(heaps.largest_free(1, 7, 1)));
+        assert!(is_invalid(heaps.native(1, 7)));
     }
 
     // TASK-1817 のポインタ。
@@ -414,6 +436,34 @@ mod tests {
         assert_eq!(heaps.release_heap(1, 8), None);
         assert_eq!(heaps.release_heap(2, 7), None);
         assert_eq!(heaps.usage(1, 7), Ok(BufferUsage::STORAGE));
+        assert!(is_invalid(heaps.native(2, 7)));
+        assert!(is_invalid(heaps.native(1, 8)));
+        assert_eq!(heaps.native(1, 7), Ok(&"native"));
+    }
+
+    // TASK-1817 のポインタ。
+    #[test]
+    fn raw_purgeable_values_map_to_the_closed_states() {
+        for (raw, state) in [
+            (2, PurgeableState::NonVolatile),
+            (3, PurgeableState::Volatile),
+            (4, PurgeableState::Empty),
+        ] {
+            assert_eq!(purgeable_state(raw), Ok(state), "{raw}");
+        }
+        for raw in [0, 1, 5, u64::MAX] {
+            assert!(
+                matches!(
+                    purgeable_state(raw),
+                    Err(ContractError::BackendFailure {
+                        op: "heap_purgeable_state",
+                        backend: BackendKind::Metal,
+                        ..
+                    })
+                ),
+                "{raw}"
+            );
+        }
     }
 
     // TASK-1817 のポインタ。

@@ -4,6 +4,8 @@
 //! 置いたバッファはバッファの表のふつうの項目で、投入の照らし・回収・対応付けはほかのバッファと同じ。
 
 use crate::transient_region::needs_own_allocation;
+use fandhe_silicon_core::memory::PurgeableState;
+use objc2_metal::{MTLHeap, MTLPurgeableState};
 
 use super::transient_heap::{self, Heap};
 use super::*;
@@ -169,6 +171,31 @@ impl MetalDevice {
             heap.__backend_generation(),
             alignment,
         )
+    }
+
+    /// ヒープの purgeable の状態。読むだけで、状態を変えない。
+    ///
+    /// 下位へ渡す値は、読み取り専用の指定の `KeepCurrent` だけにする。
+    pub(super) fn explicit_heap_purgeable_state(
+        &self,
+        heap: &HeapHandle,
+    ) -> Result<PurgeableState, ContractError> {
+        self.check_not_lost()?;
+        if heap.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        if heap.__backend_generation() != self.current_generation() {
+            return Err(ContractError::InvalidArgument(
+                "heap handle generation does not match this device".into(),
+            ));
+        }
+        let native = self
+            .lock_buffers()
+            .heaps
+            .native(heap.__backend_id(), heap.__backend_generation())?
+            .clone();
+        let raw = native.setPurgeableState(MTLPurgeableState::KeepCurrent).0;
+        heap_places::purgeable_state(u64::try_from(raw).unwrap_or(u64::MAX))
     }
 
     /// 置くのに要る大きさと整列。確保せず、状態を変えない。長さの拒み方は `allocate` と同じ。

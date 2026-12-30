@@ -87,11 +87,16 @@ fn value_of(
         }
         Judgement::Lost => Value::Lost,
         // 配達できない `Wait` は、破棄の時の「確かめられない」と同じに扱い、内容を読まない。
-        Judgement::Failed | Judgement::Wait => Value::Ready(Err(ContractError::BackendFailure {
-            op: "download_async",
-            backend: super::BACKEND,
-            detail: "completion of a submission using the buffer is not confirmed".into(),
-        })),
+        Judgement::Failed | Judgement::Wait => Value::Ready(Err(unconfirmed_use("download_async"))),
+    }
+}
+
+/// バッファを使った投入の完了を確かめられないときに、読み出し `op` が返す失敗。
+pub(super) fn unconfirmed_use(op: &'static str) -> ContractError {
+    ContractError::BackendFailure {
+        op,
+        backend: super::BACKEND,
+        detail: "completion of a submission using the buffer is not confirmed".into(),
     }
 }
 
@@ -120,14 +125,15 @@ fn judge(
     }
 }
 
-/// バッファを使った投入 `uses` のうち、呼び出しの時点で終わりを確かめていない番号（待ちの失敗の印の付いた番号を含む）。
+/// バッファを使った投入 `uses` のうち、呼び出しの時点で終わりを確かめていない番号と、待ちの失敗の印の付いた番号
+/// （資源を手放した後も含める）。
 ///
 /// そのバッファを使っていない投入は、終わっていなくても失敗していても含めない。
 fn waits_of<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> Vec<u64> {
     uses.sequences
         .iter()
         .copied()
-        .filter(|&sequence| submissions.is_unfinished(sequence))
+        .filter(|&sequence| submissions.is_remembered(sequence))
         .collect()
 }
 
@@ -519,8 +525,23 @@ mod tests {
         assert_eq!(judge(1, 1, &waits, state_of, || false), Judgement::Wait);
         // 先の投入の待ちが失敗した後は、後の投入が終わって回収しても、その番号が残り、内容を読まない。
         submissions.mark_wait_failure(1, ContractError::Timeout);
-        submissions.reclaim(|_| GroupState::Completed, drop);
+        submissions.reclaim(|_| GroupState::Completed, drop, || false);
         let waits = waits_of(&submissions, &used);
+        assert_eq!(waits, [1]);
+        let state_of = |sequence| submissions.state_of(sequence, |_| GroupState::Completed);
+        assert_eq!(judge(1, 1, &waits, state_of, || false), Judgement::Failed);
+    }
+
+    /// 待避した資源を手放した後も、待ちが失敗した番号は待つ番号に残り、内容を読まない。
+    #[test]
+    fn a_released_wait_failure_still_fails_the_read() {
+        let mut submissions = submissions(1);
+        submissions.mark_wait_failure(1, ContractError::Timeout);
+        let mut released = 0;
+        submissions.reclaim(|_| GroupState::Completed, |_| released += 1, || false);
+        assert_eq!(released, 1);
+        assert!(!submissions.is_unfinished(1));
+        let waits = waits_of(&submissions, &uses(&[1]));
         assert_eq!(waits, [1]);
         let state_of = |sequence| submissions.state_of(sequence, |_| GroupState::Completed);
         assert_eq!(judge(1, 1, &waits, state_of, || false), Judgement::Failed);

@@ -70,7 +70,7 @@ command buffer の中の命令の並び（`command_plan`）:
 
 ### 解放の保留と使用中の拒否
 
-使った投入の通し番号は、終わったと分かっていないものを全部覚える（`InFlightUses`。`TASK-326`）。そのうち 1 つでも、投入済みの表に残る通し番号（回収が先頭で止まった後ろの番号を含む）か、`wait_blocking` の待ちの失敗の印の付いた番号なら、バッファは使用中。失敗として回収した番号と回収済みの番号は終わった扱い。終わった番号は次に使う投入を足すときに外すので、持つ番号は終わっていない番号の数を超えない。待ちの失敗の印の付いた番号を使ったバッファは、後の番号の投入が回収された後も使用中のまま。
+使った投入の通し番号は、終わったと分かっていないものを全部覚える（`InFlightUses`。`TASK-326`）。そのうち 1 つでも、投入済みの表に残る通し番号（回収が先頭で止まった後ろの番号を含む）か、`wait_blocking` の待ちが失敗して資源を待避したままの番号なら、バッファは使用中。失敗として回収した番号と回収済みの番号は終わった扱い。終わった番号は次に使う投入を足すときに外す。待ちの失敗の印の番号は外さないので、持つ番号は、終わっていない番号と印の番号の数を超えない。待ちの失敗の印の付いた番号を使ったバッファは、その投入自身の fence の完了を確かめるまで使用中のまま（[vulkan-wait-blocking](vulkan-wait-blocking.md)）。device のロストを知る間は、完了した投入も破棄まで持ち、使用中のまま。
 
 描画先・問合せの組・描画の記述子セットも同じ組で覚える。compute の記述子セットは、使った投入が終わったものだけを取り直すので、終わっていない投入を 1 つしか持たず、番号 1 つのまま。ほかの頁の「最後に使った投入」は、ここに挙げた資源では「使った投入の全部」と読む。
 
@@ -95,8 +95,8 @@ command buffer の中の命令の並び（`command_plan`）:
 | `command_plan_puts_a_transfer_barrier_before_each_job_and_a_host_barrier_last` | コピー・クリアの 2 件は「バリア・コピー・バリア・塗りつぶし・host へのバリア」。件が無ければ何も無い。表に無いバッファは `InvalidArgument("unknown buffer handle")` |
 | `barrier_masks_order_transfer_writes_before_transfers_and_host_reads` | 2 つのバリアの段と access の値 |
 | `pending_releases_take_only_finished_items_in_order` | 終わった項目だけを積んだ順に外し、残りの順を保つ |
-| `unfinished_covers_the_table_and_the_marked_numbers_only` | 回収済み・失敗として回収した番号は偽、表に残る番号（完了していても回収が止まった後ろの番号）と印の付いた番号は真、払い出していない番号は偽 |
-| `in_flight_uses_tests`（`backend_vulkan.rs`） | 番号を全部覚え、途中や新しい番号だけが終わった間は使用中で、全部が終わると空く。終わった番号は足すときに外れる。待ちの失敗の印の番号は後の回収の後も使用中 |
+| `unfinished_covers_the_table_and_the_marked_numbers_only` | 回収済み・失敗として回収した番号は偽、表に残る番号（完了していても回収が止まった後ろの番号）と資源を待避した番号は真、払い出していない番号は偽 |
+| `in_flight_uses_tests`（`backend_vulkan.rs`） | 番号を全部覚え、途中や新しい番号だけが終わった間は使用中で、全部が終わると空く。終わった番号は足すときに外れる。待ちの失敗の印の番号は待避の間は使用中で、完了の後は使用中でなくなり、次の投入を足しても番号を覚える |
 | `host_access_checks_the_usage_then_in_use_then_the_range` | 用途で拒むときは使用中の判定を呼ばない。使用中は範囲より先 |
 | `records_go_to_an_open_encoder_and_come_back_with_the_claim` | 開いていない記録先への記録は拒む。`claim` は渡した識別子の順に記録の列を返し、拒むときは表を変えない。破棄で閉じた記録先には記録できない |
 

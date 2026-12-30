@@ -34744,9 +34744,13 @@ mod imp {
             self.heap_buffer_requirements(byte_len)
         }
 
-        refuse_heap_ops!(@op BACKEND, heap_purgeable_state, "heap_purgeable_state",
-            (&HeapHandle),
-            fandhe_silicon_core::memory::PurgeableState);
+        fn heap_purgeable_state(
+            &self,
+            heap: &HeapHandle,
+        ) -> Result<fandhe_silicon_core::memory::PurgeableState, ContractError> {
+            self.explicit_heap_purgeable_state(heap)
+        }
+
         refuse_heap_ops!(@op BACKEND, dedicated_requirement, "dedicated_requirement",
             (u64, BufferUsage),
             fandhe_silicon_core::memory::DedicatedRequirement);
