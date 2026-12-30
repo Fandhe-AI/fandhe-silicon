@@ -46,6 +46,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 触らない | 無い入口点は `ArtifactRejected { kind: "wgsl" }`、`@vertex`・`@fragment` の入口点は `Unsupported` で、変換を呼ばない。同じソースの compute の入口点は通る |
 
 計算の WGSL・入力・CPU の参照との照らしは `crates/contract/src/wgsl_compute_cases.rs` にあり、Metal の試験（[wgsl-msl](./wgsl-msl.md)）と同じ物を使う。
+ポインタで読み書きする `THROUGH_POINTERS` は変換だけを照らし、CUDA の device の試験では投入しない。
 device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_compute_device_tests` の 8 本（全部 `ignore`。feature `native-blocking-wait` と `test-support`）。下の表の最後の 2 本のほかは、どの WGSL も、添字が束縛した範囲の中。
 
 | 試験 | 照らすこと |

@@ -70,7 +70,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 計算の WGSL・入力・CPU の参照との照らしは `crates/contract/src/wgsl_compute_cases.rs` にある。小数の許容は `parity` の `T1`、上位 k 個の値と番号・組み込み値はビットの一致。
 
-device の要る試験は `crates/contract/src/backend_metal.rs` の `device_tests::wgsl_compute` の 9 本（全部 `ignore`。macOS と feature `test-support`）。下の表の 7 本は、どの WGSL も、添字が束縛した範囲の中。残りの 2 本は次の節。
+device の要る試験は `crates/contract/src/backend_metal.rs` の `device_tests::wgsl_compute` の 10 本（全部 `ignore`。macOS と feature `test-support`）。下の表の 7 本は、どの WGSL も、添字が束縛した範囲の中。残りの 3 本は次の節。
 
 | 試験 | 照らすこと |
 | ---- | ---------- |
@@ -89,7 +89,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 ## 束縛した範囲の外の添字
 
-`crates/contract/src/wgsl_compute_cases.rs` の 3 つのソースは、束縛した範囲の外の添字で読み書きする。MSL と CUDA C のどちらの変換にも通す。
+`crates/contract/src/wgsl_compute_cases.rs` の 4 つのソースは、束縛した範囲の外の添字で読み書きする。MSL と CUDA C のどちらの変換にも通す。
 範囲の外の読みの参照は 0、書きの参照は「変わらない」。束縛した範囲は、`offset` から確保の終わりまで。
 
 | ソース | 範囲の外の添字 |
@@ -97,6 +97,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `OUTSIDE_FIXED` | 個数の決まった配列・ベクトル（構造体の中と、関数の中・`var<private>` の変数） |
 | `OUTSIDE_ELEMENTS` | 長さを書かない配列。負の `i32` と、2 語だけが範囲に入る最後の要素を含む |
 | `OUTSIDE_LOOPS` | 終わる `for`・`while`・`loop` の中の、長さを書かない配列 |
+| `THROUGH_POINTERS` | 関数の中のポインタを通した読み書き（storage のバッファ・関数の中の変数・`var<private>`）。ポインタを作った後で添字の元の変数を書き換える |
 
 | 試験 | device | 照らすこと |
 | ---- | ------ | ---------- |
@@ -107,6 +108,8 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `a_mark_or_a_changed_input_is_not_contained` | 触らない | 検査なしの照らしが、印の語と、入力の変化を断る |
 | `device_tests::wgsl_compute` の `accesses_without_checks_stay_inside_the_bound_ranges` | 要る | 検査なしの選択の `WgslWithOptions` で渡した投入で、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない。寄せた添字の書きが重ならないように、1 回の投入は 1 スレッド |
 | `the_unchecked_dispatches_run_one_thread_each` | 触らない | 検査なしの投入がどれも 1 スレッドで、添字の並びが `outside` と同じ |
+| `the_pointer_case_has_indices_on_both_sides_and_the_expected_values` | 触らない | `THROUGH_POINTERS` の添字の組が、2 つの添字の中と外の 4 通りを持ち、参照が手で求めた値と合う |
+| `device_tests::wgsl_compute` の `accesses_through_pointers_match_the_cpu_reference` | 要る | `THROUGH_POINTERS` の出力が参照と合い、束縛の前と、束縛しないバッファが変わらない |
 
 - 投入は `outside` の並びの順（検査なしの試験は、同じ順で添字を 1 つずつに分けた投入）で、合わなければ次を流さない。`outside` の前の 3 つは、バッファの添字の検査が無くても試験の確保の中に収まる大きさで、後の 2 つは確保の終わりを 256 バイトまで超える
 - 検査なしの投入は、範囲の検査なしの選択の `WgslWithOptions` で作る。検査つきの投入は `Wgsl` で作る
