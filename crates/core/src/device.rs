@@ -130,6 +130,39 @@ pub struct DeviceDiagnostics {
     pub backend_name: &'static str,
 }
 
+/// device の登録の識別子。`u64` を 1 つ持つ。
+///
+/// 欄は非公開で、`from_u64` と `as_u64` で出し入れする。
+///
+/// ```
+/// use fandhe_silicon_core::device::RegistryEntryId;
+/// let id = RegistryEntryId::from_u64(7);
+/// assert_eq!(id.as_u64(), 7);
+/// ```
+///
+/// 外の crate から欄で作ることは拒まれる。
+///
+/// ```compile_fail,E0423
+/// use fandhe_silicon_core::device::RegistryEntryId;
+/// let _ = RegistryEntryId(3);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegistryEntryId(u64);
+
+impl RegistryEntryId {
+    /// `u64` の値から作る。失敗しない。
+    #[must_use]
+    pub const fn from_u64(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// 持っている `u64` の値を返す。
+    #[must_use]
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
 /// 背後実装が実装する device の口。
 ///
 /// 上と下-2 は `DeviceProvider::request` で `Box<dyn Device>` を得て、能力の問合せ（`Capabilities`）と
@@ -320,6 +353,26 @@ pub trait Device: Capabilities + Any {
     #[cfg(feature = "ext-interop")]
     fn physical_gpu_id(&self) -> Option<crate::interop::PhysicalGpuId> {
         None
+    }
+
+    /// device の登録の識別子を返す。
+    ///
+    /// 既定の本体は `Unsupported` を返す。持つ実装だけが上書きする。対応するタスクのポインタ: TASK-1417。
+    fn registry_entry_id(&self) -> Result<RegistryEntryId, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "registry_entry_id",
+            backend: self.backend(),
+        })
+    }
+
+    /// device の識別の値を返す。
+    ///
+    /// 既定の本体は `Unsupported` を返す。持つ実装だけが上書きする。対応するタスクのポインタ: TASK-1417。
+    fn fingerprint(&self) -> Result<crate::device_fingerprint::DeviceFingerprint, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "fingerprint",
+            backend: self.backend(),
+        })
     }
 
     /// 試験用の故障の差し込みの口。既定は `None`（持たない）。

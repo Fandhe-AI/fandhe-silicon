@@ -17,7 +17,8 @@ use crate::capture::{CaptureDestination, CaptureRegion, DeviceCapture};
 use crate::compute_extension::SyncCombination;
 use crate::cuda_tile::TileEntry;
 use crate::debug_capability_key::{CAPTURE_DEVICE, CAPTURE_REGION};
-use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, as_custom};
+use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId, as_custom};
+use crate::device_fingerprint::DeviceFingerprint;
 use crate::device_trace::{Fields, TraceRecording};
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use crate::error_scope::{ErrorFilter, ErrorRouter};
@@ -2010,6 +2011,26 @@ impl Device for ScopedDevice {
                 self.gate("start_capture", CAPTURE_DEVICE)?;
                 d.start_capture(destination)
             },
+            |_| Vec::new(),
+        )
+    }
+
+    fn registry_entry_id(&self) -> Result<RegistryEntryId, ContractError> {
+        // 記録には値を書かない。
+        self.run(
+            "device.registry_entry_id",
+            self.fields(Vec::new),
+            |d| d.registry_entry_id(),
+            |_| Vec::new(),
+        )
+    }
+
+    fn fingerprint(&self) -> Result<DeviceFingerprint, ContractError> {
+        // 記録には値を書かない。
+        self.run(
+            "device.fingerprint",
+            self.fields(Vec::new),
+            |d| d.fingerprint(),
             |_| Vec::new(),
         )
     }

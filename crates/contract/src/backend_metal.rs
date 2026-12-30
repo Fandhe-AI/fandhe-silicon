@@ -24188,6 +24188,19 @@ mod imp {
             self.inner.start_capture(destination)
         }
 
+        fn registry_entry_id(
+            &self,
+        ) -> Result<fandhe_silicon_core::device::RegistryEntryId, ContractError> {
+            self.inner.registry_entry_id()
+        }
+
+        fn fingerprint(
+            &self,
+        ) -> Result<fandhe_silicon_core::device_fingerprint::DeviceFingerprint, ContractError>
+        {
+            self.inner.fingerprint()
+        }
+
         fn poll_device(&self) -> CompletionStateEx {
             self.inner.poll_device()
         }

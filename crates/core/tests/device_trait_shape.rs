@@ -29,7 +29,7 @@ use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable,
 };
-use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
+use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId};
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::device::{DeviceProvider, DeviceRequest, Profile};
 use fandhe_silicon_core::error::{CompletionState, ContractError};
@@ -442,4 +442,38 @@ fn create_queue_is_unsupported_by_default() {
             backend: device.backend(),
         })
     );
+}
+
+// TASK-1417 のポインタ: 識別子の操作の既定の本体。
+#[test]
+fn identifiers_are_unsupported_by_default() {
+    let device = dummy_device(DeviceOwnership::Shared);
+    assert_eq!(
+        device.registry_entry_id(),
+        Err(ContractError::Unsupported {
+            op: "registry_entry_id",
+            backend: device.backend(),
+        })
+    );
+    assert_eq!(
+        device.fingerprint(),
+        Err(ContractError::Unsupported {
+            op: "fingerprint",
+            backend: device.backend(),
+        })
+    );
+}
+
+// TASK-1417 のポインタ
+#[test]
+fn registry_entry_id_is_compared_and_hashed_by_value() {
+    let values = [0, 1, u64::MAX];
+    let mut seen = std::collections::HashSet::new();
+    for value in values {
+        let id = RegistryEntryId::from_u64(value);
+        assert_eq!(id.as_u64(), value);
+        assert_eq!(id, RegistryEntryId::from_u64(value));
+        assert!(seen.insert(id));
+        assert!(!seen.insert(RegistryEntryId::from_u64(value)));
+    }
 }

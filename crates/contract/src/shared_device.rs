@@ -18,7 +18,10 @@ use fandhe_silicon_core::compute_extension::SyncCombination;
 use fandhe_silicon_core::cuda_tile::TileEntry;
 #[cfg(any(test, feature = "backend-vulkan"))]
 use fandhe_silicon_core::device::DeviceRequest;
-use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, Profile};
+use fandhe_silicon_core::device::{
+    Device, DeviceDiagnostics, DeviceOwnership, Profile, RegistryEntryId,
+};
+use fandhe_silicon_core::device_fingerprint::DeviceFingerprint;
 use fandhe_silicon_core::error::CompletionStateEx;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::error_scope::ErrorRouter;
@@ -196,6 +199,14 @@ impl<D: Device> Device for SharedDevice<D> {
         fandhe_silicon_core::error::ContractError,
     > {
         self.inner.start_capture(destination)
+    }
+
+    fn registry_entry_id(&self) -> Result<RegistryEntryId, ContractError> {
+        self.inner.registry_entry_id()
+    }
+
+    fn fingerprint(&self) -> Result<DeviceFingerprint, ContractError> {
+        self.inner.fingerprint()
     }
 
     fn diagnostics(&self) -> DeviceDiagnostics {
@@ -439,6 +450,12 @@ mod tests {
         fn backend(&self) -> BackendKind {
             BackendKind::Cuda
         }
+        fn registry_entry_id(&self) -> Result<RegistryEntryId, ContractError> {
+            Ok(RegistryEntryId::from_u64(41))
+        }
+        fn fingerprint(&self) -> Result<DeviceFingerprint, ContractError> {
+            Ok(DeviceFingerprint::from_u64(43))
+        }
         fn ownership(&self) -> &DeviceOwnership {
             &self.ownership
         }
@@ -501,6 +518,19 @@ mod tests {
             shared
         });
         (devices, dropped, destroyed)
+    }
+
+    // TASK-1417 のポインタ
+    #[test]
+    fn the_identifiers_of_the_shared_device_are_returned_unchanged() {
+        let (devices, _, _) = three();
+        for device in &devices {
+            assert_eq!(
+                device.registry_entry_id(),
+                Ok(RegistryEntryId::from_u64(41))
+            );
+            assert_eq!(device.fingerprint(), Ok(DeviceFingerprint::from_u64(43)));
+        }
     }
 
     /// 中の device は、最後の 1 つを `destroy` したときに 1 回だけ `destroy` される。落としただけの分は数えない。

@@ -113,7 +113,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | 書かない操作 | 能力の問合せ・`poll` 系・`on_complete`・`gpu_timing` など、状態を読むだけの操作 |
 | 操作の名前 | `<口>.<method>`（`memory.allocate`・`queue.submit`・`compute.create_pipeline`・`textures.create_texture`・`query_sets.write_timestamp`・`external_interop.import_memory`・`native_kernels.run`・`graphics.draw`・`device.destroy` など） |
 | 欄 | 識別子・大きさ・オフセット・個数。同じ名前の欄は並べて繰り返す（束縛の `slot`・`buffer`・`offset`、投入の `encoder`・`wait`・`after`） |
-| 欄にしないもの | 定数・`upload` のバイト列・シェーダーのソース・ラベル・小数の値・外部のハンドルの値 |
+| 欄にしないもの | 定数・`upload` のバイト列・シェーダーのソース・ラベル・小数の値・外部のハンドルの値・device の識別子の値 |
 | 書く時点 | 中の device が答えた後、エラーの範囲への写しの後、報告の配送の前。`download_async` は結果が届いた時点で、呼び手の関数を呼ぶ前 |
 | 拒否つきの描画の記録先 | 持っているエラーの値の名前を結果に書く |
 | 記録が無いとき | 欄を組み立てない |

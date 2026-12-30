@@ -91,10 +91,22 @@ fn a_method_that_is_not_forwarded_is_found() {
 /// Metal の分け合う値（macOS だけで組まれる）の、追加の列を作る口の転送（TASK-326 のポインタ）。
 #[test]
 fn the_shared_metal_device_forwards_create_queue() {
+    assert!(shared_metal_device_impl().contains("self.inner.create_queue(descriptor)"));
+}
+
+/// 同じく、識別子の操作の転送（TASK-1417 のポインタ）。
+#[test]
+fn the_shared_metal_device_forwards_the_identifiers() {
+    let body = shared_metal_device_impl();
+    assert!(body.contains("self.inner.registry_entry_id()"));
+    assert!(body.contains("self.inner.fingerprint()"));
+}
+
+/// `impl Device for SharedMetalDevice` のブロックの字句。
+fn shared_metal_device_impl() -> &'static str {
     let source = include_str!("../src/backend_metal.rs");
     let head = "    impl Device for SharedMetalDevice {";
     assert_eq!(source.matches(head).count(), 1);
     let rest = &source[source.find(head).expect("head")..];
-    let body = &rest[..rest.find("\n    }\n").expect("end of the block")];
-    assert!(body.contains("self.inner.create_queue(descriptor)"));
+    &rest[..rest.find("\n    }\n").expect("end of the block")]
 }

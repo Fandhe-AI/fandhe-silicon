@@ -14,7 +14,8 @@ use crate::capability::{
 use crate::capability_entries::CapabilityEntries;
 use crate::compute_extension::SyncCombination;
 use crate::cuda_tile::TileEntry;
-use crate::device::{Device, DeviceDiagnostics, DeviceOwnership};
+use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId};
+use crate::device_fingerprint::DeviceFingerprint;
 use crate::error::CompletionStateEx;
 use crate::error::ContractError;
 use crate::error_scope::{ErrorFilter, ErrorRouter};
@@ -372,6 +373,14 @@ impl Device for ValidationLayer {
         destination: &crate::capture::CaptureDestination,
     ) -> Result<crate::capture::DeviceCapture, ContractError> {
         self.inner.start_capture(destination)
+    }
+
+    fn registry_entry_id(&self) -> Result<RegistryEntryId, ContractError> {
+        self.inner.registry_entry_id()
+    }
+
+    fn fingerprint(&self) -> Result<DeviceFingerprint, ContractError> {
+        self.inner.fingerprint()
     }
 
     fn destroy(self: Box<Self>) {
