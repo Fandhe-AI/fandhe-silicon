@@ -34575,6 +34575,8 @@ mod preset_query_device_tests {
         assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
         assert_eq!(q.evidence, None);
         assert_eq!(d.query(SHADER_LOG), q.level);
+        // ログを受け取らない device は、捨てた件数の口を持たない（0 件とは別の答え）。
+        assert!(d.dropped_logs().is_none());
     }
 }
 
