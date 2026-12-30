@@ -7,11 +7,11 @@
     not(test),
     expect(
         dead_code,
-        reason = "the GL layout constructors have no caller in product code"
+        reason = "the GL layout constructors and storage_numbers have no caller in product code"
     )
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fandhe_silicon_core::binding::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindingDeclaration, BindingType, BufferBindingType,
@@ -171,6 +171,14 @@ fn insert_new<T>(
         )));
     }
     Ok(())
+}
+
+/// storage のバッファの番号を決める。`slots`（`@binding`）の昇順に、重なりを除いて 0 からの通しの番号を付ける。
+///
+/// 戻り値は（`@binding`, 番号）の組で、`@binding` の昇順。
+pub(super) fn storage_numbers(slots: &[u32]) -> Vec<(u32, u32)> {
+    let slots: BTreeSet<_> = slots.iter().copied().collect();
+    slots.into_iter().zip(0..).collect()
 }
 
 #[cfg(test)]
@@ -421,6 +429,38 @@ mod tests {
         let entries = [one(3, uniform())];
         let slots = assigned(&[Some(&entries), Some(&entries)]);
         assert_eq!(read(&slots, 1, [3]), [1]);
+    }
+
+    #[test]
+    fn storage_numbers_follow_the_slots_in_ascending_order() {
+        assert_eq!(storage_numbers(&[]), []);
+        assert_eq!(storage_numbers(&[7]), [(7, 0)]);
+        assert_eq!(
+            storage_numbers(&[0, 5, u32::MAX]),
+            [(0, 0), (5, 1), (u32::MAX, 2)]
+        );
+        for slots in [
+            [0, 2, 9],
+            [0, 9, 2],
+            [2, 0, 9],
+            [2, 9, 0],
+            [9, 0, 2],
+            [9, 2, 0],
+        ] {
+            assert_eq!(
+                storage_numbers(&slots),
+                [(0, 0), (2, 1), (9, 2)],
+                "{slots:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_slot_takes_one_storage_number() {
+        assert_eq!(
+            storage_numbers(&[9, 2, 9, 0, 2, 2]),
+            [(0, 0), (2, 1), (9, 2)]
+        );
     }
 
     #[test]

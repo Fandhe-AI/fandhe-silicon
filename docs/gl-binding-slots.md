@@ -42,6 +42,17 @@ slot は、sampler・texture・storage texture・uniform buffer・storage buffer
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::binding`。
 
+## storage のバッファの番号
+
+`binding.rs` の `storage_numbers`（TASK-2659 のポインタ）は、`@binding` の並びを受け取り、（`@binding`, 番号）の組を返す。
+呼ぶのは試験だけ。この番号は、`assign_slots` の slot（宣言の並びの順）とは別に数える。番号の上限は照らさない。
+
+| 場合 | 返す値 | 試験 |
+| ---- | ------ | ---- |
+| 並びが空 | 空 | `storage_numbers_follow_the_slots_in_ascending_order` |
+| 並びの順がどれでも | `@binding` の昇順の組。番号は 0 からの通し | 同上 |
+| 同じ `@binding` が 2 回以上ある | 重なりを除いて 1 組 | `a_repeated_slot_takes_one_storage_number` |
+
 ## 完了の条件の確かめ（TASK-2654 の 2/2）
 
 private spec 側の記録に従う（ポインタのみ）。
