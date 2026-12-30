@@ -44,7 +44,7 @@ version = "=0.3.2"
 used_by = ["fandhe-silicon-contract"]
 approved_on = "2026-10-20"
 approval_ref = "#1620"
-purpose = "Metal の背後実装の device の取得・確保と、問合せの組の標本と解決、診断用のパイプラインの検証の指定の FFI（macOS 向けだけ）"
+purpose = "Metal の背後実装の device の取得・確保と、問合せの組の標本と解決、診断用のパイプラインの検証の指定と検証のログの読み取りの FFI（macOS 向けだけ）"
 
 [[approval]]
 name = "objc2-core-graphics"
