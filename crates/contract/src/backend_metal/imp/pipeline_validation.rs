@@ -90,21 +90,23 @@ impl MetalDevice {
             self.capabilities.as_ref(),
             self.pipeline_validation_enabled,
         )?;
-        self.create_pipeline_by(input, layout, PipelineOrigin::Caller, |function| {
-            let state = self
-                .device
-                .newComputePipelineStateWithDescriptor_options_reflection_error(
-                    &validated_descriptor(function),
-                    MTLPipelineOption::None,
-                    None,
-                )
-                .map_err(|e| ContractError::ArtifactRejected {
-                    kind: "compute-pipeline",
-                    reason: format!("pipeline state creation failed: {}", describe(&e)),
-                })?;
-            check_created_state(OP, &state)?;
-            Ok(state)
-        })
+        let handle =
+            self.create_pipeline_by(input, layout, PipelineOrigin::Caller, |function| {
+                let state = self
+                    .device
+                    .newComputePipelineStateWithDescriptor_options_reflection_error(
+                        &validated_descriptor(function),
+                        MTLPipelineOption::None,
+                        None,
+                    )
+                    .map_err(|e| ContractError::ArtifactRejected {
+                        kind: "compute-pipeline",
+                        reason: format!("pipeline state creation failed: {}", describe(&e)),
+                    })?;
+                check_created_state(OP, &state)?;
+                Ok(state)
+            })?;
+        Ok(self.note_validated(handle))
     }
 
     /// `create_pipeline_checked_with_validation` の `Enabled` の本体。
@@ -121,10 +123,19 @@ impl MetalDevice {
             self.capabilities.as_ref(),
             self.pipeline_validation_enabled,
         )?;
-        self.create_pipeline_checked_by(input, layout, declared, |function| {
+        let handle = self.create_pipeline_checked_by(input, layout, declared, |function| {
             self.reflect_descriptor(&validated_descriptor(function), |state| {
                 check_created_state(OP, state)
             })
-        })
+        })?;
+        Ok(self.note_validated(handle))
+    }
+
+    /// 作ったパイプラインを、投入の完了の後にログを読む物として覚える。handle を返す前に呼ぶ。
+    fn note_validated(&self, handle: PipelineHandle) -> PipelineHandle {
+        self.lock_pipelines()
+            .validated
+            .insert(handle.__backend_id());
+        handle
     }
 }

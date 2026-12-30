@@ -1,6 +1,7 @@
 //! `enable` の 14 の名前と `requires` の名前ごとの WGSL の一覧と、能力の不足の文言の組み立て（TASK-1639）。
 //!
-//! `tests/wgsl_extension_acceptance.rs` が `mod wgsl_extension_sources;` で取り込む。
+//! `tests/wgsl_extension_acceptance.rs` と `tests/backend_metal_wgsl_extensions.rs` が
+//! `mod wgsl_extension_sources;` で取り込む。
 //! どのソースも compute の入口点 [`ENTRY`] を持ち、束縛は入口点から届かない。
 
 use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery, FeatureId};
@@ -172,6 +173,15 @@ pub const BINDING_ARRAY_SOURCES: [(BindingArrayElement, &str); 5] = [
     ),
 ];
 
+/// [`BINDING_ARRAY_SOURCES`] などの変数 `t` の行と、名前の列（どちらも 1 始まり）。
+pub fn binding_array_position(source: &str) -> (usize, usize) {
+    source
+        .lines()
+        .enumerate()
+        .find_map(|(i, text)| Some((i + 1, text.find(" t: ")? + 2)))
+        .expect("a variable named t")
+}
+
 /// 受理される `requires` の名前。
 pub const REQUIRES_ACCEPTED: [&str; 3] = [
     "readonly_and_readwrite_storage_textures",
@@ -187,10 +197,16 @@ pub fn requires_source(name: &str) -> String {
     format!("requires {name};\n{NOOP}")
 }
 
-/// 1 行目の `enable` の名前 `name` が能力の不足で拒否されるときの `reason` の全文。
+/// `enable` の名前 `name` が能力の不足で拒否されるときの `reason` の全文。
+/// `position` は文言の先頭の行と列。
 ///
 /// `seen` は、名前の機能と問合せの値の組を、照らす順に並べたもの。
-pub fn insufficient_reason(name: &str, seen: &[(FeatureId, CapabilityQuery)]) -> String {
+pub fn insufficient_reason(
+    position: (usize, usize),
+    name: &str,
+    seen: &[(FeatureId, CapabilityQuery)],
+) -> String {
+    let (line, column) = position;
     let shown: Vec<String> = seen
         .iter()
         .map(|(feature, query)| {
@@ -199,7 +215,7 @@ pub fn insufficient_reason(name: &str, seen: &[(FeatureId, CapabilityQuery)]) ->
         })
         .collect();
     format!(
-        "1:8: enable extension not supported by device: {name}: {}",
+        "{line}:{column}: enable extension not supported by device: {name}: {}",
         shown.join(", ")
     )
 }

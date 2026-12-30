@@ -19,9 +19,9 @@ cat <<'EOF'
   check           scripts/check.sh               editorconfig-checker + shellcheck（ソースは変更しない）
   verify          scripts/verify.sh              cargo fmt --check + clippy + test（ソースは変更しない。試験の枠の記録から集計の表を標準出力に出す）
   build-profiles  scripts/build-profiles.sh      feature の組ごとの build / clippy / test（exec・upper を含む。exec は fault-injection 付きも）と wasm32 の check（exec は fault-injection 付きも）・契約の crate の wasm32 の lint（scalar・simd128）・wasm-abi の 2 版の release ビルド（ソースは変更しない）
-  build-profiles-shard-1 scripts/build-profiles.sh --shard 1  build-profiles の分担 1（NATIVE_SETS の偶数番目と core。CI の build-profiles-1 ジョブ）
-  build-profiles-shard-2 scripts/build-profiles.sh --shard 2  build-profiles の分担 2（残りの NATIVE_SETS と既定の組・全 feature・exec・upper・wasm32。CI の build-profiles-2 ジョブ）
-  build-profiles-shard-check scripts/build-profiles-shard-check.sh  build-profiles の分担に漏れ・重複・空が無く ci.yml が全部を呼ぶことの検査（偽の cargo。何もビルドしない。CI の verify ジョブも実行する）
+  build-profiles-shard-1 scripts/build-profiles.sh --shard 1  build-profiles の分担 1（NATIVE_SETS の偶数番目と core。CI の build-profiles-1・test-hooks-macos ジョブ）
+  build-profiles-shard-2 scripts/build-profiles.sh --shard 2  build-profiles の分担 2（残りの NATIVE_SETS と既定の組・全 feature・exec・upper・wasm32。CI の build-profiles-2・verify-macos ジョブ）
+  build-profiles-shard-check scripts/build-profiles-shard-check.sh  build-profiles の分担に漏れ・重複・空が無く ci.yml が ubuntu と macOS の両方で全部を呼ぶことの検査（偽の cargo。何もビルドしない。CI の verify ジョブも実行する）
   test-build-profiles-shard-check scripts/test-build-profiles-shard-check.sh  build-profiles-shard-check 自体の回帰テスト（合成の木と偽の cargo。CI の verify ジョブも実行する）
   deny            scripts/deny.sh                cargo deny check + path が crates/ の外を指さない検査 + 依存グラフの wgpu 系の検査（python3・git も要る）+ 契約の crate のプロファイルごとの依存グラフの検査と陽性対照 + 別 workspace（measure/・baseline-wgpu/・wasm/）の cargo deny と baseline-wgpu/・wasm/ の deps-check（jq が要る）
   measure-verify  scripts/measure-verify.sh      測定専用の別 workspace（measure/）の fmt --check / clippy（-D warnings）/ test / 依存の検査（cargo + jq + perl〔POSIX の module 付き〕。ソースは変更しない・ネットワーク不要・CI の deny-wasm ジョブも実行する）

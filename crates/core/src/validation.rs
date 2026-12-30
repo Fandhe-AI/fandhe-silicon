@@ -4,6 +4,7 @@
 //! 利用側（下-2・上）は `ValidationIntake::set_validation_callback` で登録した関数から
 //! `ContractError::ValidationFailed(String)` として受け取る。
 //! `on_complete` の引数（`CompletionState`）は変えない。名前は仮。
+//! Metal の背後実装のシェーダーの検証の報告は `wait_blocking` の戻り値で返し、この受け口へは渡さない。
 //!
 //! 報告だけでは device はロストしない。`DeviceLostReason::ValidationError(String)` は、
 //! `fault` モジュールの `simulate_device_lost` が、指定された理由として渡す。

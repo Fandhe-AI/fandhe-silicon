@@ -20,9 +20,9 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `build-profiles-1`・`build-profiles-2` | `rust-toolchain.toml` の toolchain | `make build-profiles` の分担（組は `scripts/build-profiles.sh` へ足す。ステップは足さない） |
 | `deny` | toolchain、版固定の cargo-deny、runner 同梱の jq・python3 | 依存グラフ・manifest・`ci.yml` を読む検査、検査スクリプト自体の回帰テスト |
 | `deny-wasm` | toolchain、runner 同梱の jq・python3 | wasm32 向けと `measure/` の別 workspace の確かめ、wasm32 の道具の回帰テスト |
-| `test-hooks`・`test-hooks-macos` | bash + git、runner 同梱の python3（ubuntu・macOS）。`test-hooks` は `rust-toolchain.toml` の toolchain と runner 同梱の node も | `scripts/hooks/` と、macOS の上で直接実行する手順のスクリプトの回帰テスト。`test-hooks` は、検査本体を `deny` で流さない検査スクリプトの回帰テストのうち、依存の取得（`--offline` で前の step の取得に頼る形）に頼らないものも受け持つ |
+| `test-hooks`・`test-hooks-macos` | bash + git、runner 同梱の python3（ubuntu・macOS）。`test-hooks` は `rust-toolchain.toml` の toolchain と runner 同梱の node も | `scripts/hooks/` と、macOS の上で直接実行する手順のスクリプトの回帰テスト。`test-hooks` は、検査本体を `deny` で流さない検査スクリプトの回帰テストのうち、依存の取得（`--offline` で前の step の取得に頼る形）に頼らないものも受け持つ。`test-hooks-macos` は最後に `rust-toolchain.toml` の toolchain を入れて `make build-profiles` の分担 1 を流す |
 | `wasm-arm64` | toolchain、版固定・SHA256 検証済みの Node と wasm-bindgen の CLI（linux-arm64）、runner 同梱の jq・python3 | wasm32 のビルド・glue 込みの量・Node での照合（実物の道具が要るもの） |
-| `verify-macos` | `rust-toolchain.toml` の toolchain（macOS arm64 の標準の runner）、runner 同梱の python3 | macOS でだけ有効になる Metal の背後実装（`backend-metal`）の workspace のビルド・lint・device の要らない試験、feature の組ごとの確かめ。device の要る試験（`#[ignore]`）とシェーダーのコンパイラ（`xcrun metal`）は流さない |
+| `verify-macos` | `rust-toolchain.toml` の toolchain（macOS arm64 の標準の runner）、runner 同梱の python3 | macOS でだけ有効になる Metal の背後実装（`backend-metal`）の workspace のビルド・lint・device の要らない試験、feature の組ごとの確かめ（分担 2）。device の要る試験（`#[ignore]`）とシェーダーのコンパイラ（`xcrun metal`）は流さない |
 | `pr-title` | `pull_request` のときだけ動く | PR の題の検査だけ |
 
 - 当てはまるジョブが無い（別の OS・別の toolchain・別の時間の上限が要る）ときだけ、新しいジョブを検討する
