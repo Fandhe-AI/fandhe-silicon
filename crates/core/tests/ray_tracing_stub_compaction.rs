@@ -530,3 +530,208 @@ fn a_build_ends_only_once() {
     stub.prepare_compaction(&blas, record.callback());
     assert_eq!(record.seen(), [Ok(())]);
 }
+
+/// 駆動する口の名前と呼び方。
+type Driver = (&'static str, fn(&StubRayTracing));
+
+/// 駆動する口。`submit_build` は handle が要るので、ここに並べない。
+const DRIVERS: &[Driver] = &[
+    ("submit", StubRayTracing::submit),
+    ("poll", StubRayTracing::poll),
+    ("poll_ex", StubRayTracing::poll_ex),
+    ("allocate", StubRayTracing::allocate),
+    #[cfg(feature = "native-blocking-wait")]
+    ("wait_blocking", StubRayTracing::wait_blocking),
+];
+
+/// 呼び出しの名前と、呼び出し。
+type Call<'a> = (&'static str, Box<dyn Fn() + 'a>);
+
+/// 駆動する口の全部に、別の BLAS の `submit_build` を加えた呼び出し。
+fn driving_calls(stub: &StubRayTracing) -> Vec<Call<'_>> {
+    let other = create(stub);
+    let mut calls: Vec<Call<'_>> = DRIVERS
+        .iter()
+        .map(|&(name, drive)| (name, Box::new(move || drive(stub)) as Box<dyn Fn() + '_>))
+        .collect();
+    calls.push((
+        "submit_build",
+        Box::new(move || {
+            // ロストの後は `Err` になる。
+            let _result = stub.submit_build(&other);
+        }),
+    ));
+    calls
+}
+
+/// 構築を投入した BLAS に準備を待たせる。
+fn pending(stub: &Arc<StubRayTracing>) -> (BlasHandle, Recorder) {
+    let blas = create(stub);
+    stub.submit_build(&blas).unwrap();
+    let record = Recorder::new(stub);
+    stub.prepare_compaction(&blas, record.callback());
+    (blas, record)
+}
+
+/// スタブへの参照を持たない callback。待ちが残っていてもスタブを手放せる。
+fn detached(seen: &Arc<Mutex<Seen>>) -> PrepareCallback {
+    let seen = Arc::clone(seen);
+    Box::new(move |result| seen.lock().unwrap().push(result))
+}
+
+/// 直に持つスタブに、構築を投入した BLAS を作って準備を待たせる。
+fn pending_detached(stub: &StubRayTracing) -> (BlasHandle, Arc<Mutex<Seen>>) {
+    let blas = create(stub);
+    stub.submit_build(&blas).unwrap();
+    let seen = Arc::default();
+    stub.prepare_compaction(&blas, detached(&seen));
+    (blas, seen)
+}
+
+fn owned() -> StubRayTracing {
+    StubRayTracing::new(BackendKind::Metal, RayTracingSupport::Available, DEVICE_ID)
+}
+
+#[test]
+fn every_driving_call_answers_a_finished_preparation() {
+    let stub = available();
+    for (name, call) in driving_calls(&stub) {
+        let (blas, record) = pending(&stub);
+        stub.end_build(&blas, Ok(64)).unwrap();
+        assert_eq!(record.seen(), [], "{name}");
+        call();
+        assert_eq!(record.seen(), [Ok(())], "{name}");
+        call();
+        assert_eq!(record.seen(), [Ok(())], "{name}");
+    }
+}
+
+#[test]
+fn a_refused_build_still_answers_the_others() {
+    let stub = available();
+    let target = create(&stub);
+    let (generation, id) = (target.__backend_generation(), target.__backend_id());
+    let unknown = BlasHandle::__backend_new(generation, id + 100, DEVICE_ID);
+    let other_device = BlasHandle::__backend_new(generation, id, DEVICE_ID + 1);
+    for handle in [unknown, other_device] {
+        let (blas, record) = pending(&stub);
+        stub.end_build(&blas, Ok(64)).unwrap();
+        assert_eq!(record.seen(), []);
+        assert!(stub.submit_build(&handle).is_err());
+        assert_eq!(record.seen(), [Ok(())]);
+    }
+}
+
+#[test]
+fn every_driving_call_answers_a_loss() {
+    for index in 0..=DRIVERS.len() {
+        let stub = available();
+        let calls = driving_calls(&stub);
+        assert_eq!(calls.len(), DRIVERS.len() + 1);
+        let (name, call) = &calls[index];
+        let (_, record) = pending(&stub);
+        lose(&stub);
+        assert_eq!(record.seen(), [], "{name}");
+        call();
+        assert_eq!(record.seen(), [Err(LOST)], "{name}");
+        call();
+        assert_eq!(record.seen(), [Err(LOST)], "{name}");
+    }
+}
+
+#[test]
+fn a_refused_build_after_a_loss_answers_before_returning() {
+    let stub = available();
+    let other = create(&stub);
+    let (_, record) = pending(&stub);
+    lose(&stub);
+    assert_eq!(stub.submit_build(&other), Err(LOST));
+    assert_eq!(record.seen(), [Err(LOST)]);
+}
+
+#[test]
+fn a_driving_call_leaves_an_unfinished_preparation_waiting() {
+    let stub = available();
+    let (blas, record) = pending(&stub);
+    for (name, call) in driving_calls(&stub) {
+        call();
+        assert_eq!(record.seen(), [], "{name}");
+    }
+    stub.end_build(&blas, Ok(64)).unwrap();
+    stub.submit();
+    assert_eq!(record.seen(), [Ok(())]);
+}
+
+// wasm32 の callback は `Send` でなく、スレッドも起こせない。
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn preparations_are_answered_on_the_calling_thread() {
+    let stub = available();
+    for &(name, drive) in DRIVERS {
+        let blas = create(&stub);
+        stub.submit_build(&blas).unwrap();
+        let ran_on = Arc::new(Mutex::new(Vec::new()));
+        let inner = Arc::clone(&ran_on);
+        stub.prepare_compaction(
+            &blas,
+            Box::new(move |_| inner.lock().unwrap().push(std::thread::current().id())),
+        );
+        stub.end_build(&blas, Ok(64)).unwrap();
+        let caller = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    drive(&stub);
+                    std::thread::current().id()
+                })
+                .join()
+                .unwrap()
+        });
+        assert_eq!(*ran_on.lock().unwrap(), [caller], "{name}");
+    }
+}
+
+// `submit_build` は終わった構築の待ちを呼ぶので、待ちを全部作ってから構築を終わらせる。
+#[test]
+fn destroy_answers_every_waiting_preparation_once() {
+    let stub = owned();
+    let (finished_blas, finished) = pending_detached(&stub);
+    let (_unfinished_blas, unfinished) = pending_detached(&stub);
+    stub.end_build(&finished_blas, Ok(64)).unwrap();
+    assert_eq!(*finished.lock().unwrap(), []);
+    assert_eq!(*unfinished.lock().unwrap(), []);
+    stub.destroy();
+    assert_eq!(*finished.lock().unwrap(), [Err(LOST)]);
+    assert_eq!(*unfinished.lock().unwrap(), [Err(LOST)]);
+}
+
+#[test]
+fn dropping_the_stub_answers_every_waiting_preparation_once() {
+    let failure = ContractError::ValidationFailed("bad geometry".to_string());
+    let stub = owned();
+    let (succeeded_blas, succeeded) = pending_detached(&stub);
+    let (failed_blas, failed) = pending_detached(&stub);
+    let (_unfinished_blas, unfinished) = pending_detached(&stub);
+    stub.end_build(&succeeded_blas, Ok(64)).unwrap();
+    stub.end_build(&failed_blas, Err(failure.clone())).unwrap();
+    for seen in [&succeeded, &failed, &unfinished] {
+        assert_eq!(*seen.lock().unwrap(), []);
+    }
+    drop(stub);
+    assert_eq!(*succeeded.lock().unwrap(), [Ok(())]);
+    assert_eq!(*failed.lock().unwrap(), [Err(failure)]);
+    assert_eq!(*unfinished.lock().unwrap(), [Ok(())]);
+}
+
+#[test]
+fn dropping_a_lost_stub_answers_device_lost() {
+    let stub = owned();
+    let (finished_blas, finished) = pending_detached(&stub);
+    let (_unfinished_blas, unfinished) = pending_detached(&stub);
+    stub.end_build(&finished_blas, Ok(64)).unwrap();
+    lose(&stub);
+    assert_eq!(*finished.lock().unwrap(), []);
+    assert_eq!(*unfinished.lock().unwrap(), []);
+    drop(stub);
+    assert_eq!(*finished.lock().unwrap(), [Err(LOST)]);
+    assert_eq!(*unfinished.lock().unwrap(), [Err(LOST)]);
+}
