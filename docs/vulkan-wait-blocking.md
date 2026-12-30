@@ -49,7 +49,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ほかの失敗 | `BackendFailure { op: "wait_for_fences", backend: Vulkan, detail: <VkResult の Debug> }` | 印を付ける（`WaitFailure::Marked`）。後の `wait_blocking` は同じ値、`poll` は `Lost` |
 | 門の見張りが残した失敗（`fault-injection`） | `BackendFailure { op: "wait_blocking", .. }` | 変わらない |
 
-印を付けると、その番号の fence と command buffer を投入済みの表から外して `Submissions::held` に移す。後の回収（`Submissions::reclaim`）は、`held` の 1 件ごとにその投入自身の fence の状態を取り、完了のものだけを表の資源と同じ解放（`release_submitted`）に渡す。未完了・状態の取得の失敗・`VK_ERROR_DEVICE_LOST` は残し、`Drop` が `held` を表に戻してから、表の資源と同じく queue の仕事を待って解放する（待てなければ漏らす）。
+印を付けると、その番号の fence と command buffer を投入済みの表から外して `Submissions::held` に移す。後の回収（`Submissions::reclaim`）は、`held` の 1 件ごとにその投入自身の fence の状態を取り、完了のものだけを表の資源と同じ解放（`release_submitted`）に渡す。未完了・状態の取得の失敗・`VK_ERROR_DEVICE_LOST` は残し、device のロストを知っている間（`VK_ERROR_DEVICE_LOST` の観測か模擬のロストの後。同じ回収の照らしで観測した分を含む）は完了のものも残し、`Drop` が `held` を表に戻してから、表の資源と同じく queue の仕事を待って解放する（待てなければ漏らす）。回収は印の付いた番号を越えて続き、`watermark` も進む。印の付いた番号は `watermark` 以下でも、`poll` は `Lost`、`wait_blocking` は最初の値を返す（印は `watermark` より先に照らす）。
 
 手放した番号を使ったバッファ・描画先などは使用中でなくなる。印は消さないので、次の値は手放す前後で変わらない。
 
@@ -59,7 +59,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `poll`・`poll_device` | `Lost`（`poll_device` は、ほかに未完了があれば `Pending`） |
 | `download_async`（その投入が使ったバッファ） | `BackendFailure { op: "download_async", .. }` |
 
-`download_blocking`（長さ 0 を除く）は、手放す前は使用中で `InvalidArgument`、手放した後は `BackendFailure { op: "download_blocking", .. }`。どちらの読み出しも、後の投入が全体を上書きして成功しても失敗のまま。解決先の台帳は、印の付いた投入の完了を確かめた状態にしない。回収は印の付いた番号を越えて続き、`watermark` も進む。印の付いた番号は `watermark` 以下でも、`poll` は `Lost`、`wait_blocking` は最初の値を返す（印は `watermark` より先に照らす）。
+`download_blocking`（長さ 0 を除く）は、手放す前は使用中で `InvalidArgument`、手放した後は `BackendFailure { op: "download_blocking", .. }`。どちらの読み出しも、後の投入が全体を上書きして成功しても失敗のまま。解決先の台帳は、印の付いた投入の完了を確かめた状態にしないので、問合せの結果の解決先は、手放す前後とも先に `InvalidArgument` になる（上の 2 つの読み出しの値は当たらない）。
 
 ### 試験
 
@@ -71,6 +71,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `a_marked_number_is_held_aside_and_later_numbers_are_reclaimed` | 完了した 3 つのうち 2 つ目に印があると、回収は 1 つ目と 3 つ目を手放し `watermark` は 3、2 つ目は `held` に残る。2 つ目は `Lost` と印の値、3 つ目は `Complete` と `Done` |
 | `a_held_submission_is_released_once_its_own_fence_completes` | 待避した資源は自身の状態が完了のときに 1 回だけ手放し、`state_of`・`wait_step`・`unfinished_sequences` の値は変わらない |
 | `a_held_submission_stays_on_loss_or_a_failed_status_query` | `ERROR_DEVICE_LOST` とほかの状態の取得の失敗では手放さない |
+| `a_held_submission_stays_while_the_loss_is_known` | ロストを知っていれば完了した待避の資源も手放さない。同じ回収の照らしが立てた印も拾う |
 | `held_resources_return_to_the_table_for_drop` | 印の付いた番号の資源は表から外れ、`restore_held` で表に戻る |
 | `the_pre_wait_check_puts_lost_before_the_owner_check` | ロスト済みなら別 device の印でも呼んだ時点の世代の `DeviceLost`。ほかは `DeviceMismatch`・印の世代の `DeviceLost`・`Ok` |
 | `the_unissued_error_names_the_requested_and_last_numbers` | `InvalidArgument` の字句 |
@@ -239,7 +240,7 @@ $ gh run view 46452740753 --job 141967352575 --log | grep -oE 'test (a_gated_sub
 | 試験（`crates/contract/src/backend_vulkan.rs`） | `#[ignore]` |
 | ---- | ----------- |
 | `unfinished_sequences_lists_the_table_and_the_marked_numbers_in_order` | なし |
-| `device_wide_device_tests` の 9 本 | あり |
+| `device_wide_device_tests` の 10 本 | あり |
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib unfinished_sequences

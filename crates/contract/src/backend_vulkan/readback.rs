@@ -525,8 +525,23 @@ mod tests {
         assert_eq!(judge(1, 1, &waits, state_of, || false), Judgement::Wait);
         // 先の投入の待ちが失敗した後は、後の投入が終わって回収しても、その番号が残り、内容を読まない。
         submissions.mark_wait_failure(1, ContractError::Timeout);
-        submissions.reclaim(|_| GroupState::Completed, drop);
+        submissions.reclaim(|_| GroupState::Completed, drop, || false);
         let waits = waits_of(&submissions, &used);
+        assert_eq!(waits, [1]);
+        let state_of = |sequence| submissions.state_of(sequence, |_| GroupState::Completed);
+        assert_eq!(judge(1, 1, &waits, state_of, || false), Judgement::Failed);
+    }
+
+    /// 待避した資源を手放した後も、待ちが失敗した番号は待つ番号に残り、内容を読まない。
+    #[test]
+    fn a_released_wait_failure_still_fails_the_read() {
+        let mut submissions = submissions(1);
+        submissions.mark_wait_failure(1, ContractError::Timeout);
+        let mut released = 0;
+        submissions.reclaim(|_| GroupState::Completed, |_| released += 1, || false);
+        assert_eq!(released, 1);
+        assert!(!submissions.is_unfinished(1));
+        let waits = waits_of(&submissions, &uses(&[1]));
         assert_eq!(waits, [1]);
         let state_of = |sequence| submissions.state_of(sequence, |_| GroupState::Completed);
         assert_eq!(judge(1, 1, &waits, state_of, || false), Judgement::Failed);
