@@ -2712,7 +2712,14 @@ struct Submissions<G, C = Callback> {
     /// CPU の解決の失敗は command buffer の状態に出ないので、番号で引き継ぐ。解決に連ならない投入は載らない。
     /// 行は回収で消す。
     linked: HashMap<u64, Vec<u64>>,
+    /// 回収で列が表から外れた後に呼ぶ。残った列を渡す。表の錠の中で呼ばれる。
+    #[cfg(any(test, feature = "shader-validation"))]
+    released: Option<ReleaseHook<G>>,
 }
+
+/// `Submissions` の回収の後に呼ぶ物。引数は未回収の列の表。
+#[cfg(any(test, feature = "shader-validation"))]
+type ReleaseHook<G> = Box<dyn Fn(&BTreeMap<u64, G>) + Send>;
 
 /// 失敗として回収した通し番号の集合。説明を持つ失敗は説明も持ち、回収の後も読める。
 /// 件数は失敗の件数と同じで、説明の記憶もその範囲に収まる。
@@ -2772,7 +2779,15 @@ impl<G, C> Submissions<G, C> {
             armed: HashMap::new(),
             added_queues: BTreeMap::new(),
             linked: HashMap::new(),
+            #[cfg(any(test, feature = "shader-validation"))]
+            released: None,
         }
+    }
+
+    /// 回収で列が外れるたびに呼ぶ物を置く。
+    #[cfg(any(test, feature = "shader-validation"))]
+    fn on_release(&mut self, hook: impl Fn(&BTreeMap<u64, G>) + Send + 'static) {
+        self.released = Some(Box::new(hook));
     }
 
     /// 確定する投入を連なりの表に載せる。`dependencies` は答えを引き継ぐ先の番号、`resolves` はこの投入が CPU の解決を持つか。
@@ -3130,11 +3145,17 @@ impl<G, C> Submissions<G, C> {
     /// 返した番号の列は `Pending` として答えれば、非 `Pending` を返した番号（先頭まで決着済み）は必ず表から外れている。
     /// 先頭より後ろの列は回収しない設計のままで、後ろの列の状態は答える側で分類する。
     fn reclaim_observing(&mut self, classify: impl Fn(&G) -> GroupState) -> Option<u64> {
+        #[cfg(any(test, feature = "shader-validation"))]
+        let before = self.watermark;
+        let mut stopped = None;
         while let Some((&sequence, group)) = self.pending.first_key_value() {
             let (state, detail) = self.answer(sequence, group, &classify);
             let detail = detail.map(String::from);
             match state {
-                GroupState::Pending => return Some(sequence),
+                GroupState::Pending => {
+                    stopped = Some(sequence);
+                    break;
+                }
                 GroupState::Completed => {}
                 GroupState::Failed => {
                     let detail = self.armed.remove(&sequence).or(detail);
@@ -3146,7 +3167,13 @@ impl<G, C> Submissions<G, C> {
             self.added_queues.remove(&sequence);
             self.watermark = sequence;
         }
-        None
+        #[cfg(any(test, feature = "shader-validation"))]
+        if self.watermark != before
+            && let Some(released) = &self.released
+        {
+            released(&self.pending);
+        }
+        stopped
     }
 
     /// 回収してから通し番号の完了状態を答える（`poll` の錠の中の本体）。
@@ -26113,8 +26140,8 @@ mod imp {
         /// 次に作る追加の queue の番号。
         next_queue: AtomicU64,
         /// 検証を有効にした投入の、ログの報告を待つ command buffer の表（TASK-1570 のポインタ）。
-        /// 錠はほかの錠を取らない葉で、投入済みの表の錠の中から取る。
-        report_watch: ValidationWatch<CommandBuffer>,
+        /// 錠はほかの錠を取らない葉で、投入済みの表の錠の中から取る。回収で外れた列の登録は、投入済みの表が消させる。
+        report_watch: Arc<ValidationWatch>,
         /// シェーダーのログの受け取り。受け取らない device は `None` で、ログの状態も受け皿も作らない。
         /// 欄は宣言の順に落ちる。ログの状態を使うキューとコマンドバッファより後に落とすので、最後の欄に置く。
         shader_log: Option<ShaderLog>,
@@ -26253,30 +26280,44 @@ mod imp {
     /// 回収する分類は、印を立てる `MetalDevice::observe_group` を使う。
     ///
     /// 検証を有効にした投入の報告は、`watch` の判定に通す（`judged_state`）。
-    fn group_state(
-        watch: &ValidationWatch<CommandBuffer>,
-        group: &Vec<CommandBuffer>,
-    ) -> GroupState {
+    fn group_state(watch: &ValidationWatch, group: &Vec<CommandBuffer>) -> GroupState {
         submission_state_of(group.iter().map(|buffer| judged_state(watch, buffer)))
     }
 
     /// コマンドバッファ 1 つの、投入の状態に使う値。`status()` に検証の報告の判定を掛ける。
-    fn judged_state(watch: &ValidationWatch<CommandBuffer>, buffer: &CommandBuffer) -> BufState {
+    fn judged_state(watch: &ValidationWatch, buffer: &CommandBuffer) -> BufState {
         watch.judge(resolve_key(buffer), buffer_state(buffer))
     }
 
-    /// `waitUntilCompleted` が戻った command buffer の欄が空なら、ここでログを読んで埋める。
-    ///
-    /// 完了の通知と同じ読み方で、先に書いた方が残る。投入済みの表の錠を持たずに呼ぶ。
-    fn seal_report(watch: &ValidationWatch<CommandBuffer>, buffer: &CommandBuffer) {
+    /// 1 回の待ちで、完了の通知の結果を待つ時間の残り。
+    #[cfg(feature = "shader-validation")]
+    type ReportBudget = std::cell::Cell<std::time::Duration>;
+    /// 報告を待たないビルドの、中身の無い値。
+    #[cfg(not(feature = "shader-validation"))]
+    struct ReportBudget;
+
+    fn report_budget() -> ReportBudget {
         #[cfg(feature = "shader-validation")]
-        watch.seal(resolve_key(buffer), || {
-            pipeline_validation_report::guarded_report(|| {
-                pipeline_validation_report::read_report(buffer)
-            })
-        });
+        {
+            ReportBudget::new(super::validation_report::REPORT_WAIT)
+        }
         #[cfg(not(feature = "shader-validation"))]
-        let _ = (watch, buffer);
+        {
+            ReportBudget
+        }
+    }
+
+    /// `waitUntilCompleted` が戻った command buffer の、完了の通知の結果を `budget` の残りまで待つ。
+    ///
+    /// ふつうは、待ちが戻った時点で通知は終わっている。`Error` で終わった物は状態が失敗を決めるので待たない。
+    /// 投入済みの表の錠を持たずに呼ぶ。
+    fn seal_report(watch: &ValidationWatch, buffer: &CommandBuffer, budget: &ReportBudget) {
+        #[cfg(feature = "shader-validation")]
+        if buffer.status() == MTLCommandBufferStatus::Completed {
+            watch.seal(resolve_key(buffer), budget);
+        }
+        #[cfg(not(feature = "shader-validation"))]
+        let _ = (watch, buffer, budget);
     }
 
     /// コマンドバッファ 1 つの `status()` を写す。
@@ -27141,9 +27182,10 @@ mod imp {
                 if waiting.is_empty() {
                     return;
                 }
+                let budget = report_budget();
                 for buffer in &waiting {
                     buffer.waitUntilCompleted();
-                    seal_report(&self.report_watch, buffer);
+                    seal_report(&self.report_watch, buffer, &budget);
                 }
                 for buffer in &waiting {
                     self.observe_group(std::slice::from_ref(buffer));
@@ -27341,9 +27383,10 @@ mod imp {
 
         /// 列の全部の command buffer と、その解決が頼る先の投入の終わりを待つ。期限は無い。どの錠も持たない所から呼ぶ。
         fn wait_group(&self, group: &[CommandBuffer]) {
+            let budget = report_budget();
             for buffer in group {
                 buffer.waitUntilCompleted();
-                seal_report(&self.report_watch, buffer);
+                seal_report(&self.report_watch, buffer, &budget);
             }
             // 解決を含む投入は、依存の投入が GPU で終わるまで完了と答えないので、それも待つ（確定していない依存は待たない）。
             let deps = match group.first() {
@@ -27357,7 +27400,7 @@ mod imp {
             };
             for dep in &deps {
                 dep.waitUntilCompleted();
-                seal_report(&self.report_watch, dep);
+                seal_report(&self.report_watch, dep, &budget);
             }
         }
 
@@ -28420,11 +28463,7 @@ mod imp {
             // 確定の前に、ログを読む完了の通知を登録する。表の錠の中なので、登録の前の列を分類する呼び出しは無い。
             #[cfg(feature = "shader-validation")]
             if validated {
-                let referenced = subs.pending.values().flatten().map(resolve_key).collect();
-                self.report_watch.retain(&referenced);
-                let cell = self
-                    .report_watch
-                    .watch(resolve_key(&buffer), buffer.clone(), sequence);
+                let cell = self.report_watch.watch(resolve_key(&buffer), sequence);
                 pipeline_validation_report::report_on_completion(&buffer, cell);
             }
             subs.attach_armed_failure(sequence);
@@ -28517,6 +28556,17 @@ mod imp {
                     .to_string(),
                 &device.name().to_string(),
             );
+            let report_watch = Arc::new(ValidationWatch::new());
+            #[cfg_attr(not(feature = "shader-validation"), allow(unused_mut))]
+            let mut submissions: Submissions<Vec<CommandBuffer>> = Submissions::new();
+            // 回収で列が外れたら、どの列も持たない command buffer の登録を消す。
+            #[cfg(feature = "shader-validation")]
+            {
+                let watch = Arc::clone(&report_watch);
+                submissions.on_release(move |pending| {
+                    watch.retain_referenced(pending.values().flatten().map(resolve_key));
+                });
+            }
             let mut created = Self {
                 id,
                 generation: AtomicU64::new(generation),
@@ -28565,8 +28615,8 @@ mod imp {
                     render: HashMap::new(),
                 }),
                 open: Arc::new(OpenEncoders::new()),
-                submissions: Mutex::new(Submissions::new()),
-                report_watch: ValidationWatch::new(),
+                submissions: Mutex::new(submissions),
+                report_watch,
                 #[cfg(test)]
                 on_queue_wait: Mutex::new(None),
                 next_queue: AtomicU64::new(1),
@@ -29357,13 +29407,14 @@ mod imp {
                 .submissions
                 .get_mut()
                 .unwrap_or_else(|e| e.into_inner());
+            let budget = report_budget();
             finish_all(
                 subs,
                 generation,
                 |group| {
                     for buffer in group {
                         buffer.waitUntilCompleted();
-                        seal_report(validation, buffer);
+                        seal_report(validation, buffer, &budget);
                     }
                 },
                 |group: &Vec<CommandBuffer>| {
@@ -29985,7 +30036,7 @@ mod imp {
                         buffer.waitUntilCompleted();
                     }
                 });
-                // 表の錠を放してから、完了の通知の結果がまだ無い欄を埋める。
+                // 表の錠を放してから、完了の通知の結果を待つ。
                 let waited: Vec<CommandBuffer> = d
                     .lock_submissions()
                     .pending
@@ -29994,8 +30045,9 @@ mod imp {
                     .filter(|buffer| dep_finished(buffer))
                     .cloned()
                     .collect();
+                let budget = report_budget();
                 for buffer in &waited {
-                    seal_report(&d.report_watch, buffer);
+                    seal_report(&d.report_watch, buffer, &budget);
                 }
             };
             #[cfg(feature = "fault-injection")]

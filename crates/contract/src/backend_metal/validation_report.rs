@@ -2,20 +2,28 @@
 //!
 //! Metal は、報告を command buffer の状態にも `Error` にも出さず、ログにだけ残す。ログに件が入るのは、状態が
 //! 完了になった後のことがある。そこで、確定の前に登録した完了の通知がログを読んで欄に置き、欄が埋まるまでは
-//! 完了した command buffer を未完了と扱う。この module は device に触らないので、OS に依らず試験する。
+//! 完了した command buffer を未完了と扱う。ログを読むのは通知だけで、待つ側は欄が埋まるのを期限つきで待つ。
+//! この module は device に触らないので、OS に依らず試験する。
 //!
 //! 投入の状態を決める経路は、command buffer の状態を `ValidationWatch::judge` に通してから集める。
 //! 表の錠はほかの錠を取らない葉で、完了の通知は欄だけを書き、表の錠を取らない。
+//!
+//! 表は command buffer を持たず、番地を鍵にする。番地が別の物に再利用されても古い欄に当たらないように、
+//! 投入済みの表は、列が外れるたびに同じ錠の中で、どの未回収の列にも無い番地の登録を消させる。
 
 #[cfg(any(test, feature = "shader-validation"))]
+use std::cell::Cell;
+#[cfg(any(test, feature = "shader-validation"))]
 use std::collections::{HashMap, HashSet};
-use std::marker::PhantomData;
 #[cfg(any(test, feature = "shader-validation"))]
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+#[cfg(any(test, feature = "shader-validation"))]
+use std::time::{Duration, Instant};
 
 use super::BufState;
 
-/// 完了の通知が書く欄。`None` は報告なし、`Some` は報告の説明。1 回だけ書ける。
+/// ログを読んだ結果の欄。`None` は報告なし、`Some` は失敗の説明。1 回だけ書ける。
+/// 「報告なし」を書くのは完了の通知だけ。
 #[cfg(any(test, feature = "shader-validation"))]
 pub(super) type ReportCell = OnceLock<Option<String>>;
 
@@ -23,6 +31,10 @@ pub(super) type ReportCell = OnceLock<Option<String>>;
 #[cfg(any(test, feature = "shader-validation"))]
 pub(super) const UNREADABLE_REPORT: &str =
     "shader validation is enabled but its report could not be read";
+
+/// 完了を待ち終えた側が、1 回の待ちの全体で完了の通知の結果を待つ時間の上限。
+#[cfg(feature = "shader-validation")]
+pub(super) const REPORT_WAIT: Duration = Duration::from_secs(10);
 
 /// 説明に文を載せる件数の上限。件の総数は別に載せる。
 #[cfg(any(test, feature = "shader-validation"))]
@@ -32,9 +44,39 @@ pub(super) const REPORT_ENTRY_LIMIT: usize = 4;
 #[cfg(any(test, feature = "shader-validation"))]
 const SENTENCE_LIMIT: usize = 200;
 
+/// 文に残してよい、一重引用符の中の語（MSL の番地の空間の名前）。
+#[cfg(any(test, feature = "shader-validation"))]
+const ADDRESS_SPACES: [&str; 7] = [
+    "device",
+    "constant",
+    "threadgroup",
+    "thread",
+    "threadgroup_imageblock",
+    "ray_data",
+    "object_data",
+];
+
+/// 番地の空間の名前でない物を囲む（または閉じていない）最初の一重引用符の位置。
+#[cfg(any(test, feature = "shader-validation"))]
+fn foreign_quote(line: &str) -> Option<usize> {
+    let mut rest = 0;
+    while let Some(open) = line[rest..].find('\'').map(|at| rest + at) {
+        let Some(length) = line[open + 1..].find('\'') else {
+            return Some(open);
+        };
+        let close = open + 1 + length;
+        if !ADDRESS_SPACES.contains(&&line[open + 1..close]) {
+            return Some(open);
+        }
+        rest = close + 1;
+    }
+    None
+}
+
 /// 1 件の説明のうち、種類を表す文だけを取り出す。
 ///
-/// 1 行目を、引用符・山括弧・16 進の値・区切りの斜線・実行していた関数の節の、最初に現れる所で切る。
+/// 1 行目を、二重引用符・番地の空間の名前でない一重引用符・山括弧・16 進の値・区切りの斜線・実行していた
+/// 関数の節の、最初に現れる所で切る。
 /// ラベル・関数名・アドレス・パス・ほかの行（確保の場所、パイプラインの識別子）は残さない。
 #[cfg(any(test, feature = "shader-validation"))]
 fn kind_sentence(description: &str) -> String {
@@ -45,6 +87,7 @@ fn kind_sentence(description: &str) -> String {
     let cut = ["\"", "<", "0x", "/", ", executing "]
         .iter()
         .filter_map(|mark| line.find(mark))
+        .chain(foreign_quote(line))
         .min()
         .unwrap_or(line.len());
     let sentence: String = line[..cut]
@@ -97,29 +140,26 @@ pub(super) fn report_of_log(
 }
 
 #[cfg(any(test, feature = "shader-validation"))]
-struct Watched<B> {
-    /// 鍵（番地）が別の物に再利用されないように持つ。
-    _buffer: B,
+struct Watched {
     sequence: u64,
     cell: Arc<ReportCell>,
 }
 
 #[cfg(any(test, feature = "shader-validation"))]
-struct Inner<B> {
+struct Inner {
     /// command buffer の番地から、完了の通知を登録した物への表。
-    watched: HashMap<usize, Watched<B>>,
+    watched: HashMap<usize, Watched>,
     /// 報告で失敗にした投入の通し番号から説明への表。件数は失敗の件数と同じ。
     reports: HashMap<u64, String>,
 }
 
 /// 検証の報告を待つ command buffer の表。`shader-validation` の無いビルドは何も持たず、状態を変えない。
-pub(super) struct ValidationWatch<B> {
+pub(super) struct ValidationWatch {
     #[cfg(any(test, feature = "shader-validation"))]
-    inner: Mutex<Inner<B>>,
-    _buffer: PhantomData<B>,
+    inner: Mutex<Inner>,
 }
 
-impl<B> ValidationWatch<B> {
+impl ValidationWatch {
     pub(super) fn new() -> Self {
         Self {
             #[cfg(any(test, feature = "shader-validation"))]
@@ -127,7 +167,6 @@ impl<B> ValidationWatch<B> {
                 watched: HashMap::new(),
                 reports: HashMap::new(),
             }),
-            _buffer: PhantomData,
         }
     }
 
@@ -163,29 +202,36 @@ impl<B> ValidationWatch<B> {
         observed
     }
 
-    /// 完了を待ち終えた command buffer の欄が空なら、`read` の結果で埋める。
+    /// 完了を待ち終えた command buffer の欄を、完了の通知が書くまで待つ。登録の無い物と書き終えた物はすぐ戻る。
     ///
-    /// 待ちが完了の通知より先に戻っても、報告の無い投入を失敗にしない。`read` は表の錠を持たずに呼ぶ。
-    /// 通知と同時に書いても、先に書いた方が残り、どちらも同じ読み方の結果になる。
+    /// 待つ時間は `budget` の残りまでで、使った分を引く。期限が切れたら、読めなかった報告を書いて失敗にする。
+    /// 戻るときは、登録のある command buffer の欄は埋まっている。待つ間は表の錠を持たない。
     #[cfg(any(test, feature = "shader-validation"))]
-    pub(super) fn seal(&self, key: usize, read: impl FnOnce() -> Option<String>) {
+    pub(super) fn seal(&self, key: usize, budget: &Cell<Duration>) {
         let cell = self.lock().watched.get(&key).map(|w| Arc::clone(&w.cell));
-        if let Some(cell) = cell
-            && cell.get().is_none()
-        {
-            // 通知が先に書いていれば、何も変えない。
-            let _ = cell.set(read());
+        let Some(cell) = cell else {
+            return;
+        };
+        let started = Instant::now();
+        while cell.get().is_none() {
+            let left = budget.get().saturating_sub(started.elapsed());
+            if left.is_zero() {
+                // 通知が直前に書いていれば、何も変えない。
+                let _ = cell.set(Some(UNREADABLE_REPORT.to_owned()));
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(1)));
         }
+        budget.set(budget.get().saturating_sub(started.elapsed()));
     }
 
     /// 投入 `sequence` の command buffer を表に置き、完了の通知が書く欄を返す。
     #[cfg(any(test, feature = "shader-validation"))]
-    pub(super) fn watch(&self, key: usize, buffer: B, sequence: u64) -> Arc<ReportCell> {
+    pub(super) fn watch(&self, key: usize, sequence: u64) -> Arc<ReportCell> {
         let cell = Arc::new(ReportCell::new());
         self.lock().watched.insert(
             key,
             Watched {
-                _buffer: buffer,
                 sequence,
                 cell: Arc::clone(&cell),
             },
@@ -194,11 +240,22 @@ impl<B> ValidationWatch<B> {
     }
 
     /// `referenced` に無い登録を手放す。どの未回収の列にも無い command buffer は、もう状態を聞かれない。
+    ///
+    /// 投入済みの表の錠の中から呼ぶ（列の追加と登録の間に割り込まないため）。登録が無ければ `referenced` を読まない。
     #[cfg(any(test, feature = "shader-validation"))]
-    pub(super) fn retain(&self, referenced: &HashSet<usize>) {
-        self.lock()
-            .watched
-            .retain(|key, _| referenced.contains(key));
+    pub(super) fn retain_referenced(&self, referenced: impl IntoIterator<Item = usize>) {
+        let mut inner = self.lock();
+        if inner.watched.is_empty() {
+            return;
+        }
+        let referenced: HashSet<usize> = referenced.into_iter().collect();
+        inner.watched.retain(|key, _| referenced.contains(key));
+    }
+
+    /// 登録の件数。
+    #[cfg(test)]
+    fn watched_len(&self) -> usize {
+        self.lock().watched.len()
     }
 
     /// 投入 `sequence` を報告で失敗にしていれば、その説明。
@@ -216,7 +273,7 @@ impl<B> ValidationWatch<B> {
 
     /// 表の錠を取る。更新は挿入と削除だけなので、汚れていても中身を使う。
     #[cfg(any(test, feature = "shader-validation"))]
-    fn lock(&self) -> MutexGuard<'_, Inner<B>> {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -228,9 +285,9 @@ mod tests {
     const LIMIT: usize = 4096;
     const SAMPLE: &str = "Invalid load in 'device' or 'constant' address space at offset 80, executing compute function: \"read_past_end\" \nMTLBuffer: <no label>, length:64,  gpuAddress: 0x11000008c800, resident:Read Write\n\npipeline: \"(null)\", pipeline UID: \"C8F3\"\n\nMTLBuffer allocated here: /Users/someone/app";
 
-    fn watch() -> (ValidationWatch<()>, Arc<ReportCell>) {
+    fn watch() -> (ValidationWatch, Arc<ReportCell>) {
         let watch = ValidationWatch::new();
-        let cell = watch.watch(1, (), 7);
+        let cell = watch.watch(1, 7);
         (watch, cell)
     }
 
@@ -251,7 +308,7 @@ mod tests {
         assert_eq!(watch.judge(1, BufState::Done), BufState::Failed);
         assert_eq!(watch.report_of(7).as_deref(), Some("r"));
         // 表から手放した後も、失敗にした投入の説明は残る。
-        watch.retain(&HashSet::new());
+        watch.retain_referenced([]);
         assert_eq!(watch.report_of(7).as_deref(), Some("r"));
     }
 
@@ -268,33 +325,93 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_that_returns_before_the_notification_reads_the_log_itself() {
-        // 待ちが先に戻り、通知が後から来る。待った側が読んだ結果が残る。
-        let (watch, cell) = watch();
-        watch.seal(1, || {
-            // 読む間は表の錠を持たないので、同じ表を聞ける。
-            assert_eq!(watch.judge(1, BufState::Done), BufState::Running);
-            None
-        });
-        assert_eq!(watch.judge(1, BufState::Done), BufState::Done);
-        assert!(cell.set(Some("late".into())).is_err());
-        assert_eq!(watch.judge(1, BufState::Done), BufState::Done);
-
-        let (watch, cell) = self::watch();
-        watch.seal(1, || Some("r".into()));
-        assert!(cell.set(None).is_err());
-        assert_eq!(watch.judge(1, BufState::Done), BufState::Failed);
-        assert_eq!(watch.report_of(7).as_deref(), Some("r"));
+    fn a_wait_that_returns_first_keeps_the_later_notification() {
+        for report in [Some("r".to_owned()), None] {
+            let (watch, cell) = watch();
+            let budget = Cell::new(Duration::from_secs(60));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(20));
+                    // 待つ間は表の錠を持たないので、ほかのスレッドは同じ表を聞ける。
+                    assert_eq!(watch.judge(1, BufState::Done), BufState::Running);
+                    cell.set(report.clone()).expect("the waiter must not write");
+                });
+                watch.seal(1, &budget);
+            });
+            let expected = match report {
+                Some(_) => BufState::Failed,
+                None => BufState::Done,
+            };
+            assert_eq!(watch.judge(1, BufState::Done), expected);
+            assert_eq!(watch.report_of(7), report);
+            assert!(budget.get() < Duration::from_secs(60));
+        }
     }
 
     #[test]
-    fn sealing_does_not_read_a_written_or_unknown_entry() {
+    fn an_expired_wait_for_the_notification_fails_the_submission() {
+        let (watch, cell) = watch();
+        let second = watch.watch(2, 8);
+        // 期限は、待つ物の全体で 1 つ。
+        let budget = Cell::new(Duration::from_millis(3));
+        watch.seal(1, &budget);
+        assert_eq!(budget.get(), Duration::ZERO);
+        watch.seal(2, &budget);
+        for (key, sequence) in [(1, 7), (2, 8)] {
+            assert_eq!(watch.judge(key, BufState::Done), BufState::Failed);
+            assert_eq!(
+                watch.report_of(sequence).as_deref(),
+                Some(UNREADABLE_REPORT)
+            );
+        }
+        assert!(cell.set(None).is_err());
+        assert!(second.set(None).is_err());
+    }
+
+    #[test]
+    fn sealing_does_not_wait_for_a_written_or_unknown_entry() {
         let (watch, cell) = watch();
         cell.set(None).expect("first");
+        let budget = Cell::new(Duration::ZERO);
         for key in [1, 2] {
-            watch.seal(key, || panic!("must not read"));
+            watch.seal(key, &budget);
         }
         assert_eq!(watch.judge(1, BufState::Done), BufState::Done);
+        assert_eq!(watch.judge(2, BufState::Done), BufState::Done);
+        assert_eq!(watch.report_of(7), None);
+    }
+
+    #[test]
+    fn reclaiming_releases_the_buffers_that_no_pending_group_holds() {
+        use super::super::{Submissions, submission_state_of};
+        use std::collections::BTreeMap;
+
+        let watch = Arc::new(ValidationWatch::new());
+        let first = watch.watch(1, 1);
+        let second = watch.watch(2, 2);
+        let classify = |group: &Vec<usize>| {
+            submission_state_of(group.iter().map(|&key| watch.judge(key, BufState::Done)))
+        };
+        let mut subs: Submissions<Vec<usize>> = Submissions::new();
+        let hook = Arc::clone(&watch);
+        subs.on_release(move |pending: &BTreeMap<u64, Vec<usize>>| {
+            hook.retain_referenced(pending.values().flatten().copied());
+        });
+        // 投入 2 は、投入 1 の command buffer を引き継ぐ。
+        subs.pending.insert(1, vec![1]);
+        subs.pending.insert(2, vec![2, 1]);
+        subs.next_sequence = 3;
+        first.set(None).expect("first");
+        subs.reclaim(classify);
+        // 投入 1 は回収したが、投入 2 の列がまだ持つので、番地 1 の登録は残る。
+        assert_eq!(subs.watermark, 1);
+        assert_eq!(watch.watched_len(), 2);
+        second.set(Some("r".into())).expect("first");
+        subs.reclaim(classify);
+        assert_eq!(subs.watermark, 2);
+        assert_eq!(watch.watched_len(), 0);
+        // 回収で失敗にした投入の説明は残る。
+        assert_eq!(watch.report_of(2).as_deref(), Some("r"));
     }
 
     #[test]
@@ -302,8 +419,8 @@ mod tests {
         use super::super::{CompletionState, Submissions, poll_until, submission_state_of};
         use std::time::Duration;
 
-        let watch: ValidationWatch<()> = ValidationWatch::new();
-        let cell = watch.watch(1, (), 1);
+        let watch = ValidationWatch::new();
+        let cell = watch.watch(1, 1);
         // 鍵 1 は完了して欄が空、鍵 2 は走っている。
         let classify = |group: &Vec<usize>| {
             submission_state_of(group.iter().map(|&key| {
@@ -345,8 +462,8 @@ mod tests {
     fn a_submission_is_pending_until_its_report_is_read_and_dependents_fail_with_it() {
         use super::super::{CompletionStateEx, Submissions, submission_state_of};
 
-        let watch: ValidationWatch<()> = ValidationWatch::new();
-        let cell = watch.watch(1, (), 1);
+        let watch = ValidationWatch::new();
+        let cell = watch.watch(1, 1);
         let classify = |group: &Vec<usize>| {
             submission_state_of(group.iter().map(|&key| watch.judge(key, BufState::Done)))
         };
@@ -375,9 +492,9 @@ mod tests {
     #[test]
     fn retain_keeps_only_the_referenced_buffers() {
         let (watch, _cell) = watch();
-        watch.retain(&HashSet::from([1]));
+        watch.retain_referenced([1]);
         assert_eq!(watch.judge(1, BufState::Done), BufState::Running);
-        watch.retain(&HashSet::new());
+        watch.retain_referenced([]);
         assert_eq!(watch.judge(1, BufState::Done), BufState::Done);
     }
 
@@ -396,6 +513,23 @@ mod tests {
         ] {
             assert_eq!(kind_sentence(text), "a label");
         }
+        for text in [
+            "a label 'secret'",
+            "a label 'device_x'",
+            "a label 'device",
+            "a label 'device' 'secret'",
+        ] {
+            let expected = if text.ends_with("'device' 'secret'") {
+                "a label 'device'"
+            } else {
+                "a label"
+            };
+            assert_eq!(kind_sentence(text), expected, "{text}");
+        }
+        assert_eq!(
+            kind_sentence("load in 'threadgroup' and 'ray_data' space"),
+            "load in 'threadgroup' and 'ray_data' space"
+        );
         for text in ["", "\n \n", "\"only a name\""] {
             assert_eq!(kind_sentence(text), "unreadable entry");
         }

@@ -18,7 +18,7 @@ use super::*;
 /// `Error` で終わった command buffer は読まない（状態が先に失敗を決める）。ほかの完了でない状態は、
 /// 通知で渡る想定が無いので、読めなかった報告にする。
 /// ログの入れ物は配列であることを確かめてから、件の数と、先頭の数件の説明を読む。どれも列挙を使わない。
-pub(super) fn read_report(buffer: &ProtocolObject<dyn MTLCommandBuffer>) -> Option<String> {
+fn read_report(buffer: &ProtocolObject<dyn MTLCommandBuffer>) -> Option<String> {
     let status = buffer.status();
     if status == MTLCommandBufferStatus::Error {
         return None;
@@ -44,7 +44,7 @@ pub(super) fn read_report(buffer: &ProtocolObject<dyn MTLCommandBuffer>) -> Opti
 }
 
 /// `read` を呼び、途中の panic は外へ出さず、読めなかった報告にする。
-pub(super) fn guarded_report(read: impl FnOnce() -> Option<String>) -> Option<String> {
+fn guarded_report(read: impl FnOnce() -> Option<String>) -> Option<String> {
     std::panic::catch_unwind(AssertUnwindSafe(read)).unwrap_or_else(|payload| {
         discard_panic(payload);
         Some(UNREADABLE_REPORT.to_owned())
@@ -64,7 +64,7 @@ pub(super) fn report_on_completion(buffer: &CommandBuffer, cell: Arc<ReportCell>
                 let completed = unsafe { completed.as_ref() };
                 read_report(completed)
             });
-            // 待ち終えた側が先に欄を埋めていれば、何も変えない。
+            // 待つ側の期限が切れて欄が埋まっていれば、何も変えない。
             let _ = cell.set(report);
         },
     );
