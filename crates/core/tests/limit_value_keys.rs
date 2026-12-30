@@ -2,7 +2,9 @@
 
 use std::collections::HashSet;
 
-use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, CapabilityQuery, FeatureId};
+use fandhe_silicon_core::capability::{
+    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId,
+};
 use fandhe_silicon_core::capability_extension_check::{
     RowlessCapabilityKey, check_rowless_capability_keys,
 };
@@ -16,12 +18,13 @@ use fandhe_silicon_core::downlevel_key::DOWNLEVEL_QUERY_KEYS;
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::limit_key::LIMIT_MAX_BUFFER_SIZE;
 use fandhe_silicon_core::limit_value::{
-    LIMIT_CAPABILITY_KEYS, SHADER_MODEL_KEYS, XLIMIT_VALUE_KEYS,
+    __BACKEND_ARRAY_LAYOUT_CONSTRAINTS, LIMIT_CAPABILITY_KEYS, SHADER_MODEL_KEYS,
+    UNLISTED_LIMIT_VALUE_QUERY, XLIMIT_VALUE_KEYS,
 };
 use fandhe_silicon_core::stub_device::StubDevice;
 use fandhe_silicon_core::value_key::LIMIT_VALUE_KEYS;
 
-const EXPECTED_XLIMIT: [&str; 48] = [
+const EXPECTED_XLIMIT: [&str; 65] = [
     "xlimit:subgroup_min_size",
     "xlimit:subgroup_max_size",
     "xlimit:max_threadgroup_memory_argument_entries",
@@ -70,6 +73,23 @@ const EXPECTED_XLIMIT: [&str; 48] = [
     "xlimit:max_linear_dispatch_workgroups",
     "xlimit:max_linear_mesh_dispatch_workgroups",
     "xlimit:max_descriptor_heap_entries",
+    "xlimit:array_layout_int2",
+    "xlimit:array_layout_uint2",
+    "xlimit:array_layout_float4_e2m1",
+    "xlimit:array_layout_int4",
+    "xlimit:array_layout_uint4",
+    "xlimit:array_layout_float8_e5m2",
+    "xlimit:array_layout_float8_e4m3",
+    "xlimit:array_layout_int8",
+    "xlimit:array_layout_uint8",
+    "xlimit:array_layout_float16",
+    "xlimit:array_layout_bfloat16",
+    "xlimit:array_layout_int16",
+    "xlimit:array_layout_uint16",
+    "xlimit:array_layout_float32",
+    "xlimit:array_layout_int32",
+    "xlimit:array_layout_uint32",
+    "xlimit:array_layout_float8_ue8m0",
 ];
 
 const EXPECTED_SHADER_MODEL: [&str; 3] = [
@@ -138,7 +158,7 @@ fn full_table(keys: &[FeatureId]) -> Vec<FeatureRow<()>> {
 // COVL-269
 #[test]
 fn xlimit_value_keys_match_literals() {
-    assert_eq!(XLIMIT_VALUE_KEYS.len(), 48);
+    assert_eq!(XLIMIT_VALUE_KEYS.len(), 65);
     let actual: Vec<&str> = XLIMIT_VALUE_KEYS.iter().map(|k| k.0).collect();
     assert_eq!(actual, EXPECTED_XLIMIT.to_vec());
 }
@@ -157,7 +177,7 @@ fn missing_or_extra_value_key_is_detected() {
 
     let removed = keys[0];
     let reduced: Vec<FeatureId> = keys.iter().copied().filter(|k| *k != removed).collect();
-    assert_eq!(reduced.len(), 47);
+    assert_eq!(reduced.len(), 64);
     assert_eq!(
         check_table_keys(&full, &reduced),
         Err(vec![KeyTableViolation::RowKeyNotInList { key: removed }])
@@ -289,4 +309,75 @@ fn rowless_stage_check_reports_every_mismatch() {
             query: NO_API_QUERY,
         }])
     );
+}
+
+/// (鍵, rank の下限, 上限, extent の倍数, stride の倍数, offset の倍数, block scaling)
+type ArrayLayoutRow = (&'static str, u32, u32, u64, u64, u64, bool);
+
+const EXPECTED_ARRAY_LAYOUT: [ArrayLayoutRow; 16] = [
+    ("xlimit:array_layout_int2", 1, 16, 32, 512, 128, true),
+    ("xlimit:array_layout_uint2", 1, 16, 32, 512, 128, true),
+    ("xlimit:array_layout_float4_e2m1", 1, 16, 32, 256, 128, true),
+    ("xlimit:array_layout_int4", 1, 16, 32, 256, 128, true),
+    ("xlimit:array_layout_uint4", 1, 16, 32, 256, 128, true),
+    ("xlimit:array_layout_float8_e5m2", 1, 16, 32, 128, 128, true),
+    ("xlimit:array_layout_float8_e4m3", 1, 16, 32, 128, 128, true),
+    ("xlimit:array_layout_int8", 0, 16, 1, 1, 1, true),
+    ("xlimit:array_layout_uint8", 0, 16, 1, 1, 1, true),
+    ("xlimit:array_layout_float16", 0, 16, 1, 1, 2, false),
+    ("xlimit:array_layout_bfloat16", 0, 16, 1, 1, 2, false),
+    ("xlimit:array_layout_int16", 0, 16, 1, 1, 2, false),
+    ("xlimit:array_layout_uint16", 0, 16, 1, 1, 2, false),
+    ("xlimit:array_layout_float32", 0, 16, 1, 1, 4, false),
+    ("xlimit:array_layout_int32", 0, 16, 1, 1, 4, false),
+    ("xlimit:array_layout_uint32", 0, 16, 1, 1, 4, false),
+];
+
+#[test]
+fn array_layout_constraints_match_literals() {
+    let actual: Vec<ArrayLayoutRow> = __BACKEND_ARRAY_LAYOUT_CONSTRAINTS
+        .iter()
+        .map(|(key, c)| {
+            (
+                key.0,
+                c.min_rank(),
+                c.max_rank(),
+                c.extent_multiple().get(),
+                c.stride_multiple().get(),
+                c.offset_multiple().get(),
+                c.allows_block_scaling(),
+            )
+        })
+        .collect();
+    assert_eq!(actual, EXPECTED_ARRAY_LAYOUT.to_vec());
+    for (key, c) in __BACKEND_ARRAY_LAYOUT_CONSTRAINTS {
+        assert_ne!(key.0, "xlimit:array_layout_float8_ue8m0");
+        assert!(XLIMIT_VALUE_KEYS.contains(key), "{}", key.0);
+        assert!(c.min_rank() <= c.max_rank(), "{}", key.0);
+        assert!(c.max_rank() <= 16, "{}", key.0);
+    }
+}
+
+#[test]
+fn array_layout_keys_are_unlisted_on_every_stub_device() {
+    let keys: Vec<_> = XLIMIT_VALUE_KEYS
+        .iter()
+        .filter(|k| k.0.starts_with("xlimit:array_layout_"))
+        .collect();
+    assert_eq!(keys.len(), 17);
+    let mut devices = 0;
+    for backend in backends() {
+        for profile in profiles() {
+            let d = stub(backend, profile);
+            for key in &keys {
+                assert_eq!(
+                    d.query_value(**key),
+                    UNLISTED_LIMIT_VALUE_QUERY,
+                    "{backend:?} {profile:?} {key:?}"
+                );
+            }
+            devices += 1;
+        }
+    }
+    assert_eq!(devices, 15);
 }
