@@ -88,10 +88,10 @@
 | GL の buffer を持たないバッファの使い方 | `require_gl_buffer` が `Unsupported` を返す | `only_a_buffer_with_a_gl_name_is_a_binding_or_draw_buffer` |
 | 持っていないハンドルと CPU 側のメモリの無いバッファ | `InvalidArgument` と `Unsupported`。GL を呼ばない | `a_handle_without_cpu_memory_or_not_held_reads_nothing` |
 
-- `require_gl_buffer` を呼ぶのは、束縛の組の作成と設定（[gl-bind-group](gl-bind-group.md)）だけ。index・vertex・間接引数を記録する操作は無い
+- `require_gl_buffer` を呼ぶのは、束縛の組の作成（公開の口を含む）と設定（[gl-bind-group](gl-bind-group.md)）だけ。index・vertex・間接引数を記録する操作は無い
 - 長さ 0 では GL を呼ばない（`gl::tests::driver_reads_of_nothing_or_without_the_function_call_no_gl`）
 - CPU 側のメモリの内容を GL へ書く操作は、GL の buffer を持たないバッファを元にした `copy_buffer_to_buffer` だけ（[gl-buffer-transfer](gl-buffer-transfer.md)）。CPU 側のメモリの対応付けは [gl-buffer-map](gl-buffer-map.md)
-- `require_gl_buffer` と `read_back` は公開の操作から呼ばない。この 2 つの試験は模擬の口だけを使う
+- `read_back` は公開の操作から呼ばない。`require_gl_buffer` と `read_back` の試験は模擬の口だけを使う
 
 ## 完了の条件の確かめ（TASK-2646 の 5/5）
 
