@@ -2776,11 +2776,12 @@ fn replaced(text: CString) -> String {
 
 /// GL が書いた記録を文字列にする。
 ///
-/// `reported`（GL が返す、終端を除く長さ）は信じない。負なら空、上限を超えれば上限にする。UTF-8 でないバイトは
-/// 置き換え文字にし、置き換えで上限を超えた分は文字の境界で切る。
+/// `reported`（GL が返す、終端を除く長さ）は信じない。負なら空、上限を超えれば上限にする。長さの中に NUL が
+/// あれば、最初の NUL の手前で切る。UTF-8 でないバイトは置き換え文字にし、置き換えで上限を超えた分は文字の境界で切る。
 fn bounded_log(buffer: &[u8], reported: i32) -> String {
     let length = usize::try_from(reported).unwrap_or(0).min(buffer.len());
     let (written, _) = buffer.split_at(length);
+    let written = written.split(|&byte| byte == 0).next().unwrap_or_default();
     let mut log = String::from_utf8_lossy(written).into_owned();
     let mut end = log.len().min(MESSAGE_BODY_LIMIT);
     while !log.is_char_boundary(end) {
@@ -4075,6 +4076,8 @@ mod tests {
             assert_eq!(bounded_log(&buffer, negative), "", "{negative}");
         }
         assert_eq!(bounded_log(b"ab", 100), "ab");
+        assert_eq!(bounded_log(b"ab\0cd\0", 6), "ab");
+        assert_eq!(bounded_log(b"\0cd", 3), "");
         assert_eq!(bounded_log(b"a\xffb", 3), "a\u{fffd}b");
         let invalid = [0xff_u8; MESSAGE_BODY_LIMIT];
         let log = bounded_log(&invalid, i32::try_from(invalid.len()).unwrap());

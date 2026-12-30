@@ -26,9 +26,10 @@
 | 計算の段のシェーダーに変換したソースを渡し、成功したら記録を読まずに返す | `a_compiled_shader_is_returned_without_reading_its_log` |
 | 前から溜まっていたエラーは、コンパイルの失敗にしない | `an_earlier_error_is_kept_and_not_charged_to_the_compile` |
 | 失敗は `kind: "glsl"` の `ArtifactRejected` で、段の名前と記録を載せ、シェーダーを消す。device は使い続けられる | `a_compile_failure_carries_the_log_and_deletes_the_shader` |
-| 記録は上限で切り、UTF-8 でないバイトは置き換える。長さが負か 0 なら `(no log)` にする | `a_broken_log_from_the_driver_is_cut_replaced_or_named_absent` |
+| 記録は上限と最初の NUL で切り、UTF-8 でないバイトは置き換える。空になれば `(no log)` にする | `a_broken_log_from_the_driver_is_cut_replaced_or_named_absent` |
 | コンパイルの後に GL のエラーがあれば、ソースの拒否にしない。context のロストは device のロストにする | `an_error_after_compiling_is_not_reported_as_a_rejected_source` |
-| シェーダーの名前が 0 なら、コンパイルせず device のロストにする。ロストの後は GL を呼ばない | `a_shader_that_is_not_created_is_not_compiled` |
+| シェーダーの名前が 0 ならコンパイルしない。エラーが読めないか、続けられないエラーなら device のロストにし、ロストの後は GL を呼ばない | `a_shader_that_is_not_created_is_not_compiled` |
+| 名前が 0 でも、続けられるエラー（`GL_INVALID_ENUM` など）なら `BackendFailure` で、ロストにしない | `a_shader_not_created_for_a_continuable_error_leaves_the_device_usable` |
 
 記録は `glGetShaderInfoLog` で読み、`MESSAGE_BODY_LIMIT` バイトまでにする（`backend_gl::gl::tests` の `the_driver_info_log_is_read_up_to_the_reported_length`・`a_log_is_bounded_and_keeps_to_character_boundaries`）。
 

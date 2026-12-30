@@ -62,7 +62,7 @@ pub(super) fn translate_compute<C: Capabilities + ?Sized>(
 }
 
 impl GlDevice {
-    /// 変換した計算のシェーダーをコンパイルする。返したシェーダーは、呼び手が消す。
+    /// 変換した計算のシェーダーをコンパイルする。返したシェーダーは、呼び手が同じ context の順番の中で 1 回だけ消す。
     ///
     /// - コンパイルの失敗は `ArtifactRejected`（`kind: "glsl"`）で、理由に段の名前とドライバーの記録
     ///   （`MESSAGE_BODY_LIMIT` バイトまで）を載せる。device は使い続けられる。
@@ -123,6 +123,7 @@ mod tests {
     const OP: &str = "create_pipeline";
     const SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> data: array<u32>;
 @compute @workgroup_size(1) fn main() { data[0] = 1u; }";
+    const GL_INVALID_ENUM: u64 = 0x0500;
     const GL_INVALID_VALUE: u64 = 0x0501;
     const CREATE: Call = Call::Gl(GlCall::CreateShader);
     const STATUS: Call = Call::Gl(GlCall::GetShaderiv);
@@ -308,6 +309,7 @@ mod tests {
         let device = fixture.open();
         let (result, _) = fixture.compile(&device);
         assert!(result.is_ok(), "{result:?}");
+        assert_eq!(fixture.part.context.take_kept_errors(), [0x0501]);
     }
 
     // GL-318
@@ -364,14 +366,18 @@ mod tests {
 
     #[test]
     fn an_error_after_compiling_is_not_reported_as_a_rejected_source() {
-        for (code, lost) in [
+        let codes = [
             (GL_INVALID_VALUE, false),
             (u64::from(GL_CONTEXT_LOST), true),
-        ] {
-            let simulation = Simulation::new()
+        ];
+        // コンパイルの成否が真でも偽でも、エラーを先に見る。
+        for (status, (code, lost)) in [0, 1].into_iter().flat_map(|s| codes.map(|c| (s, c))) {
+            let mut simulation = Simulation::new()
                 .answering(CREATE, &[71])
-                .answering(STATUS, &[0])
-                .answering(INFO_LOG, &[0]);
+                .answering(STATUS, &[status]);
+            if status == 0 {
+                simulation = simulation.answering(INFO_LOG, &[0]);
+            }
             let fixture = Fixture::new(simulation, &[0, code, 0]);
             let device = fixture.open();
             let (result, calls) = fixture.compile(&device);
@@ -383,6 +389,20 @@ mod tests {
             assert_eq!(calls.last().map(String::as_str), Some("glDeleteShader 71"));
             assert_eq!(device.check_not_lost().is_err(), lost, "{code:#06X}");
         }
+    }
+
+    #[test]
+    fn a_shader_not_created_for_a_continuable_error_leaves_the_device_usable() {
+        let simulation = Simulation::new().answering(CREATE, &[0]);
+        let fixture = Fixture::new(simulation, &[0, GL_INVALID_ENUM, 0]);
+        let device = fixture.open();
+        let (result, calls) = fixture.compile(&device);
+        assert!(
+            matches!(result, Err(ContractError::BackendFailure { .. })),
+            "{result:?}"
+        );
+        assert_eq!(calls, ["glCreateShader Compute"]);
+        assert!(device.check_not_lost().is_ok());
     }
 
     #[test]
