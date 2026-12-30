@@ -70,6 +70,8 @@
 //! 呼び切ってから stream を同期し、
 //! `fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する（TASK-191）。
 //!
+//! `bindings()` は束縛の組と 2 つの配置を作る口を返す（TASK-152 のポインタ）。
+//!
 //! `textures()` はテクスチャの作成と破棄の口を返し、作成の鍵 `API_DEVICE_CREATE_TEXTURE` に値を返す
 //! （子 module `texture`。TASK-409 のポインタ。説明は `docs/cuda-texture-create.md`）。
 //!
@@ -1498,6 +1500,10 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
     }
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
+    }
+    // 能力の値の捕捉は device の作成に必ずある。
+    if let Some(q) = crate::binding_ops::create_query(true, feature) {
+        return q;
     }
     if feature == fandhe_silicon_core::capability::API_BIND_GROUP_AS_CUSTOM
         || feature == fandhe_silicon_core::capability::API_BIND_GROUP_LAYOUT_AS_CUSTOM
@@ -9403,6 +9409,60 @@ impl Capabilities for CudaDevice {
     }
 }
 
+/// 束縛の組と配置を作る本体へ渡す事実。
+impl crate::binding_ops::BindingHost for CudaDevice {
+    fn backend_kind(&self) -> BackendKind {
+        BACKEND
+    }
+
+    fn device_id(&self) -> u64 {
+        self.id
+    }
+
+    fn ensure_not_lost(&self) -> Result<(), ContractError> {
+        self.check_not_lost()
+    }
+
+    fn has_graphics(&self) -> bool {
+        false
+    }
+
+    fn live_buffer(
+        &self,
+        handle: &BufferHandle,
+    ) -> Result<crate::binding_ops::LiveBuffer, ContractError> {
+        let buffers = self.lock();
+        let entry = check_transfer_operand(self.transfer_operand(&buffers, handle))?;
+        Ok(crate::binding_ops::LiveBuffer {
+            byte_len: entry.allocation_len,
+            usage: entry.usage,
+        })
+    }
+}
+
+impl fandhe_silicon_core::binding::BindingOps for CudaDevice {
+    fn create_bind_group_layout(
+        &self,
+        desc: &fandhe_silicon_core::binding::BindGroupLayoutDescriptor<'_>,
+    ) -> Result<fandhe_silicon_core::binding::BindGroupLayout, ContractError> {
+        crate::binding_ops::create_bind_group_layout(self, desc)
+    }
+
+    fn create_pipeline_layout(
+        &self,
+        desc: &fandhe_silicon_core::binding::PipelineLayoutDescriptor<'_>,
+    ) -> Result<fandhe_silicon_core::binding::PipelineLayout, ContractError> {
+        crate::binding_ops::create_pipeline_layout(self, desc)
+    }
+
+    fn create_bind_group<'a>(
+        &self,
+        desc: &fandhe_silicon_core::binding::BindGroupDescriptor<'a>,
+    ) -> Result<fandhe_silicon_core::binding::BindGroup<'a>, ContractError> {
+        crate::binding_ops::create_bind_group(self, desc)
+    }
+}
+
 impl Device for CudaDevice {
     fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
         &self.errors
@@ -9504,6 +9564,10 @@ impl Device for CudaDevice {
     /// N・G のカーネルを走らせる口（この型自身）を返す（TASK-952）。
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
+        Some(self)
+    }
+    /// 束縛の組と配置を作る操作（この型自身）を返す。プロファイルによらない。
+    fn bindings(&self) -> Option<&dyn fandhe_silicon_core::binding::BindingOps> {
         Some(self)
     }
     /// テクスチャの作成と破棄の口（この型自身）を返す。
@@ -12007,6 +12071,21 @@ mod tests {
         FEATURE_SUBGROUP_BARRIER,
         FEATURE_SHADER_FLOAT32_ATOMIC,
     ];
+
+    #[test]
+    fn the_binding_create_keys_are_s2() {
+        for key in [
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_BIND_GROUP,
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_BIND_GROUP_LAYOUT,
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_PIPELINE_LAYOUT,
+        ] {
+            for (cc, map) in [((7, 4), None), ((9, 0), Some(true))] {
+                let got = cuda_capability_of(&snapshot(cc, map), key);
+                assert_eq!(got.level, CapabilityLevel::S2);
+                assert_eq!((got.unsupported_reason, got.evidence), (None, None));
+            }
+        }
+    }
 
     /// 閾値の 5 行は、下限以上の compute capability で `S2`、未満で `Unsupported` になる（DEV-85）。
     #[test]
@@ -14952,6 +15031,11 @@ mod probe_rule_tests {
         let probes = [None, Some(&none), Some(&all)];
         let mut keys = FEATURE_QUERY_KEYS.to_vec();
         keys.push(fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE);
+        keys.extend([
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_BIND_GROUP,
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_BIND_GROUP_LAYOUT,
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_PIPELINE_LAYOUT,
+        ]);
         for cc in COMPUTE_CAPABILITIES {
             let snap = snapshot(cc, Some(true));
             for probe in probes {

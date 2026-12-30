@@ -62,6 +62,8 @@
 //! サンプラーの作成は子モジュール `sampler` が行い、表の項目は device の `Drop` で破棄する
 //! （TASK-404 のポインタ。説明は `docs/vulkan-sampler-create.md`）。
 //!
+//! `bindings()` は束縛の組と 2 つの配置を作る口を返す（TASK-152 のポインタ）。
+//!
 //! `compute()` は常に compute の口を返す。`create_pipeline` は入力を照らし、この crate の単体試験のビルドでは固定の
 //! 語の列と入口名の入力から compute パイプラインを作り、ほかは `Unsupported` を返してパイプライン生成の下位の API を呼ばない。
 //! 先頭のロストの確認は別で、未回収の投入の fence を問い合わせ、device をロストへ移すことがある。作った物は device の
@@ -931,6 +933,9 @@ fn vulkan_capability_of(
 ) -> CapabilityQuery {
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
+    }
+    if let Some(q) = crate::binding_ops::create_query(snapshot.is_some(), feature) {
+        return q;
     }
     if feature == fandhe_silicon_core::capability::API_BIND_GROUP_AS_CUSTOM
         || feature == fandhe_silicon_core::capability::API_BIND_GROUP_LAYOUT_AS_CUSTOM
@@ -4356,6 +4361,67 @@ impl Capabilities for VulkanDevice {
     }
 }
 
+/// 束縛の組と配置を作る本体へ渡す事実。
+impl crate::binding_ops::BindingHost for VulkanDevice {
+    fn backend_kind(&self) -> BackendKind {
+        BACKEND
+    }
+
+    fn device_id(&self) -> u64 {
+        self.id
+    }
+
+    fn ensure_not_lost(&self) -> Result<(), ContractError> {
+        self.check_not_lost()
+    }
+
+    fn has_graphics(&self) -> bool {
+        #[cfg(feature = "graphics")]
+        {
+            self.graphics.enabled
+        }
+        #[cfg(not(feature = "graphics"))]
+        {
+            false
+        }
+    }
+
+    fn live_buffer(
+        &self,
+        handle: &BufferHandle,
+    ) -> Result<crate::binding_ops::LiveBuffer, ContractError> {
+        let buffers = self.lock();
+        let entry = check_transfer_operand(self.transfer_operand(&buffers, handle))?;
+        Ok(crate::binding_ops::LiveBuffer {
+            byte_len: entry.allocation_len,
+            usage: entry.usage,
+        })
+    }
+}
+
+impl fandhe_silicon_core::binding::BindingOps for VulkanDevice {
+    fn create_bind_group_layout(
+        &self,
+        desc: &fandhe_silicon_core::binding::BindGroupLayoutDescriptor<'_>,
+    ) -> Result<fandhe_silicon_core::binding::BindGroupLayout, ContractError> {
+        crate::binding_ops::create_bind_group_layout(self, desc)
+    }
+
+    fn create_pipeline_layout(
+        &self,
+        desc: &fandhe_silicon_core::binding::PipelineLayoutDescriptor<'_>,
+    ) -> Result<fandhe_silicon_core::binding::PipelineLayout, ContractError> {
+        crate::binding_ops::create_pipeline_layout(self, desc)
+    }
+
+    fn create_bind_group<'a>(
+        &self,
+        desc: &fandhe_silicon_core::binding::BindGroupDescriptor<'a>,
+    ) -> Result<fandhe_silicon_core::binding::BindGroup<'a>, ContractError> {
+        crate::binding_ops::create_bind_group(self, desc)
+    }
+}
+
 impl Device for VulkanDevice {
     fn errors(&self) -> &fandhe_silicon_core::error_scope::ErrorRouter {
         &self.errors
@@ -4384,6 +4450,10 @@ impl Device for VulkanDevice {
         &self,
     ) -> Option<&dyn fandhe_silicon_core::pipeline_cache::PipelineCacheOps> {
         Some(&crate::no_pipeline_cache::NoPipelineCache(BACKEND))
+    }
+    /// 束縛の組と配置を作る操作（この型自身）を返す。プロファイルによらない。
+    fn bindings(&self) -> Option<&dyn fandhe_silicon_core::binding::BindingOps> {
+        Some(self)
     }
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
         // 専用確保（1.1 core）と `maxMemoryAllocationSize`（1.3 で捕捉）に頼るので、実効の版が 1.3 未満では口を出さない。
@@ -7824,6 +7894,24 @@ mod tests {
         assert_eq!(clamp_api_version(V1_3_250), V1_3);
         assert_eq!(clamp_api_version(V2_0), V1_3);
         assert_eq!(clamp_api_version(FOREIGN_1_4), 1 << 22);
+    }
+
+    #[test]
+    fn the_binding_create_keys_follow_only_the_capture() {
+        for key in [
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_BIND_GROUP,
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_BIND_GROUP_LAYOUT,
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_PIPELINE_LAYOUT,
+        ] {
+            for version in [vk::API_VERSION_1_0, vk::API_VERSION_1_3] {
+                let got = vulkan_capability_of(Some(&snapshot(version, None)), key);
+                assert_eq!(got.level, CapabilityLevel::S2);
+                assert_eq!((got.unsupported_reason, got.evidence), (None, None));
+            }
+            let got = vulkan_capability_of(None, key);
+            assert_eq!(got.level, CapabilityLevel::S0);
+            assert_eq!((got.unsupported_reason, got.evidence), (None, None));
+        }
     }
 
     /// subgroup の 2 行は、版が 1.1 以上で 7 つの操作をすべて含み、`COMPUTE` を含むときだけ `S1` になる（DEV-84）。
