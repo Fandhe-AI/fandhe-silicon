@@ -57,11 +57,82 @@ pub(super) const BODIES: &[&str] = &[
     "while ((f < 3.0 && u != 0u) || i == 1) { f = f * 2.0; }",
 ];
 
+/// 関数の中のポインタを通して読み書きする本体。
+pub(super) const POINTER_BODIES: &[&str] = &[
+    "let p = &f; *p = 1.0; *p += f; f = *p + -*p;",
+    "let p: ptr<storage, i32, read_write> = (&i); (*p)++; (*p)--; *(p) = *p * 2;",
+    "let p = &pairs[u]; (*p).y = 3; p.x[1] += p.x[0]; p.y++; i = p.y; f = (*p).x.y;",
+    "let p = &tail.rest; p[u] = kept; f = p[i].z + (*p)[0].x; (p)[2].x = f;",
+    "let h = &tail.head; h.x = u; u = (*h)[u]; h[u] += 1u; u = h.zy.x;",
+    "let p = &kept; *p = vec3f(f); p.x += 1.0; f = p[u] + (*p).y;",
+    "var a: array<vec2i, 3>; let e = &a[u]; let w = &a; e.y = 4; w[i][1] += 2; i = (*e).x;",
+    "var v = vec4u(u); let p = &v; p[u] = 1u; u = p.x + (*p)[u];",
+    "var m: mat2x3f; let c = &m[u]; *c = kept; c.y = f; f = c[i];",
+    "for (let p = &u; *p < 4u; *p += 1u) { f += 1.0; }",
+    "var n = 0; let p = &i; loop { if (n > *p) { break; } *p -= 1; continuing { n++; } }",
+    "let p = &i; while (*p < 3) { *p += 1; if (u == 0u) { let q = &u; *q = 1u; } }",
+];
+
+/// ポインタを通す形と直に書いた形の、同じ意味の本体の組。
+/// `var` は先に並べ、ポインタの `let` は最後に置く（後の局所の番号がずれない）。
+pub(super) const POINTER_PAIRS: &[(&str, &str)] = &[
+    (
+        "var k = u; let p = &pairs[k]; (*p).y = 1;",
+        "var k = u; pairs[k].y = 1;",
+    ),
+    (
+        "var k = u; let p = &pairs[k]; (*p).y += 2;",
+        "var k = u; pairs[k].y += 2;",
+    ),
+    (
+        "var k = u; let p = &pairs[k]; u = u32((*p).y);",
+        "var k = u; u = u32(pairs[k].y);",
+    ),
+    (
+        "var k = i; let p = &tail.rest[k]; *p = kept;",
+        "var k = i; tail.rest[k] = kept;",
+    ),
+    (
+        "var k = u; let p = &tail.rest[k]; f = (*p).x;",
+        "var k = u; f = tail.rest[k].x;",
+    ),
+    ("let p = &tail.rest[7]; *p = kept;", "tail.rest[7] = kept;"),
+    ("let p = &tail.rest; p[u] = kept;", "tail.rest[u] = kept;"),
+    ("let p = &tail.rest; f = p[i].x;", "f = tail.rest[i].x;"),
+    (
+        "var a: array<u32, 4>; var k = u; let p = &a[k]; *p = 1u;",
+        "var a: array<u32, 4>; var k = u; a[k] = 1u;",
+    ),
+    (
+        "var a: array<u32, 4>; var k = i; let p = &a[k]; u = *p;",
+        "var a: array<u32, 4>; var k = i; u = a[k];",
+    ),
+    ("let p = &kept; p[u] = 1.0;", "kept[u] = 1.0;"),
+    ("let p = &kept; f = (*p)[i];", "f = kept[i];"),
+    (
+        "var m: mat2x3f; var k = u; let p = &m[k]; f = (*p).y;",
+        "var m: mat2x3f; var k = u; f = m[k].y;",
+    ),
+    (
+        "var m: mat2x3f; var k = u; let p = &m[k]; p.z = 1.0;",
+        "var m: mat2x3f; var k = u; m[k].z = 1.0;",
+    ),
+];
+
 /// どちらの言語でも断る本体。
 pub(super) const REFUSED: &[&str] = &[
     "f = atan(f);",
     "f = f % 2.0;",
-    "let p = &f;",
+    "let p = &f; let q = p;",
+    "let p = &f; let q = &*p;",
+    "let p = &pairs[0]; let q = &p.y;",
+    "let p = &pairs[0]; let q = &(*p).y;",
+    "let p = &tail.rest; let q = &(p)[u];",
+    "let p = &f; _ = p;",
+    "loop { let p = &f; continuing { break if true; } }",
+    "loop { if (u == 0u) { let p = &f; } continuing { break if true; } }",
+    "loop { continuing { let p = &f; break if true; } }",
+    "loop { for (;;) { let p = &f; break; } continuing { break if true; } }",
     "{ f = 1.0; }",
 ];
 
@@ -131,10 +202,15 @@ fn sources() -> Vec<(String, &'static str)> {
     sources
 }
 
+/// [`POINTER_BODIES`] のソースと入口の名前の組。
+fn pointer_sources() -> Vec<(String, &'static str)> {
+    POINTER_BODIES.iter().map(|b| (module(b), "e")).collect()
+}
+
 /// 宣言と用意の行のほかは、CUDA C の出力と同じ行が同じ順に並ぶ。添字の照らしと繰り返しの上限も含む。
 #[test]
 fn the_body_is_the_same_as_the_cuda_c_output() {
-    for (source, entry) in &sources() {
+    for (source, entry) in sources().iter().chain(&pointer_sources()) {
         let v = validated(source, entry);
         for bounds_checks in [true, false] {
             let msl = translate(&v, bounds_checks).unwrap();
@@ -161,15 +237,14 @@ fn the_body_is_the_same_as_the_cuda_c_output() {
     }
 }
 
-/// `sources` の出力（`bounds_checks` の真偽の両方）のハッシュと、変換の版の組。
-#[test]
-fn the_output_and_the_translator_version_change_together() {
+/// `sources` の出力（`bounds_checks` の真偽の両方）のハッシュ。
+fn digest_of(sources: &[(String, &str)]) -> String {
     let mut bytes = Vec::new();
     let push = |bytes: &mut Vec<u8>, text: &str| {
         bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
         bytes.extend_from_slice(text.as_bytes());
     };
-    for (source, entry) in &sources() {
+    for (source, entry) in sources {
         let v = validated(source, entry);
         for bounds_checks in [true, false] {
             let msl = translate(&v, bounds_checks).unwrap();
@@ -184,10 +259,17 @@ fn the_output_and_the_translator_version_change_together() {
             }
         }
     }
-    let digest: String = sha256_bytes(&bytes)
+    sha256_bytes(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
+        .collect()
+}
+
+/// [`digest_of`] と、変換の版の組。ポインタのソースは別の組にする。
+#[test]
+fn the_output_and_the_translator_version_change_together() {
+    let digest = digest_of(&sources());
+    let pointers = digest_of(&pointer_sources());
     assert_eq!(
         (__BACKEND_MSL_TRANSLATOR_VERSION, digest.as_str()),
         (
@@ -197,6 +279,44 @@ fn the_output_and_the_translator_version_change_together() {
         "if the MSL output changed, raise __BACKEND_MSL_TRANSLATOR_VERSION and record the new pair; \
         if only the inputs changed, update the digest alone"
     );
+    assert_eq!(
+        (__BACKEND_MSL_TRANSLATOR_VERSION, pointers.as_str()),
+        (
+            1,
+            "c0344d9be7dfe535bea1745039eb7e09216721abd83597908ffb0a45e5f062ea"
+        ),
+        "if the MSL output changed, raise __BACKEND_MSL_TRANSLATOR_VERSION and record the new pair; \
+        if only the inputs changed, update the digest alone"
+    );
+}
+
+/// ポインタを通す読み書きの出力は、直に書いた形と同じ（添字の照らしも同じ）。
+#[test]
+fn a_pointer_writes_the_same_lines_as_the_direct_form() {
+    for (pointer, direct) in POINTER_PAIRS {
+        let pointer = validated(&module(pointer), "e");
+        let direct = validated(&module(direct), "e");
+        for bounds_checks in [true, false] {
+            assert_eq!(
+                translate(&pointer, bounds_checks).unwrap().source,
+                translate(&direct, bounds_checks).unwrap().source
+            );
+        }
+    }
+}
+
+/// `requires pointer_composite_access;` の有無で、出力は変わらない。
+#[test]
+fn the_pointer_access_directive_does_not_change_the_output() {
+    for body in POINTER_BODIES {
+        let without = module(body);
+        let with = format!("requires pointer_composite_access;\n{without}");
+        assert_eq!(
+            translated(&with, "e").source,
+            translated(&without, "e").source,
+            "{body}"
+        );
+    }
 }
 
 #[test]

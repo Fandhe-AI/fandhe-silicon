@@ -1,6 +1,7 @@
 //! CUDA C への変換の試験（TASK-1629）。期待は手で書いた字句と照らす。
 
 use super::cuda_c::{CudaCSource, translate, translate_with_limits};
+use super::msl_tests::{POINTER_PAIRS, module as pointer_module};
 use super::{ValidatedCompute, WgslBinding, validate_compute, validate_compute_for_slots};
 use crate::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
@@ -498,7 +499,6 @@ fn unsupported_expressions_and_types_are_rejected() {
         ("f = f % f;", EXPRESSION),
         ("f %= 2.0;", EXPRESSION),
         ("f = asin(f);", EXPRESSION),
-        ("var p = 1u; let q = &p; u = *q;", TYPE),
         ("var p = 1u; u = *&p;", EXPRESSION),
     ] {
         rejected_body(statements, phrase);
@@ -1548,6 +1548,14 @@ fn every_run_time_access_is_guarded() {
     ] {
         let body = format!("var i: u32; var j: u32; var k: u32; {body}");
         inputs.push(with_buffers(nested, &["S"], &body));
+    }
+    for body in [
+        "var k: u32; let p = &b0x[k]; *p = 1u; *p += 2u; _ = *p;",
+        "var k: u32; let p = &b0x; (*p)[k] = p[k] + 1u;",
+        "var k: u32; var a: array<u32, 4>; let p = &a[k]; *p = 1u; _ = *p;",
+        "var k: u32; var a: vec3u; let p = &a; p[k] = 1u; _ = (*p)[k];",
+    ] {
+        inputs.push(with_buffers("", &["array<u32>"], body));
     }
     for source in &inputs {
         for bounds_checks in [true, false] {
@@ -2715,5 +2723,47 @@ fn nested_run_time_indices_select_members_through_the_whole_path() {
         "t8 = (t7 == 0ull ? (t5 == 0ull ? v2.m0 : v2.m1).m0 : (t5 == 0ull ? v2.m0 : v2.m1).m1);",
     ] {
         assert!(lines.iter().any(|l| l == line), "{line}\n{lines:#?}");
+    }
+}
+
+/// `let p = &a[k];` の添字は `let` の所で 1 回だけ求め、後で `k` を書き換えても同じ所を指す。
+#[test]
+fn the_index_of_a_pointer_is_evaluated_once_at_the_let() {
+    let source = "fn g() -> u32 { return 1u; }\n\
+        @compute @workgroup_size(1) fn e() { var a: array<u32, 4>; var k = 1u; let p = &a[k]; \
+        let q = &a[g()]; k = 9u; *p = 1u; *p += 2u; *q = *p; }";
+    for bounds_checks in [true, false] {
+        let lines = lines_of(&translated_with(source, "e", bounds_checks));
+        let at = |line: &str| {
+            let found: Vec<usize> = (0..lines.len()).filter(|i| lines[*i] == line).collect();
+            assert_eq!(found.len(), 1, "{line}\n{lines:#?}");
+            found[0]
+        };
+        let index = at("const unsigned int t0 = v1;");
+        assert!(index < at("v1 = 9u;"), "{lines:#?}");
+        let calls = lines.iter().filter(|l| l.contains("f0()")).count();
+        assert_eq!(calls, 1, "{lines:#?}");
+        // 書き換えた後は `k` を読み直さない。
+        let after = &lines[at("v1 = 9u;") + 1..];
+        assert!(!after.iter().any(|l| l.contains("v1")), "{lines:#?}");
+    }
+}
+
+/// ポインタを通す読み書きの出力は、直に書いた形と同じ（添字の照らしも同じ）。
+#[test]
+fn a_pointer_writes_the_same_cuda_c_as_the_direct_form() {
+    let slots: Vec<u32> = (0..100).collect();
+    let checked = |body: &str| {
+        let source = pointer_module(body);
+        validate_compute_for_slots(&source, "e", &slots, &[], &Caps, BackendKind::Cuda).unwrap()
+    };
+    for (pointer, direct) in POINTER_PAIRS {
+        let (pointer, direct) = (checked(pointer), checked(direct));
+        for bounds_checks in [true, false] {
+            assert_eq!(
+                translate(&pointer, bounds_checks).unwrap().source,
+                translate(&direct, bounds_checks).unwrap().source
+            );
+        }
     }
 }

@@ -210,6 +210,7 @@ wgsl_compute_cases::translation_tests::without_checks_every_outside_access_is_cl
 `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::msl` で流す。
 `the_body_is_the_same_as_the_cuda_c_output` は、上の表の綴りを直した出力が、CUDA C の出力と行ごとに同じであることを、`bounds_checks` の真偽の両方で照らす。
 `the_output_and_the_translator_version_change_together` は、`sources()` の WGSL を `bounds_checks` の真偽の両方で変換し、ソース・入口の名前・長さの列の番号を並べた列の SHA-256 と `__BACKEND_MSL_TRANSLATOR_VERSION` を、試験に書いた値と照らす。出力が変わる変更では版を上げて 2 つの値を書き直し、`sources()` の WGSL を足し引きしただけならハッシュだけを直す。
+ポインタを通す本体（`POINTER_BODIES`）のソースは `sources()` に足さず、同じ版に対する別のハッシュの組で照らす。`a_pointer_writes_the_same_lines_as_the_direct_form` は、ポインタを通す形と直に書いた形の出力が同じであることを照らす。
 core の試験は、出力を Metal のコンパイラに渡さない。
 
 ## 確かめ（7/7）

@@ -4,7 +4,7 @@ use super::cuda_c::{self, translate_limited};
 use super::cuda_c_tests::{Caps, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
 use super::dialect::Dialect;
 use super::glsl::HELPERS;
-use super::msl_tests::{BODIES, REFUSED, module};
+use super::msl_tests::{BODIES, POINTER_PAIRS, REFUSED, module};
 use super::{
     __backend_translate_glsl, ValidatedCompute, WgslBinding, validate_compute,
     validate_compute_for_slots,
@@ -198,6 +198,14 @@ fn every_run_time_index_is_guarded() {
     ] {
         let body = format!("var i: u32; var j: i32; var k: u32; {body}");
         inputs.push(with_buffers(nested, &["S"], &body));
+    }
+    for body in [
+        "var k: u32; let p = &b0x[k]; *p = 1u; *p += 2u; _ = *p;",
+        "var k: i32; let p = &b0x; (*p)[k] = p[k] + 1u;",
+        "var k: u32; var a: array<u32, 4>; let p = &a[k]; *p = 1u; _ = *p;",
+        "var k: i32; var a: vec3u; let p = &a; p[k] = 1u; _ = (*p)[k];",
+    ] {
+        inputs.push(with_buffers("", &["array<u32>"], body));
     }
     let mut sources: Vec<(&str, &str, Option<usize>)> =
         inputs.iter().map(|s| (s.as_str(), "e", None)).collect();
@@ -1082,7 +1090,6 @@ fn unsupported_inputs_statements_expressions_types_and_targets_are_refused() {
         ("", "var secret: f32; _ = asin(secret);", expression),
         ("", "var secret: u32; _ = countOneBits(secret);", expression),
         ("enable f16;", "var secret: f16;", kind),
-        ("", "var secret = 1u; let q = &secret; _ = *q;", kind),
         (
             "",
             "var secret = 1u; *&secret = 2u;",
@@ -1513,5 +1520,18 @@ fn the_two_word_count_steps_like_one_wide_count() {
         let next_high = high - u32::from(low == 0);
         let next_low = low.wrapping_sub(1);
         assert_eq!(wide(next_low, next_high), wide(low, high) - 1);
+    }
+}
+
+/// ポインタを通す読み書きの出力は、直に書いた形と同じ（添字の照らしも同じ）。
+#[test]
+fn a_pointer_writes_the_same_glsl_as_the_direct_form() {
+    for (pointer, direct) in POINTER_PAIRS {
+        for (version, es) in [(430, false), (320, true)] {
+            assert_eq!(
+                translated(&module(pointer), "e", version, es),
+                translated(&module(direct), "e", version, es)
+            );
+        }
     }
 }

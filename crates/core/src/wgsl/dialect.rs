@@ -16,6 +16,7 @@ pub(super) enum Aggregate {
 }
 
 /// 局所の `var` と `var<private>` の中の道の区切り。
+#[derive(Clone)]
 pub(super) enum Segment {
     /// 名前・`.m0`・`.e[t1]` の字句。
     Text(String),
