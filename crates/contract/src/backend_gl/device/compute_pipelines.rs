@@ -567,7 +567,8 @@ mod tests {
             ..SPEC
         };
         let large = Spec {
-            source: "@compute @workgroup_size(2048) fn main() {}",
+            source: "@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@compute @workgroup_size(2048) fn main() { data[0] = 1u; }",
             ..SPEC
         };
         let silent = Caps {
@@ -581,8 +582,17 @@ mod tests {
             rejected(other, "unsupported-input");
             rejected(create(&device, broken), "wgsl");
             rejected(create(&device, workgroup), "wgsl-translate");
-            assert!(create(&device, large).is_err());
-            assert!(create_with(&device, wgsl(SPEC), SPEC, 310, &silent).is_err());
+            let reason = rejected(create(&device, large), "wgsl");
+            assert!(
+                reason.ends_with("workgroup size exceeds the device limit"),
+                "{reason}"
+            );
+            let unanswered = create_with(&device, wgsl(SPEC), SPEC, 310, &silent);
+            let reason = rejected(unanswered, "wgsl");
+            assert!(
+                reason.ends_with("device limit value is unavailable"),
+                "{reason}"
+            );
         });
         assert_eq!(device.compute_pipeline_count(), 0);
         fixture.assert_all_answers_used();
