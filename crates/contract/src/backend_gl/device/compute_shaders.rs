@@ -91,9 +91,25 @@ pub(super) fn translate_compute<C: Capabilities + ?Sized>(
 }
 
 impl GlDevice {
+    /// ロストの照らし、順番の取得、溜まったエラーの読み切りの順に行い、取った順番の中で `body` を呼ぶ。
+    /// `body` を抜けると順番を放す。
+    ///
+    /// - ロストした device は、順番を待たず、`body` を呼ばずに `DeviceLost`。
+    /// - 順番・溜まっていたエラーの扱いは、バッファの `allocate` と同じ。
+    pub(super) fn in_compile_turn<T>(
+        &self,
+        op: &'static str,
+        body: impl FnOnce(&Current<'_>) -> Result<T, ContractError>,
+    ) -> Result<T, ContractError> {
+        self.check_not_lost()?;
+        let gl = self.enter()?;
+        self.keep_earlier_errors(op, &gl)?;
+        body(&gl)
+    }
+
     /// 変換した計算のシェーダーをコンパイルする。
     ///
-    /// - 前提: 呼び手がロストの照らし、順番の取得、溜まったエラーの読み切りを済ませ、`gl` はこの device の印。
+    /// - 前提: `gl` は、この device の `in_compile_turn` が渡した印。
     /// - 戻り値: 自動では消えない。呼び手が同じ順番の中で 1 回だけ消す。
     /// - コンパイルの失敗: `ArtifactRejected`（`kind: "glsl"`）で、理由に段の名前とドライバーの記録
     ///   （`MESSAGE_BODY_LIMIT` バイトまで）を載せる。device は使い続けられる。
@@ -364,12 +380,10 @@ mod tests {
             device: &GlDevice,
             body: impl FnOnce(&Current<'_>) -> Result<T, ContractError>,
         ) -> (Result<T, ContractError>, Vec<String>) {
-            let (result, logged) = self.source.simulation.during(|| {
-                device.check_not_lost()?;
-                let gl = device.enter()?;
-                device.keep_earlier_errors(OP, &gl)?;
-                body(&gl)
-            });
+            let (result, logged) = self
+                .source
+                .simulation
+                .during(|| device.in_compile_turn(OP, body));
             let calls = logged
                 .iter()
                 .filter(|entry: &&Logged| {
@@ -411,6 +425,18 @@ mod tests {
                 "glDeleteShader 71".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn an_earlier_error_is_kept_and_not_charged_to_the_compile() {
+        let simulation = Simulation::new()
+            .answering(CREATE, &[71])
+            .answering(STATUS, &[1]);
+        let fixture = Fixture::new(simulation, &[GL_INVALID_VALUE, 0, 0]);
+        let device = fixture.open();
+        let (result, _) = fixture.compile(&device);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(fixture.part.context.take_kept_errors(), [0x0501]);
     }
 
     // GL-318
@@ -493,6 +519,34 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_device_answers_without_waiting_for_the_turn() {
+        let fixture = Fixture::new(Simulation::new(), &[0]);
+        let device = fixture.open();
+        let _ = device.lose();
+        std::thread::scope(|scope| {
+            let (held, is_held) = std::sync::mpsc::channel();
+            // 途中で失敗して抜けても送り手が落ち、持ち主のスレッドは順番を放す。
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let context = &fixture.part.context;
+            scope.spawn(move || {
+                let _entered = context.enter().unwrap();
+                held.send(()).unwrap();
+                let _ = released.recv();
+            });
+            is_held.recv().unwrap();
+            let (result, calls) = fixture.source.simulation.during(|| {
+                device.in_compile_turn(OP, |gl| device.compile_compute_shader(OP, gl, SOURCE))
+            });
+            assert!(
+                matches!(result, Err(ContractError::DeviceLost { .. })),
+                "{result:?}"
+            );
+            assert_eq!(calls, []);
+            drop(release);
+        });
+    }
+
+    #[test]
     fn a_shader_not_created_for_a_continuable_error_leaves_the_device_usable() {
         let simulation = Simulation::new().answering(CREATE, &[0]);
         let fixture = Fixture::new(simulation, &[0, GL_INVALID_ENUM, 0]);
@@ -515,6 +569,13 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(calls, ["glCreateShader Compute"]);
         assert!(device.check_not_lost().is_err());
+        // ロストの後は GL を呼ばない。
+        let (result, calls) = fixture.compile(&device);
+        assert!(
+            matches!(result, Err(ContractError::DeviceLost { .. })),
+            "{result:?}"
+        );
+        assert_eq!(calls, Vec::<String>::new());
     }
 
     #[test]

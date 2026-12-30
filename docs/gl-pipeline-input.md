@@ -15,9 +15,9 @@
 ## 計算のシェーダーの変換とコンパイル
 
 `crates/contract/src/backend_gl/device/compute_shaders.rs` にある（TASK-2657 のポインタ）。`#![forbid(unsafe_code)]`。
-どちらも呼ぶのは試験だけで、パイプラインを作る操作にはつないでいない。この module はプログラムをリンクしない。
+どれも呼ぶのは試験だけで、パイプラインを作る操作にはつないでいない。この module はプログラムをリンクしない。
 `translate_compute` は GL を呼ばず、入力の種類の照らし、WGSL の検証、[GLSL への変換](wgsl-glsl.md) の順に進む。`override` に与える定数を受け、束縛するバッファを `TranslatedBuffer` の一覧で返す。
-`compile_compute_shader` は変換したソースを計算のシェーダーとしてコンパイルする。呼び手が取った順番の中で呼び、返したシェーダーは呼び手が同じ順番の中で消す。
+`compile_compute_shader` は変換したソースを計算のシェーダーとしてコンパイルする。`in_compile_turn` が取った順番の中で呼び、返したシェーダーは呼び手が同じ順番の中で消す。
 
 | 事実 | 確かめ方（試験。`backend_gl::device::compute_shaders::tests`） |
 | ---- | ---- |
@@ -28,10 +28,12 @@
 | バッファの一覧は、`@binding`・ブロック名・長さの変数名・最小の大きさ・整列を持つ | `the_buffer_table_names_each_field` |
 | 計算の段のシェーダーに変換したソースを渡し、成功したら記録を読まずに返す | `a_compiled_shader_is_returned_without_reading_its_log` |
 | 返したシェーダーは、同じ順番の中で 1 枚だけでリンクして消せる | `a_compiled_shader_is_linked_alone_and_deleted_in_the_same_turn` |
+| ロストした device は、順番を待たずに `DeviceLost` を返し、GL と EGL を呼ばない | `a_lost_device_answers_without_waiting_for_the_turn` |
+| 前から溜まっていたエラーは、コンパイルの失敗にしない | `an_earlier_error_is_kept_and_not_charged_to_the_compile` |
 | 失敗は `kind: "glsl"` の `ArtifactRejected` で、段の名前と記録を載せ、シェーダーを消す。device は使い続けられる | `a_compile_failure_carries_the_log_and_deletes_the_shader` |
 | 記録は上限と最初の NUL で切り、UTF-8 でないバイトは置き換える。空になれば `(no log)` にする | `a_broken_log_from_the_driver_is_cut_replaced_or_named_absent` |
 | コンパイルの後に GL のエラーがあれば、ソースの拒否にしない。context のロストは device のロストにする | `an_error_after_compiling_is_not_reported_as_a_rejected_source` |
-| シェーダーの名前が 0 ならコンパイルしない。エラーが読めないか、続けられないエラーなら device のロストにする | `a_shader_that_is_not_created_is_not_compiled` |
+| シェーダーの名前が 0 ならコンパイルしない。エラーが読めないか、続けられないエラーなら device のロストにし、ロストの後は GL を呼ばない | `a_shader_that_is_not_created_is_not_compiled` |
 | 名前が 0 でも、続けられるエラー（`GL_INVALID_ENUM` など）なら `BackendFailure` で、ロストにしない | `a_shader_not_created_for_a_continuable_error_leaves_the_device_usable` |
 
 記録は `glGetShaderInfoLog` で読み、`MESSAGE_BODY_LIMIT` バイトまでにする（`backend_gl::gl::tests` の `the_driver_info_log_is_read_up_to_the_reported_length`・`a_log_is_bounded_and_keeps_to_character_boundaries`）。
