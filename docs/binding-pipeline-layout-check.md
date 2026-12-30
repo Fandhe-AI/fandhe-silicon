@@ -93,3 +93,4 @@ make public-api-check
 | `make check` | 0 |
 | `make verify` | 0 |
 | `make deny` | 0 |
+| `make build-profiles` | 0 |
