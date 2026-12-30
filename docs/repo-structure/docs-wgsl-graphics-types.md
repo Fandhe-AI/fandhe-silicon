@@ -11,6 +11,7 @@
 ├── docs/wgsl-entry-point.md  # WGSL の compute の入口点の解決の所在（TASK-1622）
 ├── docs/wgsl-cuda-c.md  # WGSL の compute の入口点から CUDA C への変換の所在（TASK-1629）
 ├── docs/wgsl-msl.md  # WGSL の compute の入口点から MSL への変換の所在（TASK-1627）
+├── docs/metal-wgsl-extensions.md  # Metal の device の enable・requires の受理と拒否の試験の所在（TASK-1639）
 ├── docs/wgsl-glsl.md  # WGSL の compute の入口点から GLSL への変換の所在（TASK-2657）
 ├── docs/wgsl-render-entry-point.md  # WGSL の描画の入口点の解決の所在（TASK-1734）
 ├── docs/wgsl-compile-diagnostics.md  # WGSL の診断の一覧の所在（TASK-1621）

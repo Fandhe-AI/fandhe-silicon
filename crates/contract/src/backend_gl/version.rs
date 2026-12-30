@@ -52,6 +52,30 @@ impl ContextVersion {
             Self::Es(version) => version >= (3, 1),
         }
     }
+
+    /// `glGetProgramResourceIndex` を持つ版か。GL 4.3 以上と GLES 3.1 以上。
+    pub(super) fn has_program_interface_query(self) -> bool {
+        match self {
+            Self::Desktop(version, _) => version >= (4, 3),
+            Self::Es(version) => version >= (3, 1),
+        }
+    }
+
+    /// `glDispatchCompute` を持つ版か。GL 4.3 以上と GLES 3.1 以上。
+    pub(super) fn has_compute_shaders(self) -> bool {
+        match self {
+            Self::Desktop(version, _) => version >= (4, 3),
+            Self::Es(version) => version >= (3, 1),
+        }
+    }
+
+    /// `glShaderStorageBlockBinding` を持つ版か。GL 4.3 以上で、GLES のどの版にも無い。
+    pub(super) fn has_storage_block_binding(self) -> bool {
+        match self {
+            Self::Desktop(version, _) => version >= (4, 3),
+            Self::Es(_) => false,
+        }
+    }
 }
 
 /// adapter を出せる context の版。

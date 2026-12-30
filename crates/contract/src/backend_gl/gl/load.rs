@@ -192,6 +192,15 @@ pub(in super::super) unsafe fn load(
     let tex_storage_3d = when(has.texture_storage(), c"glTexStorage3D");
     let tex_storage_2d_multisample = when(has.multisample_storage(), c"glTexStorage2DMultisample");
     let memory_barrier = when(has.context.has_memory_barriers(), c"glMemoryBarrier");
+    let get_program_resource_index = when(
+        has.context.has_program_interface_query(),
+        c"glGetProgramResourceIndex",
+    );
+    let shader_storage_block_binding = when(
+        has.context.has_storage_block_binding(),
+        c"glShaderStorageBlockBinding",
+    );
+    let dispatch_compute = when(has.context.has_compute_shaders(), c"glDispatchCompute");
     // デスクトップの下限の版が必ず持ち、GLES には無い関数。
     let get_buffer_sub_data = when(!has.is_es(), c"glGetBufferSubData");
     let tex_image_2d_multisample = when(!has.is_es(), c"glTexImage2DMultisample");
@@ -233,6 +242,13 @@ pub(in super::super) unsafe fn load(
             get_programiv: a.required(c"glGetProgramiv")?,
             delete_program: a.required(c"glDeleteProgram")?,
             get_program_info_log: a.required(c"glGetProgramInfoLog")?,
+            get_uniform_location: a.required(c"glGetUniformLocation")?,
+            get_program_resource_index: a.optional(get_program_resource_index),
+            shader_storage_block_binding: a.optional(shader_storage_block_binding),
+            use_program: a.required(c"glUseProgram")?,
+            bind_buffer_range: a.required(c"glBindBufferRange")?,
+            uniform_1ui: a.required(c"glUniform1ui")?,
+            dispatch_compute: a.optional(dispatch_compute),
             fence_sync: a.required(c"glFenceSync")?,
             get_synciv: a.required(c"glGetSynciv")?,
             client_wait_sync: a.required(c"glClientWaitSync")?,
@@ -407,6 +423,13 @@ mod tests {
             get_programiv,
             delete_program,
             get_program_info_log,
+            get_uniform_location,
+            get_program_resource_index,
+            shader_storage_block_binding,
+            use_program,
+            bind_buffer_range,
+            uniform_1ui,
+            dispatch_compute,
             fence_sync,
             get_synciv,
             client_wait_sync,
@@ -484,6 +507,19 @@ mod tests {
             (Some(get_programiv as usize), "glGetProgramiv"),
             (Some(delete_program as usize), "glDeleteProgram"),
             (Some(get_program_info_log as usize), "glGetProgramInfoLog"),
+            (Some(get_uniform_location as usize), "glGetUniformLocation"),
+            (
+                get_program_resource_index.map(|f| f as usize),
+                "glGetProgramResourceIndex",
+            ),
+            (
+                shader_storage_block_binding.map(|f| f as usize),
+                "glShaderStorageBlockBinding",
+            ),
+            (Some(use_program as usize), "glUseProgram"),
+            (Some(bind_buffer_range as usize), "glBindBufferRange"),
+            (Some(uniform_1ui as usize), "glUniform1ui"),
+            (dispatch_compute.map(|f| f as usize), "glDispatchCompute"),
             (Some(fence_sync as usize), "glFenceSync"),
             (Some(get_synciv as usize), "glGetSynciv"),
             (Some(client_wait_sync as usize), "glClientWaitSync"),
@@ -594,6 +630,9 @@ mod tests {
             name(p.query_counter.map(|f| f as usize)),
             name(p.get_query_object_ui64v.map(|f| f as usize)),
             name(p.memory_barrier.map(|f| f as usize)),
+            name(p.get_program_resource_index.map(|f| f as usize)),
+            name(p.shader_storage_block_binding.map(|f| f as usize)),
+            name(p.dispatch_compute.map(|f| f as usize)),
         ]
         .join(" ")
     }
@@ -640,37 +679,52 @@ mod tests {
         const Q: &str = "QueryCounter";
         const R: &str = "GetQueryObjectui64v";
         const B: &str = "MemoryBarrier";
+        const X: &str = "GetProgramResourceIndex";
+        const S: &str = "ShaderStorageBlockBinding";
+        const D: &str = "DispatchCompute";
         for (version, extensions, expected) in [
-            (c"3.3", &[][..], format!("- {G} - - - {I} - - {Q} {R} -")),
+            (
+                c"3.3",
+                &[][..],
+                format!("- {G} - - - {I} - - {Q} {R} - - - -"),
+            ),
             (
                 c"3.3",
                 ALL_DESKTOP,
-                format!("BufferStorage {G} ObjectLabel {T} {M} {I} {P} {Q} {R} -"),
+                format!("BufferStorage {G} ObjectLabel {T} {M} {I} {P} {Q} {R} - - - -"),
             ),
-            (c"4.1", &[], format!("- {G} - - - {I} - - {Q} {R} -")),
-            (c"4.2", &[], format!("- {G} - {T} - {I} - - {Q} {R} {B}")),
+            (c"4.1", &[], format!("- {G} - - - {I} - - {Q} {R} - - - -")),
+            (
+                c"4.2",
+                &[],
+                format!("- {G} - {T} - {I} - - {Q} {R} {B} - - -"),
+            ),
             (
                 c"4.3",
                 &[],
-                format!("- {G} ObjectLabel {T} {M} {I} {P} {Q} {R} {B}"),
+                format!("- {G} ObjectLabel {T} {M} {I} {P} {Q} {R} {B} {X} {S} {D}"),
             ),
-            (c"OpenGL ES 3.0", &[], format!("- - - {T} - - - - - - -")),
+            (
+                c"OpenGL ES 3.0",
+                &[],
+                format!("- - - {T} - - - - - - - - - -"),
+            ),
             (
                 c"OpenGL ES 3.0",
                 ALL_ES,
                 format!(
-                    "BufferStorageEXT - ObjectLabelKHR {T} - - PushDebugGroupKHR PopDebugGroupKHR - - -"
+                    "BufferStorageEXT - ObjectLabelKHR {T} - - PushDebugGroupKHR PopDebugGroupKHR - - - - - -"
                 ),
             ),
             (
                 c"OpenGL ES 3.1",
                 &[],
-                format!("- - - {T} {M} - - - - - {B}"),
+                format!("- - - {T} {M} - - - - - {B} {X} - {D}"),
             ),
             (
                 c"OpenGL ES 3.2",
                 &[],
-                format!("- - ObjectLabel {T} {M} - {P} - - {B}"),
+                format!("- - ObjectLabel {T} {M} - {P} - - {B} {X} - {D}"),
             ),
         ] {
             assert_eq!(

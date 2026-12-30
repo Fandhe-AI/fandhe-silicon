@@ -670,7 +670,7 @@ fn interop_and_graphics_ports_that_disappear_return_unsupported() {
     let rows = interop_and_graphics_failable();
     let expected_rows = 13 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
-        + 29 * usize::from(cfg!(feature = "graphics"));
+        + 31 * usize::from(cfg!(feature = "graphics"));
     assert_eq!(rows.len(), expected_rows);
     for (name, call) in rows {
         gets.borrow_mut().clear();
@@ -726,6 +726,45 @@ fn render_encoders_are_rejected_when_the_graphics_port_disappears() {
     device.graphics().unwrap().destroy_offscreen_target(target);
     assert_eq!(scope.pop(), Ok(None));
     assert!(ops.borrow().is_empty());
+}
+
+/// 範囲つきの描画の引数は、層を通しても変わらずに中へ届く。
+#[cfg(feature = "graphics")]
+#[test]
+fn draw_ranges_pass_through_the_layer_unchanged() {
+    use fandhe_silicon_core::graphics::{DrawRange, IndexedDrawRange, RenderEncoder};
+
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    let graphics = device.graphics().expect("graphics");
+    let mut encoder = RenderEncoder::__backend_new(1, 1, 1);
+    graphics
+        .draw_range(
+            &mut encoder,
+            DrawRange {
+                first_vertex: 2,
+                vertex_count: 3,
+                first_instance: 4,
+                instance_count: 5,
+            },
+        )
+        .unwrap();
+    graphics
+        .draw_indexed(
+            &mut encoder,
+            IndexedDrawRange {
+                first_index: 6,
+                index_count: 7,
+                base_vertex: -8,
+                first_instance: 9,
+                instance_count: 10,
+            },
+        )
+        .unwrap();
+    assert_eq!(*ops.borrow(), ["draw_range", "draw_indexed"]);
+    let base_vertex = u64::from((-8i32).cast_unsigned());
+    assert_eq!(*args.borrow(), [2, 3, 4, 5, 6, 7, base_vertex, 9, 10]);
 }
 
 // ERR-71・ERR-74

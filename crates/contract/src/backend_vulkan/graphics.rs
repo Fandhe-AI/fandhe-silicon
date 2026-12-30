@@ -19,9 +19,9 @@ use fandhe_silicon_core::execution::{
     PipelineInput, SubmitToken,
 };
 use fandhe_silicon_core::graphics::{
-    DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect,
-    Viewport, depth_format_bytes, offscreen_target_bytes, pixel_format_bytes,
-    validate_offscreen_target_size,
+    DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
+    RenderEncoder, ScissorRect, Viewport, depth_format_bytes, offscreen_target_bytes,
+    pixel_format_bytes, validate_offscreen_target_size,
 };
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -1064,6 +1064,22 @@ impl GraphicsOps for VulkanDevice {
         _reference: u32,
     ) -> Result<(), ContractError> {
         Err(unsupported("set_stencil_reference"))
+    }
+
+    fn draw_range(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _range: DrawRange,
+    ) -> Result<(), ContractError> {
+        Err(unsupported("draw_range"))
+    }
+
+    fn draw_indexed(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _range: IndexedDrawRange,
+    ) -> Result<(), ContractError> {
+        Err(unsupported("draw_indexed"))
     }
 
     fn draw_mesh_tasks(

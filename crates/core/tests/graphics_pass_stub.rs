@@ -1,4 +1,4 @@
-//! feature `test-support` と `graphics` の試験用の device で、描画パスの状態を設定する 8 操作と束縛の組を設定する操作の返しを
+//! feature `test-support` と `graphics` の試験用の device で、描画パスの状態を設定する 8 操作と束縛の組を設定する操作と範囲つきの描画の 2 操作の返しを
 //! 公開のパスだけで確かめる統合テスト（TASK-838）。
 //!
 //! `backend` は `BackendKind::Vulkan`、所有形態は `DeviceOwnership::ProductIndependent` に固定する。
@@ -14,7 +14,8 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle, PipelineInput};
 use fandhe_silicon_core::graphics::{
-    GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport,
+    DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat, RenderEncoder, ScissorRect,
+    Viewport,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -283,5 +284,73 @@ fn set_bind_group_checks_the_encoder_before_the_group() {
         assert_eq!(r, Err(ContractError::DeviceMismatch));
         let r = ga.set_bind_group(&mut other, 0, group, &[0]);
         assert_eq!(r, Err(ContractError::DeviceMismatch));
+    }
+}
+
+/// 範囲つきの描画の 2 操作を、0 個・通常・和があふれる範囲で呼び、（操作名, 結果）を返す。
+fn call_draw_ops(g: &dyn GraphicsOps, enc: &mut RenderEncoder) -> OpResults {
+    let mut results = OpResults::new();
+    for (first, count) in [(0, 0), (0, 3), (u32::MAX, u32::MAX)] {
+        let range = DrawRange {
+            first_vertex: first,
+            vertex_count: count,
+            first_instance: first,
+            instance_count: count,
+        };
+        results.push(("draw_range", g.draw_range(enc, range)));
+        let range = IndexedDrawRange {
+            first_index: first,
+            index_count: count,
+            base_vertex: -1,
+            first_instance: first,
+            instance_count: count,
+        };
+        results.push(("draw_indexed", g.draw_indexed(enc, range)));
+    }
+    results
+}
+
+/// どの範囲でも受理せず `Unsupported` を返し、記録先はその後も投入へ渡せる。
+#[test]
+fn draw_ops_are_unsupported_on_a_live_encoder() {
+    let d = device();
+    let g = d.graphics().expect("graphics");
+    let t = target(d.as_ref());
+    let mut enc = g.create_render_encoder(&t);
+    for (name, r) in call_draw_ops(g, &mut enc) {
+        assert!(
+            matches!(
+                r,
+                Err(ContractError::Unsupported { op, backend: BackendKind::Vulkan }) if op == name
+            ),
+            "{name}: {r:?}"
+        );
+    }
+    assert!(g.submit_render(enc, &[]).is_ok());
+}
+
+/// 拒否つきの記録先・別の device の記録先・描画先を破棄した記録先は、非対応より先にその答えを返す。
+#[test]
+fn draw_ops_check_the_encoder_first() {
+    let a = device();
+    let b = device();
+    let ga = a.graphics().expect("graphics");
+    let gb = b.graphics().expect("graphics");
+    let target_b = target(b.as_ref());
+    let mut rejected = ga.create_render_encoder(&target_b);
+    let mut other = gb.create_render_encoder(&target_b);
+    for encoder in [&mut rejected, &mut other] {
+        for (name, r) in call_draw_ops(ga, encoder) {
+            assert_eq!(r, Err(ContractError::DeviceMismatch), "{name}");
+        }
+    }
+    let target_a = target(a.as_ref());
+    let mut destroyed = ga.create_render_encoder(&target_a);
+    ga.destroy_offscreen_target(target_a);
+    for (name, r) in call_draw_ops(ga, &mut destroyed) {
+        assert!(
+            matches!(r, Err(ContractError::InvalidArgument(_))),
+            "{name}: {r:?}"
+        );
     }
 }

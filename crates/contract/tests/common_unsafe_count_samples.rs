@@ -501,7 +501,7 @@ const CUDA_EXTRA: [ExpectedFile; 19] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 20] = [
+const METAL_EXTRA: [ExpectedFile; 22] = [
     ExpectedFile {
         path: "src/backend_metal/imp/buffer_map_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/buffer_map_device_tests.rs"),
@@ -542,6 +542,14 @@ const METAL_EXTRA: [ExpectedFile; 20] = [
         source: include_str!("../src/backend_metal/imp/pipeline_validation.rs"),
         expected: UnsafeCounts {
             block: 1,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/pipeline_validation_report.rs",
+        source: include_str!("../src/backend_metal/imp/pipeline_validation_report.rs"),
+        expected: UnsafeCounts {
+            block: 2,
             ..UnsafeCounts::ZERO
         },
     },
@@ -607,6 +615,11 @@ const METAL_EXTRA: [ExpectedFile; 20] = [
     ExpectedFile {
         path: "src/backend_metal/residency.rs",
         source: include_str!("../src/backend_metal/residency.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/validation_report.rs",
+        source: include_str!("../src/backend_metal/validation_report.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
@@ -790,8 +803,8 @@ const GL_EXTRA: [ExpectedFile; 49] = [
         path: "src/backend_gl/gl.rs",
         source: include_str!("../src/backend_gl/gl.rs"),
         expected: UnsafeCounts {
-            block: 80,
-            func: 70,
+            block: 92,
+            func: 79,
             ..UnsafeCounts::ZERO
         },
     },

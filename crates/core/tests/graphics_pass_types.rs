@@ -76,6 +76,14 @@ fn op_signatures_have_listed_types() {
         |g, e, r| g.set_stencil_reference(e, r);
 }
 
+#[test]
+fn draw_op_signatures_have_listed_types() {
+    let _: fn(&dyn GraphicsOps, &mut RenderEncoder, DrawRange) -> Result<(), ContractError> =
+        |g, e, r| g.draw_range(e, r);
+    let _: fn(&dyn GraphicsOps, &mut RenderEncoder, IndexedDrawRange) -> Result<(), ContractError> =
+        |g, e, r| g.draw_indexed(e, r);
+}
+
 // REND-51
 #[test]
 fn bind_group_op_signature_has_listed_types() {

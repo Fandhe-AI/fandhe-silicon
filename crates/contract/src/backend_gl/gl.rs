@@ -105,9 +105,23 @@ type ShaderSource = unsafe extern "system" fn(
 /// `glGetShaderInfoLog`・`glGetProgramInfoLog`。
 type GetInfoLog =
     unsafe extern "system" fn(name: u32, capacity: i32, length: *mut i32, log: *mut c_char);
+/// `glGetUniformLocation`。
+type GetUniformLocation = unsafe extern "system" fn(program: u32, name: *const c_char) -> i32;
+/// `glGetProgramResourceIndex`。
+type GetProgramResourceIndex =
+    unsafe extern "system" fn(program: u32, interface: u32, name: *const c_char) -> u32;
+/// `glShaderStorageBlockBinding`。
+type ShaderStorageBlockBinding = unsafe extern "system" fn(program: u32, index: u32, binding: u32);
+/// `glBindBufferRange`。
+type BindBufferRange =
+    unsafe extern "system" fn(target: u32, index: u32, buffer: u32, offset: isize, size: isize);
+/// `glUniform1ui`。
+type Uniform1ui = unsafe extern "system" fn(location: i32, value: u32);
+/// `glDispatchCompute`。
+type DispatchCompute = unsafe extern "system" fn(x: u32, y: u32, z: u32);
 /// `glAttachShader`。
 type AttachShader = unsafe extern "system" fn(program: u32, shader: u32);
-/// `glCompileShader`・`glLinkProgram`・`glDeleteShader`・`glDeleteProgram`。
+/// `glCompileShader`・`glLinkProgram`・`glDeleteShader`・`glDeleteProgram`・`glUseProgram`。
 type ByName = unsafe extern "system" fn(name: u32);
 /// `glFlush`・`glFinish`。
 type WithoutArguments = unsafe extern "system" fn();
@@ -552,6 +566,9 @@ impl Query {
 }
 
 const GL_RENDERBUFFER: u32 = 0x8D41;
+const GL_SHADER_STORAGE_BUFFER: u32 = 0x90D2;
+const GL_SHADER_STORAGE_BLOCK: u32 = 0x92E6;
+const GL_INVALID_INDEX: u32 = 0xFFFF_FFFF;
 const GL_MAP_READ_BIT: u32 = 0x0001;
 const GL_QUERY_RESULT: u32 = 0x8866;
 /// 書き戻しの対応付けの旗（`GL_MAP_WRITE_BIT`・`GL_MAP_FLUSH_EXPLICIT_BIT`・`GL_MAP_PERSISTENT_BIT`）。中身を捨てる旗は入れない。
@@ -728,6 +745,20 @@ pub(super) struct FunctionPointers {
     pub(super) delete_program: ByName,
     /// `glGetProgramInfoLog`。
     pub(super) get_program_info_log: GetInfoLog,
+    /// `glGetUniformLocation`。
+    pub(super) get_uniform_location: GetUniformLocation,
+    /// `glGetProgramResourceIndex`。GL 4.3・GLES 3.1 より前は `None`。
+    pub(super) get_program_resource_index: Option<GetProgramResourceIndex>,
+    /// `glShaderStorageBlockBinding`。GL 4.3 より前と GLES は `None`。
+    pub(super) shader_storage_block_binding: Option<ShaderStorageBlockBinding>,
+    /// `glUseProgram`。
+    pub(super) use_program: ByName,
+    /// `glBindBufferRange`。
+    pub(super) bind_buffer_range: BindBufferRange,
+    /// `glUniform1ui`。
+    pub(super) uniform_1ui: Uniform1ui,
+    /// `glDispatchCompute`。GL 4.3・GLES 3.1 より前は `None`。
+    pub(super) dispatch_compute: Option<DispatchCompute>,
     /// `glFenceSync`。GL 3.2 または GLES 3.0 以上に在る。
     pub(super) fence_sync: FenceSync,
     /// `glGetSynciv`。在る版は `glFenceSync` と同じ。
@@ -1737,6 +1768,222 @@ impl<'c> Current<'c> {
             }
         }
         bounded_log(&buffer, reported)
+    }
+
+    /// リンクした `program` の uniform `name` の位置を返す。GL が -1 を返せば `None`。
+    ///
+    /// -1 は、名前の uniform が使われていないときに返る。GL のエラーのときの値は区別に使えないので、呼び手は返った値に
+    /// かかわらずエラーを読んでから位置を使う。
+    pub(super) fn uniform_location(&self, program: &Program, name: &CStr) -> Option<i32> {
+        let location = match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。`name` は NUL 終端の文字列で、呼び出しの間生きている。
+            // GL は読むだけで、ポインタを残さない。
+            Calls::Driver(functions) => unsafe {
+                (functions.0.get_uniform_location)(program.0.get(), name.as_ptr())
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{} {}", program.0, name.to_string_lossy());
+                simulation
+                    .answer(Call::Gl(GlCall::GetUniformLocation), args)
+                    .map_or(-1, |value| simulated_u32(value).cast_signed())
+            }
+        };
+        (location != -1).then_some(location)
+    }
+
+    /// `program` の storage block `name` の番号を返す。GL が `GL_INVALID_INDEX` を返せば `None`。
+    /// 関数が無ければ、GL を呼ばずに `Err` を返す。
+    ///
+    /// GL のエラーのときの値は、在る block の番号と区別できないことがある。呼び手はエラーを読んでから番号を使う。
+    pub(super) fn storage_block_index(
+        &self,
+        program: &Program,
+        name: &CStr,
+    ) -> Result<Option<u32>, MissingFunction> {
+        let index = match &self.calls {
+            Calls::Driver(functions) => {
+                let get = functions
+                    .0
+                    .get_program_resource_index
+                    .ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                // `name` は NUL 終端の文字列で、呼び出しの間生きている。GL は読むだけで、ポインタを残さない。
+                unsafe { get(program.0.get(), GL_SHADER_STORAGE_BLOCK, name.as_ptr()) }
+            }
+            #[cfg(test)]
+            Calls::Simulated {
+                simulation, values, ..
+            } => {
+                if !required_version(values.version.map(str::to_owned))
+                    .is_ok_and(ContextVersion::has_program_interface_query)
+                {
+                    return Err(MissingFunction);
+                }
+                let args = format!(
+                    "{} {GL_SHADER_STORAGE_BLOCK:#06X} {}",
+                    program.0,
+                    name.to_string_lossy()
+                );
+                simulation
+                    .answer(Call::Gl(GlCall::GetProgramResourceIndex), args)
+                    .map_or(0, simulated_u32)
+            }
+        };
+        Ok((index != GL_INVALID_INDEX).then_some(index))
+    }
+
+    /// `program` の `index` の storage block が使う束縛の番号を `number` にする。関数が無ければ、GL を呼ばずに
+    /// `Err` を返す。
+    ///
+    /// 在る block でない `index` と、上限以上の `number` は、GL のエラーになり、番号は変わらない。呼び手はエラーを
+    /// 読んで確かめる。
+    pub(super) fn storage_block_binding(
+        &self,
+        program: &Program,
+        index: u32,
+        number: u32,
+    ) -> Result<(), MissingFunction> {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let set = functions
+                    .0
+                    .shader_storage_block_binding
+                    .ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                // 渡すのは整数だけで、この呼び出しで GL はホストのメモリを読み書きしない。
+                unsafe { set(program.0.get(), index, number) };
+            }
+            #[cfg(test)]
+            Calls::Simulated {
+                simulation, values, ..
+            } => {
+                if !required_version(values.version.map(str::to_owned))
+                    .is_ok_and(ContextVersion::has_storage_block_binding)
+                {
+                    return Err(MissingFunction);
+                }
+                let args = format!("{} {index} {number}", program.0);
+                simulated_call(simulation, GlCall::ShaderStorageBlockBinding, args);
+            }
+        }
+        Ok(())
+    }
+
+    /// 以後の uniform の設定と dispatch が使うプログラムを `program` にする。`None` は外す。
+    ///
+    /// リンクに成功していないプログラムは GL のエラーになり、前のプログラムが残る。呼び手はエラーを読んで確かめる。
+    pub(super) fn use_program(&self, program: Option<&Program>) {
+        let name = program.map_or(0, |program| program.0.get());
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。渡すのは整数だけで、この呼び出しで GL はホストの
+            // メモリを読み書きしない。
+            Calls::Driver(functions) => unsafe { (functions.0.use_program)(name) },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                simulated_call(simulation, GlCall::UseProgram, name.to_string());
+            }
+        }
+    }
+
+    /// `buffer` の `offset` バイト目から `size` バイトを、storage の束縛の番号 `number` に束縛する。
+    ///
+    /// - 上限以上の `number`、負の `offset`、0 以下の `size`、整列の合わない `offset` は、GL のエラーになり、前の束縛が
+    ///   残る。呼び手はエラーを読んで確かめる。
+    /// - バッファの大きさを超える範囲は、束縛できることがある。シェーダーが読み書きできる範囲の条件は
+    ///   `dispatch_compute` にある。
+    pub(super) fn bind_storage_range(
+        &self,
+        number: u32,
+        buffer: &Buffer,
+        offset: isize,
+        size: isize,
+    ) {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                // SAFETY: context は current（`Current::new` の条件）。渡すのは整数だけで、この呼び出しで GL はホストの
+                // メモリもバッファの中身も読み書きしない。受けない値はエラーになり、命令は無視される。`buffer` は、
+                // 値で受ける `delete_buffer` で消した名前ではない（借りている間は消せない）。バッファの中身への
+                // アクセスは dispatch で起き、その条件は `dispatch_compute` の呼び手が持つ。
+                unsafe {
+                    (functions.0.bind_buffer_range)(
+                        GL_SHADER_STORAGE_BUFFER,
+                        number,
+                        buffer.0.get(),
+                        offset,
+                        size,
+                    );
+                }
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!(
+                    "{GL_SHADER_STORAGE_BUFFER:#06X} {number} {} {offset} {size}",
+                    buffer.0
+                );
+                simulated_call(simulation, GlCall::BindBufferRange, args);
+            }
+        }
+    }
+
+    /// 使っているプログラムの、位置 `location` の `uint` の uniform を `value` にする。
+    ///
+    /// -1 の位置には何も書かれず、エラーにもならない。プログラムが無いときと、位置が合わないときは GL のエラーになり、
+    /// 値は変わらない。呼び手はエラーを読んで確かめる。
+    pub(super) fn set_uniform_u32(&self, location: i32, value: u32) {
+        match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。渡すのは整数だけで、この呼び出しで GL はホストの
+            // メモリを読み書きしない。
+            Calls::Driver(functions) => unsafe { (functions.0.uniform_1ui)(location, value) },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{location} {value}");
+                simulated_call(simulation, GlCall::Uniform1ui, args);
+            }
+        }
+    }
+
+    /// 使っているプログラムの compute シェーダーを、`groups` の数の workgroup で走らせる。関数が無ければ、GL を
+    /// 呼ばずに `Err` を返す。
+    ///
+    /// プログラムが無いときと、上限を超える数は、GL のエラーになる。
+    ///
+    /// # Safety
+    ///
+    /// GL は storage block の読み書きを束縛した範囲に収めない。呼び手は、呼び出しの時点で次を保つこと。
+    ///
+    /// - 使っているプログラムは、束縛した範囲と長さの uniform の内だけを読み書きする。
+    /// - 使っているプログラムは、storage block と uniform のほかの資源（uniform block・atomic counter・image・sampler など）を
+    ///   使わない。
+    /// - そのプログラムが使う storage block の番号ごとに、生きているバッファの内に収まり、block の最小の大きさ以上の
+    ///   範囲が束縛されている。
+    /// - 長さの uniform の値は、その block に束縛した範囲のバイト数を超えない。
+    /// - 束縛したバッファは、GL が使うことを許さない `glMapBufferRange` の対応付けの間ではない（`GL_MAP_PERSISTENT_BIT` を
+    ///   持つ確保を同じ旗で対応付けている間は、使ってよい）。
+    /// - `use_program`・束縛・uniform の設定の後にエラーを読み、1 つも無い（失敗した設定は、前の値を残す）。
+    pub(super) unsafe fn dispatch_compute(&self, groups: [u32; 3]) -> Result<(), MissingFunction> {
+        let [x, y, z] = groups;
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let dispatch = functions.0.dispatch_compute.ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                // 渡すのは整数だけ。シェーダーの読み書きが束縛した範囲の内に収まることは、呼び手の条件。
+                unsafe { dispatch(x, y, z) };
+            }
+            #[cfg(test)]
+            Calls::Simulated {
+                simulation, values, ..
+            } => {
+                if !required_version(values.version.map(str::to_owned))
+                    .is_ok_and(ContextVersion::has_compute_shaders)
+                {
+                    return Err(MissingFunction);
+                }
+                let args = format!("{x} {y} {z}");
+                simulated_call(simulation, GlCall::DispatchCompute, args);
+            }
+        }
+        Ok(())
     }
 
     /// プログラムを消す。
@@ -3130,6 +3377,60 @@ mod tests {
         }
     }
 
+    /// `glGetUniformLocation` の模擬。名前を記録し、`INTEGER` の値を返す。
+    ///
+    /// # Safety
+    ///
+    /// `name` は、呼び出しの間は有効な NUL 終端の文字列を指すこと。
+    unsafe extern "system" fn uniform_location_of(program: u32, name: *const c_char) -> i32 {
+        // SAFETY: `Current::uniform_location` だけが呼び、生きている NUL 終端の文字列を渡す。
+        let name = unsafe { CStr::from_ptr(name) };
+        receive(format!("uniform location {program} {name:?}"));
+        INTEGER.get().unwrap_or(-1)
+    }
+
+    /// `glGetProgramResourceIndex` の模擬。名前を記録し、`INTEGER` の値を返す。
+    ///
+    /// # Safety
+    ///
+    /// `name` は、呼び出しの間は有効な NUL 終端の文字列を指すこと。
+    unsafe extern "system" fn resource_index_of(
+        program: u32,
+        interface: u32,
+        name: *const c_char,
+    ) -> u32 {
+        // SAFETY: `Current::storage_block_index` だけが呼び、生きている NUL 終端の文字列を渡す。
+        let name = unsafe { CStr::from_ptr(name) };
+        receive(format!(
+            "resource index {program} {interface:#06X} {name:?}"
+        ));
+        INTEGER.get().unwrap_or(0).cast_unsigned()
+    }
+
+    extern "system" fn block_binding_of(program: u32, index: u32, binding: u32) {
+        receive(format!("block binding {program} {index} {binding}"));
+    }
+
+    extern "system" fn bind_range_of(
+        target: u32,
+        index: u32,
+        buffer: u32,
+        offset: isize,
+        size: isize,
+    ) {
+        receive(format!(
+            "bind range {target:#06X} {index} {buffer} {offset} {size}"
+        ));
+    }
+
+    extern "system" fn uniform_of(location: i32, value: u32) {
+        receive(format!("uniform {location} {value}"));
+    }
+
+    extern "system" fn dispatch_of(x: u32, y: u32, z: u32) {
+        receive(format!("dispatch {x} {y} {z}"));
+    }
+
     extern "system" fn fence_sync_of(condition: u32, flags: u32) -> *mut c_void {
         receive(format!("fence sync {condition:#06X} {flags}"));
         simulated_sync(NAME.get().into())
@@ -3460,6 +3761,13 @@ mod tests {
                 get_programiv: status_of::<2>,
                 delete_program: by_name_of::<4>,
                 get_program_info_log: info_log_of::<2>,
+                get_uniform_location: uniform_location_of,
+                get_program_resource_index: Some(resource_index_of),
+                shader_storage_block_binding: Some(block_binding_of),
+                use_program: by_name_of::<5>,
+                bind_buffer_range: bind_range_of,
+                uniform_1ui: uniform_of,
+                dispatch_compute: Some(dispatch_of),
                 fence_sync: fence_sync_of,
                 get_synciv: sync_status_of,
                 client_wait_sync: client_wait_sync_of,
@@ -4144,6 +4452,134 @@ mod tests {
         let log = simulation.log();
         let last = log.last().unwrap();
         assert_eq!((last.call, last.args.as_str()), (call, "23"));
+    }
+
+    #[test]
+    fn the_driver_block_queries_pass_the_names_and_numbers() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(23);
+        let program = gl.create_program().unwrap();
+        INTEGER.set(Some(0));
+        assert_eq!(gl.uniform_location(&program, c"n0"), Some(0));
+        assert_eq!(gl.storage_block_index(&program, c"B0"), Ok(Some(0)));
+        // `GL_INVALID_INDEX` と -1 は同じ 32 bit の並び。
+        INTEGER.set(Some(-1));
+        assert_eq!(gl.uniform_location(&program, c"n0"), None);
+        assert_eq!(gl.storage_block_index(&program, c"B0"), Ok(None));
+        assert_eq!(gl.storage_block_binding(&program, 2, 5), Ok(()));
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "uniform location 23 \"n0\"",
+                "resource index 23 0x92E6 \"B0\"",
+                "uniform location 23 \"n0\"",
+                "resource index 23 0x92E6 \"B0\"",
+                "block binding 23 2 5",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_block_functions_are_told_and_call_no_gl_function() {
+        let mut functions = functions();
+        functions.0.get_program_resource_index = None;
+        functions.0.shader_storage_block_binding = None;
+        let gl = driver(&functions);
+        NAME.set(23);
+        let program = gl.create_program().unwrap();
+        assert_eq!(
+            gl.storage_block_index(&program, c"B0"),
+            Err(MissingFunction)
+        );
+        assert_eq!(
+            gl.storage_block_binding(&program, 0, 0),
+            Err(MissingFunction)
+        );
+        assert_eq!(RECEIVED.take(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn simulated_block_functions_follow_the_version_of_the_context() {
+        for (version, index, binding) in [
+            ("3.3 (Core Profile)", false, false),
+            ("4.3 (Core Profile)", true, true),
+            ("OpenGL ES 3.0", false, false),
+            ("OpenGL ES 3.1", true, false),
+        ] {
+            let mut values = SAMPLE.gl;
+            values.version = Some(version);
+            let simulation = Simulation::new()
+                .answering(Call::Gl(GlCall::CreateProgram), &[23])
+                .answering(Call::Gl(GlCall::GetUniformLocation), &[4])
+                .answering(Call::Gl(GlCall::GetProgramResourceIndex), &[1]);
+            let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+            let program = gl.create_program().unwrap();
+            assert_eq!(gl.uniform_location(&program, c"n0"), Some(4), "{version}");
+            let found = gl.storage_block_index(&program, c"B0");
+            assert_eq!(found == Ok(Some(1)), index, "{version}");
+            let set = gl.storage_block_binding(&program, 1, 2);
+            assert_eq!(set.is_ok(), binding, "{version}");
+            let log = simulation.log();
+            assert_eq!(log.len(), 2 + usize::from(index) + usize::from(binding));
+        }
+    }
+
+    #[test]
+    fn the_driver_dispatch_calls_pass_their_values() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(23);
+        let program = gl.create_program().unwrap();
+        let buffer = gl.create_buffer().unwrap();
+        RECEIVED.take();
+        gl.use_program(Some(&program));
+        gl.bind_storage_range(2, &buffer, 256, 64);
+        gl.set_uniform_u32(4, u32::MAX);
+        // SAFETY: 模擬の関数はシェーダーを走らせず、メモリを読み書きしない。
+        let dispatched = unsafe { gl.dispatch_compute([1, 2, 3]) };
+        assert_eq!(dispatched, Ok(()));
+        gl.use_program(None);
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "named 5 23",
+                "bind range 0x90D2 2 25 256 64",
+                "uniform 4 4294967295",
+                "dispatch 1 2 3",
+                "named 5 0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_dispatch_function_is_told_and_calls_no_gl_function() {
+        let mut functions = functions();
+        functions.0.dispatch_compute = None;
+        let gl = driver(&functions);
+        // SAFETY: 関数が無いので、GL を呼ばない。
+        let dispatched = unsafe { gl.dispatch_compute([1, 1, 1]) };
+        assert_eq!(dispatched, Err(MissingFunction));
+        assert_eq!(RECEIVED.take(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_simulated_dispatch_follows_the_version_of_the_context() {
+        for (version, found) in [
+            ("3.3 (Core Profile)", false),
+            ("4.3 (Core Profile)", true),
+            ("OpenGL ES 3.0", false),
+            ("OpenGL ES 3.1", true),
+        ] {
+            let mut values = SAMPLE.gl;
+            values.version = Some(version);
+            let simulation = Simulation::new();
+            let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+            // SAFETY: 模擬はシェーダーを走らせず、メモリを読み書きしない。
+            let dispatched = unsafe { gl.dispatch_compute([1, 2, 3]) };
+            assert_eq!(dispatched.is_ok(), found, "{version}");
+            assert_eq!(simulation.log().len(), usize::from(found), "{version}");
+        }
     }
 
     // 返る長さは信じず、置き換え文字で伸びても上限のバイト数を超えない。
