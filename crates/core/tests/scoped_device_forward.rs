@@ -30,7 +30,7 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    104 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    106 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 32 * usize::from(cfg!(feature = "graphics"))
@@ -39,7 +39,7 @@ fn all_ops() -> usize {
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    73 + 2 * usize::from(cfg!(feature = "shader-validation"))
+    75 + 2 * usize::from(cfg!(feature = "shader-validation"))
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
@@ -277,6 +277,14 @@ fn values_are_returned_unchanged() {
         (1, 1)
     );
     assert!(gets.borrow().contains(&"backend"));
+    assert_eq!(
+        device.registry_entry_id(),
+        Ok(fandhe_silicon_core::device::RegistryEntryId::from_u64(41))
+    );
+    assert_eq!(
+        device.fingerprint(),
+        Ok(fandhe_silicon_core::device_fingerprint::DeviceFingerprint::from_u64(43))
+    );
 
     port_values(&*device, &buffer, &args);
     #[cfg(feature = "graphics")]
@@ -810,7 +818,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    48 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    50 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 

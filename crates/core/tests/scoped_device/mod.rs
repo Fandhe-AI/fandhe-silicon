@@ -28,7 +28,8 @@ use fandhe_silicon_core::compute_extension::{
     MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
 };
 use fandhe_silicon_core::cuda_tile::TileEntry;
-use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
+use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId};
+use fandhe_silicon_core::device_fingerprint::DeviceFingerprint;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::error_scope::ErrorRouter;
 #[cfg(feature = "shader-validation")]
@@ -2273,6 +2274,16 @@ impl Device for Counted {
         ))))
     }
 
+    fn registry_entry_id(&self) -> Result<RegistryEntryId, ContractError> {
+        self.op("registry_entry_id");
+        self.result(RegistryEntryId::from_u64(41))
+    }
+
+    fn fingerprint(&self) -> Result<DeviceFingerprint, ContractError> {
+        self.op("fingerprint");
+        self.result(DeviceFingerprint::from_u64(43))
+    }
+
     fn backend(&self) -> BackendKind {
         self.get("backend");
         BackendKind::Vulkan
@@ -3495,6 +3506,8 @@ fn base_failable() -> Vec<Failable> {
             d.start_capture(&CaptureDestination::TraceDocument("secret/path".into()))
                 .map(drop)
         }),
+        ("registry_entry_id", |d| d.registry_entry_id().map(drop)),
+        ("fingerprint", |d| d.fingerprint().map(drop)),
         ("set_encoder_label", |d| {
             d.queue().set_encoder_label(&mut encoder(), "secret pass")
         }),

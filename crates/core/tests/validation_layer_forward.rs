@@ -223,6 +223,14 @@ fn identity_and_capability_values_are_unchanged() {
         device.physical_gpu_id().map(|id| id.device_uuid),
         Some([3; 16])
     );
+    assert_eq!(
+        device.registry_entry_id(),
+        Ok(fandhe_silicon_core::device::RegistryEntryId::from_u64(41))
+    );
+    assert_eq!(
+        device.fingerprint(),
+        Ok(fandhe_silicon_core::device_fingerprint::DeviceFingerprint::from_u64(43))
+    );
 }
 
 // DEV-173
