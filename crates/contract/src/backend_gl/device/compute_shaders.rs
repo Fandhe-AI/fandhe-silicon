@@ -93,13 +93,11 @@ pub(super) fn translate_compute<C: Capabilities + ?Sized>(
 impl GlDevice {
     /// 変換した計算のシェーダーをコンパイルする。
     ///
-    /// - 前提: 呼び手がロストの照らし、順番の取得、溜まっていたエラーの読み切りを済ませていて、`gl` はこの device の
-    ///   context の印。
-    /// - 戻り値: 呼び手が同じ順番の中で 1 回だけ消すシェーダー。自動では消えない。
-    /// - コンパイルの失敗は `ArtifactRejected`（`kind: "glsl"`）で、理由に段の名前とドライバーの記録
+    /// - 前提: 呼び手がロストの照らし、順番の取得、溜まったエラーの読み切りを済ませ、`gl` はこの device の印。
+    /// - 戻り値: 自動では消えない。呼び手が同じ順番の中で 1 回だけ消す。
+    /// - コンパイルの失敗: `ArtifactRejected`（`kind: "glsl"`）で、理由に段の名前とドライバーの記録
     ///   （`MESSAGE_BODY_LIMIT` バイトまで）を載せる。device は使い続けられる。
-    /// - 作成の失敗の扱いは、バッファの `allocate` と同じ。
-    /// - どの失敗でも、作ったシェーダーは残さない。
+    /// - 作成の失敗はバッファの `allocate` と同じ扱い。どの失敗でも、作ったシェーダーは残さない。
     pub(super) fn compile_compute_shader(
         &self,
         op: &'static str,
