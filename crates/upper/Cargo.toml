@@ -24,6 +24,11 @@ sync-request = ["fandhe-silicon-core/sync-request"]
 [dev-dependencies]
 fandhe-silicon-core = { path = "../core", features = ["test-support", "fault-injection"] }
 
+# instance の窓口の統合テストは feature の下でだけ組む。
+[[test]]
+name = "upper_instance"
+required-features = ["sync-request"]
+
 # wait_blocking を呼ぶ統合テストは feature の下でだけ組む。
 [[test]]
 name = "upper_wait_blocking"
