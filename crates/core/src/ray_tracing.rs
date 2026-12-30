@@ -1,16 +1,22 @@
-//! 加速構造の型（TASK-684）。
+//! 加速構造の型（TASK-684・TASK-2085）。
 //!
 //! feature の条件なしで公開される。背後実装の API は呼ばず、BLAS を指す不透明な handle、
 //! 加速構造の入力の頂点の形式の値の型、TLAS の値とそのインスタンスの型、
-//! BLAS の圧縮の準備の状態の型を置く。
+//! BLAS の圧縮の準備の状態の型と、加速構造のフラグ・ジオメトリのフラグ・更新の方式・
+//! 索引の形式の値の型を置く。
 
 use core::ops::Range;
 
 use crate::error::ContractError;
 
 mod compaction;
+mod flags;
 
 pub use compaction::BlasCompaction;
+pub use flags::{
+    AccelerationStructureFlags, AccelerationStructureGeometryFlags,
+    AccelerationStructureIndexFormat, AccelerationStructureUpdateMode,
+};
 
 /// BLAS を指す不透明な handle。
 ///
