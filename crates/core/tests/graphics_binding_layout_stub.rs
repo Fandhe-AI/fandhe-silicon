@@ -1,5 +1,5 @@
 //! feature `test-support` と `graphics` の試験用の device で、描画パイプラインから `BindingLayout` を取り出す操作の
-//! 型と返しを、公開のパスだけで外の crate から確かめる統合テスト（TASK-840）。
+//! 型と返し（TASK-840）と、記述子を受ける作成が非対応を返すこと（TASK-849）を、公開のパスだけで確かめる統合テスト。
 //!
 //! `backend` は `BackendKind::Vulkan`、所有形態は `DeviceOwnership::ProductIndependent` に固定する。
 
@@ -9,8 +9,12 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle, PipelineInput};
-use fandhe_silicon_core::graphics::{DepthFormat, GraphicsOps, PixelFormat};
+use fandhe_silicon_core::graphics::{
+    ColorTargetState, DepthFormat, FragmentState, GraphicsOps, PixelFormat,
+    RenderPipelineDescriptor, ShaderModuleSource, VertexState,
+};
 use fandhe_silicon_core::stub_device::StubDeviceProvider;
+use fandhe_silicon_core::texture_format::TextureFormat;
 
 fn device() -> Box<dyn Device> {
     StubDeviceProvider::request(DeviceRequest {
@@ -166,4 +170,31 @@ fn a_compute_pipeline_is_rejected() {
         let got = g.render_pipeline_binding_layout(&r).expect("layout");
         assert_eq!(got.slots, [round]);
     }
+}
+
+/// 記述子を受ける作成は `Unsupported` を返し、通し番号を使わない。
+#[test]
+fn descriptor_creation_is_unsupported_and_takes_no_serial() {
+    let d = device();
+    let g = d.graphics().expect("graphics");
+    let module = || ShaderModuleSource::Wgsl { source: "" };
+    let targets = [Some(ColorTargetState::new(TextureFormat::Rgba8Unorm))];
+    let vertex_only = RenderPipelineDescriptor::new(VertexState::new(module()));
+    let mut with_fragment = vertex_only.clone();
+    let mut fragment = FragmentState::new(module());
+    fragment.targets = &targets;
+    with_fragment.fragment = Some(fragment);
+
+    let before = render_pipeline(&*d, &[0]);
+    for desc in [&vertex_only, &with_fragment] {
+        assert_eq!(
+            g.create_render_pipeline_with_descriptor(desc).map(drop),
+            Err(ContractError::Unsupported {
+                op: "create_render_pipeline_with_descriptor",
+                backend: BackendKind::Vulkan,
+            })
+        );
+    }
+    let after = render_pipeline(&*d, &[0]);
+    assert_eq!(after.__backend_id(), before.__backend_id() + 1);
 }

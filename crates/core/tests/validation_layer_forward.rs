@@ -670,7 +670,7 @@ fn interop_and_graphics_ports_that_disappear_return_unsupported() {
     let rows = interop_and_graphics_failable();
     let expected_rows = 13 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
-        + 31 * usize::from(cfg!(feature = "graphics"));
+        + 32 * usize::from(cfg!(feature = "graphics"));
     assert_eq!(rows.len(), expected_rows);
     for (name, call) in rows {
         gets.borrow_mut().clear();
@@ -765,6 +765,34 @@ fn draw_ranges_pass_through_the_layer_unchanged() {
     assert_eq!(*ops.borrow(), ["draw_range", "draw_indexed"]);
     let base_vertex = u64::from((-8i32).cast_unsigned());
     assert_eq!(*args.borrow(), [2, 3, 4, 5, 6, 7, base_vertex, 9, 10]);
+}
+
+/// 層を通しても、記述子の値は中の口へそのまま届く。
+#[cfg(feature = "graphics")]
+#[test]
+fn a_render_pipeline_descriptor_passes_through_the_layer_unchanged() {
+    use fandhe_silicon_core::graphics::{
+        ColorTargetState, FragmentState, RenderPipelineDescriptor, ShaderModuleSource, VertexState,
+    };
+    use fandhe_silicon_core::texture_format::TextureFormat;
+
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = ValidationLayer::new(Box::new(inner));
+    let targets = [Some(ColorTargetState::new(TextureFormat::Rgba8Unorm))];
+    let mut fragment = FragmentState::new(ShaderModuleSource::Wgsl { source: "fsx" });
+    fragment.targets = &targets;
+    let mut desc =
+        RenderPipelineDescriptor::new(VertexState::new(ShaderModuleSource::Wgsl { source: "vs" }));
+    desc.fragment = Some(fragment);
+    let pipeline = device
+        .graphics()
+        .expect("graphics")
+        .create_render_pipeline_with_descriptor(&desc)
+        .unwrap();
+    assert_eq!(pipeline.__backend_id(), 75);
+    assert_eq!(*ops.borrow(), ["create_render_pipeline_with_descriptor"]);
+    assert_eq!(*args.borrow(), [2, 3, 1]);
 }
 
 // ERR-71・ERR-74

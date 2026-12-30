@@ -20,8 +20,8 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::graphics::{
     DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
-    RenderEncoder, ScissorRect, Viewport, depth_format_bytes, offscreen_target_bytes,
-    pixel_format_bytes, validate_offscreen_target_size,
+    RenderEncoder, RenderPipelineDescriptor, ScissorRect, Viewport, depth_format_bytes,
+    offscreen_target_bytes, pixel_format_bytes, validate_offscreen_target_size,
 };
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -837,6 +837,13 @@ impl GraphicsOps for VulkanDevice {
             layout,
             Some(depth_format),
         )
+    }
+
+    fn create_render_pipeline_with_descriptor(
+        &self,
+        _desc: &RenderPipelineDescriptor<'_>,
+    ) -> Result<PipelineHandle, ContractError> {
+        Err(unsupported("create_render_pipeline_with_descriptor"))
     }
 
     fn render_pipeline_binding_layout(

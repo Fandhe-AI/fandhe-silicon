@@ -10,6 +10,7 @@ use crate::graphics::{
     ViewMask,
 };
 use crate::pipeline_cache::PipelineCacheHandle;
+use crate::pipeline_input_kind::PipelineInputKind;
 use crate::shader_runtime_checks::WgslOptions;
 
 /// シェーダーの成果物。[`crate::execution::PipelineInput`] の variant と 1 対 1 で、入口の名前は持たない。
@@ -87,6 +88,25 @@ pub enum ShaderModuleSource<'a> {
         /// 実行時の検査の指定。
         options: WgslOptions,
     },
+}
+
+impl ShaderModuleSource<'_> {
+    /// 成果物の種類。
+    pub(crate) const fn kind(&self) -> PipelineInputKind {
+        match self {
+            Self::Msl { .. } => PipelineInputKind::Msl,
+            Self::SpirV { .. } => PipelineInputKind::SpirV,
+            Self::CudaC { .. } => PipelineInputKind::CudaC,
+            Self::Ptx { .. } => PipelineInputKind::Ptx,
+            Self::Dxil { .. } => PipelineInputKind::Dxil,
+            Self::Wgsl { .. } => PipelineInputKind::Wgsl,
+            Self::MslSpecialized { .. } => PipelineInputKind::MslSpecialized,
+            Self::MslWithOptions { .. } => PipelineInputKind::MslWithOptions,
+            Self::MslSpecializedWithOptions { .. } => PipelineInputKind::MslSpecializedWithOptions,
+            Self::CudaCWithOptions { .. } => PipelineInputKind::CudaCWithOptions,
+            Self::WgslWithOptions { .. } => PipelineInputKind::WgslWithOptions,
+        }
+    }
 }
 
 /// 頂点の段の指定。
@@ -319,7 +339,6 @@ impl<'a> MeshPipelineDescriptor<'a> {
 mod tests {
     use super::*;
     use crate::execution::PipelineInput;
-    use crate::pipeline_input_kind::PipelineInputKind;
     use crate::texture_format::TextureFormat;
 
     const WGSL: ShaderModuleSource<'static> = ShaderModuleSource::Wgsl { source: "" };
@@ -419,7 +438,14 @@ mod tests {
                 options: WgslOptions::default(),
             },
         ];
-        let kinds: Vec<_> = samples.into_iter().map(|m| to_input(m).kind()).collect();
+        let kinds: Vec<_> = samples
+            .into_iter()
+            .map(|m| {
+                let kind = m.kind();
+                assert_eq!(to_input(m).kind(), kind);
+                kind
+            })
+            .collect();
         assert_eq!(kinds, PipelineInputKind::ALL);
     }
 
