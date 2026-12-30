@@ -42,7 +42,7 @@ fn held(device: &MetalDevice) -> Vec<(Place, Held)> {
     entries
         .filter_map(|entry| match &entry.origin {
             BufferOrigin::Transient(range) => Some(range.place()),
-            BufferOrigin::Allocated | BufferOrigin::Imported => None,
+            BufferOrigin::Allocated | BufferOrigin::Imported | BufferOrigin::Placed(_) => None,
         })
         .collect()
 }
@@ -52,7 +52,7 @@ fn place_of(device: &MetalDevice, handle: &BufferHandle) -> Option<Place> {
     let buffers = device.lock_buffers();
     match &buffers.map[&handle.__backend_id()].origin {
         BufferOrigin::Transient(range) => Some(range.place().0),
-        BufferOrigin::Allocated | BufferOrigin::Imported => None,
+        BufferOrigin::Allocated | BufferOrigin::Imported | BufferOrigin::Placed(_) => None,
     }
 }
 

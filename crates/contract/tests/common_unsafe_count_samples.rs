@@ -501,7 +501,7 @@ const CUDA_EXTRA: [ExpectedFile; 19] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 17] = [
+const METAL_EXTRA: [ExpectedFile; 20] = [
     ExpectedFile {
         path: "src/backend_metal/imp/buffer_map_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/buffer_map_device_tests.rs"),
@@ -510,6 +510,16 @@ const METAL_EXTRA: [ExpectedFile; 17] = [
     ExpectedFile {
         path: "src/backend_metal/imp/cpu_gpu_order_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/cpu_gpu_order_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/heap.rs",
+        source: include_str!("../src/backend_metal/imp/heap.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/heap_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/heap_device_tests.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
@@ -577,6 +587,11 @@ const METAL_EXTRA: [ExpectedFile; 17] = [
     ExpectedFile {
         path: "src/backend_metal/imp/transient_heap_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/transient_heap_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/heap_places.rs",
+        source: include_str!("../src/backend_metal/heap_places.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

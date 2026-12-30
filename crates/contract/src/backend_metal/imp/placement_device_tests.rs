@@ -380,6 +380,26 @@ fn a_gpu_only_buffer_is_never_touched_by_the_cpu() {
 // TASK-1817 のポインタ。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
-fn heap_operations_are_unsupported() {
-    crate::placement_support::assert_heap_is_refused(&new_device(), BACKEND);
+fn the_heap_key_is_available_while_two_heap_queries_are_unsupported() {
+    use fandhe_silicon_core::memory::{HeapDescriptor, MEMORY_HEAP};
+    let device = new_device();
+    assert_eq!(device.query_ex(MEMORY_HEAP).unsupported_reason, None);
+    assert_ne!(device.query(MEMORY_HEAP), CapabilityLevel::Unsupported);
+    let heap = device
+        .create_heap(&HeapDescriptor::new(4096, BufferUsage::STORAGE))
+        .expect("heap");
+    let unsupported = |op| {
+        Some(ContractError::Unsupported {
+            op,
+            backend: BACKEND,
+        })
+    };
+    assert_eq!(
+        device.heap_purgeable_state(&heap).err(),
+        unsupported("heap_purgeable_state")
+    );
+    assert_eq!(
+        device.dedicated_requirement(64, BufferUsage::STORAGE).err(),
+        unsupported("dedicated_requirement")
+    );
 }
