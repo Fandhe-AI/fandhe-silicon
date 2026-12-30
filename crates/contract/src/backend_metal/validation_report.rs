@@ -32,7 +32,10 @@ pub(super) type ReportCell = OnceLock<Option<String>>;
 pub(super) const UNREADABLE_REPORT: &str =
     "shader validation is enabled but its report could not be read";
 
-/// 完了を待ち終えた側が、1 回の待ちの全体で完了の通知の結果を待つ時間の上限。
+/// 完了を待ち終えた側が、完了の通知の結果を待つ時間の上限。
+///
+/// 待つ列ごと（CPU の解決を済ませる待ちは、くり返しの 1 回ごと）に数える。破棄と、`Drop` が投入済みの列を
+/// 待つ所は、全体で 1 つ。公開の待ち 1 回が複数の列を待つと、合計はこの値を超えうる。
 #[cfg(feature = "shader-validation")]
 pub(super) const REPORT_WAIT: Duration = Duration::from_secs(10);
 
@@ -412,6 +415,33 @@ mod tests {
         assert_eq!(watch.watched_len(), 0);
         // 回収で失敗にした投入の説明は残る。
         assert_eq!(watch.report_of(2).as_deref(), Some("r"));
+    }
+
+    #[test]
+    fn a_panic_in_a_later_group_leaves_no_registration_of_the_released_one() {
+        use super::super::{GroupState, Submissions};
+        use std::collections::BTreeMap;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
+        let watch = Arc::new(ValidationWatch::new());
+        let _cells = [watch.watch(1, 1), watch.watch(2, 2)];
+        let mut subs: Submissions<Vec<usize>> = Submissions::new();
+        let hook = Arc::clone(&watch);
+        subs.on_release(move |pending: &BTreeMap<u64, Vec<usize>>| {
+            hook.retain_referenced(pending.values().flatten().copied());
+        });
+        subs.pending.insert(1, vec![1]);
+        subs.pending.insert(2, vec![2]);
+        subs.next_sequence = 3;
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            subs.reclaim(|group| {
+                assert_eq!(group, &vec![1], "the second group panics");
+                GroupState::Completed
+            });
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(subs.watermark, 1);
+        assert_eq!(watch.watched_len(), 1);
     }
 
     #[test]

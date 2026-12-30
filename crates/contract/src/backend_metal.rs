@@ -2712,7 +2712,7 @@ struct Submissions<G, C = Callback> {
     /// CPU の解決の失敗は command buffer の状態に出ないので、番号で引き継ぐ。解決に連ならない投入は載らない。
     /// 行は回収で消す。
     linked: HashMap<u64, Vec<u64>>,
-    /// 回収で列が表から外れた後に呼ぶ。残った列を渡す。表の錠の中で呼ばれる。
+    /// 回収で列を 1 つ表から外すたびに呼ぶ。残った列を渡す。外した列を落とす前に、表の錠の中で呼ばれる。
     #[cfg(any(test, feature = "shader-validation"))]
     released: Option<ReleaseHook<G>>,
 }
@@ -2784,7 +2784,7 @@ impl<G, C> Submissions<G, C> {
         }
     }
 
-    /// 回収で列が外れるたびに呼ぶ物を置く。
+    /// 回収で列を 1 つ外すたびに呼ぶ物を置く。
     #[cfg(any(test, feature = "shader-validation"))]
     fn on_release(&mut self, hook: impl Fn(&BTreeMap<u64, G>) + Send + 'static) {
         self.released = Some(Box::new(hook));
@@ -3145,35 +3145,29 @@ impl<G, C> Submissions<G, C> {
     /// 返した番号の列は `Pending` として答えれば、非 `Pending` を返した番号（先頭まで決着済み）は必ず表から外れている。
     /// 先頭より後ろの列は回収しない設計のままで、後ろの列の状態は答える側で分類する。
     fn reclaim_observing(&mut self, classify: impl Fn(&G) -> GroupState) -> Option<u64> {
-        #[cfg(any(test, feature = "shader-validation"))]
-        let before = self.watermark;
-        let mut stopped = None;
         while let Some((&sequence, group)) = self.pending.first_key_value() {
             let (state, detail) = self.answer(sequence, group, &classify);
             let detail = detail.map(String::from);
             match state {
-                GroupState::Pending => {
-                    stopped = Some(sequence);
-                    break;
-                }
+                GroupState::Pending => return Some(sequence),
                 GroupState::Completed => {}
                 GroupState::Failed => {
                     let detail = self.armed.remove(&sequence).or(detail);
                     self.failed.insert_with_detail(sequence, detail);
                 }
             }
-            self.pending.pop_first();
+            // 外した列は、この回の終わりまで持つ。
+            let _popped = self.pending.pop_first();
             self.linked.remove(&sequence);
             self.added_queues.remove(&sequence);
             self.watermark = sequence;
+            // 1 つ外すたびに呼ぶ。後の列の分類が panic しても登録を残さず、列の物が解放される前に番地の登録を消す。
+            #[cfg(any(test, feature = "shader-validation"))]
+            if let Some(released) = &self.released {
+                released(&self.pending);
+            }
         }
-        #[cfg(any(test, feature = "shader-validation"))]
-        if self.watermark != before
-            && let Some(released) = &self.released
-        {
-            released(&self.pending);
-        }
-        stopped
+        None
     }
 
     /// 回収してから通し番号の完了状態を答える（`poll` の錠の中の本体）。
@@ -26289,7 +26283,7 @@ mod imp {
         watch.judge(resolve_key(buffer), buffer_state(buffer))
     }
 
-    /// 1 回の待ちで、完了の通知の結果を待つ時間の残り。
+    /// 完了の通知の結果を待つ時間の残り。区切りは `REPORT_WAIT` の説明のとおり。
     #[cfg(feature = "shader-validation")]
     type ReportBudget = std::cell::Cell<std::time::Duration>;
     /// 報告を待たないビルドの、中身の無い値。
