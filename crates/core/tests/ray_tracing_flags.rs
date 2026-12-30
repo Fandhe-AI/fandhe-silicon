@@ -47,13 +47,13 @@ fn the_empty_flags_value_holds_nothing_and_is_held_by_all() {
 #[test]
 fn every_subset_of_flags_holds_exactly_its_members() {
     for mask in 0u32..(1 << 7) {
-        let mut value = Flags::empty();
-        for (i, a) in FLAGS.into_iter().enumerate() {
-            if mask & (1 << i) != 0 {
-                value |= a;
-            }
-        }
+        let value = FLAGS
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .fold(Flags::empty(), |acc, (_, a)| acc | a);
         assert_eq!(value.is_empty(), mask == 0);
+        assert!(value.contains(Flags::empty()));
         for (i, a) in FLAGS.into_iter().enumerate() {
             assert_eq!(value.contains(a), mask & (1 << i) != 0);
         }
@@ -111,13 +111,13 @@ fn the_empty_geometry_flags_value_holds_nothing_and_is_held_by_all() {
 #[test]
 fn every_subset_of_geometry_flags_holds_exactly_its_members() {
     for mask in 0u32..(1 << 2) {
-        let mut value = GeometryFlags::empty();
-        for (i, a) in GEOMETRY_FLAGS.into_iter().enumerate() {
-            if mask & (1 << i) != 0 {
-                value |= a;
-            }
-        }
+        let value = GEOMETRY_FLAGS
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .fold(GeometryFlags::empty(), |acc, (_, a)| acc | a);
         assert_eq!(value.is_empty(), mask == 0);
+        assert!(value.contains(GeometryFlags::empty()));
         for (i, a) in GEOMETRY_FLAGS.into_iter().enumerate() {
             assert_eq!(value.contains(a), mask & (1 << i) != 0);
         }
