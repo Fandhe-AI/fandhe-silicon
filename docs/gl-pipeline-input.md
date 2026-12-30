@@ -24,6 +24,7 @@
 | `#version` と番号は、context の種類と版に従う | `the_translation_follows_the_version_and_kind_of_the_context` |
 | 検証の失敗は `kind: "wgsl"`、変換の失敗は `"wgsl-translate"`、ほかの言語の入力は `"unsupported-input"` の `ArtifactRejected` | `a_translation_failure_names_its_kind` |
 | 計算の段のシェーダーに変換したソースを渡し、成功したら記録を読まずに返す | `a_compiled_shader_is_returned_without_reading_its_log` |
+| ロストした device は、順番を待たずに `DeviceLost` を返し、GL と EGL を呼ばない | `a_lost_device_answers_without_waiting_for_the_turn` |
 | 前から溜まっていたエラーは、コンパイルの失敗にしない | `an_earlier_error_is_kept_and_not_charged_to_the_compile` |
 | 失敗は `kind: "glsl"` の `ArtifactRejected` で、段の名前と記録を載せ、シェーダーを消す。device は使い続けられる | `a_compile_failure_carries_the_log_and_deletes_the_shader` |
 | 記録は上限と最初の NUL で切り、UTF-8 でないバイトは置き換える。空になれば `(no log)` にする | `a_broken_log_from_the_driver_is_cut_replaced_or_named_absent` |

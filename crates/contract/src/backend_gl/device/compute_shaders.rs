@@ -73,6 +73,7 @@ impl GlDevice {
         op: &'static str,
         source: &str,
     ) -> Result<Shader, ContractError> {
+        self.check_not_lost()?;
         let gl = self.enter()?;
         self.keep_earlier_errors(op, &gl)?;
         let Some(shader) = gl.create_shader(ShaderStage::Compute) else {
@@ -389,6 +390,35 @@ mod tests {
             assert_eq!(calls.last().map(String::as_str), Some("glDeleteShader 71"));
             assert_eq!(device.check_not_lost().is_err(), lost, "{code:#06X}");
         }
+    }
+
+    #[test]
+    fn a_lost_device_answers_without_waiting_for_the_turn() {
+        let fixture = Fixture::new(Simulation::new(), &[0]);
+        let device = fixture.open();
+        let _ = device.lose();
+        std::thread::scope(|scope| {
+            let (held, is_held) = std::sync::mpsc::channel();
+            // 途中で失敗して抜けても送り手が落ち、持ち主のスレッドは順番を放す。
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let context = &fixture.part.context;
+            scope.spawn(move || {
+                let _entered = context.enter().unwrap();
+                held.send(()).unwrap();
+                let _ = released.recv();
+            });
+            is_held.recv().unwrap();
+            let (result, calls) = fixture
+                .source
+                .simulation
+                .during(|| device.compile_compute_shader(OP, SOURCE));
+            assert!(
+                matches!(result, Err(ContractError::DeviceLost { .. })),
+                "{result:?}"
+            );
+            assert_eq!(calls, []);
+            drop(release);
+        });
     }
 
     #[test]
