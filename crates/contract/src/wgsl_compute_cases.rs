@@ -277,6 +277,41 @@ fn outside_loops() {
 ",
 };
 
+/// 関数の中のポインタを通して、番号 2 の 1 組の `.x` を `rows` と `values` の添字、`.y` を `cells` の添字にして読み書きする。
+/// `at` は、ポインタを作った後で書き換える。番号 0 は読みだけ、1 は読み書き、3 が 1 スレッドあたり 4 語の読めた値。
+pub(crate) const THROUGH_POINTERS: Computation = Computation {
+    entry_point: "through_pointers",
+    source: "
+struct Row { tag: u32, cells: array<u32, 3> }
+@group(0) @binding(0) var<storage, read> values: array<u32>;
+@group(0) @binding(1) var<storage, read_write> rows: array<Row>;
+@group(0) @binding(2) var<storage, read> indices: array<vec2<i32>>;
+@group(0) @binding(3) var<storage, read_write> loaded: array<array<u32, 4>>;
+var<private> kept: array<u32, 3> = array<u32, 3>(11u, 12u, 13u);
+@compute @workgroup_size(1)
+fn through_pointers(@builtin(global_invocation_id) id: vec3<u32>) {
+    var at = indices[id.x].x;
+    let cell = indices[id.x].y;
+    var local = array<u32, 4>(21u, 22u, 23u, 24u);
+    let value = &values[at];
+    let row = &rows[at];
+    let slot = &local[at];
+    let whole = &kept;
+    let seen = &loaded[id.x];
+    at = 0;
+    seen[0] = *value;
+    seen[1] = row.tag + row.cells[cell];
+    row.tag += id.x + 1u;
+    (*row).cells[cell] = id.x + 1u;
+    *slot = 5u;
+    (*slot)++;
+    whole[cell] += 100u;
+    (*seen)[2] = *slot * 256u + (*whole)[cell];
+    seen[3] = local[0] + local[1] + local[2] + local[3] + kept[0] + kept[1] + kept[2];
+}
+",
+};
+
 /// 束縛の前後と、束縛しないバッファに置く語。計算の入力と参照には現れない。
 #[cfg(feature = "test-support")]
 pub(crate) const MARK: u32 = 0x4b4b_4b4b;
@@ -290,7 +325,7 @@ pub(crate) const REACH: usize = 64;
 pub(crate) mod cases {
     use super::{
         BUILTIN_VALUES, Computation, ELEMENTWISE, MARK, MATRIX_PRODUCT, OUTSIDE_ELEMENTS,
-        OUTSIDE_FIXED, OUTSIDE_LOOPS, REACH, TOP_K,
+        OUTSIDE_FIXED, OUTSIDE_LOOPS, REACH, THROUGH_POINTERS, TOP_K,
     };
     use fandhe_silicon_core::parity::cpu_reference::reference_gemm_f32;
     use fandhe_silicon_core::parity::gemm_inputs::SplitMix64;
@@ -671,6 +706,68 @@ pub(crate) mod cases {
         }
     }
 
+    /// ポインタを通した読み書き。`at` と `cell` の中と外の組を、1 スレッドが 1 つずつ持つ。
+    ///
+    /// 中の `at` はどれも違うので、`rows` の書きは重ならない。外へ出る距離は `REACH` 語と確保の終わりから 256 バイトまで。
+    pub(crate) fn through_pointers() -> Case {
+        through_pointers_case(&pointer_pairs())
+    }
+
+    /// `through_pointers` の番号 2 の組。
+    fn pointer_pairs() -> Vec<[i32; 2]> {
+        (-8..12).map(|at: i32| [at, at.rem_euclid(5) - 1]).collect()
+    }
+
+    /// `pairs` を 1 組ずつ持つスレッドで流す `through_pointers` の投入と、その参照。
+    fn through_pointers_case(pairs: &[[i32; 2]]) -> Case {
+        const ROWS: usize = 8;
+        // `Row` の語数。先頭が `tag` で、続きが `cells`。
+        const ROW: usize = 4;
+        let values = words(ROWS);
+        let mut rows = words(ROWS * ROW);
+        let initial = rows.clone();
+        let mut loaded = Vec::new();
+        for (thread, [at, cell]) in (1..).zip(pairs) {
+            let row = inside(*at, ROWS).map(|at| ROW * at);
+            let in_cells = inside(*cell, 3);
+            let element = row.zip(in_cells).map(|(row, cell)| row + 1 + cell);
+            let mut local: [u32; 4] = [21, 22, 23, 24];
+            let mut kept: [u32; 3] = [11, 12, 13];
+            let value = inside(*at, ROWS).map_or(0, |at| values[at]);
+            let tag = row.map_or(0, |at| initial[at]);
+            let taken = tag.wrapping_add(element.map_or(0, |at| initial[at]));
+            if let Some(row) = row {
+                rows[row] = rows[row].wrapping_add(thread);
+            }
+            if let Some(element) = element {
+                rows[element] = thread;
+            }
+            let slot = inside(*at, local.len());
+            if let Some(at) = slot {
+                local[at] = 6;
+            }
+            if let Some(cell) = in_cells {
+                kept[cell] += 100;
+            }
+            let read = slot.map_or(0, |at| local[at]) * 256 + in_cells.map_or(0, |cell| kept[cell]);
+            let sum = local.iter().sum::<u32>() + kept.iter().sum::<u32>();
+            loaded.extend([value, taken, read, sum]);
+        }
+        let indices = pairs.iter().flatten().map(|at| at.cast_unsigned());
+        Case {
+            computation: &THROUGH_POINTERS,
+            buffers: vec![
+                values,
+                initial,
+                indices.collect(),
+                vec![0x5a5a_5a5a; loaded.len()],
+            ],
+            groups: one_thread_per(pairs.len()),
+            threads: [1, 1, 1],
+            expected: vec![(1, Expected::Same(rows)), (3, Expected::Same(loaded))],
+        }
+    }
+
     /// 参照と同じ中身は通り、出力か入力の 1 語が変わるか、長さか数が違えば断る。
     #[test]
     fn only_the_reference_is_accepted() {
@@ -682,6 +779,7 @@ pub(crate) mod cases {
         ]
         .into_iter()
         .chain(outside())
+        .chain([through_pointers()])
         {
             let mut done = case.buffers.clone();
             assert!(case.check(&done).is_err());
@@ -707,7 +805,7 @@ pub(crate) mod cases {
     /// 範囲の外の投入の中身と参照に `MARK` は無く、読めなかった値の 0 は入力の中身と区別できる。
     #[test]
     fn the_marks_and_zero_differ_from_the_bound_words() {
-        for case in outside() {
+        for case in outside().into_iter().chain([through_pointers()]) {
             for words in &case.buffers {
                 assert!(!words.contains(&MARK));
             }
@@ -762,6 +860,33 @@ pub(crate) mod cases {
         assert_eq!(taken, whole);
     }
 
+    /// 番号 2 の組は `at` と `cell` の中と外の 4 通りを持ち、参照は手で求めた値と合う。
+    #[test]
+    fn the_pointer_case_has_indices_on_both_sides_and_the_expected_values() {
+        let case = through_pointers();
+        let mut sides: Vec<_> = case.buffers[2]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                let [at, cell] = pair.map(u32::cast_signed);
+                (inside(at, 8).is_some(), inside(cell, 3).is_some())
+            })
+            .collect();
+        sides.sort_unstable();
+        sides.dedup();
+        assert_eq!(sides.len(), 4);
+        let (values, rows) = (&case.buffers[0], &case.buffers[1]);
+        let [(1, Expected::Same(written)), (3, Expected::Same(loaded))] = &case.expected[..] else {
+            panic!("rows and loaded values are words");
+        };
+        assert_eq!(loaded[..4], [0, 0, 112, 226]);
+        assert_eq!(loaded[32..36], [values[0], rows[0], 1536, 111]);
+        let taken = rows[4].wrapping_add(rows[5]);
+        assert_eq!(loaded[36..40], [values[1], taken, 1647, 210]);
+        assert_eq!(written[4..6], [rows[4].wrapping_add(10), 10]);
+    }
+
     /// 参照の値の並びを、手で求めた値と照らす。
     #[test]
     fn the_references_have_the_expected_shape() {
@@ -793,7 +918,7 @@ pub(crate) mod cases {
 /// 範囲の外の添字を持つソースを 2 つの変換に通し、出力の検査と、繰り返しの上限を見る。
 #[cfg(test)]
 mod translation_tests {
-    use super::{Computation, OUTSIDE_ELEMENTS, OUTSIDE_FIXED, OUTSIDE_LOOPS};
+    use super::{Computation, OUTSIDE_ELEMENTS, OUTSIDE_FIXED, OUTSIDE_LOOPS, THROUGH_POINTERS};
     use fandhe_silicon_core::capability::{
         BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
     };
@@ -853,7 +978,7 @@ mod translation_tests {
         [msl, cuda_c]
     }
 
-    /// 実行時の添字を使う行が、`bounds_checks` が `true` ならその添字を個数に照らす `if` の中にあり、`false` なら個数より小さい方へ
+    /// 実行時の添字を使う行が、`bounds_checks` が `true` ならその添字を個数に照らす `if`（`&&` でつないだ条件を含む）の中にあり、`false` なら個数より小さい方へ
     /// 寄せた添字を使うことと、繰り返しの頭が残りの回数を確かめることを見る。添字を使う行の数と、繰り返しの数を返す。
     fn guarded_accesses_and_bounded_loops(output: &str, bounds_checks: bool) -> (usize, usize) {
         let lines: Vec<&str> = output.lines().map(str::trim).collect();
@@ -872,8 +997,12 @@ mod translation_tests {
                 for index in indices {
                     let compared = format!("if ({index} < ");
                     let clamped = format!(" {index} = ");
+                    let joined = format!(" && {index} < ");
                     let safe = if bounds_checks {
-                        open.iter().any(|head: &&str| head.starts_with(&compared))
+                        open.iter().any(|head: &&str| {
+                            head.starts_with(&compared)
+                                || head.starts_with("if (") && head.contains(&joined)
+                        })
                     } else {
                         // 別のスコープの同名の行を取らないように、手前の代入が 1 つだけであることも見る。
                         let mut found = lines[..at].iter().filter(|l| l.contains(&clamped));
@@ -950,6 +1079,7 @@ mod translation_tests {
             (&OUTSIDE_ELEMENTS, 5, (11, 0)),
             (&OUTSIDE_FIXED, 4, (20, 0)),
             (&OUTSIDE_LOOPS, 4, (7, 3)),
+            (&THROUGH_POINTERS, 4, (19, 0)),
         ] {
             for output in outputs(computation, slots, bounds_checks) {
                 assert_eq!(

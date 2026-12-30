@@ -110,7 +110,7 @@ WGSL から作ったパイプラインは、表の項目が `WgslDispatch`（`@w
 | `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_wgsl_*`（ソースの字句を照らす） | 4。base の後に `backend_metal_wgsl_requirements_are_checked_before_the_translation`・`backend_metal_wgsl_translation_follows_the_selection` を足し、`backend_metal_wgsl_translator_is_absent_outside_unit_tests` を `backend_metal_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tests` に替えた | `backend-metal` | 触らない |
 | `device_tests::wgsl_input` | 3（全部 `ignore`） | `cfg(test)` と macOS | 要る |
 | `device_tests::wgsl_dispatch` | 4（全部 `ignore`） | `cfg(test)` と macOS | 要る |
-| `device_tests::wgsl_compute`（base の後に足した。[wgsl-msl](./wgsl-msl.md)） | 9（全部 `ignore`） | `cfg(test)` と macOS と `test-support` | 要る |
+| `device_tests::wgsl_compute`（base の後に足した。[wgsl-msl](./wgsl-msl.md)） | 10（全部 `ignore`） | `cfg(test)` と macOS と `test-support` | 要る |
 | `crates/contract/tests/backend_metal_device.rs` の `a_wgsl_source_makes_a_pipeline_that_is_not_launched`（base の後に足した。[wgsl-msl](./wgsl-msl.md)） | 1（`ignore`） | `backend-metal,native-blocking-wait` と macOS | 要る |
 | `crates/contract/tests/backend_metal_compile_diagnostics.rs` の `empty_wgsl_returns_one_error` と、`lost_device_returns_device_lost` の `wgsl` の行 | 2 | `backend-metal,fault-injection` | 要る |
 
