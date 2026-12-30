@@ -1,6 +1,6 @@
 //! GL の device の、WGSL の計算のシェーダーの変換とコンパイル（TASK-2657）。
 //!
-//! 作る操作にはまだつながず、呼ぶのは試験だけ。この module はプログラムをリンクしない。
+//! 呼ぶのは子の `compute_pipelines` と試験。この module はプログラムをリンクしない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -107,6 +107,11 @@ pub(super) fn translate_compute<C: Capabilities + ?Sized>(
     Ok(TranslatedCompute { source, buffers })
 }
 
+/// ドライバーの記録を失敗の理由に載せる形にする。空なら `(no log)`。
+pub(super) fn log_or_absent(log: &str) -> &str {
+    if log.is_empty() { "(no log)" } else { log }
+}
+
 impl GlDevice {
     /// ロストの照らし、順番の取得、溜まったエラーの読み切りの順に行い、取った順番の中で `body` を呼ぶ。
     /// `body` を抜けると順番を放す。
@@ -150,7 +155,7 @@ impl GlDevice {
             return Ok(shader);
         };
         gl.delete_shader(shader);
-        let log = if log.is_empty() { "(no log)" } else { &log };
+        let log = log_or_absent(&log);
         Err(ContractError::ArtifactRejected {
             kind: "glsl",
             reason: format!("translated from WGSL: the compute shader failed to compile: {log}"),
