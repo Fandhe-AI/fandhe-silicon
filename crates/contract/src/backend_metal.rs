@@ -34282,7 +34282,7 @@ mod imp {
         /// - 受ける値: 入口の名前を指定した MSL の 2 段、空の `buffers`、色の出力 1 つ（`Rgba8Unorm`・`Bgra8Unorm`・`Rgba32Float`、
         ///   ブレンドなし、全チャネル）、束縛の組と immediate を持たない配置、既定の `primitive`・`multisample`、ほかの欄は `None`。
         /// - エラー: 描画先にできない色の形式は、形式の鍵を持つ `CapabilityInsufficient`。3 形式でない描画先の形式は `Unsupported`、
-        ///   別の device の配置は `DeviceMismatch`、ほかの受けない値も誤り。ロストの後は、記述子を照らす前に `DeviceLost`。
+        ///   別の device の配置は `DeviceMismatch`、ほかの受けない値も誤り。
         /// - 記述子の照らしの拒否では、Metal を呼ばず、表を変えない。
         fn create_render_pipeline_with_descriptor(
             &self,
