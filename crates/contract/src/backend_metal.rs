@@ -6830,6 +6830,35 @@ mod render_submit_check_tests {
         assert_eq!(run(stages).1, Err(stage_error("missing")));
     }
 
+    /// 表から取り除いた識別子は 2 度目の投入で引けず、その識別子を払い出し直さない。
+    #[test]
+    fn a_consumed_id_is_refused_by_the_second_take() {
+        let mut table = TargetTable::new();
+        let consumed = table.try_insert("consumed").expect("insert");
+        let kept = table.try_insert("kept").expect("insert");
+        let waits = Cell::new(0);
+        let mut submit = |id| {
+            render_submit_request(
+                7,
+                || Ok(()),
+                || 5,
+                7,
+                None,
+                || table.remove(id).ok_or_else(|| stage_error("missing")),
+                || {
+                    waits.set(waits.get() + 1);
+                    Ok(())
+                },
+            )
+        };
+        assert_eq!(submit(consumed), Ok((5, "consumed")));
+        assert_eq!(submit(consumed), Err(stage_error("missing")));
+        assert_eq!(waits.get(), 1);
+        assert_eq!(table.map.get(&kept), Some(&"kept"));
+        let next = table.try_insert("next").expect("insert");
+        assert!(next != consumed && next != kept);
+    }
+
     /// 識別子 1〜3 が世代 4 で生きている表。
     fn lookup(id: u64) -> Option<u64> {
         (1..=3).contains(&id).then_some(4)
@@ -45143,6 +45172,67 @@ mod imp {
                 assert_eq!(device.submit_render(recording(), &[]), Err(lost.clone()));
                 assert_eq!(device.test_submitted_count(), submitted);
             }
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_consumed_recording_id_is_refused_by_draw_and_submit() {
+            let device = new_graphics_device();
+            let pipeline = pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let target = color_target(&device);
+            let mut encoder = color_encoder(&device, &target);
+            draw(&device, &mut encoder, &pipeline, &buffer);
+            let (generation, id) = (encoder.__backend_generation(), encoder.__backend_id());
+            let token = device.submit_render(encoder, &[]).expect("submit render");
+            wait(&device, token);
+            // 後から開いた記録先は別の識別子で、下の呼び出しの影響を受けない。
+            let mut open = color_encoder(&device, &target);
+            draw(&device, &mut open, &pipeline, &buffer);
+            assert_ne!(open.__backend_id(), id);
+
+            // 投入の採番、確保の回数、表と手放しの保留の件数。錠を重ねないように 1 つずつ読む。
+            let state = || {
+                let submitted = device.test_submitted_count();
+                let pending = device.pending_release_count();
+                let counters = device.counts.snapshot(pending);
+                let reused = device.test_pool_reuse_count();
+                let buffers = device.lock_buffers().map.len();
+                let targets = device.lock_targets().map.len();
+                let pending_targets = device.test_pending_target_release_count();
+                let recordings = device.lock_render_encoders().map.len();
+                (
+                    submitted,
+                    counters,
+                    reused,
+                    buffers,
+                    targets,
+                    pending_targets,
+                    recordings,
+                )
+            };
+            let before = state();
+            let mut consumed = RenderEncoder::__backend_new(generation, id, device.id);
+            assert_eq!(
+                device.draw(&mut consumed, &pipeline, &buffer, 3),
+                Err(invalid("draw: RenderEncoder is not in this device's table"))
+            );
+            assert_eq!(
+                device.draw_ex(&mut consumed, &pipeline, &buffer, 3, &[]),
+                Err(invalid(
+                    "draw_ex: RenderEncoder is not in this device's table"
+                ))
+            );
+            assert_eq!(
+                device.submit_render(consumed, &[]),
+                Err(invalid(NOT_IN_TABLE))
+            );
+            assert_eq!(state(), before);
+
+            let token = device.submit_render(open, &[]).expect("submit render");
+            wait(&device, token);
+            assert_eq!(device.upload(&buffer, 0, &[0; 16]), Ok(()));
+            assert_next_submission_completes(&device);
         }
 
         /// 描画先からバッファへの写しの中身・順序・拒否・手放しの遅延を確かめる試験（TASK-597 のポインタ）。
