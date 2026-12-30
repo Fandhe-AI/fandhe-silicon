@@ -126,7 +126,7 @@ pub fn reference_stencil_write(write_mask: u32, stored: u8, value: u8) -> u8 {
 
 /// 1 サンプル分のステンシルテストと深度テストを流し、更新後の値と両方を通ったかを返す。
 ///
-/// `face` には `state.stencil` の `front` か `back` を渡す。`state.bias` は見ないので、
+/// `face` には `state.stencil` の `front` か `back` を渡す。`state.bias` は深度の計算に使わないので、
 /// `depth` にはバイアスを足した後の値を渡す。`depth` は量子化も切り詰めもしない。
 /// `depth_compare` の `None` は `Always`、`depth_write_enabled` の `None` は書かないとして扱う。
 ///
@@ -381,6 +381,33 @@ mod tests {
             ..state
         };
         assert_eq!(update(&no_write, 3, 0.25, stored), (sample(0.5, 4), true));
+    }
+
+    #[test]
+    fn update_writes_depth_as_given() {
+        let bias = DepthBiasState {
+            constant: 1_000_000,
+            slope_scale: 2.0,
+            clamp: 0.5,
+        };
+        // 0〜1 の外で、粗い刻みにも乗らない値。
+        let above = f32::from_bits(1.5f32.to_bits() + 1);
+        let below = f32::from_bits((-1.0f32).to_bits() + 1);
+        for (compare, depth) in [
+            (CompareFunction::Greater, above),
+            (CompareFunction::Less, below),
+        ] {
+            let state = DepthStencilState {
+                depth_compare: Some(compare),
+                bias,
+                ..state(FACE, 0xff, 0xff)
+            };
+            assert_eq!(
+                update(&state, 3, depth, sample(0.5, 3)),
+                (sample(depth, 4), true),
+                "{compare:?}"
+            );
+        }
     }
 
     #[test]
