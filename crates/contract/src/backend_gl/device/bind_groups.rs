@@ -356,9 +356,7 @@ mod tests {
             let values = SAMPLE.gl;
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
-            let part = Arc::new(GlPart {
-                context: marks.with_limit(Duration::from_millis(20)),
-            });
+            let part = Arc::new(GlPart::new(marks.with_limit(Duration::from_millis(20))));
             Self { source, part }
         }
 
