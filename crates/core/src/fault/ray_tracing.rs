@@ -13,6 +13,7 @@ use crate::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable,
 };
+use crate::capability_requirement::satisfies;
 use crate::capability_table::UNLISTED_FEATURE_QUERY;
 use crate::entry_gate::ProbeOutcome;
 use crate::error::{ContractError, DeviceLostReason, UnsupportedReason};
@@ -67,6 +68,9 @@ pub enum RayTracingSupport {
     NotEnabled,
     /// 同じ GPU の Vulkan が受け持つと返し、作成を断る模擬。
     SameGpuVulkan,
+    /// 能力の取得に失敗し、問合せが `S0` を返す模擬。
+    /// 作成と圧縮の準備・問合せは `CapabilityInsufficient` で断る。
+    QueryFailed,
 }
 
 /// 作った物の記録。
@@ -161,6 +165,7 @@ impl StubRayTracing {
     /// - 模擬のロストの後は `DeviceLost`
     /// - 作れない種類は `Unsupported`
     /// - `check_arguments` の `Err` はそのまま
+    /// - 能力の取得に失敗した種類は `CapabilityInsufficient`
     /// - 識別子が尽きたら `BackendFailure`
     pub fn create_blas(
         &self,
@@ -170,6 +175,7 @@ impl StubRayTracing {
         let op = "create_blas";
         self.admit(op)?;
         check_arguments()?;
+        self.check_level(CREATE_BLAS)?;
         let mut state = self.lock();
         let (id, next_id) = self.take_id(op, &state)?;
         state.next_id = next_id;
@@ -194,6 +200,7 @@ impl StubRayTracing {
         let op = "create_tlas";
         self.admit(op)?;
         check_arguments()?;
+        self.check_level(CREATE_TLAS)?;
         let mut state = self.lock();
         let (id, next_id) = self.take_id(op, &state)?;
         let tlas = Tlas::__backend_new(GENERATION, id, self.device_id, max_instances)?;
@@ -267,7 +274,7 @@ impl StubRayTracing {
     /// [`Self::submit_build`]・[`Self::free_blas`] の中で呼ぶ。これらの口では、錠を放して 1 度呼ぶ。
     ///
     /// 渡す値は、成功が `Ok(())`、構築の失敗がそのエラー。断りと取り消しは `DeviceLost`・
-    /// `Unsupported`・`DeviceMismatch`・`InvalidArgument`。
+    /// `Unsupported`・`DeviceMismatch`・`InvalidArgument`・`CapabilityInsufficient`。
     pub fn prepare_compaction(&self, blas: &BlasHandle, callback: PrepareCallback) {
         deliver(self.begin_preparation(blas, callback));
     }
@@ -277,11 +284,14 @@ impl StubRayTracing {
     /// # Errors
     ///
     /// 模擬のロストの後は `DeviceLost`、圧縮できない種類は `Unsupported`、別の device の handle は
-    /// `DeviceMismatch`、知らない handle は `InvalidArgument`。
+    /// `DeviceMismatch`、知らない handle は `InvalidArgument`。handle の照らしの後、能力の取得に
+    /// 失敗した種類は `CapabilityInsufficient`。
     pub fn ready_for_compaction(&self, blas: &BlasHandle) -> Result<bool, ContractError> {
         self.admit_compaction("ready_for_compaction")?;
         let mut state = self.lock();
-        Ok(self.record(&mut state, blas)?.compaction.is_ready())
+        let record = self.record(&mut state, blas)?;
+        self.check_level(READY_FOR_COMPACTION)?;
+        Ok(record.compaction.is_ready())
     }
 
     /// 駆動を模擬し、構築が終わった準備の callback を呼ぶ。
@@ -297,7 +307,7 @@ impl StubRayTracing {
     ///
     /// # Errors
     ///
-    /// 照らしの順は [`Self::ready_for_compaction`] と同じ。準備が完了していなければ
+    /// handle の照らしまでは [`Self::ready_for_compaction`] と同じ。準備が完了していなければ
     /// `InvalidArgument`、識別子が尽きたら `BackendFailure`。
     pub fn compact(&self, blas: &BlasHandle) -> Result<BlasHandle, ContractError> {
         let op = "compact";
@@ -349,6 +359,9 @@ impl StubRayTracing {
             Ok(record) => record,
             Err(error) => return Some((callback, Err(error))),
         };
+        if let Err(error) = self.check_level(PREPARE_COMPACTION) {
+            return Some((callback, Err(error)));
+        }
         match record
             .compaction
             .begin(record.build, record.allow_compaction, callback)
@@ -424,7 +437,9 @@ impl StubRayTracing {
             });
         }
         match self.support {
-            RayTracingSupport::Available | RayTracingSupport::WithoutCompaction => Ok(()),
+            RayTracingSupport::Available
+            | RayTracingSupport::WithoutCompaction
+            | RayTracingSupport::QueryFailed => Ok(()),
             RayTracingSupport::NotSupported
             | RayTracingSupport::NotEnabled
             | RayTracingSupport::SameGpuVulkan => Err(ContractError::Unsupported {
@@ -432,6 +447,20 @@ impl StubRayTracing {
                 backend: self.backend,
             }),
         }
+    }
+
+    /// 操作の入口の鍵が使える段階かを照らす。引数と handle の照らしの後に呼ぶ。
+    fn check_level(&self, feature: FeatureId) -> Result<(), ContractError> {
+        let required = CapabilityLevel::S2;
+        let actual = self.query(feature);
+        if satisfies(actual, required) {
+            return Ok(());
+        }
+        Err(ContractError::CapabilityInsufficient {
+            feature,
+            required,
+            actual,
+        })
     }
 
     /// 払い出す識別子と、その次の値を返す。状態は変えない。
@@ -464,6 +493,7 @@ impl StubRayTracing {
                 },
                 None,
             ),
+            RayTracingSupport::QueryFailed => ProbeOutcome::Failed.to_query(),
         }
     }
 }
@@ -496,7 +526,10 @@ impl Capabilities for StubRayTracing {
                 }
                 _ => self.creation_query(),
             },
-            BLAS_ADDRESS => unsupported(UnsupportedReason::NotSupported, None),
+            BLAS_ADDRESS => match self.support {
+                RayTracingSupport::QueryFailed => self.creation_query(),
+                _ => unsupported(UnsupportedReason::NotSupported, None),
+            },
             _ => UNLISTED_FEATURE_QUERY,
         }
     }
@@ -511,6 +544,8 @@ impl FaultHooks for StubRayTracing {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn stub() -> StubRayTracing {
@@ -554,6 +589,69 @@ mod tests {
         };
         assert_eq!(flag(&allowed), Some(true));
         assert_eq!(flag(&refused), Some(false));
+    }
+
+    fn query_failed() -> StubRayTracing {
+        StubRayTracing::new(BackendKind::Metal, RayTracingSupport::QueryFailed, 7)
+    }
+
+    fn insufficient(feature: FeatureId) -> ContractError {
+        ContractError::CapabilityInsufficient {
+            feature,
+            required: CapabilityLevel::S2,
+            actual: CapabilityLevel::S0,
+        }
+    }
+
+    #[test]
+    fn a_failed_capability_query_refuses_compaction_of_a_known_blas() {
+        let stub = Arc::new(query_failed());
+        // この種類は BLAS を払い出さないので、構築が終わった記録を直に入れる。
+        let mut record = BlasRecord::new(true, BlasCompaction::new());
+        record.build = Some(1);
+        record.result = Some(Ok(64));
+        stub.lock().blases.insert(1, record);
+        let blas = BlasHandle::__backend_new(GENERATION, 1, 7);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let callback = || -> PrepareCallback {
+            let stub = Arc::clone(&stub);
+            let seen = Arc::clone(&seen);
+            Box::new(move |result| {
+                // 錠を持ったまま呼ばれると、ここから戻らない。
+                let _count = stub.created_count();
+                seen.lock().unwrap().push(result);
+            })
+        };
+        let prepared = Err(insufficient(PREPARE_COMPACTION));
+        for calls in 1..=2 {
+            stub.prepare_compaction(&blas, callback());
+            assert_eq!(*seen.lock().unwrap(), vec![prepared.clone(); calls]);
+            assert_eq!(
+                stub.ready_for_compaction(&blas),
+                Err(insufficient(READY_FOR_COMPACTION))
+            );
+        }
+        stub.poll();
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        let mut state = stub.lock();
+        let record = stub.record(&mut state, &blas).unwrap();
+        assert!(!record.compaction.is_ready());
+        assert!(record.compaction.cancel().is_none());
+    }
+
+    #[test]
+    fn a_failed_capability_query_keeps_the_identifiers() {
+        let stub = query_failed();
+        assert_eq!(
+            stub.create_blas(true, || Ok(())).unwrap_err(),
+            insufficient(CREATE_BLAS)
+        );
+        assert_eq!(
+            stub.create_tlas(1, || Ok(())).unwrap_err(),
+            insufficient(CREATE_TLAS)
+        );
+        assert_eq!(stub.lock().next_id, 1);
+        assert_eq!(stub.created_count(), 0);
     }
 
     #[test]
