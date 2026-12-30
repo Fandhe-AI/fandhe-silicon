@@ -312,5 +312,5 @@ dispatch の確かめを試験の枠（`test_frame::judge`）に通す試験 `di
 
 | 節 | 記録の値 → 今の値 | 測ったコマンド |
 | -- | ----------------- | -------------- |
-| バッファの包み（3/5）の操作の表と、完了の条件の確かめ（5/5）の (4) | `Buffer` の `pub fn` は 4 つ → 5 つ。`destroy` が加わり、自身を消費して契約の `destroy` を呼ぶ | `grep -n 'pub fn' crates/upper/src/buffer.rs` |
+| バッファの包み（3/5）の操作の表と、完了の条件の確かめ（5/5）の (4) | `Buffer` の `pub fn` は 4 つ → 5 つ。`destroy` が加わり、自身を消費して契約の `destroy` を呼ぶ。`Buffer` の doctest の行番号（11・23・36）は 14・26・39 になり、`destroy` の 78・89・101 が加わった | `grep -n 'pub fn' crates/upper/src/buffer.rs` |
 | 完了の条件の確かめ（7/7）の (5) | `Buffer` は確保・解放の操作を持たない → 解放は `Buffer::destroy`、確保は `UpperDevice::create_buffer`（契約の `allocate` を呼ぶ） | `grep -n 'pub fn create_buffer\|pub fn destroy' crates/upper/src/device.rs crates/upper/src/buffer.rs` |
