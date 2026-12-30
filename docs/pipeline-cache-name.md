@@ -14,6 +14,7 @@
     - 同じ値には同じ名前を返し、違う値には違う名前を返す。
 - `Device::fingerprint` は `Result<DeviceFingerprint, ContractError>`、`Device::registry_entry_id` は `Result<RegistryEntryId, ContractError>` を返す（`RegistryEntryId` は `crates/core/src/device.rs`。TASK-1417）。
     - 既定の本体は `Unsupported` を返す。
+    - Metal の device の返しは [metal-device-identifiers](./metal-device-identifiers.md) を参照。
     - `ScopedDevice`・`ValidationLayer`・`SharedDevice`・`SharedMetalDevice` は中の device の答えを返す。`ScopedDevice` の記録の行に値は書かない。
 
 ## 契約のキャッシュキーの口との違い
