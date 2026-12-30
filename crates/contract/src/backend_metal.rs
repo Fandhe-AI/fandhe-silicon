@@ -45334,6 +45334,45 @@ mod imp {
             assert_next_submission_completes(&device);
         }
 
+        // REND-94
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn recordings_discarded_after_a_loss_leave_the_table_at_the_next_poll() {
+            // `poll` と `poll_ex` は、device を分けて 1 回ずつ見る。
+            for ex in [false, true] {
+                let device = new_graphics_device();
+                let compute = compute_pipeline(&device);
+                let output = device.allocate(16, usage()).expect("output");
+                let token = submit_compute(&device, &compute, &output);
+                wait(&device, token);
+                let target = color_target(&device);
+                let (color, depth) = depth_targets(&device);
+                let before = device.lock_render_encoders().map.len();
+                let flat = color_encoder(&device, &target);
+                let deep = depth_encoder(&device, &color, &depth);
+                let ids = [flat.__backend_id(), deep.__backend_id()];
+                // 2 つの番号が表にあるかと、表の件数。
+                let listed = || {
+                    let table = device.lock_render_encoders();
+                    (ids.map(|id| table.map.contains_key(&id)), table.map.len())
+                };
+                assert_eq!(listed(), ([true, true], before + 2));
+                device
+                    .enter_lost(DeviceLostReason::Unknown, "render_submit_device_tests")
+                    .expect("enter the lost state");
+                drop(flat);
+                drop(deep);
+                // 捨てただけでは表に残る。
+                assert_eq!(listed(), ([true, true], before + 2));
+                if ex {
+                    assert_eq!(device.poll_ex(token), CompletionStateEx::Lost);
+                } else {
+                    assert_eq!(device.poll(token), CompletionState::Lost);
+                }
+                assert_eq!(listed(), ([false, false], before), "poll_ex: {ex}");
+            }
+        }
+
         /// 描画先からバッファへの写しの中身・順序・拒否・手放しの遅延を確かめる試験（TASK-597 のポインタ）。
         mod target_copies {
             use super::*;
