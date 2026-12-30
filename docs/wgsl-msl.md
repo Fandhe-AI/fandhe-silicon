@@ -97,7 +97,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `OUTSIDE_FIXED` | 個数の決まった配列・ベクトル（構造体の中と、関数の中・`var<private>` の変数） |
 | `OUTSIDE_ELEMENTS` | 長さを書かない配列。負の `i32` と、2 語だけが範囲に入る最後の要素を含む |
 | `OUTSIDE_LOOPS` | 終わる `for`・`while`・`loop` の中の、長さを書かない配列 |
-| `THROUGH_POINTERS` | 関数の中のポインタを通した読み書き（storage のバッファ・関数の中の変数・`var<private>`）。ポインタを作った後で添字の元の変数を書き換える |
+| `THROUGH_POINTERS` | 関数の中のポインタを通した読み書き（storage のバッファ・関数の中の変数・`var<private>`）。ポインタを作った後で添字の元の変数を書き換える。範囲の検査なしは変換だけを照らし、投入しない |
 
 | 試験 | device | 照らすこと |
 | ---- | ------ | ---------- |
