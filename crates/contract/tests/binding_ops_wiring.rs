@@ -1,10 +1,11 @@
-//! Metal・Vulkan・CUDA の device が、束縛の組と配置を作る口を返すことを守る（TASK-152）。
+//! Metal・Vulkan・CUDA・GL の device が、束縛の組と配置を作る口を返すことを守る（TASK-152）。
 //!
-//! 対象はソースの文字列なので feature・target ではゲートしない。口の動きは `src/binding_ops.rs` の試験が照らす。
+//! 対象はソースの文字列なので feature・target ではゲートしない。口の動きは `src/binding_ops.rs` と背後実装ごとの試験が照らす。
 
 const METAL: &str = include_str!("../src/backend_metal.rs");
 const VULKAN: &str = include_str!("../src/backend_vulkan.rs");
 const CUDA: &str = include_str!("../src/backend_cuda.rs");
+const GL: &str = include_str!("../src/backend_gl/device.rs");
 
 const SIGNATURE: &str = "fnbindings(&self)->Option<&dynfandhe_silicon_core::binding::BindingOps>";
 
@@ -26,7 +27,7 @@ fn assert_once(source: &str, body: &str) {
 
 #[test]
 fn each_backend_returns_its_device_as_the_port() {
-    for source in [METAL, VULKAN, CUDA] {
+    for source in [METAL, VULKAN, CUDA, GL] {
         assert_once(source, "{Some(self)}");
     }
 }

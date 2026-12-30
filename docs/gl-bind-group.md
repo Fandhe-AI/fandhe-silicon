@@ -1,6 +1,6 @@
 # GL の背後実装の束縛の組（TASK-2655）
 
-GL の背後実装が、束縛の組の項目を照らして GL に渡す値を選ぶ関数と、組を記録先に設定する関数の所在と、模擬で確かめた動きを置く。
+GL の背後実装の束縛の公開の口と、束縛の組の項目を照らして GL に渡す値を選ぶ関数、組を記録先に設定する関数の所在と、模擬で確かめた動きを置く。
 対応は TASK-2655（private spec 側の記録に従う。ポインタのみ）。
 
 ## 所在
@@ -12,8 +12,31 @@ GL の背後実装が、束縛の組の項目を照らして GL に渡す値を�
 | 作る関数 | `crates/contract/src/backend_gl/device/bind_groups.rs` の `GlDevice::create_bind_group` | 同ファイル |
 | 設定する関数 | 同じファイルの `GlDevice::set_bind_group`。命令（[gl-command-encoder](gl-command-encoder.md)）を記録する | 同ファイル |
 | GL の呼び出し | 無い。組は GL の物を持たないので、破棄する操作も、数を数える所も無い | `a_group_maps_each_kind_to_its_object_without_calling_gl` |
-| 呼ぶ所 | 試験だけ | `grep -rnE '\.(create\|set)_bind_group\(' crates/contract/src/backend_gl` |
+| 作る関数と設定する関数を呼ぶ所 | 試験だけ | `grep -rnE '\.(create\|set)_bind_group\(' crates/contract/src/backend_gl` |
 | 照らさないもの | 束縛の数の上限（[binding-layout-limits-check](binding-layout-limits-check.md)） | 同ファイル |
+
+## 公開の口
+
+`Device::bindings` は `Some` を返し、束縛の組の配置・パイプラインの配置・束縛の組を共通の型で作る（`crates/contract/src/backend_gl/device/bind_groups.rs` の `BindingOps` の実装。本体は `crates/contract/src/binding_ops.rs`）。共通の動きは [contract-binding-types](contract-binding-types.md) の「値を作る操作の口」。GL を呼ばない。
+
+上限と `offset` の整列は照らさない。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 配置と組を作り、作成の 3 つの鍵は `S2` | `the_device_makes_a_layout_a_pipeline_layout_and_a_group` |
+| 別の device の配置と、解放済みのバッファを断る | `a_freed_buffer_and_a_foreign_layout_are_refused` |
+| 3 つの操作は GL を呼ばない | `the_port_calls_no_gl_function` |
+| 描画の口が無く、`COMPUTE` 以外の段を含む配置は `Unsupported` | `a_device_without_graphics_offers_only_the_compute_stage` |
+| 加速構造か外部テクスチャの束縛は、配置の作成でも組の作成でも、足りない機能を載せた `CapabilityInsufficient` | `the_port_names_the_feature_of_a_kind_gl_does_not_have` |
+| ロストの後は `DeviceLost` | `a_lost_device_refuses_the_three_operations` |
+
+GL だけの違い。
+
+| 事実 | 試験 |
+| ---- | ---- |
+| 1 つの種類の slot が 255 個を超えるパイプラインの配置は `InvalidArgument` | `a_pipeline_layout_has_at_most_255_slots_of_one_kind` |
+| GL の buffer を持たないバッファの組は `Unsupported` | `the_port_refuses_a_buffer_without_a_gl_name` |
+| 所有形態が `Shared` の device は開けない（`Unsupported`） | `backend_gl::device::tests::a_request_it_cannot_serve_is_rejected_before_any_call` |
 
 ## GL に渡す値
 

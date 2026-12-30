@@ -1,14 +1,16 @@
 //! GL の device の束縛の組の作成と、記録先への設定（TASK-2655 のポインタ）。
 //!
+//! 公開の口 `BindingOps` は、配置と組を共通の型で作る。`GlDevice` の固有の関数は、GL の内側の型の組を扱う。
 //! 組は GL の物を持たないので、表も破棄の操作も無く、数も数えない。GL は呼ばず、context の順番も取らない。
 
 #![forbid(unsafe_code)]
 
 use fandhe_silicon_core::binding::{
-    BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingDeclaration,
-    BindingResource, BindingType, BufferBindingLimits, BufferBindingType, PipelineLayout,
-    ResolvedBufferBinding, check_sampler_binding, check_storage_texture_binding,
-    check_texture_binding, validate_bind_group_buffers, validate_dynamic_offsets,
+    BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
+    BindingDeclaration, BindingOps, BindingResource, BindingType, BufferBindingLimits,
+    BufferBindingType, PipelineLayout, PipelineLayoutDescriptor, ResolvedBufferBinding,
+    check_sampler_binding, check_storage_texture_binding, check_texture_binding,
+    validate_bind_group_buffers, validate_dynamic_offsets,
 };
 use fandhe_silicon_core::memory::{UsageRole, validate_usage_for_role};
 use fandhe_silicon_core::texture::TextureView;
@@ -16,7 +18,7 @@ use fandhe_silicon_core::texture::TextureView;
 use super::super::bind_group::{
     BindGroup, Bound, BufferTarget, Entry, Resource, image, pair, refused, sampled,
 };
-use super::super::binding::assign_slots;
+use super::super::binding::{assign_slots, declarations};
 use super::super::encoder::Command;
 use super::super::texture::Target;
 use super::textures::ViewValue;
@@ -217,14 +219,7 @@ impl GlDevice {
     ///
     /// エラー: ほかの device のハンドルは `DeviceMismatch`、表に無いハンドルは `InvalidArgument`。
     fn byte_len(&self, handle: &BufferHandle) -> Result<u64, ContractError> {
-        if handle.__backend_device_id() != self.id {
-            return Err(ContractError::DeviceMismatch);
-        }
-        let buffers = self.lock_buffers();
-        let live = buffers.live.get(&handle.__backend_id());
-        live.filter(|buffer| buffer.generation == handle.__backend_generation())
-            .map(|buffer| buffer.byte_len)
-            .ok_or_else(|| unknown("buffer"))
+        crate::binding_ops::BindingHost::live_buffer(self, handle).map(|live| live.byte_len)
     }
 
     /// シェーダーに見せる view の値と、元のテクスチャの target。renderbuffer と既定の framebuffer の view は `InvalidArgument`。
@@ -238,6 +233,83 @@ impl GlDevice {
             .target
             .ok_or_else(|| refused(binding, "is given an image that shaders cannot access"))?;
         Ok((value, target))
+    }
+}
+
+impl crate::binding_ops::BindingHost for GlDevice {
+    fn backend_kind(&self) -> BackendKind {
+        BACKEND
+    }
+
+    fn device_id(&self) -> u64 {
+        self.id
+    }
+
+    fn ensure_not_lost(&self) -> Result<(), ContractError> {
+        self.check_not_lost()
+    }
+
+    fn has_graphics(&self) -> bool {
+        false
+    }
+
+    /// エラー: ほかの device のハンドルは `DeviceMismatch`、表に無いハンドルは `InvalidArgument`。
+    fn live_buffer(
+        &self,
+        handle: &BufferHandle,
+    ) -> Result<crate::binding_ops::LiveBuffer, ContractError> {
+        if handle.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let buffers = self.lock_buffers();
+        let live = buffers.live.get(&handle.__backend_id());
+        live.filter(|buffer| buffer.generation == handle.__backend_generation())
+            .map(|buffer| crate::binding_ops::LiveBuffer {
+                byte_len: buffer.byte_len,
+                usage: buffer.usage,
+            })
+            .ok_or_else(|| unknown("buffer"))
+    }
+}
+
+/// 上限と `offset` の整列は照らさない。
+impl BindingOps for GlDevice {
+    fn create_bind_group_layout(
+        &self,
+        desc: &BindGroupLayoutDescriptor<'_>,
+    ) -> Result<BindGroupLayout, ContractError> {
+        crate::binding_ops::create_bind_group_layout(self, desc)
+    }
+
+    /// 1 つの種類の slot が 255 個を超える配置は `InvalidArgument`。
+    fn create_pipeline_layout(
+        &self,
+        desc: &PipelineLayoutDescriptor<'_>,
+    ) -> Result<PipelineLayout, ContractError> {
+        let layout = crate::binding_ops::create_pipeline_layout(self, desc)?;
+        assign_slots(desc.bind_group_layouts.iter().copied())?;
+        Ok(layout)
+    }
+
+    /// GL の buffer を持たないバッファは `Unsupported`。
+    fn create_bind_group<'a>(
+        &self,
+        desc: &BindGroupDescriptor<'a>,
+    ) -> Result<fandhe_silicon_core::binding::BindGroup<'a>, ContractError> {
+        self.check_not_lost()?;
+        // ほかの device の配置は、種類より先に断る。
+        if desc.layout.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        // 配置の値は誰でも作れるので、GL が持つ種類かをここでも照らす。
+        declarations(desc.layout.entries())?;
+        let group = crate::binding_ops::create_bind_group(self, desc)?;
+        for entry in desc.entries {
+            if let BindingResource::Buffer(binding) = &entry.resource {
+                self.require_gl_buffer(binding.buffer, "create_bind_group")?;
+            }
+        }
+        Ok(group)
     }
 }
 
@@ -272,8 +344,7 @@ mod tests {
     use std::time::Duration;
 
     use fandhe_silicon_core::binding::{
-        BufferBinding, PipelineLayoutDescriptor, SamplerBindingType, ShaderStageSet,
-        TextureSampleType,
+        BufferBinding, SamplerBindingType, ShaderStageSet, TextureSampleType,
     };
     use fandhe_silicon_core::feature_key::{
         FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_EXTERNAL_TEXTURE,
@@ -1334,5 +1405,173 @@ mod tests {
             let token = device.submit_recorded(encoders, &[], &[]).unwrap();
             assert_eq!(token.sequence, 1);
         }
+    }
+
+    /// 公開の口。GL の内側の同じ名前の関数と取り違えないよう、trait を通す。
+    fn ops(device: &GlDevice) -> &dyn BindingOps {
+        device.bindings().expect("the device has the port")
+    }
+
+    /// `visibility` の段の storage buffer を、番号 0 から `count` 件宣言した配置。
+    fn public_layout(
+        device: &GlDevice,
+        visibility: ShaderStageSet,
+        count: u32,
+    ) -> Result<BindGroupLayout, ContractError> {
+        let entries: Vec<_> = (0..count)
+            .map(|n| BindingDeclaration::new(n, visibility, BindingType::buffer(STORAGE)))
+            .collect();
+        ops(device).create_bind_group_layout(&BindGroupLayoutDescriptor::new(&entries))
+    }
+
+    /// 宣言 1 件の配置の組を、公開の口から作る。
+    fn public_group(
+        device: &GlDevice,
+        layout: &BindGroupLayout,
+        buffer: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        let binding = BufferBinding::new(buffer, 0, None);
+        let entries = [BindGroupEntry::new(0, BindingResource::Buffer(binding))];
+        let desc = BindGroupDescriptor::new(layout, &entries);
+        ops(device).create_bind_group(&desc).map(|_| ())
+    }
+
+    fn public_pipeline_layout(
+        device: &GlDevice,
+        layout: &BindGroupLayout,
+    ) -> Result<PipelineLayout, ContractError> {
+        let layouts = [Some(layout)];
+        ops(device).create_pipeline_layout(&PipelineLayoutDescriptor::new(&layouts, 0))
+    }
+
+    fn new_port_device(fixture: &Fixture, ownership: DeviceOwnership) -> Box<dyn Device> {
+        assert!(matches!(ownership, DeviceOwnership::ProductIndependent));
+        Box::new(fixture.open())
+    }
+
+    #[test]
+    fn the_device_makes_a_layout_a_pipeline_layout_and_a_group() {
+        let fixture = Fixture::new();
+        crate::binding_port_checks::makes_a_layout_a_pipeline_layout_and_a_group(
+            |ownership| new_port_device(&fixture, ownership),
+            [DeviceOwnership::ProductIndependent],
+        );
+    }
+
+    #[test]
+    fn a_freed_buffer_and_a_foreign_layout_are_refused() {
+        let fixture = Fixture::new();
+        crate::binding_port_checks::refuses_a_freed_buffer_and_a_foreign_layout(|ownership| {
+            new_port_device(&fixture, ownership)
+        });
+    }
+
+    #[test]
+    fn the_port_calls_no_gl_function() {
+        let fixture = Fixture::new();
+        let device = fixture.open();
+        let buffer = buffer(&device, 64);
+        let ((), calls) = fixture.during(|| {
+            let layout = public_layout(&device, ShaderStageSet::COMPUTE, 1).unwrap();
+            public_pipeline_layout(&device, &layout).unwrap();
+            public_group(&device, &layout, &buffer).unwrap();
+        });
+        assert_eq!(calls, []);
+    }
+
+    #[test]
+    fn a_device_without_graphics_offers_only_the_compute_stage() {
+        let device = Fixture::new().open();
+        assert!(!crate::binding_ops::BindingHost::has_graphics(&device));
+        #[cfg(feature = "graphics")]
+        assert!(device.graphics().is_none());
+        let both = ShaderStageSet::VERTEX | ShaderStageSet::COMPUTE;
+        for visibility in [ShaderStageSet::VERTEX, ShaderStageSet::FRAGMENT, both] {
+            let refused = ContractError::Unsupported {
+                op: "create_bind_group_layout",
+                backend: BACKEND,
+            };
+            assert_eq!(public_layout(&device, visibility, 1).err(), Some(refused));
+        }
+        assert!(public_layout(&device, ShaderStageSet::COMPUTE, 1).is_ok());
+    }
+
+    #[test]
+    fn the_port_names_the_feature_of_a_kind_gl_does_not_have() {
+        let device = Fixture::new().open();
+        let buffer = buffer(&device, 64);
+        for (ty, feature) in [
+            (
+                BindingType::acceleration_structure(false),
+                FEATURE_EXPERIMENTAL_RAY_QUERY,
+            ),
+            (
+                BindingType::acceleration_structure(true),
+                FEATURE_EXPERIMENTAL_RAY_QUERY,
+            ),
+            (BindingType::external_texture(), FEATURE_EXTERNAL_TEXTURE),
+        ] {
+            let declared = [BindingDeclaration::new(0, ShaderStageSet::COMPUTE, ty)];
+            let desc = BindGroupLayoutDescriptor::new(&declared);
+            let made = ops(&device).create_bind_group_layout(&desc).map(|_| ());
+            // 配置の値は、口を通さなくても作れる。
+            let forged = BindGroupLayout::__backend_new(device.id, &desc);
+            let foreign = BindGroupLayout::__backend_new(device.id + 1, &desc);
+            assert_eq!(
+                public_group(&device, &foreign, &buffer),
+                Err(ContractError::DeviceMismatch)
+            );
+            for result in [made, public_group(&device, &forged, &buffer)] {
+                let Err(ContractError::CapabilityInsufficient {
+                    feature: named,
+                    actual,
+                    ..
+                }) = result
+                else {
+                    panic!("{result:?}");
+                };
+                assert_eq!((named, actual), (feature, CapabilityLevel::Unsupported));
+            }
+        }
+    }
+
+    #[test]
+    fn a_lost_device_refuses_the_three_operations() {
+        let device = Fixture::new().open();
+        let buffer = buffer(&device, 64);
+        let layout = public_layout(&device, ShaderStageSet::COMPUTE, 1).unwrap();
+        let lost = device.lose();
+        assert!(matches!(lost, ContractError::DeviceLost { .. }));
+        let results = [
+            public_layout(&device, ShaderStageSet::COMPUTE, 1).map(|_| ()),
+            public_pipeline_layout(&device, &layout).map(|_| ()),
+            public_group(&device, &layout, &buffer),
+        ];
+        assert_eq!(results, [(); 3].map(|()| Err(lost.clone())));
+    }
+
+    #[test]
+    fn the_port_refuses_a_buffer_without_a_gl_name() {
+        let device = Fixture::new().open();
+        let layout = public_layout(&device, ShaderStageSet::COMPUTE, 1).unwrap();
+        let allocate = |map| device.allocate(64, map | BufferUsage::STORAGE).unwrap();
+        let without = allocate(BufferUsage::MAP_WRITE);
+        assert_eq!(
+            public_group(&device, &layout, &without),
+            Err(unsupported("create_bind_group"))
+        );
+        let with = allocate(BufferUsage::MAP_READ);
+        assert_eq!(public_group(&device, &layout, &with), Ok(()));
+    }
+
+    #[test]
+    fn a_pipeline_layout_has_at_most_255_slots_of_one_kind() {
+        let device = Fixture::new().open();
+        let run = |count| {
+            let layout = public_layout(&device, ShaderStageSet::COMPUTE, count).unwrap();
+            public_pipeline_layout(&device, &layout)
+        };
+        assert!(run(255).is_ok());
+        assert_refused(run(256), "more than 255");
     }
 }
