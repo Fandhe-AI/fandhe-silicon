@@ -6,13 +6,15 @@
 
 use std::cell::Cell;
 
+use fandhe_silicon_core::adapter::AdapterLuid;
 use fandhe_silicon_core::error::{ContractError, IdentityMismatchReason};
 use fandhe_silicon_core::execution::{ImportedSemaphoreHandle, SubmitToken};
 use fandhe_silicon_core::interop::{
     ExternalImageDescriptor, ExternalImageFormat, ExternalImageHandle, ExternalImageLayout,
     ExternalImageTiling, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
-    ImportedImageHandle, PhysicalGpuId, check_same_physical_gpu, import_image_checked,
-    import_memory_checked, import_semaphore_checked, import_semaphore_timeline_checked,
+    ImportedImageHandle, PhysicalGpuId, check_same_adapter_luid, check_same_physical_gpu,
+    import_image_checked, import_memory_checked, import_semaphore_checked,
+    import_semaphore_timeline_checked,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 
@@ -441,4 +443,51 @@ fn rejected_image_and_semaphore_handles_close_their_fds() {
     assert_closed(reader);
 
     assert_eq!(backend.counts(), [0, 0, 0, 0]);
+}
+
+/// 同じ値の LUID は `Ok`、8 バイトのどの 1 バイトが違っても引数の順によらず `Mismatch`。
+#[test]
+fn adapter_luids_match_only_when_every_byte_is_equal() {
+    let base = [1, 2, 3, 4, 5, 6, 7, 8];
+    let luid = AdapterLuid::__backend_new(base);
+    let same = AdapterLuid::__backend_new(base);
+    assert_eq!(check_same_adapter_luid(Some(&luid), Some(&same)), Ok(()));
+    for index in 0..base.len() {
+        let mut bytes = base;
+        bytes[index] ^= 1;
+        let other = AdapterLuid::__backend_new(bytes);
+        for (left, right) in [(&luid, &other), (&other, &luid)] {
+            assert_eq!(
+                check_same_adapter_luid(Some(left), Some(right)),
+                Err(ContractError::DeviceIdentityMismatch {
+                    reason: IdentityMismatchReason::Mismatch
+                })
+            );
+        }
+    }
+}
+
+/// どちらかの LUID が無ければ `Undeterminable`。全ゼロの値でも `None` とは一致しない。
+#[test]
+fn a_missing_adapter_luid_is_undeterminable() {
+    let luid = AdapterLuid::__backend_new([0; 8]);
+    for (left, right) in [(None, Some(&luid)), (Some(&luid), None), (None, None)] {
+        assert_eq!(
+            check_same_adapter_luid(left, right),
+            Err(ContractError::DeviceIdentityMismatch {
+                reason: IdentityMismatchReason::Undeterminable
+            })
+        );
+    }
+}
+
+/// ハンドルが LUID を持っていても、`import_memory_checked` は物理 GPU の識別子の一致で取り込みを呼ぶ。
+#[test]
+fn import_memory_checked_does_not_consult_the_exporter_luid() {
+    let backend = CountingBackend::new();
+    let handle = ExternalMemoryHandle::__backend_new(1, false, Some(gpu()))
+        .__backend_with_exporter_luid(AdapterLuid::__backend_new([9; 8]));
+    import_memory_checked(&backend, Some(&gpu()), handle, 16, BufferUsage::STORAGE)
+        .expect("import");
+    assert_eq!(backend.counts(), [1, 0, 0, 0]);
 }
