@@ -87,11 +87,16 @@ fn value_of(
         }
         Judgement::Lost => Value::Lost,
         // 配達できない `Wait` は、破棄の時の「確かめられない」と同じに扱い、内容を読まない。
-        Judgement::Failed | Judgement::Wait => Value::Ready(Err(ContractError::BackendFailure {
-            op: "download_async",
-            backend: super::BACKEND,
-            detail: "completion of a submission using the buffer is not confirmed".into(),
-        })),
+        Judgement::Failed | Judgement::Wait => Value::Ready(Err(unconfirmed_use("download_async"))),
+    }
+}
+
+/// バッファを使った投入の完了を確かめられないときに、読み出し `op` が返す失敗。
+pub(super) fn unconfirmed_use(op: &'static str) -> ContractError {
+    ContractError::BackendFailure {
+        op,
+        backend: super::BACKEND,
+        detail: "completion of a submission using the buffer is not confirmed".into(),
     }
 }
 
@@ -120,14 +125,15 @@ fn judge(
     }
 }
 
-/// バッファを使った投入 `uses` のうち、呼び出しの時点で終わりを確かめていない番号（待ちの失敗の印の付いた番号を含む）。
+/// バッファを使った投入 `uses` のうち、呼び出しの時点で終わりを確かめていない番号と、待ちの失敗の印の付いた番号
+/// （資源を手放した後も含める）。
 ///
 /// そのバッファを使っていない投入は、終わっていなくても失敗していても含めない。
 fn waits_of<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> Vec<u64> {
     uses.sequences
         .iter()
         .copied()
-        .filter(|&sequence| submissions.is_unfinished(sequence))
+        .filter(|&sequence| submissions.is_remembered(sequence))
         .collect()
 }
 

@@ -537,7 +537,9 @@ impl VulkanDevice {
             self.submit_recorded(queue, 1, record, generation, OP)
         })?;
         let unfinished = |used| state.submissions.is_unfinished(used);
-        mark_buffers(&mut buffers.map, used.iter().copied(), sequence, unfinished);
+        mark_buffers(&mut buffers.map, used.iter().copied(), sequence, |used| {
+            state.submissions.is_remembered(used)
+        });
         buffers
             .targets
             .mark_submitted(record.color.id, sequence, unfinished);

@@ -1458,8 +1458,9 @@ impl RawBuffer {
         // この値を消費して解放するまで生きていて、マップも解かない。メモリ型は `HOST_COHERENT` なので flush・
         // invalidate は要らない。借用は `&mut self` に縛られるので、同じ領域への別の参照は同時に存在しない
         // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きと重ならない: 呼ぶのは、コピー・クリアで使った投入が
-        // 全部投入済みの表から外れたか（失敗として外れた投入を含む。待ちの失敗の印の番号は残る）、どの投入も使っていない
-        // バッファだけ。`download_async` の配達は、バッファを使った投入の全部の完了を確かめた後に、写し元として読むためだけに呼ぶ
+        // 全部投入済みの表から外れたか（失敗として外れた投入を含む。待ちの失敗の印の番号は、その投入自身の fence の完了を
+        // 確かめるまで残る）、どの投入も使っていないバッファだけ。`download_async` の配達は、バッファを使った投入の全部の
+        // 完了を確かめた後に、写し元として読むためだけに呼ぶ
         // （投入を待たない長さ 0 では呼ばない）。
         unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.len) }
     }
@@ -1470,8 +1471,9 @@ impl RawBuffer {
 /// `allocate` の途中の失敗（`memory` が `None`）、再利用の一覧に入らなかったバッファ、device の破棄の前に呼ばれる。
 fn destroy_raw_buffer(device: &ash::Device, buffer: vk::Buffer, memory: Option<vk::DeviceMemory>) {
     // SAFETY: `buffer` と `memory` はこの device から作ったもので、呼び出し側が持ち主の値を消費して 1 回だけ渡す。
-    // 呼び出し側は、コピー・クリアで使った投入が全部投入済みの表から外れたバッファ（`free` の保留と回収。描画先からの写しの
-    // 中間のバッファの回収も同じ）、どの投入も使っていないバッファ（投入が通る前に落ちた写しの中間のバッファを含む）、または
+    // 呼び出し側は、コピー・クリアで使った投入が全部、投入済みの表にも待避の表にも残らないバッファ（`free` の保留と回収。
+    // 描画先からの写しの中間のバッファの回収も同じ。待ちの失敗の印の番号は、その投入自身の fence の完了を確かめて待避の表から
+    // 外した後）、どの投入も使っていないバッファ（投入が通る前に落ちた写しの中間のバッファを含む）、または
     // `device_wait_idle` で queue の仕事を待ち終えた後のバッファだけを渡すので、GPU の処理はこの資源を使っていない。バッファを先に破棄してから、結び付けたメモリを解放する。
     unsafe {
         device.destroy_buffer(buffer, None);
@@ -1528,8 +1530,9 @@ fn plan_release(uses: &InFlightUses, unfinished: impl Fn(u64) -> bool) -> Releas
 /// バッファ・描画先・問合せの組・描画の記述子セットの 1 つを使った投入の通し番号の組。使ったことが無ければ空。
 ///
 /// 番号を 1 つだけ覚えると、前の番号の終わりを後の番号の終わりで代えることになる。終わったと分かっていない番号を
-/// 全部覚え、どれか 1 つでも残る間は使用中とする。終わった番号は次に使う投入を足すときに外すので、足した後に持つ数は、
-/// 投入済みの表に残る番号と待ちの失敗の印の番号の数を超えない。
+/// 全部覚え、どれか 1 つでも残る間は使用中とする。終わった番号は次に使う投入を足すときに外す。バッファの組は待ちの
+/// 失敗の印の番号を外さない（`Submissions::is_remembered`）ので、足した後に持つ数は、投入済みの表に残る番号と
+/// 待ちの失敗の印の番号の数を超えない。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct InFlightUses {
     sequences: Vec<u64>,
@@ -1572,11 +1575,19 @@ impl InFlightUses {
 /// バッファを最後に使った投入が、失敗として回収されていれば真。呼ぶ前に `reclaim` しておく。
 ///
 /// 失敗の記録は `Submissions::failed`（失敗した投入ごとに番号 1 つ。device の破棄で捨てる）で、新しい記録は持たない。
-/// 待ちの失敗の印の付いた番号は回収しないので、ここには当たらない（使用中のままで拒まれる）。
+/// 待ちの失敗の印の付いた番号は `failed` に移らないので、ここには当たらない（`Submissions::has_wait_failure` で別に照らす）。
 #[cfg(any(test, feature = "native-blocking-wait"))]
 fn last_use_failed<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> bool {
     uses.newest()
         .is_some_and(|sequence| submissions.failed.contains(&sequence))
+}
+
+/// バッファを使った投入のどれかで `wait_blocking` の待ちが失敗していれば真。資源を手放した後も真。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn any_use_wait_failed<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> bool {
+    uses.sequences
+        .iter()
+        .any(|&used| submissions.has_wait_failure(used))
 }
 
 /// 投入が通った後に、触ったバッファへ通し番号を足す。表に無い識別子は飛ばす。
@@ -1584,11 +1595,11 @@ fn mark_buffers(
     map: &mut BTreeMap<u64, BufferEntry>,
     ids: impl IntoIterator<Item = u64>,
     sequence: u64,
-    unfinished: impl Fn(u64) -> bool,
+    remembered: impl Fn(u64) -> bool,
 ) {
     for id in ids {
         if let Some(entry) = map.get_mut(&id) {
-            entry.uses.add(sequence, &unfinished);
+            entry.uses.add(sequence, &remembered);
         }
     }
 }
@@ -2879,7 +2890,8 @@ struct Submissions<G> {
     failed: BTreeSet<u64>,
     /// `wait_blocking` の待ちが失敗した通し番号と、その呼び出しが返した値。
     wait_failures: BTreeMap<u64, ContractError>,
-    /// 印の付いた番号の資源。`pending` から移し、回収では手放さず、`Drop` が `pending` に戻してから解放する。
+    /// 印の付いた番号の資源。`pending` から移し、回収がその投入自身の fence の完了を確かめたものから手放す。
+    /// 残ったもの（未完了・状態の取得の失敗・device のロスト）は `Drop` が `pending` に戻してから解放する。
     held: BTreeMap<u64, G>,
 }
 
@@ -2921,6 +2933,9 @@ impl<G> Submissions<G> {
     ///
     /// 外した番号まで `watermark` を進め、失敗は番号を `failed` に移す。印の付いた番号は `held` にあって表に無いので、
     /// `watermark` はその番号を越えて進む。
+    ///
+    /// `held` は番号の順に関係なく 1 件ずつ照らし、完了のものだけを外して `release` に渡す。未完了と失敗は残す。
+    /// 印（`wait_failures`）・`watermark`・`failed` は変えない。
     fn reclaim(&mut self, classify: impl Fn(&G) -> GroupState, mut release: impl FnMut(G)) {
         while let Some(entry) = self.pending.first_entry() {
             let sequence = *entry.key();
@@ -2933,6 +2948,17 @@ impl<G> Submissions<G> {
             }
             self.watermark = sequence;
             release(entry.remove());
+        }
+        let completed: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|(_, group)| classify(group) == GroupState::Completed)
+            .map(|(&sequence, _)| sequence)
+            .collect();
+        for sequence in completed {
+            if let Some(group) = self.held.remove(&sequence) {
+                release(group);
+            }
         }
     }
 
@@ -2962,14 +2988,22 @@ impl<G> Submissions<G> {
         }
     }
 
-    /// 通し番号の投入が終わっていないか。呼ぶ前に `reclaim` しておく。
+    /// 通し番号の投入が使用中か（終わりを確かめていないか）。呼ぶ前に `reclaim` しておく。
     ///
-    /// 表に残る番号（回収が先頭で止まった後ろの完了したものを含む）と、`wait_blocking` の待ちが失敗した番号は真。
-    /// 回収済み・失敗として回収した番号は偽。
+    /// 表に残る番号（回収が先頭で止まった後ろの完了したものを含む）と、待避した資源の残る番号は真。回収済み・失敗として
+    /// 回収した番号と、待避した後に完了を確かめて手放した番号は偽。
     fn is_unfinished(&self, sequence: u64) -> bool {
-        self.pending.contains_key(&sequence)
-            || self.held.contains_key(&sequence)
-            || self.wait_failures.contains_key(&sequence)
+        self.pending.contains_key(&sequence) || self.held.contains_key(&sequence)
+    }
+
+    /// `wait_blocking` の待ちが失敗した番号か。資源を手放した後も真のまま。
+    fn has_wait_failure(&self, sequence: u64) -> bool {
+        self.wait_failures.contains_key(&sequence)
+    }
+
+    /// バッファが使った投入の番号を覚えておくか。使用中の番号と、待ちが失敗した番号（後の読み出しが値を決めるのに使う）。
+    fn is_remembered(&self, sequence: u64) -> bool {
+        self.is_unfinished(sequence) || self.has_wait_failure(sequence)
     }
 
     /// 終わりを確かめていない通し番号を昇順で返す。表に残る番号と、`wait_blocking` の待ちが失敗した番号。
@@ -3018,7 +3052,8 @@ impl<G> Submissions<G> {
 
     /// `wait_blocking` の待ちが失敗した番号に印を付ける。印を付けた番号には、最初に付けた値を持ち続ける。
     ///
-    /// その番号の資源は表から `held` に移し、`Drop` まで手放さない。後ろの番号の回収は続く。
+    /// その番号の資源は表から `held` に移し、その投入自身の fence の完了を `reclaim` が確かめるまで手放さない。
+    /// 後ろの番号の回収は続く。
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn mark_wait_failure(&mut self, sequence: u64, error: ContractError) {
         if let Some(group) = self.pending.remove(&sequence) {
@@ -4797,6 +4832,9 @@ impl MemoryOps for VulkanDevice {
     /// バッファを最後に使った投入が呼ぶ前に失敗して終わっていた場合もこれに当たる（Vulkan で投入が失敗として終わるのは
     /// device のロストだけで、入口の照らしが fence の状態を取得する）。入口の照らしの後、この呼び出しの中の回収で
     /// その失敗が分かったときも、内容を返さずに `DeviceLost` を返す。長さ 0 の読み出しは回収の結果を見ない。
+    ///
+    /// `wait_blocking` の待ちが失敗した投入が使ったバッファは、その投入の完了を確かめるまでは使用中で `InvalidArgument`、
+    /// 確かめた後は内容を返さずに `download_async` と同じ `BackendFailure`（後の投入が成功していても同じ。長さ 0 は除く）。
     #[cfg(feature = "native-blocking-wait")]
     fn download_blocking(
         &self,
@@ -4824,16 +4862,25 @@ impl MemoryOps for VulkanDevice {
         )?;
         // 入口の照らしの後に device が失われると、上の使用中の照らしの回収で最後の使いの失敗が分かる。番号を持たない
         // バッファでは錠を取らない。
-        if start != end
-            && entry.uses.newest().is_some()
-            && last_use_failed(&self.lock_submit().submissions, &entry.uses)
-        {
-            // ロストへ移る所は利用者の通知先を呼ぶので、錠を放してから。
-            drop(guard);
-            self.settle_observed_loss()?;
-            return Err(ContractError::DeviceLost {
-                generation: self.current_generation(),
-            });
+        if start != end && entry.uses.newest().is_some() {
+            let (last_failed, wait_failed) = {
+                let state = self.lock_submit();
+                (
+                    last_use_failed(&state.submissions, &entry.uses),
+                    any_use_wait_failed(&state.submissions, &entry.uses),
+                )
+            };
+            if last_failed || (wait_failed && self.loss_seen.load(Ordering::Acquire)) {
+                // ロストへ移る所は利用者の通知先を呼ぶので、錠を放してから。
+                drop(guard);
+                self.settle_observed_loss()?;
+                return Err(ContractError::DeviceLost {
+                    generation: self.current_generation(),
+                });
+            }
+            if wait_failed {
+                return Err(readback::unconfirmed_use("download_blocking"));
+            }
         }
         Ok(entry.raw.bytes_mut()[start..end].to_vec())
     }
@@ -5809,7 +5856,7 @@ impl VulkanDevice {
             &mut buffers.map,
             jobs.iter().flatten().flat_map(TransferJob::buffer_ids),
             sequence,
-            |used| state.submissions.is_unfinished(used),
+            |used| state.submissions.is_remembered(used),
         );
         #[cfg(feature = "graphics")]
         copies.commit(buffers, sequence, state);
@@ -6103,7 +6150,8 @@ impl CommandQueue for VulkanDevice {
     /// 待った後は、完了なら回収して `Ok`、`TIMEOUT` は `Timeout`、`ERROR_DEVICE_LOST` は `DeviceLost`（device はロストへ移り、
     /// 世代を取り直す）、ほかの失敗は
     /// `BackendFailure` を返して番号に印を付ける（印を付けるかは `WaitFailure` の型で決める）。印の付いた番号の資源は
-    /// 表から外して `Drop` まで持ち、後ろの番号の回収は続ける。どの結果でも、投入済みの表の錠を放してから解放の保留を回収する。
+    /// 表から外して持ち、後の回収がその投入自身の fence の完了を確かめたら手放す（使ったバッファは使用中でなくなる）。
+    /// device のロストと状態の取得の失敗では `Drop` まで持つ。後ろの番号の回収は続ける。印の値は、手放した後も変わらない。どの結果でも、投入済みの表の錠を放してから解放の保留を回収する。
     #[cfg(feature = "native-blocking-wait")]
     fn wait_blocking(
         &self,
@@ -10050,7 +10098,7 @@ mod wait_value_tests {
     fn a_marked_number_is_held_aside_and_later_numbers_are_reclaimed() {
         let mut table = Submissions::<FakeGroup>::new();
         let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Completed)));
-        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Completed)));
+        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Pending)));
         let _ = table.issue(|| Ok(FakeGroup(3, GroupState::Completed)));
         table.mark_wait_failure(2, other_failure());
         let mut released = Vec::new();
@@ -10063,6 +10111,55 @@ mod wait_value_tests {
         assert_eq!(table.wait_step(2, 1), WaitStep::Failed(other_failure()));
         assert_eq!(table.state_of(3, fake_state), CompletionState::Complete);
         assert_eq!(table.wait_step(3, 1), WaitStep::Done);
+    }
+
+    /// 待避した資源は、その投入自身が完了したときに 1 回だけ手放す。ほかの投入の完了では手放さない。
+    #[test]
+    fn a_held_submission_is_released_once_its_own_fence_completes() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Pending)));
+        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Completed)));
+        table.mark_wait_failure(1, other_failure());
+        let mut released = Vec::new();
+        table.reclaim(fake_state, |group| released.push(group.0));
+        assert_eq!(released, vec![2]);
+        assert!(table.is_unfinished(1));
+        assert_eq!(table.state_of(1, fake_state), CompletionState::Lost);
+        assert_eq!(table.unfinished_sequences(), vec![1]);
+
+        let done = |_: &FakeGroup| GroupState::Completed;
+        table.reclaim(done, |group| released.push(group.0));
+        table.reclaim(done, |group| released.push(group.0));
+        table.restore_held();
+        assert_eq!(released, vec![2, 1]);
+        assert!(table.pending.is_empty());
+        assert!(!table.is_unfinished(1));
+        assert!(table.is_remembered(1) && table.has_wait_failure(1));
+        assert!(!table.is_remembered(2));
+        // 値は手放す前と同じ。
+        assert_eq!(table.state_of(1, done), CompletionState::Lost);
+        assert_eq!(table.wait_step(1, 1), WaitStep::Failed(other_failure()));
+        assert_eq!(table.unfinished_sequences(), vec![1]);
+    }
+
+    /// device のロストと、状態の取得の失敗では手放さない。
+    #[test]
+    fn a_held_submission_stays_on_loss_or_a_failed_status_query() {
+        for code in [
+            vk::Result::ERROR_DEVICE_LOST,
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+        ] {
+            let mut table = Submissions::<FakeGroup>::new();
+            let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Pending)));
+            table.mark_wait_failure(1, other_failure());
+            table.reclaim(
+                |_| group_state_of(Err(code)),
+                |_| panic!("released on {code:?}"),
+            );
+            assert!(table.is_unfinished(1), "{code:?}");
+            assert_eq!(table.held.len(), 1, "{code:?}");
+        }
     }
 
     #[test]
@@ -11541,6 +11638,29 @@ mod in_flight_uses_tests {
         assert_eq!(pending.take_finished(|_| false), vec!['a']);
     }
 
+    /// 待避した投入が完了すると使用中でなくなるが、バッファの組は次の投入を足した後も印の番号を覚える。
+    #[test]
+    fn a_completed_held_use_is_free_but_still_remembered() {
+        let mut subs = Submissions::<GroupState>::new();
+        subs.issue(|| Ok(GroupState::Pending)).unwrap();
+        subs.mark_wait_failure(1, unsupported("wait_blocking"));
+        let mut map = BTreeMap::from([(1, entry(1, &[1]))]);
+        assert!(map[&1].uses.in_use(|s| subs.is_unfinished(s)));
+        subs.reclaim(|_| GroupState::Completed, |_| {});
+        assert!(!map[&1].uses.in_use(|s| subs.is_unfinished(s)));
+        assert_eq!(
+            plan_release(&map[&1].uses, |s| subs.is_unfinished(s)),
+            ReleaseStep::Now
+        );
+        subs.issue(|| Ok(GroupState::Completed)).unwrap();
+        mark_buffers(&mut map, [1], 2, |s| subs.is_remembered(s));
+        assert_eq!(map[&1].uses.sequences, [1, 2]);
+        subs.reclaim(|state| *state, |_| {});
+        assert!(!map[&1].uses.in_use(|s| subs.is_unfinished(s)));
+        assert!(any_use_wait_failed(&subs, &map[&1].uses));
+        assert!(!any_use_wait_failed(&subs, &uses(&[2])));
+    }
+
     /// 待ちの失敗の印の番号は、後の番号の投入が回収された後も使用中に数える。
     #[test]
     fn a_marked_wait_failure_keeps_the_use_after_later_ones_are_reclaimed() {
@@ -11881,6 +12001,159 @@ mod device_wide_device_tests {
                 assert!(started.elapsed() < GATE_EXPIRY);
                 assert_eq!(d.open_gate(), Ok(()));
             }
+        });
+    }
+
+    fn inject(d: &VulkanDevice, call: &'static str, code: vk::Result) {
+        d.injected_results.lock().unwrap().insert(call, code);
+    }
+
+    fn clear(d: &VulkanDevice) {
+        d.injected_results.lock().unwrap().clear();
+    }
+
+    /// 全バイトが `byte` の、写し元にも写し先にもなる 64 バイトのバッファ。
+    fn filled(d: &VulkanDevice, byte: u8) -> BufferHandle {
+        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let buffer = d.allocate(64, usage).expect("allocate");
+        assert_eq!(d.upload(&buffer, 0, &[byte; 64]), Ok(()));
+        buffer
+    }
+
+    /// `src` を `dst` へ写す投入。
+    fn submit_copy(d: &VulkanDevice, src: &BufferHandle, dst: &BufferHandle) -> SubmitToken {
+        let mut encoder = d.create_encoder();
+        assert_eq!(
+            d.copy_buffer_to_buffer(&mut encoder, src, 0, dst, 0, 64),
+            Ok(())
+        );
+        d.submit(encoder, &[]).expect("submit")
+    }
+
+    type Delivered = Arc<Mutex<Option<Result<Vec<u8>, ContractError>>>>;
+
+    /// 呼び出しの中で配達される `download_async` の値。
+    fn read_async(d: &VulkanDevice, buffer: &BufferHandle) -> Result<Vec<u8>, ContractError> {
+        let seen = Delivered::default();
+        let sink = Arc::clone(&seen);
+        d.download_async(
+            buffer,
+            0,
+            64,
+            Box::new(move |value| *sink.lock().unwrap() = Some(value)),
+        );
+        let value = seen.lock().unwrap().take();
+        value.expect("delivered in the call")
+    }
+
+    fn unconfirmed(op: &'static str) -> ContractError {
+        ContractError::BackendFailure {
+            op,
+            backend: BackendKind::Vulkan,
+            detail: "completion of a submission using the buffer is not confirmed".into(),
+        }
+    }
+
+    fn held_count(d: &VulkanDevice) -> usize {
+        d.lock_submit().submissions.held.len()
+    }
+
+    /// 門で止めた写しの投入の待ちを失敗させ、値を返す。
+    fn fail_wait(d: &VulkanDevice, token: SubmitToken) -> Result<(), ContractError> {
+        inject(d, "wait_for_fences", vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        let failure = d.wait_blocking(token, Some(Duration::ZERO));
+        clear(d);
+        assert!(matches!(failure, Err(ContractError::BackendFailure { .. })));
+        failure
+    }
+
+    /// 待ちに失敗した投入が使ったバッファは、その投入の完了を確かめるまで使用中で、確かめた後に使える。投入の待ち・
+    /// `poll`・`download_async`・`poll_device`・`wait_device` の値は前後で同じで、`download_blocking` は
+    /// `InvalidArgument` から `download_async` と同じ失敗になる。状態の取得の失敗では使用中のまま。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_failed_wait_frees_the_buffers_after_the_fence_completes_and_keeps_the_values() {
+        within(|| {
+            let d = open();
+            let (src, dst) = (filled(&d, 7), filled(&d, 1));
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = submit_copy(&d, &src, &dst);
+            let failure = fail_wait(&d, token);
+            let values = |failure: &Result<(), ContractError>| {
+                assert_eq!(d.wait_blocking(token, None), *failure);
+                assert_eq!(d.poll(token), CompletionState::Lost);
+                assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+                assert_eq!(d.wait_device(Some(LIMIT)), *failure);
+                for buffer in [&src, &dst] {
+                    assert_eq!(read_async(&d, buffer), Err(unconfirmed("download_async")));
+                }
+            };
+            values(&failure);
+            for buffer in [&src, &dst] {
+                assert!(matches!(
+                    d.download_blocking(buffer, 0, 64),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+                assert!(matches!(
+                    d.upload(buffer, 0, &[2; 64]),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+            }
+            assert_eq!(held_count(&d), 1);
+
+            // 後の投入の待ちが成功した時点で、先の投入の fence も signal されている。状態の取得が失敗する間は手放さない。
+            inject(&d, "get_fence_status", vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+            assert_eq!(d.open_gate(), Ok(()));
+            let later = submit_empty(&d);
+            assert_eq!(d.wait_blocking(later, None), Ok(()));
+            assert!(matches!(
+                d.upload(&dst, 0, &[2; 64]),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            assert_eq!(held_count(&d), 1);
+            clear(&d);
+
+            for buffer in [&src, &dst] {
+                assert_eq!(
+                    d.download_blocking(buffer, 0, 64),
+                    Err(unconfirmed("download_blocking"))
+                );
+            }
+            assert_eq!(held_count(&d), 0);
+            values(&failure);
+
+            // 後の投入が全体を上書きして成功しても、読み出しは失敗のまま。
+            assert_eq!(d.upload(&src, 0, &[3; 64]), Ok(()));
+            let overwrite = submit_copy(&d, &src, &dst);
+            assert_eq!(d.wait_blocking(overwrite, None), Ok(()));
+            assert_eq!(
+                d.download_blocking(&dst, 0, 64),
+                Err(unconfirmed("download_blocking"))
+            );
+            assert_eq!(read_async(&d, &dst), Err(unconfirmed("download_async")));
+            d.free(src);
+            d.free(dst);
+        });
+    }
+
+    /// 完了の後に状態の取得が `VK_ERROR_DEVICE_LOST` を返す投入は、破棄まで持つ。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_failed_wait_keeps_the_submission_when_the_device_is_lost() {
+        within(|| {
+            let d = open();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = submit_empty(&d);
+            fail_wait(&d, token).unwrap_err();
+            inject(&d, "get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+            assert_eq!(d.open_gate(), Ok(()));
+            // 差し込みは本物の fence が完了したときだけ効くので、ロストの印が立てば完了の後。
+            while !d.loss_seen.load(Ordering::Acquire) {
+                d.reclaim_submitted(&mut d.lock_submit());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(held_count(&d), 1);
+            clear(&d);
         });
     }
 
