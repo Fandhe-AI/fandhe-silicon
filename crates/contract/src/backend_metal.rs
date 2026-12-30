@@ -5471,6 +5471,7 @@ fn check_attachment_formats<T: PartialEq>(
     target_color: &T,
     pipeline_depth: Option<&T>,
     target_depth: Option<&T>,
+    _name: impl Fn(&T) -> &'static str,
 ) -> Result<(), ContractError> {
     let cause = if pipeline_color != target_color {
         "the pipeline and the recording differ in color format"
@@ -6399,49 +6400,71 @@ mod render_draw_tests {
         assert!(!m.starts_with("draw: "), "{m}");
     }
 
+    /// 形式の代わりに名前そのものを照らすときの、名前を返す関数。
+    fn own_name(format: &&'static str) -> &'static str {
+        format
+    }
+
+    fn formats(
+        op: &'static str,
+        color: (&'static str, &'static str),
+        depth: (Option<&'static str>, Option<&'static str>),
+    ) -> Result<(), ContractError> {
+        check_attachment_formats(
+            op,
+            &color.0,
+            &color.1,
+            depth.0.as_ref(),
+            depth.1.as_ref(),
+            own_name,
+        )
+    }
+
     #[test]
     fn formats_accept_matching_pairs() {
-        assert!(check_attachment_formats("draw", &1_u32, &1, None, None).is_ok());
-        assert!(check_attachment_formats("draw", &1_u32, &1, Some(&2), Some(&2)).is_ok());
+        let color = ("Rgba8Unorm", "Rgba8Unorm");
+        let depth = Some("Depth32Float");
+        assert!(formats("draw", color, (None, None)).is_ok());
+        assert!(formats("draw", color, (depth, depth)).is_ok());
     }
 
     #[test]
     fn formats_reject_each_cause() {
-        let m = msg(check_attachment_formats("draw", &1_u32, &2, None, None));
-        assert!(m.starts_with("draw: ") && m.contains("color"), "{m}");
-        let m = msg(check_attachment_formats(
-            "draw_ex",
-            &1_u32,
-            &1,
-            Some(&2),
-            None,
-        ));
+        let same = ("Rgba8Unorm", "Rgba8Unorm");
+        for (pipeline, recording) in [("Rgba8Unorm", "Bgra8Unorm"), ("Bgra8Unorm", "Rgba8Unorm")] {
+            let m = msg(formats("draw", (pipeline, recording), (None, None)));
+            assert!(m.starts_with("draw: ") && m.contains("color"), "{m}");
+            assert!(m.contains(&format!("pipeline {pipeline}")), "{m}");
+            assert!(m.contains(&format!("recording {recording}")), "{m}");
+        }
+        let m = msg(formats("draw_ex", same, (Some("Depth32Float"), None)));
         assert!(
             m.starts_with("draw_ex: ") && m.contains("no depth attachment"),
             "{m}"
         );
-        let m = msg(check_attachment_formats("draw", &1_u32, &1, None, Some(&2)));
+        let m = msg(formats("draw", same, (None, Some("Depth32Float"))));
         assert!(m.contains("no depth format"), "{m}");
-        let m = msg(check_attachment_formats(
-            "draw",
-            &1_u32,
-            &1,
-            Some(&2),
-            Some(&3),
-        ));
-        assert!(m.contains("depth format") && m.contains("differ"), "{m}");
+        for (pipeline, recording) in [("DepthA", "DepthB"), ("DepthB", "DepthA")] {
+            let m = msg(formats("draw", same, (Some(pipeline), Some(recording))));
+            assert!(m.contains("depth format") && m.contains("differ"), "{m}");
+            assert!(m.contains(&format!("pipeline {pipeline}")), "{m}");
+            assert!(m.contains(&format!("recording {recording}")), "{m}");
+        }
     }
 
     #[test]
     fn formats_report_color_first() {
-        let m = msg(check_attachment_formats(
+        let m = msg(formats(
             "draw",
-            &1_u32,
-            &2,
-            Some(&2),
-            Some(&3),
+            ("Rgba8Unorm", "Bgra8Unorm"),
+            (Some("DepthA"), Some("DepthB")),
         ));
         assert!(m.contains("color"), "{m}");
+        assert!(
+            m.contains("pipeline Rgba8Unorm") && m.contains("recording Bgra8Unorm"),
+            "{m}"
+        );
+        assert!(!m.contains("DepthA") && !m.contains("DepthB"), "{m}");
     }
 
     struct Probe {
@@ -33051,6 +33074,7 @@ mod imp {
                         &found.color.pixelFormat(),
                         pipeline_depth.as_ref(),
                         target_depth.as_ref(),
+                        |_| "unknown",
                     )?;
                     check_requirements(self, pipeline.__backend_requirements())
                 },
