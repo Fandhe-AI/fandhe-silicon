@@ -102,6 +102,9 @@ type ShaderSource = unsafe extern "system" fn(
     texts: *const *const c_char,
     lengths: *const i32,
 );
+/// `glGetShaderInfoLog`。
+type GetInfoLog =
+    unsafe extern "system" fn(name: u32, capacity: i32, length: *mut i32, log: *mut c_char);
 /// `glAttachShader`。
 type AttachShader = unsafe extern "system" fn(program: u32, shader: u32);
 /// `glCompileShader`・`glLinkProgram`・`glDeleteShader`・`glDeleteProgram`。
@@ -513,6 +516,8 @@ pub(super) enum ShaderStage {
     Vertex = 0x8B31,
     /// `GL_FRAGMENT_SHADER`。
     Fragment = 0x8B30,
+    /// `GL_COMPUTE_SHADER`。GL 4.3 か GLES 3.1 以上の context が受ける。
+    Compute = 0x91B9,
 }
 
 /// 作ったシェーダーの名前。扱いは `VertexArray` と同じ。
@@ -709,6 +714,8 @@ pub(super) struct FunctionPointers {
     pub(super) get_shaderiv: GetStatus,
     /// `glDeleteShader`。
     pub(super) delete_shader: ByName,
+    /// `glGetShaderInfoLog`。
+    pub(super) get_shader_info_log: GetInfoLog,
     /// `glCreateProgram`。
     pub(super) create_program: CreateProgram,
     /// `glAttachShader`。
@@ -1613,6 +1620,43 @@ impl<'c> Current<'c> {
         }
         self.call_named(NamedCall::CompileShader, shader.0);
         self.succeeded(Status::Compile, shader.0)
+    }
+
+    /// `shader` のコンパイルの記録を返す。長くても `MESSAGE_BODY_LIMIT` バイトで、記録が無いか書かれなければ空。
+    pub(super) fn shader_info_log(&self, shader: &Shader) -> String {
+        // 終端の NUL の分を 1 バイト足す。
+        let mut buffer = [0_u8; MESSAGE_BODY_LIMIT + 1];
+        let mut reported = 0_i32;
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let Ok(capacity) = i32::try_from(buffer.len()) else {
+                    return String::new();
+                };
+                // SAFETY: context は current（`Current::new` の条件）。`reported` は書ける `i32` を 1 つ、第 4 引数は
+                // `capacity` バイトを書ける配列の先頭を指し、どちらも呼び出しの間生きている。GL は終端を含めて `capacity`
+                // バイトより多くは書かず、ポインタを残さない。書かれない分は 0 のままで、未初期化の読みは無い。
+                unsafe {
+                    (functions.0.get_shader_info_log)(
+                        shader.0.get(),
+                        capacity,
+                        &raw mut reported,
+                        buffer.as_mut_ptr().cast::<c_char>(),
+                    );
+                }
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                reported = simulation
+                    .answer(Call::Gl(GlCall::GetShaderInfoLog), shader.0.to_string())
+                    .map_or(0, |value| {
+                        u32::try_from(value)
+                            .expect("a length fits in u32")
+                            .cast_signed()
+                    });
+                simulation.copy_info_log(&mut buffer);
+            }
+        }
+        bounded_log(&buffer, reported)
     }
 
     /// シェーダーを消す。プログラムに付いている間は、プログラムが消えるまで残る。
@@ -2730,6 +2774,23 @@ fn replaced(text: CString) -> String {
     text.to_string_lossy().into_owned()
 }
 
+/// GL が書いた記録を文字列にする。
+///
+/// `reported`（GL が返す、終端を除く長さ）は信じない。負なら空、上限を超えれば上限にする。長さの中に NUL が
+/// あれば、最初の NUL の手前で切る。UTF-8 でないバイトは置き換え文字にし、置き換えで上限を超えた分は文字の境界で切る。
+fn bounded_log(buffer: &[u8], reported: i32) -> String {
+    let length = usize::try_from(reported).unwrap_or(0).min(buffer.len());
+    let (written, _) = buffer.split_at(length);
+    let written = written.split(|&byte| byte == 0).next().unwrap_or_default();
+    let mut log = String::from_utf8_lossy(written).into_owned();
+    let mut end = log.len().min(MESSAGE_BODY_LIMIT);
+    while !log.is_char_boundary(end) {
+        end -= 1;
+    }
+    log.truncate(end);
+    log
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
@@ -2764,6 +2825,8 @@ mod tests {
         static MAP_FAILS: Cell<bool> = const { Cell::new(false) };
         /// 立てると `unmap_of` は偽を返す。
         static CORRUPTED: Cell<bool> = const { Cell::new(false) };
+        /// `info_log_of` が書く記録と、返す長さ。
+        static INFO_LOG: Cell<(&'static [u8], i32)> = const { Cell::new((b"", 0)) };
         /// 書きの対応付けの先。
         static WRITTEN: Cell<[u8; 8]> = const { Cell::new([0; 8]) };
     }
@@ -2997,6 +3060,28 @@ mod tests {
         if let Some(status) = INTEGER.get() {
             // SAFETY: `Current::succeeded` だけが呼び、生きている `i32` 1 つを渡す。
             unsafe { value.write(status) };
+        }
+    }
+
+    /// `glGetShaderInfoLog` の模擬。`INFO_LOG` の記録を `log` へ書き、長さを `length` へ書く。
+    ///
+    /// # Safety
+    ///
+    /// `length` は書き込める `i32` を 1 つ指し、`log` は `capacity` バイトを書き込めること。
+    unsafe extern "system" fn info_log_of(
+        name: u32,
+        capacity: i32,
+        length: *mut i32,
+        log: *mut c_char,
+    ) {
+        receive(format!("info log {name} {capacity}"));
+        let (text, reported) = INFO_LOG.get();
+        let written = text.len().min(usize::try_from(capacity).unwrap());
+        // SAFETY: `Current::shader_info_log` だけが呼び、生きている `i32` 1 つと `capacity` バイトの配列を渡す。
+        // 書くのは `capacity` 以下で、写し元は別の領域。
+        unsafe {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), log.cast::<u8>(), written);
+            length.write(reported);
         }
     }
 
@@ -3323,6 +3408,7 @@ mod tests {
                 compile_shader: by_name_of::<1>,
                 get_shaderiv: status_of::<1>,
                 delete_shader: by_name_of::<2>,
+                get_shader_info_log: info_log_of,
                 create_program: create_program_of,
                 attach_shader: attach_shader_of,
                 link_program: by_name_of::<3>,
@@ -3954,6 +4040,48 @@ mod tests {
                 "named 4 23",
             ]
         );
+    }
+
+    // 渡す容量は上限に終端の 1 を足した値。返った長さの分だけを読む。
+    #[test]
+    fn the_driver_info_log_is_read_up_to_the_reported_length() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(21);
+        let shader = gl.create_shader(ShaderStage::Compute).unwrap();
+        for (reported, expected) in [(3, "0:1"), (0, ""), (-1, "")] {
+            INFO_LOG.set((b"0:1 rest", reported));
+            assert_eq!(gl.shader_info_log(&shader), expected, "{reported}");
+        }
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "create shader 0x91B9",
+                "info log 21 4097",
+                "info log 21 4097",
+                "info log 21 4097",
+            ]
+        );
+    }
+
+    // 返る長さは信じず、置き換え文字で伸びても上限のバイト数を超えない。
+    #[test]
+    fn a_log_is_bounded_and_keeps_to_character_boundaries() {
+        let buffer = [b'x'; MESSAGE_BODY_LIMIT + 1];
+        let over = i32::try_from(MESSAGE_BODY_LIMIT + 1).unwrap();
+        for reported in [over, i32::MAX] {
+            assert_eq!(bounded_log(&buffer, reported).len(), MESSAGE_BODY_LIMIT);
+        }
+        for negative in [-1, i32::MIN] {
+            assert_eq!(bounded_log(&buffer, negative), "", "{negative}");
+        }
+        assert_eq!(bounded_log(b"ab", 100), "ab");
+        assert_eq!(bounded_log(b"ab\0cd\0", 6), "ab");
+        assert_eq!(bounded_log(b"\0cd", 3), "");
+        assert_eq!(bounded_log(b"a\xffb", 3), "a\u{fffd}b");
+        let invalid = [0xff_u8; MESSAGE_BODY_LIMIT];
+        let log = bounded_log(&invalid, i32::try_from(invalid.len()).unwrap());
+        assert_eq!(log, "\u{fffd}".repeat(MESSAGE_BODY_LIMIT / 3));
     }
 
     #[test]
