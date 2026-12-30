@@ -529,12 +529,8 @@ fn metal_wgsl_cache_key(
 ///
 /// MSL の 4 つの入力（`Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`）と `Wgsl` で `Some` を返し、
 /// ほかの入力と、知らない数学モード・関数の精度・定数の値の型を含む入力は `None` を返す。
-/// `Wgsl` の欄は `metal_wgsl_cache_key`。以下は MSL の 4 つの入力の欄。
-/// `compiler_id` は `"metal"`、`target` は `"metal-msl"`、`source_hash` はソースの `sha256_u64`。
-/// `options_hash` は、`Msl`・`MslSpecialized` が `fast-math(default)`、`MslWithOptions` が `math_mode=<語>`、
-/// `MslSpecializedWithOptions` が `math_mode=<語>;float_functions=<語>` の `sha256_u64`。
-/// `specialization_hash` は `specialization_tag` の `sha256_u64`。`compiler_version` と `driver_version` は
-/// どちらも `version`（`cache_key_version` の値）。`bounds_checked` は引数の値。
+/// `version` は `cache_key_version` の値、`bounds_checked` は引数の値がそのまま入る。
+/// `Wgsl` の欄は `metal_wgsl_cache_key`、MSL の入力の欄は `docs/pipeline-cache-key.md`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn metal_cache_key(
     input: &PipelineInput<'_>,
