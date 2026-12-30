@@ -8,7 +8,7 @@
 //! 小さな行列積の試験の入力と形の表は `small_matmul_inputs`、CPU の参照は `small_matmul_reference`（TASK-2172）。
 //! ブレンドの式の値の CPU の参照は `blend_reference`（feature `graphics` もあるときだけ。TASK-2236）。
 //! 点・線・三角形の塗る画素の CPU の参照の描画は `raster_reference`（feature `graphics` もあるときだけ。TASK-2222）。
-//! 整数と正規化の頂点形式の値の CPU の参照は `vertex_reference`（feature `graphics` もあるときだけ。TASK-2212）。
+//! 頂点形式の値の CPU の参照は `vertex_reference`（feature `graphics` もあるときだけ。TASK-2212）。
 //! 門の行の形に特殊値の 13 ケースを置いた入力と、流して比べる枠は `gemm_special_inputs`（TASK-1014）。
 //! 行列積の性能の run の 1 セルの枠は `gemm_perf`（TASK-1065）。
 //! 比べ方の追加（後続の作業）は、このモジュール配下にファイルを足して `pub mod` で束ねる。
