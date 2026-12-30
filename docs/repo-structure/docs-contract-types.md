@@ -41,6 +41,7 @@
 ├── docs/stub-device-supplements.md  # 試験用の device の今の値の補い（TASK-156）
 ├── docs/contract-memory-types.md  # バッファ・メモリ操作の公開の型の所在と、本リポの現状の事実・現状の形（2/6）・試験（3/6）・試験（4/6）・試験（5/6）・完了の条件の確かめ（6/6）（TASK-308）・コールバックの `Send` 要求の型検査・今の値の補い（base 25d8dc2）・今の値の補い（base 3e32680）（TASK-240）
 ├── docs/contract-binding-types.md  # 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型と作る操作の口の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-419・152）
+├── docs/binding-array-layout.md  # 束縛の能力の鍵と、配列の配置の型・検査の所在・試験（TASK-2004）
 ├── docs/binding-type-check.md  # 束縛の種類の型の所在と、本リポの現状の事実・対応するテスト・確かめ方（TASK-1999）
 ├── docs/bind-group-buffer-check.md  # 束縛の組の項目を照らす関数の所在・試験・確かめ方（TASK-2001・152）
 ├── docs/binding-layout-limits-check.md  # 配置の上限と動的なオフセットを照らす関数の所在・試験・確かめ方（TASK-2002）
