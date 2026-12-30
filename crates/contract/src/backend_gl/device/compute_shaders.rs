@@ -1,6 +1,6 @@
 //! GL の device の、WGSL の計算のシェーダーの変換とコンパイル（TASK-2657）。
 //!
-//! 作る操作にはまだつながず、呼ぶのは試験だけ。プログラムはリンクしない。
+//! 作る操作にはまだつながず、呼ぶのは試験だけ。この module はプログラムをリンクしない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -8,7 +8,7 @@
     expect(dead_code, reason = "no product code creates a GL pipeline yet")
 )]
 
-use fandhe_silicon_core::execution::PipelineInput;
+use fandhe_silicon_core::execution::{PipelineConstant, PipelineInput};
 use fandhe_silicon_core::wgsl::{__backend_translate_glsl, validate_compute_for_slots};
 
 use super::super::gl::{Shader, ShaderStage};
@@ -20,23 +20,40 @@ use super::*;
 pub(super) struct TranslatedCompute {
     /// GLSL のソース。
     pub(super) source: String,
-    /// `@binding` の昇順の（`@binding`、ブロック名、長さの変数名、最小の大きさ、整列）。
+    /// `@binding` の昇順の、束縛するバッファの一覧。
     ///
     /// 使う側は、長さの変数に束縛した範囲のバイト数を入れ、最小の大きさに満たない範囲と整列の合わない位置を
     /// 処理の前に断る。
-    pub(super) buffers: Vec<(u32, String, String, u64, u32)>,
+    pub(super) buffers: Vec<TranslatedBuffer>,
+}
+
+/// 変換したソースが束縛するバッファ 1 件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TranslatedBuffer {
+    /// WGSL の `@binding`。
+    pub(super) binding: u32,
+    /// GLSL のブロック名。
+    pub(super) block_name: String,
+    /// 長さを入れる変数の名前。
+    pub(super) length_uniform: String,
+    /// 束縛する範囲の最小のバイト数。
+    pub(super) min_size: u64,
+    /// 束縛する位置の整列（バイト）。
+    pub(super) align: u32,
 }
 
 /// `input` を照らし、WGSL を検証して、context の版の GLSL にする。GL は呼ばない。
 ///
 /// - 引数: `slots` は受ける `@binding`、`numbers` は（`@binding`、ソースに書く番号）で GLES だけが使う。
-///   `shading_language` は context から読んだシェーダー言語の版。
+///   `constants` は `override` に与える値。`shading_language` は context から読んだシェーダー言語の版。
 /// - 入力の種類の失敗は `accept_pipeline_input`、検証の失敗は検証の値のまま、変換できない版・番号・語は
 ///   `ArtifactRejected`（`kind: "wgsl-translate"`）。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn translate_compute<C: Capabilities + ?Sized>(
     op: &'static str,
     input: &PipelineInput<'_>,
     slots: &[u32],
+    constants: &[PipelineConstant<'_>],
     numbers: &[(u32, u32)],
     context: ContextVersion,
     shading_language: u16,
@@ -47,7 +64,7 @@ pub(super) fn translate_compute<C: Capabilities + ?Sized>(
         wgsl.source,
         wgsl.entry_point,
         slots,
-        &[],
+        constants,
         capabilities,
         BACKEND,
     )
@@ -58,30 +75,43 @@ pub(super) fn translate_compute<C: Capabilities + ?Sized>(
             kind: "wgsl-translate",
             reason: reason.to_owned(),
         })?;
+    let buffers = buffers
+        .into_iter()
+        .map(
+            |(binding, block_name, length_uniform, min_size, align)| TranslatedBuffer {
+                binding,
+                block_name,
+                length_uniform,
+                min_size,
+                align,
+            },
+        )
+        .collect();
     Ok(TranslatedCompute { source, buffers })
 }
 
 impl GlDevice {
-    /// 変換した計算のシェーダーをコンパイルする。返したシェーダーは、呼び手が同じ context の順番の中で 1 回だけ消す。
+    /// 変換した計算のシェーダーをコンパイルする。
     ///
+    /// - 前提: 呼び手がロストの照らし、順番の取得、溜まっていたエラーの読み切りを済ませていて、`gl` はこの device の
+    ///   context の印。
+    /// - 戻り値: 呼び手が同じ順番の中で 1 回だけ消すシェーダー。自動では消えない。
     /// - コンパイルの失敗は `ArtifactRejected`（`kind: "glsl"`）で、理由に段の名前とドライバーの記録
     ///   （`MESSAGE_BODY_LIMIT` バイトまで）を載せる。device は使い続けられる。
-    /// - 順番・溜まっていたエラー・作成の失敗の扱いは、バッファの `allocate` と同じ。
+    /// - 作成の失敗の扱いは、バッファの `allocate` と同じ。
     /// - どの失敗でも、作ったシェーダーは残さない。
     pub(super) fn compile_compute_shader(
         &self,
         op: &'static str,
+        gl: &Current<'_>,
         source: &str,
     ) -> Result<Shader, ContractError> {
-        self.check_not_lost()?;
-        let gl = self.enter()?;
-        self.keep_earlier_errors(op, &gl)?;
         let Some(shader) = gl.create_shader(ShaderStage::Compute) else {
-            return Err(self.allocation_failure(op, &read_errors(&gl)));
+            return Err(self.allocation_failure(op, &read_errors(gl)));
         };
         let failure = (!gl.compile_shader(&shader, source)).then(|| gl.shader_info_log(&shader));
         // ロストやメモリ不足でも成否は偽になる。ソースの拒否にする前に、エラーを照らす。
-        if let Err(errors) = check_errors(&gl) {
+        if let Err(errors) = check_errors(gl) {
             gl.delete_shader(shader);
             return Err(self.allocation_failure(op, &errors));
         }
@@ -103,6 +133,7 @@ mod tests {
 
     use fandhe_silicon_core::capability::CapabilityEvidence;
     use fandhe_silicon_core::diagnostic_message::MESSAGE_BODY_LIMIT;
+    use fandhe_silicon_core::execution::{FunctionConstantValue, PipelineConstantKey};
     use fandhe_silicon_core::instance_flags::InstanceFlags;
     use fandhe_silicon_core::limit_value::{
         LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY,
@@ -164,7 +195,8 @@ mod tests {
         context: ContextVersion,
         version: u16,
     ) -> Result<TranslatedCompute, ContractError> {
-        translate_compute(OP, input, &[0], &[(0, 3)], context, version, &Limits)
+        let (slots, numbers) = (&[0], &[(0, 3)]);
+        translate_compute(OP, input, slots, &[], numbers, context, version, &Limits)
     }
 
     const WGSL: PipelineInput<'static> = PipelineInput::Wgsl {
@@ -228,6 +260,72 @@ mod tests {
         );
     }
 
+    /// ES 3.1 の GLSL にする。定数を与える。
+    fn translate_with(
+        source: &str,
+        constants: &[PipelineConstant<'_>],
+    ) -> Result<TranslatedCompute, ContractError> {
+        let input = PipelineInput::Wgsl {
+            source,
+            entry_point: "main",
+        };
+        let context = ContextVersion::Es((3, 1));
+        let numbers = &[(0, 3)];
+        translate_compute(OP, &input, &[0], constants, numbers, context, 310, &Limits)
+    }
+
+    fn constant(name: &str, value: u32) -> PipelineConstant<'_> {
+        PipelineConstant {
+            key: PipelineConstantKey::Name(name),
+            value: FunctionConstantValue::U32(value),
+        }
+    }
+
+    const OVERRIDE: &str = "override n: u32 = 1;
+@group(0) @binding(0) var<storage, read_write> data: array<u32>;
+@compute @workgroup_size(n) fn main() { data[0] = n * 2u; }";
+
+    #[test]
+    fn an_override_value_reaches_the_workgroup_size_and_the_body() {
+        let given = translate_with(OVERRIDE, &[constant("n", 9)])
+            .unwrap()
+            .source;
+        assert!(given.contains("local_size_x = 9"), "{given}");
+        assert!(given.contains("18u"), "{given}");
+        let default = translate_with(OVERRIDE, &[]).unwrap().source;
+        assert!(default.contains("local_size_x = 1,"), "{default}");
+        assert!(!default.contains("18u"), "{default}");
+    }
+
+    #[test]
+    fn a_constant_with_an_unknown_key_is_rejected() {
+        let failure = translate_with(OVERRIDE, &[constant("m", 9)]).unwrap_err();
+        assert!(
+            matches!(
+                failure,
+                ContractError::ArtifactRejected { kind: "wgsl", .. }
+            ),
+            "{failure:?}"
+        );
+    }
+
+    #[test]
+    fn the_buffer_table_names_each_field() {
+        let source = "@group(0) @binding(0) var<storage, read_write> data: array<vec4<u32>, 2>;
+@compute @workgroup_size(1) fn main() { data[0] = vec4<u32>(1u); }";
+        let translated = translate_with(source, &[]).unwrap();
+        assert_eq!(
+            translated.buffers,
+            [TranslatedBuffer {
+                binding: 0,
+                block_name: "B0".to_owned(),
+                length_uniform: "n0".to_owned(),
+                min_size: 32,
+                align: 16,
+            }]
+        );
+    }
+
     struct Fixture {
         source: Arc<SimulatedMarks>,
         part: Arc<GlPart>,
@@ -262,12 +360,18 @@ mod tests {
             GlDevice::open(part, String::new(), None, labels, context, request).unwrap()
         }
 
-        /// コンパイルを 1 回呼び、結果と GL の呼び出し（関数の名前と引数）を返す。
-        fn compile(&self, device: &GlDevice) -> (Result<Shader, ContractError>, Vec<String>) {
-            let (result, logged) = self
-                .source
-                .simulation
-                .during(|| device.compile_compute_shader(OP, SOURCE));
+        /// 1 回の順番の中で `body` を呼び、結果と GL の呼び出し（関数の名前と引数）を返す。
+        fn in_one_turn<T>(
+            &self,
+            device: &GlDevice,
+            body: impl FnOnce(&Current<'_>) -> Result<T, ContractError>,
+        ) -> (Result<T, ContractError>, Vec<String>) {
+            let (result, logged) = self.source.simulation.during(|| {
+                device.check_not_lost()?;
+                let gl = device.enter()?;
+                device.keep_earlier_errors(OP, &gl)?;
+                body(&gl)
+            });
             let calls = logged
                 .iter()
                 .filter(|entry: &&Logged| {
@@ -278,6 +382,15 @@ mod tests {
                 .collect();
             assert_eq!(self.source.simulation.unused_answers(), []);
             (result, calls)
+        }
+
+        /// コンパイルを 1 回呼び、できたシェーダーは同じ順番の中で消す。
+        fn compile(&self, device: &GlDevice) -> (Result<(), ContractError>, Vec<String>) {
+            self.in_one_turn(device, |gl| {
+                let shader = device.compile_compute_shader(OP, gl, SOURCE)?;
+                gl.delete_shader(shader);
+                Ok(())
+            })
         }
     }
 
@@ -297,20 +410,9 @@ mod tests {
                 format!("glShaderSource 71 {SOURCE}"),
                 "glCompileShader 71".to_owned(),
                 "glGetShaderiv 71".to_owned(),
+                "glDeleteShader 71".to_owned(),
             ]
         );
-    }
-
-    #[test]
-    fn an_earlier_error_is_kept_and_not_charged_to_the_compile() {
-        let simulation = Simulation::new()
-            .answering(CREATE, &[71])
-            .answering(STATUS, &[1]);
-        let fixture = Fixture::new(simulation, &[GL_INVALID_VALUE, 0, 0]);
-        let device = fixture.open();
-        let (result, _) = fixture.compile(&device);
-        assert!(result.is_ok(), "{result:?}");
-        assert_eq!(fixture.part.context.take_kept_errors(), [0x0501]);
     }
 
     // GL-318
@@ -393,35 +495,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_device_answers_without_waiting_for_the_turn() {
-        let fixture = Fixture::new(Simulation::new(), &[0]);
-        let device = fixture.open();
-        let _ = device.lose();
-        std::thread::scope(|scope| {
-            let (held, is_held) = std::sync::mpsc::channel();
-            // 途中で失敗して抜けても送り手が落ち、持ち主のスレッドは順番を放す。
-            let (release, released) = std::sync::mpsc::channel::<()>();
-            let context = &fixture.part.context;
-            scope.spawn(move || {
-                let _entered = context.enter().unwrap();
-                held.send(()).unwrap();
-                let _ = released.recv();
-            });
-            is_held.recv().unwrap();
-            let (result, calls) = fixture
-                .source
-                .simulation
-                .during(|| device.compile_compute_shader(OP, SOURCE));
-            assert!(
-                matches!(result, Err(ContractError::DeviceLost { .. })),
-                "{result:?}"
-            );
-            assert_eq!(calls, []);
-            drop(release);
-        });
-    }
-
-    #[test]
     fn a_shader_not_created_for_a_continuable_error_leaves_the_device_usable() {
         let simulation = Simulation::new().answering(CREATE, &[0]);
         let fixture = Fixture::new(simulation, &[0, GL_INVALID_ENUM, 0]);
@@ -444,12 +517,40 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(calls, ["glCreateShader Compute"]);
         assert!(device.check_not_lost().is_err());
-        // ロストの後は GL を呼ばない。
-        let (result, calls) = fixture.compile(&device);
-        assert!(
-            matches!(result, Err(ContractError::DeviceLost { .. })),
-            "{result:?}"
+    }
+
+    #[test]
+    fn a_compiled_shader_is_linked_alone_and_deleted_in_the_same_turn() {
+        let simulation = Simulation::new()
+            .answering(CREATE, &[71])
+            .answering(STATUS, &[1])
+            .answering(Call::Gl(GlCall::CreateProgram), &[81])
+            .answering(Call::Gl(GlCall::GetProgramiv), &[1]);
+        let fixture = Fixture::new(simulation, &[0, 0]);
+        let device = fixture.open();
+        let (result, calls) = fixture.in_one_turn(&device, |gl| {
+            let shader = device.compile_compute_shader(OP, gl, SOURCE)?;
+            let program = gl.create_program().unwrap();
+            let linked = gl.link_program(&program, &[&shader]);
+            gl.delete_shader(shader);
+            gl.delete_program(program);
+            Ok(linked)
+        });
+        assert!(result.unwrap());
+        assert_eq!(
+            calls,
+            [
+                "glCreateShader Compute".to_owned(),
+                format!("glShaderSource 71 {SOURCE}"),
+                "glCompileShader 71".to_owned(),
+                "glGetShaderiv 71".to_owned(),
+                "glCreateProgram ".to_owned(),
+                "glAttachShader 81 71".to_owned(),
+                "glLinkProgram 81".to_owned(),
+                "glGetProgramiv 81".to_owned(),
+                "glDeleteShader 71".to_owned(),
+                "glDeleteProgram 81".to_owned(),
+            ]
         );
-        assert_eq!(calls, Vec::<String>::new());
     }
 }

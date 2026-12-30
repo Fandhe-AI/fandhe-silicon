@@ -47,7 +47,7 @@ pub(super) fn create_program(gl: &Current<'_>, dialect: Dialect) -> Result<Progr
     with_shader(gl, ShaderStage::Vertex, &vertex, |vertex| {
         with_shader(gl, ShaderStage::Fragment, &fragment, |fragment| {
             let program = gl.create_program().ok_or(Fault::Missing("clear program"))?;
-            if gl.link_program(&program, [vertex, fragment]) {
+            if gl.link_program(&program, &[vertex, fragment]) {
                 return Ok(program);
             }
             gl.delete_program(program);
