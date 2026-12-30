@@ -1,9 +1,10 @@
 //! 頂点形式の値の参照 `parity::vertex_reference`（TASK-2212）の結合試験。
 //!
-//! 入力のバイト列と期待値は、どちらもリテラルで置く。
+//! 値を照らす試験は、入力のバイト列と期待値の両方をリテラルで置く。
 
 use std::fmt::Debug;
 
+use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::graphics::{VertexFormat, VertexShaderScalar};
 use fandhe_silicon_core::parity::vertex_reference::{VertexValue, reference_vertex_value};
 
@@ -29,25 +30,60 @@ const SINT32: &Formats = &[
     (F::Sint32x4, 4),
 ];
 
-/// `table`（1 成分のバイト列と期待値）を開始位置をずらしながら循環して並べ、各変種の値を照らす。
+/// `table`（1 成分のバイト列と期待値）を開始位置をずらしながら循環して、開始位置ごとの行にする。
 /// どの成分の位置にも、表の全部の値が 1 度は現れる。
+fn rows<'a, T: Copy>(
+    table: &'a [(&'a [u8], T)],
+    count: usize,
+) -> impl Iterator<Item = (usize, Vec<u8>, Vec<T>)> + 'a {
+    (0..table.len()).map(move |start| {
+        let row = || table.iter().cycle().skip(start).take(count);
+        let bytes = row().flat_map(|&(b, _)| b.iter().copied()).collect();
+        (start, bytes, row().map(|&(_, v)| v).collect())
+    })
+}
+
+/// 各変種の値を、`table` から作る行で照らす。
 fn check<T: Copy + Debug>(
     formats: &Formats,
     table: &[(&[u8], T)],
     wrap: fn(Vec<T>) -> VertexValue,
 ) {
     for &(format, count) in formats {
-        for start in 0..table.len() {
-            let row = || table.iter().cycle().skip(start).take(count);
-            let bytes: Vec<u8> = row().flat_map(|&(b, _)| b.iter().copied()).collect();
-            let expected = wrap(row().map(|&(_, v)| v).collect());
+        for (start, bytes, expected) in rows(table, count) {
             assert_eq!(
                 reference_vertex_value(format, &bytes).unwrap(),
-                expected,
+                wrap(expected),
                 "{format:?}, start {start}"
             );
         }
     }
+}
+
+/// `check` の浮動小数版。NaN と負の零を区別するため、ビット列で照らす。
+fn check_bits(formats: &Formats, table: &[(&[u8], u32)]) {
+    for &(format, count) in formats {
+        for (start, bytes, expected) in rows(table, count) {
+            let bits: Vec<u32> = match reference_vertex_value(format, &bytes).unwrap() {
+                VertexValue::F32(v) => v.into_iter().map(f32::to_bits).collect(),
+                other => panic!("{format:?}, start {start}: {other:?}"),
+            };
+            assert_eq!(bits, expected, "{format:?}, start {start}");
+        }
+    }
+}
+
+/// `len` バイトの零を渡すと `InvalidArgument` になること。
+fn assert_rejected(format: VertexFormat, len: usize) {
+    let result = reference_vertex_value(format, &vec![0; len]);
+    assert!(
+        matches!(result, Err(ContractError::InvalidArgument(_))),
+        "{format:?} with {len} bytes: {result:?}"
+    );
+}
+
+fn byte_len(format: VertexFormat) -> usize {
+    usize::try_from(format.byte_size()).unwrap()
 }
 
 // REND-109
@@ -188,4 +224,154 @@ fn signed_normalized_formats_map_to_minus_one_through_one() {
         ],
         VertexValue::F32,
     );
+}
+
+// REND-111
+#[test]
+fn half_float_formats_are_widened_bit_exactly() {
+    check_bits(
+        &[(F::Float16, 1), (F::Float16x2, 2), (F::Float16x4, 4)],
+        &[
+            (&[0x00, 0x00], 0x0000_0000),
+            (&[0x00, 0x80], 0x8000_0000),
+            (&[0x01, 0x00], 0x3380_0000),
+            (&[0x01, 0x80], 0xb380_0000),
+            (&[0xff, 0x03], 0x387f_c000),
+            (&[0xff, 0x83], 0xb87f_c000),
+            (&[0x00, 0x04], 0x3880_0000),
+            (&[0x00, 0x3c], 0x3f80_0000),
+            (&[0x00, 0xc0], 0xc000_0000),
+            (&[0xff, 0x7b], 0x477f_e000),
+            (&[0x00, 0x7c], 0x7f80_0000),
+            (&[0x00, 0xfc], 0xff80_0000),
+            (&[0x01, 0x7e], 0x7fc0_2000),
+            (&[0x00, 0xfe], 0xffc0_0000),
+        ],
+    );
+}
+
+// REND-111
+#[test]
+fn single_float_formats_keep_their_bits() {
+    check_bits(
+        &[
+            (F::Float32, 1),
+            (F::Float32x2, 2),
+            (F::Float32x3, 3),
+            (F::Float32x4, 4),
+        ],
+        &[
+            (&[0x00, 0x00, 0x00, 0x00], 0x0000_0000),
+            (&[0x00, 0x00, 0x00, 0x80], 0x8000_0000),
+            (&[0x01, 0x00, 0x00, 0x00], 0x0000_0001),
+            (&[0x01, 0x00, 0x00, 0x80], 0x8000_0001),
+            (&[0xff, 0xff, 0x7f, 0x00], 0x007f_ffff),
+            (&[0x00, 0x00, 0x80, 0x00], 0x0080_0000),
+            (&[0xff, 0xff, 0x7f, 0x7f], 0x7f7f_ffff),
+            (&[0x00, 0x00, 0x80, 0x7f], 0x7f80_0000),
+            (&[0x00, 0x00, 0x80, 0xff], 0xff80_0000),
+            (&[0x01, 0x00, 0xc0, 0x7f], 0x7fc0_0001),
+            (&[0x00, 0x00, 0xc0, 0xff], 0xffc0_0000),
+            (&[0x04, 0x03, 0x02, 0x01], 0x0102_0304),
+        ],
+    );
+}
+
+/// 1 語に詰めた形式の、バイト列ごとの値を照らす。
+fn check_packed(format: VertexFormat, cases: &[([u8; 4], [f32; 4])]) {
+    for &(bytes, expected) in cases {
+        assert_eq!(
+            reference_vertex_value(format, &bytes).unwrap(),
+            VertexValue::F32(expected.to_vec()),
+            "{format:?}, {bytes:02x?}"
+        );
+    }
+}
+
+// REND-114
+#[test]
+fn packed_10_10_10_2_fields_are_independent() {
+    check_packed(
+        F::Unorm10_10_10_2,
+        &[
+            ([0x00, 0x00, 0x00, 0x00], [0.0, 0.0, 0.0, 0.0]),
+            ([0xff, 0xff, 0xff, 0xff], [1.0, 1.0, 1.0, 1.0]),
+            // 1 つの欄だけ値を持つ
+            ([0x55, 0x01, 0x00, 0x00], [0.33333334, 0.0, 0.0, 0.0]),
+            ([0x00, 0x54, 0x05, 0x00], [0.0, 0.33333334, 0.0, 0.0]),
+            ([0x00, 0x00, 0x50, 0x15], [0.0, 0.0, 0.33333334, 0.0]),
+            ([0x00, 0x00, 0x00, 0x40], [0.0, 0.0, 0.0, 0.33333334]),
+            // 1 つの欄だけ 0
+            ([0x00, 0xfc, 0xff, 0xff], [0.0, 1.0, 1.0, 1.0]),
+            ([0xff, 0x03, 0xf0, 0xff], [1.0, 0.0, 1.0, 1.0]),
+            ([0xff, 0xff, 0x0f, 0xc0], [1.0, 1.0, 0.0, 1.0]),
+            ([0xff, 0xff, 0xff, 0x3f], [1.0, 1.0, 1.0, 0.0]),
+            // 欄の値は順に 1・2・3・2
+            (
+                [0x01, 0x08, 0x30, 0x80],
+                [0.0009775171, 0.0019550342, 0.0029325513, 0.6666667],
+            ),
+        ],
+    );
+}
+
+// REND-114
+#[test]
+fn bgra_bytes_are_independent_and_returned_in_rgba_order() {
+    check_packed(
+        F::Unorm8x4Bgra,
+        &[
+            ([0xff, 0x00, 0x00, 0x00], [0.0, 0.0, 1.0, 0.0]),
+            ([0x00, 0xff, 0x00, 0x00], [0.0, 1.0, 0.0, 0.0]),
+            ([0x00, 0x00, 0xff, 0x00], [1.0, 0.0, 0.0, 0.0]),
+            ([0x00, 0x00, 0x00, 0xff], [0.0, 0.0, 0.0, 1.0]),
+            ([0x00, 0xff, 0xff, 0xff], [1.0, 1.0, 0.0, 1.0]),
+            ([0xff, 0x00, 0xff, 0xff], [1.0, 0.0, 1.0, 1.0]),
+            ([0xff, 0xff, 0x00, 0xff], [0.0, 1.0, 1.0, 1.0]),
+            ([0xff, 0xff, 0xff, 0x00], [1.0, 1.0, 1.0, 0.0]),
+            ([0x33, 0x66, 0x99, 0x80], [0.6, 0.4, 0.2, 0.5019608]),
+        ],
+    );
+}
+
+/// 全変種が、`shader_input()` どおりの型と成分の数を返すか、64 ビットとして断られること。
+#[test]
+fn every_format_matches_its_shader_input_or_is_rejected() {
+    let mut returned = 0;
+    let mut rejected = Vec::new();
+    for &format in F::ALL {
+        let Some(input) = format.shader_input() else {
+            assert_rejected(format, byte_len(format));
+            rejected.push(format);
+            continue;
+        };
+        let value = reference_vertex_value(format, &vec![0; byte_len(format)]).unwrap();
+        let (scalar, count) = match value {
+            VertexValue::U32(v) => (VertexShaderScalar::U32, v.len()),
+            VertexValue::I32(v) => (VertexShaderScalar::I32, v.len()),
+            VertexValue::F32(v) => (VertexShaderScalar::F32, v.len()),
+        };
+        assert_eq!(scalar, input.scalar(), "{format:?}");
+        assert_eq!(
+            count,
+            usize::try_from(input.components()).unwrap(),
+            "{format:?}"
+        );
+        returned += 1;
+    }
+
+    assert_eq!(
+        rejected,
+        [F::Float64, F::Float64x2, F::Float64x3, F::Float64x4]
+    );
+    assert_eq!(returned, 41);
+}
+
+#[test]
+fn wrong_lengths_are_rejected_for_every_format() {
+    for &format in F::ALL {
+        assert_rejected(format, 0);
+        assert_rejected(format, byte_len(format) - 1);
+        assert_rejected(format, byte_len(format) + 1);
+    }
 }

@@ -77,7 +77,7 @@ fn the_capability_is_checked_before_the_creation_and_the_state_is_read_before_us
         &body(VALIDATION, "fn create_validated_pipeline("),
         &[
             "self.check_not_lost()?;",
-            "check_pipeline_validation_available(OP,self.capabilities.as_ref())?;",
+            "check_pipeline_validation_available(OP,self.capabilities.as_ref(),self.pipeline_validation_enabled,)?;",
             "self.create_pipeline_by(",
             "&validated_descriptor(function),",
             "check_created_state(OP,&state)?;",
@@ -88,7 +88,7 @@ fn the_capability_is_checked_before_the_creation_and_the_state_is_read_before_us
         &body(VALIDATION, "fn create_validated_pipeline_checked("),
         &[
             "self.check_not_lost()?;",
-            "check_pipeline_validation_available(OP,self.capabilities.as_ref())?;",
+            "check_pipeline_validation_available(OP,self.capabilities.as_ref(),self.pipeline_validation_enabled,)?;",
             "self.create_pipeline_checked_by(",
             "self.reflect_descriptor(&validated_descriptor(function),",
             "check_created_state(OP,state)",
@@ -126,4 +126,27 @@ fn the_validated_path_does_not_disable_nor_use_an_archive_nor_the_environment() 
     for word in ["Disabled", "Archive", "cache", "env::", "set_var"] {
         assert!(!validation.contains(word), "{word}");
     }
+}
+
+#[test]
+fn the_device_value_comes_from_one_probe_at_creation() {
+    assert_order(
+        &body(VALIDATION, "fn probe_pipeline_validation("),
+        &[
+            "metal_pipeline_validation_query(self.capabilities.as_ref())",
+            "newLibraryWithSource_options_error(",
+            "&validated_descriptor(&function),",
+            "check_created_state(",
+        ],
+    );
+    let source = code(SOURCE);
+    assert_order(
+        &source,
+        &[
+            "created.probe=Some(created.run_probes());",
+            "created.pipeline_validation_enabled=created.probe_pipeline_validation();",
+        ],
+    );
+    assert!(body(SOURCE, "fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {\n            if let Some(q) = super::metal_workgroup_limit_of(")
+        .contains("returnsuper::metal_pipeline_validation_device_query("));
 }
