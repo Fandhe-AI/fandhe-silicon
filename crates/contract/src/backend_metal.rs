@@ -31689,6 +31689,8 @@ mod imp {
         /// `Default` は指定の無い作成と同じ。`Enabled` は、ロスト、能力（満たさなければ `Unsupported`）、
         /// `create_pipeline` と同じ照らしとコンパイル、検証を有効にした記述子での作成、読み戻し、表への登録の順。
         /// 作成の失敗は `create_pipeline` と同じ値で、読み戻した値が有効でなければ `BackendFailure`。
+        /// 記述子の指定だけで有効になることは約束しないので、読み戻しで照らす。能力が `S2` の device でも
+        /// `BackendFailure` になり得る。
         /// pipeline cache と binary archive は使わない。ほかの指定はロストの照らしの後 `Unsupported`。
         #[cfg(feature = "shader-validation")]
         fn create_pipeline_with_validation(
