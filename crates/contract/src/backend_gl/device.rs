@@ -25,6 +25,7 @@
 
 mod bind_groups;
 mod compute_pipelines;
+mod compute_ranges;
 mod compute_shaders;
 mod map_copy;
 mod map_ops;

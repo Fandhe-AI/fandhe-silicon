@@ -94,7 +94,7 @@ GL の device は上書きする（[gl-submit](gl-submit.md) の「記録先の�
 | `backend_metal` の `label_delivery_is_available_for_every_capture` | Metal の鍵の答え（device に触らない） |
 | `crates/contract/src/backend_metal/imp/label_device_tests.rs` の 5 本（`both_captures_are_unsupported` のほか） | コマンドバッファに付いた名前（常駐の集合を付ける投入を含む）・`discard_labels`・別の device の記録先・名前の有無で結果が変わらないこと（Metal の device が要る。`#[ignore]`） |
 | `backend_metal` の `validation_report` の単体試験・`only_the_own_report_of_a_failed_submission_is_a_validation_failure` | 検証の報告の判定の順と説明の組み立て（device に触らない） |
-| `crates/contract/src/backend_metal/imp/pipeline_validation_report.rs` の 4 本（うち 2 本はほかの 2 本が起動する子） | 報告のある投入が失敗になること・範囲の中だけの投入と指定の無い投入が通ること・引き継ぎ・戻り値で返した報告が検証の範囲に写り受け口へ渡らないこと（Metal の device が要る。`#[ignore]`） |
+| `crates/contract/src/backend_metal/imp/pipeline_validation_report.rs` の 4 本（うち 2 本はほかの 2 本が起動する子） | 報告のある投入が失敗になること・範囲の中だけの投入と指定の無い投入が通ること・待たない読み戻し（`download_async`）と読み取りの `map_async` が内容を渡さないこと・引き継ぎ・戻り値で返した報告が検証の範囲に写り受け口へ渡らないこと（Metal の device が要る。`#[ignore]`） |
 
 ## 確かめ方
 
