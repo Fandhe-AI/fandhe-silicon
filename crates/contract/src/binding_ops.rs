@@ -483,6 +483,22 @@ mod tests {
     }
 
     #[test]
+    fn a_uniform_declaration_asks_for_the_uniform_usage() {
+        let declarations = [BindingDeclaration::new(
+            0,
+            ShaderStageSet::COMPUTE,
+            BindingType::buffer(BufferBindingType::Uniform),
+        )];
+        let layout =
+            BindGroupLayout::__backend_new(DEVICE, &BindGroupLayoutDescriptor::new(&declarations));
+        // 表の用途は 1 番が storage、2 番が uniform。ハンドルの申告は表と逆にする。
+        let buffer = handle(2, DEVICE, 64, BufferUsage::STORAGE);
+        assert_eq!(group(&host(), &layout, &[entry(0, &buffer, 0)]), Ok(()));
+        let buffer = handle(1, DEVICE, 64, BufferUsage::UNIFORM);
+        assert_invalid(group(&host(), &layout, &[entry(0, &buffer, 0)]));
+    }
+
+    #[test]
     fn a_label_with_a_nul_is_refused_without_its_text() {
         let host = host();
         let layout = layout_on(DEVICE, 0);
