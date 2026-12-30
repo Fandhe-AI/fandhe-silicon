@@ -7,14 +7,23 @@
 //! 公開の型: `UpperDevice`・`Queue`（device と投入の窓口）、`CommandEncoder`・`CommandBuffer`（記録先と投入前の値）、
 //! `SubmitId`（投入の印）、`ComputePass`・`ComputePassWithPipeline`・`ComputePassReady`（compute のパスの 3 つの段）、
 //! `ComputePipeline`（compute のパイプライン）、`BindGroup`・`BindGroupEntry`・`BindGroupConst`（束縛の組と、作るときに渡す束縛）、
-//! `Buffer`（バッファの包み）、`UpperExec`（下-2 の窓口）。
+//! `Buffer`（バッファの包み）、`UpperExec`（下-2 の窓口）、`UpperInstance`（instance の窓口。feature `sync-request`）。
 //! `Queue` は投入の印ごとの完了状態の問合せ（`poll`・`poll_ex`）と完了通知の登録（`on_submitted_work_done`）も持つ。
+//!
+//! `UpperInstance` は feature `sync-request` を有効にしないビルドには無い。
+//!
+#![cfg_attr(not(feature = "sync-request"), doc = "```compile_fail,E0432")]
+#![cfg_attr(feature = "sync-request", doc = "```")]
+#![doc = "use fandhe_silicon_upper::UpperInstance;"]
+#![doc = "```"]
 #![forbid(unsafe_code)]
 
 mod bind_group;
 mod buffer;
 mod device;
 mod encoder;
+#[cfg(feature = "sync-request")]
+mod instance;
 mod pass;
 mod pipeline;
 
@@ -22,6 +31,8 @@ pub use bind_group::{BindGroup, BindGroupConst, BindGroupEntry};
 pub use buffer::Buffer;
 pub use device::{Queue, UpperDevice};
 pub use encoder::{CommandBuffer, CommandEncoder, SubmitId};
+#[cfg(feature = "sync-request")]
+pub use instance::UpperInstance;
 pub use pass::{ComputePass, ComputePassReady, ComputePassWithPipeline};
 pub use pipeline::ComputePipeline;
 
