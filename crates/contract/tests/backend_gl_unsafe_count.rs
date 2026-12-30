@@ -70,6 +70,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/device/compute_ranges.rs",
+        source: include_str!("../src/backend_gl/device/compute_ranges.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_gl/device/compute_shaders.rs",
         source: include_str!("../src/backend_gl/device/compute_shaders.rs"),
         expected: UnsafeCounts::ZERO,
