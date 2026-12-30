@@ -698,7 +698,7 @@ impl TargetCalls for VulkanTargetCalls<'_> {
 
     fn destroy_view(&self, view: vk::ImageView) {
         // SAFETY: `view` はこの device から作ったもので、`release_target_parts` の呼び出し側が持ち主の値を消費して 1 回だけ渡す。
-        // 渡されるのは、使う投入が投入済みの表から外れたか（失敗として外れた投入を含む）、どの投入も使っていない描画先
+        // 渡されるのは、使う投入が投入済みの表にも待避の表にも残らないか（失敗として外れた投入を含む）、どの投入も使っていない描画先
         // （`destroy_offscreen_target` と `release_finished_targets` が照らす）、作成の途中で失敗した描画先、queue の仕事を待ち終えた後の
         // 描画先だけなので、GPU の処理は view を使っていない。image より先に壊す。
         unsafe { self.device.destroy_image_view(view, None) }

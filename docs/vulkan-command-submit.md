@@ -277,8 +277,8 @@ make deny (cargo-deny): success
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「投入の完了の問い合わせ（2/5）」の `poll` の表 | 行が 1 つ足される: `wait_blocking` の待ちが失敗した番号は `Lost` | `grep -n 'fn state_of' crates/contract/src/backend_vulkan.rs` |
-| 同じ節と「記録先の集合と submit（1/5）」の投入済みの表の回収 | `wait_blocking` の待ちの失敗の印を付けた番号の fence と command buffer だけを投入済みの表から `held` に移し、`Drop` まで手放さない。回収は印の付いた番号で止まらず、後ろの番号へ進む | `grep -n 'fn mark_wait_failure\|fn reclaim' crates/contract/src/backend_vulkan.rs` |
-| 「Drop」の節 | 最初に `held` の資源を投入済みの表に戻し、表の資源と同じく queue の仕事を待ってから解放する（待てなければ漏らす） | `grep -n 'fn restore_held' crates/contract/src/backend_vulkan.rs` |
+| 同じ節と「記録先の集合と submit（1/5）」の投入済みの表の回収 | `wait_blocking` の待ちの失敗の印を付けた番号の fence と command buffer だけを投入済みの表から `held` に移し、回収がその投入自身の fence の完了を確かめるまで（確かめられなければ `Drop` まで）手放さない。device のロストを知る間は、完了した投入も `Drop` まで持つ。回収は印の付いた番号で止まらず、後ろの番号へ進む | `grep -n 'fn mark_wait_failure\|fn reclaim' crates/contract/src/backend_vulkan.rs` |
+| 「Drop」の節 | 最初に `held` に残る資源を投入済みの表に戻し、表の資源と同じく queue の仕事を待ってから解放する（待てなければ漏らす） | `grep -n 'fn restore_held' crates/contract/src/backend_vulkan.rs` |
 
 ## 今の値の補い（base fc164b7）
 
