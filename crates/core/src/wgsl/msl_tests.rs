@@ -124,6 +124,23 @@ pub(super) const POINTER_PAIRS: &[(&str, &str)] = &[
     ),
 ];
 
+/// 利用者の関数（入口でない関数）の中の、ポインタを通す形と直に書いた形の組。
+/// `var<private>`・storage のバッファ・局所の `var` を指す。
+pub(super) const FUNCTION_POINTER_PAIR: (&str, &str) = (
+    "var a: array<u32, 4>; var k = n; let p = &kept; (*p).x += 1.0; let q = &tail.rest[k]; \
+    *q = *p; let r = &pairs[n]; r.y += n; let s = &a[k]; *s = u; let t = &a[k]; u = *t;",
+    "var a: array<u32, 4>; var k = n; kept.x += 1.0; \
+    tail.rest[k] = kept; pairs[n].y += n; a[k] = u; u = a[k];",
+);
+
+/// [`module`] に、本体が `body` の利用者の関数を足して入口 `e` から呼ぶ。
+pub(super) fn module_with_function(body: &str) -> String {
+    format!(
+        "{}\nfn pointed(n: i32) {{ {body} }}",
+        module("pointed(i); pointed(0);")
+    )
+}
+
 /// どちらの言語でも断る本体。
 pub(super) const REFUSED: &[&str] = &[
     "f = atan(f);",
@@ -307,6 +324,20 @@ fn a_pointer_writes_the_same_lines_as_the_direct_form() {
                 translate(&direct, bounds_checks).unwrap().source
             );
         }
+    }
+}
+
+/// 利用者の関数の中のポインタも、直に書いた形と同じ出力になる。
+#[test]
+fn a_pointer_in_a_function_writes_the_same_lines_as_the_direct_form() {
+    let (pointer, direct) = FUNCTION_POINTER_PAIR;
+    let pointer = validated(&module_with_function(pointer), "e");
+    let direct = validated(&module_with_function(direct), "e");
+    for bounds_checks in [true, false] {
+        assert_eq!(
+            translate(&pointer, bounds_checks).unwrap().source,
+            translate(&direct, bounds_checks).unwrap().source
+        );
     }
 }
 

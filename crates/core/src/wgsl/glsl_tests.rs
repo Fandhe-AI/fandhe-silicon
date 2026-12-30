@@ -4,7 +4,10 @@ use super::cuda_c::{self, translate_limited};
 use super::cuda_c_tests::{Caps, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
 use super::dialect::Dialect;
 use super::glsl::HELPERS;
-use super::msl_tests::{BODIES, POINTER_BODIES, POINTER_PAIRS, REFUSED, module};
+use super::msl_tests::{
+    BODIES, FUNCTION_POINTER_PAIR, POINTER_BODIES, POINTER_PAIRS, REFUSED, module,
+    module_with_function,
+};
 use super::{
     __backend_translate_glsl, ValidatedCompute, WgslBinding, validate_compute,
     validate_compute_for_slots,
@@ -1526,11 +1529,14 @@ fn the_two_word_count_steps_like_one_wide_count() {
 /// ポインタを通す読み書きの出力は、直に書いた形と同じ（添字の照らしも同じ）。
 #[test]
 fn a_pointer_writes_the_same_glsl_as_the_direct_form() {
-    for (pointer, direct) in POINTER_PAIRS {
+    let (pointer, direct) = FUNCTION_POINTER_PAIR;
+    let in_function = (module_with_function(pointer), module_with_function(direct));
+    let in_entry = POINTER_PAIRS.iter().map(|(p, d)| (module(p), module(d)));
+    for (pointer, direct) in in_entry.chain([in_function]) {
         for (version, es) in [(430, false), (320, true)] {
             assert_eq!(
-                translated(&module(pointer), "e", version, es),
-                translated(&module(direct), "e", version, es)
+                translated(&pointer, "e", version, es),
+                translated(&direct, "e", version, es)
             );
         }
     }

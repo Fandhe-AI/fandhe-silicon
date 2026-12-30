@@ -1,7 +1,9 @@
 //! CUDA C への変換の試験（TASK-1629）。期待は手で書いた字句と照らす。
 
 use super::cuda_c::{CudaCSource, translate, translate_with_limits};
-use super::msl_tests::{POINTER_PAIRS, module as pointer_module};
+use super::msl_tests::{
+    FUNCTION_POINTER_PAIR, POINTER_PAIRS, module as pointer_module, module_with_function,
+};
 use super::{ValidatedCompute, WgslBinding, validate_compute, validate_compute_for_slots};
 use crate::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
@@ -2765,12 +2767,17 @@ fn the_index_of_a_pointer_is_evaluated_once_at_the_let() {
 #[test]
 fn a_pointer_writes_the_same_cuda_c_as_the_direct_form() {
     let slots: Vec<u32> = (0..100).collect();
-    let checked = |body: &str| {
-        let source = pointer_module(body);
+    let checked_source = |source: String| {
         validate_compute_for_slots(&source, "e", &slots, &[], &Caps, BackendKind::Cuda).unwrap()
     };
-    for (pointer, direct) in POINTER_PAIRS {
-        let (pointer, direct) = (checked(pointer), checked(direct));
+    let checked = |body: &str| checked_source(pointer_module(body));
+    let (pointer, direct) = FUNCTION_POINTER_PAIR;
+    let in_function = (
+        checked_source(module_with_function(pointer)),
+        checked_source(module_with_function(direct)),
+    );
+    let in_entry = POINTER_PAIRS.iter().map(|(p, d)| (checked(p), checked(d)));
+    for (pointer, direct) in in_entry.chain([in_function]) {
         for bounds_checks in [true, false] {
             assert_eq!(
                 translate(&pointer, bounds_checks).unwrap().source,
