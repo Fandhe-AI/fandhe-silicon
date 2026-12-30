@@ -49,6 +49,12 @@ main() {
     cargo check -p "${pkg}" --tests --features native-blocking-wait --locked --target wasm32-unknown-unknown
   done
 
+  # upper の試験の wasm32 での型検査（転送する feature を 1 つずつ。TASK-2389 のポインタ）。
+  for feats in sync-request graphics; do
+    log "cargo check (fandhe-silicon-upper tests, wasm32-unknown-unknown, ${feats})"
+    cargo check -p fandhe-silicon-upper --tests --features "${feats}" --locked --target wasm32-unknown-unknown
+  done
+
   # exec の試験の wasm32 での型検査（fault-injection 付き。TASK-921 のポインタ）。
   log "cargo check (fandhe-silicon-exec tests, wasm32-unknown-unknown, fault-injection)"
   cargo check -p fandhe-silicon-exec --tests --features fault-injection --locked --target wasm32-unknown-unknown
