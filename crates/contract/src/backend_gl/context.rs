@@ -704,4 +704,37 @@ mod tests {
         let context = SharedContext::new(simulated());
         assert_eq!(context.limit, Duration::from_secs(expected));
     }
+
+    #[test]
+    fn a_holder_dropped_on_another_thread_keeps_the_source_of_a_context_in_use() {
+        /// 落ちた回数を数える口。
+        struct Counted(Arc<SimulatedMarks>, Arc<AtomicUsize>);
+        impl MarkSource for Counted {
+            fn mark(&self, turn: &Held<'_>) -> Result<Current<'_>, String> {
+                self.0.mark(turn)
+            }
+            fn release_failed(&self) -> bool {
+                self.0.release_failed()
+            }
+        }
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.1.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let source = Counted(simulated(), Arc::clone(&dropped));
+        let context = Arc::new(SharedContext::new(Arc::new(source)));
+        let other = Arc::clone(&context);
+
+        let entered = context.enter().unwrap();
+        // 順は join で決まる。
+        std::thread::spawn(move || drop(other)).join().unwrap();
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+        drop(entered);
+        drop(context);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
 }
