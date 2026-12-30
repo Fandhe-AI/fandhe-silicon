@@ -8,13 +8,6 @@
 //! Mali の GPU を分けるのは、`glPushDebugGroup` で落ちる報告があるため（<https://docs.rs/wgpu-types/30.0.1/wgpu_types/enum.GlDebugFns.html>）。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "product code chooses the debug functions only automatically"
-    )
-)]
 
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -23,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use fandhe_silicon_core::diagnostic_message::LogKind;
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance::GlDebugFns;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
 use super::context::SharedContext;
@@ -218,6 +212,18 @@ pub(super) enum DebugFns {
     ForceEnabled,
     /// 使わない。
     Disabled,
+}
+
+impl From<GlDebugFns> for DebugFns {
+    /// 記述子の指定を内側の指定にする。知らない値は、使わない側にする。
+    fn from(value: GlDebugFns) -> Self {
+        match value {
+            GlDebugFns::Auto => Self::Auto,
+            GlDebugFns::ForceEnabled => Self::ForceEnabled,
+            GlDebugFns::Disabled => Self::Disabled,
+            _ => Self::Disabled,
+        }
+    }
 }
 
 /// 選んだ結果。

@@ -1095,7 +1095,7 @@ fn part_from(
     });
     match context {
         Ok((context, api)) => {
-            let part = GlPart::new(context);
+            let part = GlPart::new(context).with_debug_fns(options.debug_fns);
             Ok(Arc::new(match api {
                 ClientApi::Desktop => part.on_desktop(options),
                 ClientApi::Es => part,
@@ -1165,9 +1165,11 @@ mod tests {
     use fandhe_silicon_core::capability::{
         BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
     };
-    use fandhe_silicon_core::device::{Device, DeviceRequest};
+    use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
     use fandhe_silicon_core::diagnostic_message::LogKind;
-    use fandhe_silicon_core::instance::Instance;
+    use fandhe_silicon_core::instance::{
+        GlDebugFns, Instance, MemoryBudgetThresholds, ShaderLogOptions,
+    };
     #[cfg(feature = "sync-request")]
     use fandhe_silicon_core::{
         adapter::AdapterOptions, diagnostic_message::DiagnosticMessage, instance::SyncInstance,
@@ -1225,6 +1227,7 @@ mod tests {
         static SURFACE_DESTROY_FAILS: Cell<bool> = const { Cell::new(false) };
         static TERMINATE_FAILS: Cell<bool> = const { Cell::new(false) };
         static GL_VERSION_TEXT: Cell<&'static CStr> = const { Cell::new(c"3.3") };
+        static SHADING_TEXT: Cell<&'static CStr> = const { Cell::new(c"3.30") };
         static ENABLED: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
         static ENABLE_BREAKS_RELEASE: Cell<bool> = const { Cell::new(false) };
         static CURRENT_FAILS_AFTER_RELEASE: Cell<bool> = const { Cell::new(false) };
@@ -1479,7 +1482,7 @@ mod tests {
     extern "system" fn gl_string_of(name: u32) -> *const u8 {
         match name {
             0x1F02 => GL_VERSION_TEXT.get().as_ptr().cast(),
-            0x8B8C => c"3.30".as_ptr().cast(),
+            0x8B8C => SHADING_TEXT.get().as_ptr().cast(),
             _ => ptr::null(),
         }
     }
@@ -3010,6 +3013,44 @@ mod tests {
             }
             expected.push(EGL_CONFIG_NONE);
             assert_eq!(CREATED.take()[0].2, expected, "{version:?}");
+        }
+    }
+
+    // TASK-2609
+    #[test]
+    fn forced_debug_functions_of_the_descriptor_open_no_device_on_an_unnamed_gpu() {
+        for (apis, gl_version, shading) in [
+            (c"OpenGL OpenGL_ES", c"4.3", c"4.30"),
+            (c"OpenGL_ES", c"OpenGL ES 3.2", c"OpenGL ES GLSL ES 3.00"),
+        ] {
+            CLIENT_APIS.set(apis);
+            GL_VERSION_TEXT.set(gl_version);
+            SHADING_TEXT.set(shading);
+            let mut descriptor = InstanceDescriptor::default();
+            descriptor.gl.debug_fns = GlDebugFns::ForceEnabled;
+            let part = part_from(Ok(lasting_display()), descriptor.flags, &descriptor.gl)
+                .map_err(drop)
+                .unwrap();
+            let adapters = part.adapters().unwrap().adapters;
+            assert_eq!(adapters.len(), 1, "{apis:?}");
+            let request = DeviceRequest {
+                backend: BackendKind::Gl,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            };
+            let context = PartContext {
+                flags: descriptor.flags,
+                memory_budget_thresholds: MemoryBudgetThresholds::default(),
+                shader_log: ShaderLogOptions::default(),
+            };
+            assert_eq!(
+                adapters[0].create_device(request, context).err(),
+                Some(ContractError::Unsupported {
+                    op: "request(forced GL debug functions)",
+                    backend: BackendKind::Gl,
+                }),
+                "{apis:?}"
+            );
         }
     }
 

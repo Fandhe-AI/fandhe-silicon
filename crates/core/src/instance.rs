@@ -1,5 +1,5 @@
 //! instance と adapter の trait と、その値の型を持つ（TASK-2967）。
-//! `InstanceDescriptor` と、その欄の型（`MemoryBudgetThresholds`・`ShaderLogOptions`・`GlBackendOptions`・`Gles3MinorVersion`）は
+//! `InstanceDescriptor` と、その欄の型（`MemoryBudgetThresholds`・`ShaderLogOptions`・`GlBackendOptions`・`Gles3MinorVersion`・`GlDebugFns`）は
 //! 値を持つだけで、背後実装を呼ぶ動きは持たない。
 //! trait の `Instance`・`Adapter` は結果をコールバックで受ける口で、feature の条件なしで公開される。
 //! その場で結果を返す `SyncInstance`・`SyncAdapter` と `AdapterList` は feature `sync-request` の裏にある。
@@ -143,26 +143,45 @@ pub enum Gles3MinorVersion {
     Version2,
 }
 
+/// GL の背後実装が、物の名前とグループを GL に渡す関数を使うかの指定（TASK-2609 のポインタ）。
+///
+/// 関数を持つかは context で決まり、持たない context では使わない。Mali かは、読んだ GPU の名前が大文字と小文字を区別せず `mali` を含むかで決める。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GlDebugFns {
+    /// GPU の名前が読めて `mali` を含まないときに使う。
+    #[default]
+    Auto,
+    /// context が関数を持てば使う。名前が `mali` を含むか読めない GPU では、device の作成が `ContractError::Unsupported`。
+    ForceEnabled,
+    /// 使わない。
+    Disabled,
+}
+
 /// GL の背後実装への指定。
 ///
 /// 外の crate は `default()` の後に欄へ代入して組み立てる。
 ///
 /// ```
-/// use fandhe_silicon_core::instance::{Gles3MinorVersion, GlBackendOptions};
+/// use fandhe_silicon_core::instance::{Gles3MinorVersion, GlBackendOptions, GlDebugFns};
 ///
 /// let mut options = GlBackendOptions::default();
 /// assert_eq!(options.gles_minor_version, Gles3MinorVersion::Automatic);
 /// options.gles_minor_version = Gles3MinorVersion::Version2;
 /// assert_eq!(options.gles_minor_version, Gles3MinorVersion::Version2);
+/// assert_eq!(options.debug_fns, GlDebugFns::Auto);
+/// options.debug_fns = GlDebugFns::Disabled;
+/// assert_eq!(options.debug_fns, GlDebugFns::Disabled);
 /// ```
 ///
 /// 構造体の式では作れない。
 ///
 /// ```compile_fail,E0639
-/// use fandhe_silicon_core::instance::{Gles3MinorVersion, GlBackendOptions};
+/// use fandhe_silicon_core::instance::{Gles3MinorVersion, GlBackendOptions, GlDebugFns};
 ///
 /// let _options = GlBackendOptions {
 ///     gles_minor_version: Gles3MinorVersion::Automatic,
+///     debug_fns: GlDebugFns::Auto,
 /// };
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -170,6 +189,8 @@ pub enum Gles3MinorVersion {
 pub struct GlBackendOptions {
     /// GLES の context に求める minor の版。既定は `Automatic`。
     pub gles_minor_version: Gles3MinorVersion,
+    /// 物の名前とグループを GL に渡す関数の使い方。既定は `Auto`。
+    pub debug_fns: GlDebugFns,
 }
 
 /// instance を作るときに渡す記述子。
