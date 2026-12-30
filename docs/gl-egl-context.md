@@ -37,6 +37,7 @@
 | 部品を作るときは、instance の旗を context の作り方の選びに渡す | `the_flags_of_the_instance_reach_the_context` |
 | 記述子の `gl.gles_minor_version` は GLES の context の属性にだけ当たる。`Automatic` は minor の版を指定せず、`Version0` は 0、`Version2` は 2 を `EGL_CONTEXT_MINOR_VERSION` で指定する | `the_gles_minor_version_of_the_descriptor_reaches_the_context`・`the_minor_version_follows_the_major_only_in_the_gles_attributes`・`each_minor_version_choice_gives_its_attribute_value` |
 | 記述子の `gl.debug_fns` は、デスクトップの GL と GLES の部品の列挙に届く | `forced_debug_functions_of_the_descriptor_open_no_device_on_an_unnamed_gpu` |
+| 記述子の `gl.fence_behavior` は、デスクトップの GL と GLES の部品に届く | `an_auto_finish_fence_of_the_descriptor_opens_no_device` |
 | robust access の作り直しでも同じ minor の版を指定し、minor の版を外した作り直しはしない | `the_minor_version_stays_in_every_retry_and_is_never_dropped` |
 | デスクトップの GL の context で `Automatic` 以外が指定されていれば、adapter の列挙の警告になる | `the_ignored_minor_version_is_warned_only_on_desktop_gl` |
 | 部品の作成は、context を current にして GL の関数を読み込み、current を外す。前に current だった context と client API へは戻さない | `a_display_becomes_a_part_that_lists_one_adapter` |

@@ -4,7 +4,7 @@
 
 - 実装: `crates/core/src/instance.rs`
 - 公開のパス: `fandhe_silicon_core::instance`
-- 型と trait（feature の条件なし）: `InstanceDescriptor`・`MemoryBudgetThresholds`・`ShaderLogOptions`（[shader-log-request](shader-log-request.md)）・`GlBackendOptions`・`Gles3MinorVersion`・`GlDebugFns`・`BackendError`・`RequestAdapterCallback`・`RequestDeviceCallback`・`Adapter`・`Instance`
+- 型と trait（feature の条件なし）: `InstanceDescriptor`・`MemoryBudgetThresholds`・`ShaderLogOptions`（[shader-log-request](shader-log-request.md)）・`GlBackendOptions`・`Gles3MinorVersion`・`GlDebugFns`・`GlFenceBehavior`・`BackendError`・`RequestAdapterCallback`・`RequestDeviceCallback`・`Adapter`・`Instance`
 - 型と trait（feature `sync-request` の裏）: `SyncAdapter`・`AdapterList`・`SyncInstance`
 - 試験: `crates/core/tests/instance_descriptor.rs`・`crates/core/tests/instance_traits.rs`
 - 背後実装を束ねる型 `BundledInstance`（`contract-core` の裏）: `crates/contract/src/instance.rs`・`crates/contract/src/instance/part.rs`・`crates/contract/src/instance/select.rs`。公開のパスは `fandhe_silicon_contract::instance`
@@ -18,9 +18,10 @@
 | -- | -- | ---- | ----------------- | ------ |
 | `InstanceDescriptor` | `backends: BackendSet`・`flags: InstanceFlags`・`memory_budget_thresholds: MemoryBudgetThresholds`・`shader_log: ShaderLogOptions`・`gl: GlBackendOptions` | `BackendSet::all()`・空・2 欄とも `None`・受け取らない・`GlBackendOptions` の既定 | `Debug`・`Clone`・`PartialEq`・`Eq`。`Default` は手書き | `default()` の後に欄へ代入する。構造体の式では作れない |
 | `MemoryBudgetThresholds` | `for_resource_creation: Option<u8>`・`for_device_loss: Option<u8>` | 2 欄とも `None` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`・`Default` | `default()` の後に欄へ代入する。構造体の式では作れない |
-| `GlBackendOptions` | `gles_minor_version: Gles3MinorVersion`・`debug_fns: GlDebugFns` | `Automatic`・`Auto` | `Debug`・`Clone`・`PartialEq`・`Eq`・`Default` | `default()` の後に欄へ代入する。構造体の式では作れない |
+| `GlBackendOptions` | `gles_minor_version: Gles3MinorVersion`・`debug_fns: GlDebugFns`・`fence_behavior: GlFenceBehavior` | `Automatic`・`Auto`・`Normal` | `Debug`・`Clone`・`PartialEq`・`Eq`・`Default` | `default()` の後に欄へ代入する。構造体の式では作れない |
 | `Gles3MinorVersion` | 値は `Automatic`・`Version0`・`Version2` | `Automatic` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`・`Default` | 値を名指す |
 | `GlDebugFns` | 値は `Auto`・`ForceEnabled`・`Disabled` | `Auto` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Default`（`Hash` は無い） | 値を名指す |
+| `GlFenceBehavior` | 値は `Normal`・`AutoFinish` | `Normal` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Default`（`Hash` は無い） | 値を名指す |
 
 どの型も値を持つだけで、背後実装を呼ぶ動きは持たない。
 
@@ -31,6 +32,7 @@
 | `values_differing_in_one_field_are_not_equal` | 欄が 1 つだけ違う値は等しくない |
 | `the_gles_minor_version_is_automatic_by_default_and_keeps_an_assigned_value` | `gl.gles_minor_version` の既定は `Automatic` で、代入した値がそのまま返る |
 | `the_debug_functions_are_automatic_by_default_and_keep_an_assigned_value` | `gl.debug_fns` の既定は `Auto` で、代入した値がそのまま返る |
+| `the_fence_behavior_is_normal_by_default_and_keeps_an_assigned_value` | `gl.fence_behavior` の既定は `Normal` で、代入した値がそのまま返る |
 
 ## instance と adapter の trait（3/8）
 
