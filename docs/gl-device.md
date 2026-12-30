@@ -260,6 +260,22 @@ make verify + build-profiles (macos-latest): success
 
 試験は模擬の口だけを使う。本物の GL の context での結果は、この頁に無い。
 
+## 完了の条件の確かめ（TASK-2608 の 4/4）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `d4f9ddec12b557282de85a27653bb7629acc43a5`。手元の確かめは、このコミットの作業木で、Linux で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 1/4・2/4・3/4 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `e350c0a9`（#23161）・`cc396b87`（#23198）・`b6079465`（#23211）。どれも終了コード 0 |
+| 2 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験 2 つ（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count --test common_unsafe_count_samples` | 終了コード 0。`--lib` は 823 passed・11 ignored、`backend_gl_unsafe_count` は 1 passed、`common_unsafe_count_samples` は 16 passed。どれも 0 failed |
+| 3 | [gl-adapter](gl-adapter.md) の「sRGB のクリアの判定」とこの頁の「sRGB のクリアのプログラム」の表の試験 | 表の試験の名前を 2 の出力と 1 本ずつ照らす | 10 個がすべて出力にあり、ok |
+| 4 | `MarkSource` の実装の所在 | `git grep -n 'MarkSource for' <時点のコミット> -- crates` | 製品の実装は `egl.rs` の `EglSource` と `wgl/system.rs` の `WglSource`。ほかの 5 件は試験の module と `simulation.rs`。3 の試験は本物の GL を呼ばない |
+| 5 | 3/4 を含む main の push の CI | `gh run view 51967065039 --json status,conclusion,headSha` と `git merge-base --is-ancestor b6079465 7da1ded4038efe757030ecdd355d5625e941b329` | run `51967065039`（headSha `7da1ded4038efe757030ecdd355d5625e941b329`）は completed / success。祖先の確かめは終了コード 0 |
+| 6 | 依存の記録が変わっていないこと | `git diff --name-only <squash>~1 <squash> -- Cargo.lock deps-approved.toml` を squash ごと | 3 つとも出力は空 |
+
+上の試験は模擬の口だけを使う。本物の GL の context で回避策のシェーダーを流した結果は、この頁に無い。
+
 ## 関連
 
 - [gl-adapter](gl-adapter.md)
