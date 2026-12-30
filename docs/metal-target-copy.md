@@ -20,7 +20,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 描画先に中身があるか | `TargetContents`（`AttachmentContents` に面 1 つを登録し、最後に書いた投入の通し番号を持つ） |
 | 積み方の計画 | `target_copy_plan` |
 | 積み込み | `prepare_target_copy`・`encode_target_fill`・`encode_target_copy` |
-| 試験 | `target_copy_tests`（device に触らない）、`render_submit_device_tests::target_copies`（device の要る試験） |
+| 試験 | `target_copy_tests`（device に触らない）、`render_submit_device_tests::target_copies`（device の要る試験）、`render_submit_device_tests::pixels` の `drawn_pixels_start_at_a_nonzero_destination_offset`（device の要る試験） |
 
 ## 製品のビルド
 
@@ -67,4 +67,10 @@ device の要る試験は `#[ignore]` 付きで、12 本ある（`fault-injectio
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-blocking-wait,fault-injection --lib -- --ignored --test-threads=1 render_submit_device_tests::target_copies
+```
+
+0 でない `dst_offset` へ写した画素を期待の画像と照らすのは、`render_submit_device_tests::pixels` の `drawn_pixels_start_at_a_nonzero_destination_offset`（TASK-2200）。`#[ignore]` 付きで Metal の device が要り、上の 12 本には入らず、上のコマンドでは流れない。照らす内容は [metal-render-submit](metal-render-submit.md) の「画素の試験」の表にある。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-blocking-wait --lib -- --ignored --test-threads=1 render_submit_device_tests::pixels::drawn_pixels_start_at_a_nonzero_destination_offset
 ```
