@@ -24,7 +24,7 @@ use super::compute_shaders::{
 use super::programs::{ProgramId, ProgramKey};
 use super::*;
 
-/// 失敗に載せる操作の名前。
+/// 失敗に載せる操作の名前。`release_compute_pipeline` の失敗にも同じ名前を載せる。
 const OP: &str = "create_pipeline";
 
 /// 計算のパイプラインを 1 つ作る入力。
