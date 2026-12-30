@@ -76,6 +76,11 @@ pub(super) const POINTER_BODIES: &[&str] = &[
 /// ポインタを通す形と直に書いた形の、同じ意味の本体の組。
 /// `var` は先に並べ、ポインタの `let` は最後に置く（後の局所の番号がずれない）。
 pub(super) const POINTER_PAIRS: &[(&str, &str)] = &[
+    ("let p = &tail.head; p[u] = 1u;", "tail.head[u] = 1u;"),
+    (
+        "var k = i; let p = &tail.head; u = p[k];",
+        "var k = i; u = tail.head[k];",
+    ),
     (
         "var k = u; let p = &pairs[k]; (*p).y = 1;",
         "var k = u; pairs[k].y = 1;",

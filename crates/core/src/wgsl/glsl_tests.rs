@@ -4,7 +4,7 @@ use super::cuda_c::{self, translate_limited};
 use super::cuda_c_tests::{Caps, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
 use super::dialect::Dialect;
 use super::glsl::HELPERS;
-use super::msl_tests::{BODIES, POINTER_PAIRS, REFUSED, module};
+use super::msl_tests::{BODIES, POINTER_BODIES, POINTER_PAIRS, REFUSED, module};
 use super::{
     __backend_translate_glsl, ValidatedCompute, WgslBinding, validate_compute,
     validate_compute_for_slots,
@@ -1532,6 +1532,17 @@ fn a_pointer_writes_the_same_glsl_as_the_direct_form() {
                 translated(&module(pointer), "e", version, es),
                 translated(&module(direct), "e", version, es)
             );
+        }
+    }
+}
+
+/// ポインタを通す本体はどれも変換でき、実行時の添字は照らしの中にある。
+#[test]
+fn every_pointer_body_is_translated_and_guarded() {
+    for body in POINTER_BODIES {
+        for (version, es) in [(430, false), (320, true)] {
+            let out = translated(&module(body), "e", version, es);
+            guarded(&out).unwrap_or_else(|e| panic!("{body}: {e}\n{out}"));
         }
     }
 }

@@ -500,6 +500,13 @@ fn unsupported_expressions_and_types_are_rejected() {
         ("f %= 2.0;", EXPRESSION),
         ("f = asin(f);", EXPRESSION),
         ("var p = 1u; u = *&p;", EXPRESSION),
+        ("var p = 1u; let q = &p; let r = q;", EXPRESSION),
+        ("var p = 1u; let q = &p; let r = &*q;", EXPRESSION),
+        ("var p = 1u; let q = &p; _ = q;", TYPE),
+        (
+            "var p = 1u; loop { let q = &p; continuing { break if true; } }",
+            TYPE,
+        ),
     ] {
         rejected_body(statements, phrase);
     }
@@ -2731,7 +2738,7 @@ fn nested_run_time_indices_select_members_through_the_whole_path() {
 fn the_index_of_a_pointer_is_evaluated_once_at_the_let() {
     let source = "fn g() -> u32 { return 1u; }\n\
         @compute @workgroup_size(1) fn e() { var a: array<u32, 4>; var k = 1u; let p = &a[k]; \
-        let q = &a[g()]; k = 9u; *p = 1u; *p += 2u; *q = *p; }";
+        let q = &a[g()]; k = 9u; *p = 1u; *p += 2u; *q = *p; *q += 1u; }";
     for bounds_checks in [true, false] {
         let lines = lines_of(&translated_with(source, "e", bounds_checks));
         let at = |line: &str| {
@@ -2741,8 +2748,13 @@ fn the_index_of_a_pointer_is_evaluated_once_at_the_let() {
         };
         let index = at("const unsigned int t0 = v1;");
         assert!(index < at("v1 = 9u;"), "{lines:#?}");
-        let calls = lines.iter().filter(|l| l.contains("f0()")).count();
-        assert_eq!(calls, 1, "{lines:#?}");
+        let calls: Vec<usize> = (0..lines.len())
+            .filter(|i| lines[*i].contains("f0()"))
+            .collect();
+        assert!(
+            matches!(calls[..], [call] if call < at("v1 = 9u;")),
+            "{lines:#?}"
+        );
         // 書き換えた後は `k` を読み直さない。
         let after = &lines[at("v1 = 9u;") + 1..];
         assert!(!after.iter().any(|l| l.contains("v1")), "{lines:#?}");
@@ -2766,4 +2778,12 @@ fn a_pointer_writes_the_same_cuda_c_as_the_direct_form() {
             );
         }
     }
+}
+
+/// `continuing` を持つ繰り返しの後では、ポインタの `let` をまた受ける。
+#[test]
+fn a_pointer_is_accepted_again_after_a_continuing_loop() {
+    let lines = body("loop { continuing { break if true; } } let p = &u; *p = 1u;");
+    let written = "*(unsigned int*)(b2 + 0ull) = 1u;";
+    assert!(lines.iter().any(|l| l == written), "{lines:#?}");
 }
