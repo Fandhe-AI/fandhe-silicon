@@ -42,8 +42,8 @@ use fandhe_silicon_core::execution::{
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::{
-    CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
-    RenderEncoder, ScissorRect, Viewport,
+    CompareFunction, DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat,
+    IndexedDrawRange, PixelFormat, RenderEncoder, ScissorRect, Viewport,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
@@ -2143,6 +2143,43 @@ impl GraphicsOps for Counted {
         self.on_encoder(encoder)
     }
 
+    fn draw_range(
+        &self,
+        encoder: &mut RenderEncoder,
+        range: DrawRange,
+    ) -> Result<(), ContractError> {
+        self.op("draw_range");
+        self.push_args(
+            [
+                range.first_vertex,
+                range.vertex_count,
+                range.first_instance,
+                range.instance_count,
+            ]
+            .map(u64::from),
+        );
+        self.on_encoder(encoder)
+    }
+
+    fn draw_indexed(
+        &self,
+        encoder: &mut RenderEncoder,
+        range: IndexedDrawRange,
+    ) -> Result<(), ContractError> {
+        self.op("draw_indexed");
+        self.push_args(
+            [
+                range.first_index,
+                range.index_count,
+                range.base_vertex.cast_unsigned(),
+                range.first_instance,
+                range.instance_count,
+            ]
+            .map(u64::from),
+        );
+        self.on_encoder(encoder)
+    }
+
     fn draw_mesh_tasks(
         &self,
         encoder: &mut RenderEncoder,
@@ -3109,6 +3146,29 @@ fn graphics_failable() -> Vec<Failable> {
             d.graphics()
                 .unwrap()
                 .set_stencil_reference(&mut render_encoder(), 1)
+        }),
+        ("draw_range", |d| {
+            d.graphics().unwrap().draw_range(
+                &mut render_encoder(),
+                DrawRange {
+                    first_vertex: 0,
+                    vertex_count: 3,
+                    first_instance: 0,
+                    instance_count: 1,
+                },
+            )
+        }),
+        ("draw_indexed", |d| {
+            d.graphics().unwrap().draw_indexed(
+                &mut render_encoder(),
+                IndexedDrawRange {
+                    first_index: 0,
+                    index_count: 3,
+                    base_vertex: 0,
+                    first_instance: 0,
+                    instance_count: 1,
+                },
+            )
         }),
         ("draw_mesh_tasks", |d| {
             d.graphics()

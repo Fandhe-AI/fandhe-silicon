@@ -15,8 +15,8 @@ use crate::execution::{
 };
 use crate::feature_key::FEATURE_TIMESTAMP_QUERY_INSIDE_PASSES;
 use crate::graphics::{
-    DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect,
-    Viewport,
+    DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
+    RenderEncoder, ScissorRect, Viewport,
 };
 use crate::memory::BufferHandle;
 use crate::query_set::QuerySetHandle;
@@ -518,6 +518,57 @@ impl GraphicsOps for ScopedDevice {
             |d| match d.graphics() {
                 Some(ops) => ops.set_stencil_reference(encoder, reference),
                 None => Err(self.unsupported("set_stencil_reference")),
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn draw_range(
+        &self,
+        encoder: &mut RenderEncoder,
+        range: DrawRange,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("first_vertex", u64::from(range.first_vertex)),
+                ("vertices", u64::from(range.vertex_count)),
+                ("first_instance", u64::from(range.first_instance)),
+                ("instances", u64::from(range.instance_count)),
+            ]
+        });
+        self.run(
+            "graphics.draw_range",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.draw_range(encoder, range),
+                None => Err(self.unsupported("draw_range")),
+            },
+            |_| Vec::new(),
+        )
+    }
+
+    fn draw_indexed(
+        &self,
+        encoder: &mut RenderEncoder,
+        range: IndexedDrawRange,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            // `base_vertex` は符号つきで、符号なしの欄に読み替えると別の数になるので書かない。
+            vec![
+                ("encoder", encoder.__backend_id()),
+                ("first_index", u64::from(range.first_index)),
+                ("indices", u64::from(range.index_count)),
+                ("first_instance", u64::from(range.first_instance)),
+                ("instances", u64::from(range.instance_count)),
+            ]
+        });
+        self.run(
+            "graphics.draw_indexed",
+            fields,
+            |d| match d.graphics() {
+                Some(ops) => ops.draw_indexed(encoder, range),
+                None => Err(self.unsupported("draw_indexed")),
             },
             |_| Vec::new(),
         )

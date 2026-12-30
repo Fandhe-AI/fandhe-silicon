@@ -72,8 +72,8 @@ use crate::feature_key::FEATURE_MAPPABLE_PRIMARY_BUFFERS;
 use crate::graphics::check_query_use;
 #[cfg(feature = "graphics")]
 use crate::graphics::{
-    DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect,
-    Viewport, check_debug_label,
+    DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
+    RenderEncoder, ScissorRect, Viewport, check_debug_label,
 };
 use crate::memory::{
     __BackendMapLender, AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage,
@@ -2181,6 +2181,30 @@ impl GraphicsOps for StubGraphics {
         self.check_encoder(encoder)?;
         Err(ContractError::Unsupported {
             op: "set_stencil_reference",
+            backend: self.backend,
+        })
+    }
+
+    fn draw_range(
+        &self,
+        encoder: &mut RenderEncoder,
+        _range: DrawRange,
+    ) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        Err(ContractError::Unsupported {
+            op: "draw_range",
+            backend: self.backend,
+        })
+    }
+
+    fn draw_indexed(
+        &self,
+        encoder: &mut RenderEncoder,
+        _range: IndexedDrawRange,
+    ) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        Err(ContractError::Unsupported {
+            op: "draw_indexed",
             backend: self.backend,
         })
     }

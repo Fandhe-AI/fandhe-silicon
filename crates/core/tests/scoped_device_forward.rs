@@ -33,7 +33,7 @@ fn all_ops() -> usize {
     106 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
-        + 32 * usize::from(cfg!(feature = "graphics"))
+        + 34 * usize::from(cfg!(feature = "graphics"))
         + 2 * usize::from(cfg!(feature = "shader-validation"))
 }
 
@@ -43,7 +43,7 @@ fn failable_ops() -> usize {
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
-        + 29 * usize::from(cfg!(feature = "graphics"))
+        + 31 * usize::from(cfg!(feature = "graphics"))
 }
 
 fn alloc_failed() -> ContractError {
@@ -1113,7 +1113,8 @@ fn graphics_values(
     use fandhe_silicon_core::binding::{BindGroup, BindGroupLayout, BindGroupLayoutDescriptor};
     use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle};
     use fandhe_silicon_core::graphics::{
-        CompareFunction, DepthConfig, DepthFormat, IndexFormat, PixelFormat, ScissorRect, Viewport,
+        CompareFunction, DepthConfig, DepthFormat, DrawRange, IndexFormat, IndexedDrawRange,
+        PixelFormat, ScissorRect, Viewport,
     };
     use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
     use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -1246,6 +1247,32 @@ fn graphics_values(
     assert_eq!(take(), vec![bits(0.5), bits(1.5), bits(2.5), bits(3.5)]);
     gfx.set_stencil_reference(&mut encoder, 6).unwrap();
     assert_eq!(take(), vec![6]);
+    gfx.draw_range(
+        &mut encoder,
+        DrawRange {
+            first_vertex: 2,
+            vertex_count: 3,
+            first_instance: 4,
+            instance_count: 5,
+        },
+    )
+    .unwrap();
+    assert_eq!(take(), vec![2, 3, 4, 5]);
+    gfx.draw_indexed(
+        &mut encoder,
+        IndexedDrawRange {
+            first_index: 6,
+            index_count: 7,
+            base_vertex: -8,
+            first_instance: 9,
+            instance_count: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        take(),
+        vec![6, 7, u64::from((-8i32).cast_unsigned()), 9, 10]
+    );
     gfx.draw_mesh_tasks(&mut encoder, [2, 3, 4]).unwrap();
     assert_eq!(take(), vec![2, 3, 4]);
     gfx.draw_mesh_tasks_indirect(&mut encoder, buffer, 32)
