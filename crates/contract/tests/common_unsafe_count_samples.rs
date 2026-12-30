@@ -501,7 +501,7 @@ const CUDA_EXTRA: [ExpectedFile; 19] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 16] = [
+const METAL_EXTRA: [ExpectedFile; 17] = [
     ExpectedFile {
         path: "src/backend_metal/imp/buffer_map_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/buffer_map_device_tests.rs"),
@@ -526,6 +526,14 @@ const METAL_EXTRA: [ExpectedFile; 16] = [
         path: "src/backend_metal/imp/memory_threshold_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/memory_threshold_device_tests.rs"),
         expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/pipeline_validation.rs",
+        source: include_str!("../src/backend_metal/imp/pipeline_validation.rs"),
+        expected: UnsafeCounts {
+            block: 1,
+            ..UnsafeCounts::ZERO
+        },
     },
     ExpectedFile {
         path: "src/backend_metal/imp/placement_device_tests.rs",

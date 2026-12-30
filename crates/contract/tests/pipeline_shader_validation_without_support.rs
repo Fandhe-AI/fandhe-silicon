@@ -1,4 +1,4 @@
-//! パイプラインごとのシェーダーの検証を持たない背後実装の返し（TASK-1570 のポインタ）。
+//! パイプラインごとのシェーダーの検証の指定の、公開の口から見た返し（TASK-1570 のポインタ）。
 //!
 //! 公開の口だけで確かめる。どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
 #![cfg(all(
@@ -17,7 +17,9 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{BindingLayout, PipelineInput, PipelineShaderValidation};
+use fandhe_silicon_core::execution::{
+    BindingLayout, ComputeOps, PipelineInput, PipelineShaderValidation,
+};
 
 /// `ComputeOnly` の device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
 fn new_device<P: DeviceProvider>(backend: BackendKind) -> Box<dyn Device> {
@@ -31,35 +33,14 @@ fn new_device<P: DeviceProvider>(backend: BackendKind) -> Box<dyn Device> {
     }
 }
 
-/// `Enabled` は入力を見る前に `Unsupported`。`Default` は指定の無い作成と同じ返し。
-fn only_the_enabled_validation_is_refused<P: DeviceProvider>(kind: BackendKind) {
-    let device = new_device::<P>(kind);
-    assert_eq!(
-        device.query(PIPELINE_SHADER_VALIDATION),
-        CapabilityLevel::Unsupported
-    );
-    let compute = device.compute().expect("compute ops");
+/// `Default` は指定の無い作成と同じ返し。
+fn default_is_the_plain_creation(compute: &dyn ComputeOps) {
     let input = || PipelineInput::Msl {
         source: "",
         entry_point: "",
     };
     let layout = BindingLayout::new(Vec::new());
-    let enabled = PipelineShaderValidation::Enabled;
     let default = PipelineShaderValidation::Default;
-    let refused = |op| Some(ContractError::Unsupported { op, backend: kind });
-
-    assert_eq!(
-        compute
-            .create_pipeline_with_validation(input(), &layout, enabled)
-            .err(),
-        refused("create_pipeline_with_validation")
-    );
-    assert_eq!(
-        compute
-            .create_pipeline_checked_with_validation(input(), &layout, &[], enabled)
-            .err(),
-        refused("create_pipeline_checked_with_validation")
-    );
 
     let plain = compute.create_pipeline(input(), &layout).err();
     assert!(plain.is_some());
@@ -78,13 +59,80 @@ fn only_the_enabled_validation_is_refused<P: DeviceProvider>(kind: BackendKind) 
     );
 }
 
+/// 検証を持たない背後実装は、`Enabled` を入力を見る前に `Unsupported` にする。
+#[cfg(any(feature = "backend-vulkan", feature = "backend-cuda"))]
+fn only_the_enabled_validation_is_refused<P: DeviceProvider>(kind: BackendKind) {
+    let device = new_device::<P>(kind);
+    assert_eq!(
+        device.query(PIPELINE_SHADER_VALIDATION),
+        CapabilityLevel::Unsupported
+    );
+    let compute = device.compute().expect("compute ops");
+    let input = || PipelineInput::Msl {
+        source: "",
+        entry_point: "",
+    };
+    let layout = BindingLayout::new(Vec::new());
+    let enabled = PipelineShaderValidation::Enabled;
+    let refused = |op| Some(ContractError::Unsupported { op, backend: kind });
+
+    assert_eq!(
+        compute
+            .create_pipeline_with_validation(input(), &layout, enabled)
+            .err(),
+        refused("create_pipeline_with_validation")
+    );
+    assert_eq!(
+        compute
+            .create_pipeline_checked_with_validation(input(), &layout, &[], enabled)
+            .err(),
+        refused("create_pipeline_checked_with_validation")
+    );
+    default_is_the_plain_creation(compute);
+}
+
 #[cfg(all(feature = "backend-metal", target_os = "macos"))]
 #[test]
 #[ignore = "requires a Metal device"]
-fn metal_refuses_only_the_enabled_validation() {
-    only_the_enabled_validation_is_refused::<
-        fandhe_silicon_contract::backend_metal::MetalDeviceProvider,
-    >(BackendKind::Metal);
+fn metal_answers_the_validation_as_its_key_says() {
+    let device = new_device::<fandhe_silicon_contract::backend_metal::MetalDeviceProvider>(
+        BackendKind::Metal,
+    );
+    let level = device.query(PIPELINE_SHADER_VALIDATION);
+    let compute = device.compute().expect("compute ops");
+    let input = || PipelineInput::Msl {
+        source: "",
+        entry_point: "",
+    };
+    let layout = BindingLayout::new(Vec::new());
+    let enabled = PipelineShaderValidation::Enabled;
+    // 使える device では入力の照らしまで進み、使えない device では先に断る。
+    let expected = |op, plain: Option<ContractError>| {
+        if level == CapabilityLevel::S2 {
+            plain
+        } else {
+            Some(ContractError::Unsupported {
+                op,
+                backend: BackendKind::Metal,
+            })
+        }
+    };
+
+    let plain = compute.create_pipeline(input(), &layout).err();
+    assert_eq!(
+        compute
+            .create_pipeline_with_validation(input(), &layout, enabled)
+            .err(),
+        expected("create_pipeline_with_validation", plain)
+    );
+    let plain = compute.create_pipeline_checked(input(), &layout, &[]).err();
+    assert_eq!(
+        compute
+            .create_pipeline_checked_with_validation(input(), &layout, &[], enabled)
+            .err(),
+        expected("create_pipeline_checked_with_validation", plain)
+    );
+    default_is_the_plain_creation(compute);
 }
 
 #[cfg(feature = "backend-vulkan")]

@@ -10965,18 +10965,81 @@ fn metal_residency_limit_of(
     })
 }
 
+/// パイプラインの検証の指定を使える device の規則（TASK-1570 のポインタ）。macOS 15 以降と Apple の GPU family の世代 6 以上。
+///
+/// 作った状態の検証の値を読む API は macOS 15 からある。作る前にこの規則で照らし、古い OS へ呼び出しを送らない。
+#[cfg(feature = "shader-validation")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const PIPELINE_VALIDATION_RULE: MetalRule = MetalRule::AppleFamilyAndMsl {
+    min: 6,
+    min_msl: (3, 2),
+};
+
+/// パイプラインの検証の指定の鍵の値。feature `shader-validation` の無いビルドは捕捉の値を読まない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_pipeline_validation_query(snapshot: Option<&MetalCapabilitySnapshot>) -> CapabilityQuery {
+    #[cfg(feature = "shader-validation")]
+    {
+        metal_evaluate(&PIPELINE_VALIDATION_RULE, snapshot)
+    }
+    #[cfg(not(feature = "shader-validation"))]
+    {
+        let _ = snapshot;
+        fandhe_silicon_core::capability::NATIVE_PORT_NOT_BUILT
+    }
+}
+
+/// 検証を有効にして作る前の能力の照らし。`S2` でなければ（捕捉の失敗を含む）`Unsupported`。
+#[cfg(feature = "shader-validation")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_pipeline_validation_available(
+    op: &'static str,
+    snapshot: Option<&MetalCapabilitySnapshot>,
+) -> Result<(), ContractError> {
+    if metal_pipeline_validation_query(snapshot).level == CapabilityLevel::S2 {
+        Ok(())
+    } else {
+        Err(ContractError::Unsupported {
+            op,
+            backend: BackendKind::Metal,
+        })
+    }
+}
+
+/// パイプライン状態から読み戻す値のうち、検証が有効なことを表す値。
+#[cfg(feature = "shader-validation")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const VALIDATION_ENABLED_VALUE: isize = 1;
+
+/// 読み戻した値が有効でなければ `BackendFailure`。`detail` は読み戻した数値だけを持つ。
+#[cfg(feature = "shader-validation")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_validation_read_back(op: &'static str, read: isize) -> Result<(), ContractError> {
+    if read == VALIDATION_ENABLED_VALUE {
+        Ok(())
+    } else {
+        Err(ContractError::BackendFailure {
+            op,
+            backend: BackendKind::Metal,
+            detail: format!("shader validation of the created pipeline reads back as {read}"),
+        })
+    }
+}
+
 /// デバッグ向けの操作の鍵の値（TASK-1918 のポインタ）。ほかの鍵は `None`。
 /// 名前は記録先と問合せの組に付けられるので、`CUSTOM_PORT_AVAILABLE` と同じ値を返す。捕捉の値にも、名前を渡さない印にもよらない。
 /// 投入の捕捉の 2 つは、操作が `capture_unsupported` を返すので非対応。
-/// パイプラインの検証の指定は、作成の口が `Enabled` を断るので非対応。
+/// パイプラインの検証の指定は `metal_pipeline_validation_query` の値。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn metal_debug_query(feature: FeatureId) -> Option<CapabilityQuery> {
+fn metal_debug_query(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    feature: FeatureId,
+) -> Option<CapabilityQuery> {
     if feature == LABEL_DELIVERY {
         Some(CUSTOM_PORT_AVAILABLE)
-    } else if feature == CAPTURE_REGION
-        || feature == CAPTURE_DEVICE
-        || feature == PIPELINE_SHADER_VALIDATION
-    {
+    } else if feature == PIPELINE_SHADER_VALIDATION {
+        Some(metal_pipeline_validation_query(snapshot))
+    } else if feature == CAPTURE_REGION || feature == CAPTURE_DEVICE {
         Some(CapabilityQuery {
             level: CapabilityLevel::Unsupported,
             unsupported_reason: Some(UnsupportedReason::NotSupported),
@@ -11077,7 +11140,7 @@ fn metal_capability_of(
     if let Some(q) = metal_residency_query(snapshot, feature) {
         return q;
     }
-    if let Some(q) = metal_debug_query(feature) {
+    if let Some(q) = metal_debug_query(snapshot, feature) {
         return q;
     }
     if feature == API_INSTANCE_FROM_CORE {
@@ -12899,6 +12962,113 @@ mod family_answer_tests {
             .collect();
         let expected: Vec<FeatureId> = EXPECTED.iter().map(|(feature, _)| *feature).collect();
         assert_eq!(family_rows, expected);
+    }
+}
+
+/// パイプラインの検証の指定の鍵の値と、読み戻した値の判定（TASK-1570 のポインタ）。どの OS でも流れる。
+#[cfg(test)]
+mod pipeline_validation_tests {
+    #[cfg(not(feature = "shader-validation"))]
+    use super::vulkan_only_feature_tests::captures;
+    use super::*;
+
+    #[cfg(feature = "shader-validation")]
+    const OP: &str = "create_pipeline_with_validation";
+
+    #[cfg(feature = "shader-validation")]
+    #[test]
+    fn the_validation_key_needs_apple6_and_msl_3_2() {
+        let key = PIPELINE_SHADER_VALIDATION;
+        let unsupported = Err(ContractError::Unsupported {
+            op: OP,
+            backend: BackendKind::Metal,
+        });
+        for family in [None, Some(5), Some(6), Some(10)] {
+            for version in [None, Some((3, 1)), Some((3, 2)), Some((4, 0))] {
+                let snapshot = MetalCapabilitySnapshot {
+                    apple_family: family,
+                    bc_texture_compression: false,
+                    msl_version: version,
+                };
+                let supported =
+                    matches!(family, Some(6 | 10)) && matches!(version, Some((3, 2) | (4, 0)));
+                let (level, reason) = if supported {
+                    (CapabilityLevel::S2, None)
+                } else {
+                    (
+                        CapabilityLevel::Unsupported,
+                        Some(UnsupportedReason::NotSupported),
+                    )
+                };
+                let expected = CapabilityQuery {
+                    level,
+                    unsupported_reason: reason,
+                    evidence: Some(CapabilityEvidence::RuntimeApi),
+                };
+                assert_eq!(
+                    metal_capability_with_ledger(Some(&snapshot), None, key),
+                    expected,
+                    "{family:?} {version:?}"
+                );
+                assert_eq!(
+                    check_pipeline_validation_available(OP, Some(&snapshot)),
+                    if supported {
+                        Ok(())
+                    } else {
+                        unsupported.clone()
+                    },
+                    "{family:?} {version:?}"
+                );
+            }
+        }
+        assert_eq!(
+            metal_capability_with_ledger(None, None, key),
+            CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            }
+        );
+        assert_eq!(check_pipeline_validation_available(OP, None), unsupported);
+        assert!(msl_version_for_macos(14, 9) < Some((3, 2)));
+        assert_eq!(msl_version_for_macos(15, 0), Some((3, 2)));
+    }
+
+    #[cfg(feature = "shader-validation")]
+    #[test]
+    fn a_state_that_does_not_read_back_enabled_is_rejected() {
+        assert_eq!(check_validation_read_back(OP, 1), Ok(()));
+        // 0 は `Default`、2 は `Disabled`、ほかは知らない値。
+        for read in [0, 2, 3, -1] {
+            assert_eq!(
+                check_validation_read_back(OP, read),
+                Err(ContractError::BackendFailure {
+                    op: OP,
+                    backend: BackendKind::Metal,
+                    detail: format!(
+                        "shader validation of the created pipeline reads back as {read}"
+                    ),
+                })
+            );
+        }
+    }
+
+    #[cfg(not(feature = "shader-validation"))]
+    #[test]
+    fn the_validation_key_is_unsupported_without_the_feature() {
+        let mut all = captures();
+        all.push(Some(MetalCapabilitySnapshot {
+            apple_family: Some(9),
+            bc_texture_compression: false,
+            msl_version: Some((4, 0)),
+        }));
+        for s in all {
+            assert_eq!(
+                metal_capability_with_ledger(s.as_ref(), None, PIPELINE_SHADER_VALIDATION),
+                fandhe_silicon_core::capability::NATIVE_PORT_NOT_BUILT,
+                "{s:?}"
+            );
+        }
     }
 }
 
@@ -30711,6 +30881,24 @@ mod imp {
             origin: PipelineOrigin,
             cache: Option<&MetalPipelineCache>,
         ) -> Result<PipelineHandle, ContractError> {
+            self.create_pipeline_by(input, layout, origin, |function| {
+                self.pipeline_state(function, cache)
+            })
+        }
+
+        /// `create_pipeline_of` の、パイプライン状態の作り方を `state_of` で受ける形。
+        fn create_pipeline_by(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            origin: PipelineOrigin,
+            state_of: impl FnOnce(
+                &ProtocolObject<dyn MTLFunction>,
+            ) -> Result<
+                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                ContractError,
+            >,
+        ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
             with_msl_input(
                 self.wgsl_translator(input.kind()),
@@ -30720,7 +30908,7 @@ mod imp {
                 &[],
                 |input, wgsl| {
                     let function = self.compile_function(input, layout)?;
-                    let state = self.pipeline_state(&function, cache)?;
+                    let state = state_of(&function)?;
                     self.register_pipeline_entry(state, &function, layout, origin, wgsl)
                 },
             )
@@ -30754,6 +30942,44 @@ mod imp {
             Ok(PipelineHandle::__backend_new(id, self.id))
         }
 
+        /// `create_pipeline_checked` の、パイプライン状態と reflection の作り方を `reflect` で受ける形。
+        fn create_pipeline_checked_by(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            declared: &[OperandSpec<'_>],
+            reflect: impl FnOnce(
+                &ProtocolObject<dyn MTLFunction>,
+            ) -> Result<
+                (
+                    Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                    PipelineReflection,
+                ),
+                ContractError,
+            >,
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            check_unique_slots(&layout.slots)?;
+            validate_declared_operands(declared, layout)?;
+            check_layout_matches_declared(declared, layout)?;
+            with_msl_input(
+                self.wgsl_translator(input.kind()),
+                &input,
+                layout,
+                self,
+                &[],
+                |input, wgsl| {
+                    let function = self.compile_function(input, layout)?;
+                    let (state, reflection) = reflect(&function)?;
+                    check_reflected_operands(
+                        &declared_for_kernel(declared, wgsl.as_ref()),
+                        &reflection_without_lengths(reflection, wgsl.as_ref()),
+                    )?;
+                    self.register_pipeline(state, &function, layout, wgsl)
+                },
+            )
+        }
+
         /// 関数から reflection 付きでパイプライン状態を作り、引数の数とバッファの引数ごとの
         /// slot・バイト長・型を返す。表には置かない。バイト長 0 は `ReflectedSize::Unchecked`、
         /// 型 `Struct` は `ReflectedDataType::Struct`。
@@ -30769,11 +30995,29 @@ mod imp {
         > {
             let descriptor = MTLComputePipelineDescriptor::new();
             descriptor.setComputeFunction(Some(function));
+            self.reflect_descriptor(&descriptor, |_| Ok(()))
+        }
+
+        /// `reflect_function` の、記述子を受ける形。`on_created` は状態を作った直後に 1 回だけ呼び、
+        /// 失敗すればその状態を捨てる。
+        fn reflect_descriptor(
+            &self,
+            descriptor: &MTLComputePipelineDescriptor,
+            on_created: impl FnOnce(
+                &ProtocolObject<dyn MTLComputePipelineState>,
+            ) -> Result<(), ContractError>,
+        ) -> Result<
+            (
+                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                PipelineReflection,
+            ),
+            ContractError,
+        > {
             let mut reflection = None;
             let state = self
                 .device
                 .newComputePipelineStateWithDescriptor_options_reflection_error(
-                    &descriptor,
+                    descriptor,
                     MTLPipelineOption::BindingInfo,
                     Some(&mut reflection),
                 )
@@ -30781,6 +31025,7 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
+            on_created(&state)?;
             let reflection = reflection.ok_or_else(|| ContractError::BackendFailure {
                 op: "create_pipeline",
                 backend: BACKEND,
@@ -31042,26 +31287,9 @@ mod imp {
             layout: &BindingLayout,
             declared: &[OperandSpec<'_>],
         ) -> Result<PipelineHandle, ContractError> {
-            self.check_not_lost()?;
-            check_unique_slots(&layout.slots)?;
-            validate_declared_operands(declared, layout)?;
-            check_layout_matches_declared(declared, layout)?;
-            with_msl_input(
-                self.wgsl_translator(input.kind()),
-                &input,
-                layout,
-                self,
-                &[],
-                |input, wgsl| {
-                    let function = self.compile_function(input, layout)?;
-                    let (state, reflection) = self.reflect_function(&function)?;
-                    check_reflected_operands(
-                        &declared_for_kernel(declared, wgsl.as_ref()),
-                        &reflection_without_lengths(reflection, wgsl.as_ref()),
-                    )?;
-                    self.register_pipeline(state, &function, layout, wgsl)
-                },
-            )
+            self.create_pipeline_checked_by(input, layout, declared, |function| {
+                self.reflect_function(function)
+            })
         }
 
         /// 能力の要求を照らしてから compute パイプラインを作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
@@ -31238,7 +31466,10 @@ mod imp {
             })
         }
 
-        /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+        /// `Default` は指定の無い作成と同じ。`Enabled` は、ロスト、能力（満たさなければ `Unsupported`）、
+        /// `create_pipeline` と同じ照らしとコンパイル、検証を有効にした記述子での作成、読み戻し、表への登録の順。
+        /// 作成の失敗は `create_pipeline` と同じ値で、読み戻した値が有効でなければ `BackendFailure`。
+        /// pipeline cache と binary archive は使わない。ほかの指定はロストの照らしの後 `Unsupported`。
         #[cfg(feature = "shader-validation")]
         fn create_pipeline_with_validation(
             &self,
@@ -31246,6 +31477,9 @@ mod imp {
             layout: &BindingLayout,
             validation: fandhe_silicon_core::execution::PipelineShaderValidation,
         ) -> Result<PipelineHandle, ContractError> {
+            if validation == fandhe_silicon_core::execution::PipelineShaderValidation::Enabled {
+                return self.create_validated_pipeline(input, layout);
+            }
             crate::no_pipeline_shader_validation::refuse_shader_validation(
                 BACKEND,
                 "create_pipeline_with_validation",
@@ -31255,7 +31489,8 @@ mod imp {
             self.create_pipeline(input, layout)
         }
 
-        /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
+        /// `Default` は指定の無い作成と同じ。`Enabled` は `create_pipeline_with_validation` と同じで、
+        /// `create_pipeline_checked` と同じ宣言の照らしを、入力の前と登録の前に通す。
         #[cfg(feature = "shader-validation")]
         fn create_pipeline_checked_with_validation(
             &self,
@@ -31264,6 +31499,9 @@ mod imp {
             declared: &[OperandSpec<'_>],
             validation: fandhe_silicon_core::execution::PipelineShaderValidation,
         ) -> Result<PipelineHandle, ContractError> {
+            if validation == fandhe_silicon_core::execution::PipelineShaderValidation::Enabled {
+                return self.create_validated_pipeline_checked(input, layout, declared);
+            }
             crate::no_pipeline_shader_validation::refuse_shader_validation(
                 BACKEND,
                 "create_pipeline_checked_with_validation",
@@ -34863,6 +35101,10 @@ mod imp {
         feature = "test-support"
     ))]
     mod shader_misc_device_tests;
+
+    // 指定したパイプラインにだけ検証を効かせる作成（TASK-1570 のポインタ）。
+    #[cfg(feature = "shader-validation")]
+    mod pipeline_validation;
 
     mod transient_heap;
 
@@ -57112,7 +57354,7 @@ mod precheck_tests {
             assert_eq!(query, CUSTOM_PORT_AVAILABLE);
         }
         assert_eq!(
-            metal_debug_query(FeatureId("cap:DEBUG_MARKER_DELIVERY")),
+            metal_debug_query(None, FeatureId("cap:DEBUG_MARKER_DELIVERY")),
             None
         );
     }
@@ -57125,7 +57367,7 @@ mod precheck_tests {
             msl_version: None,
         };
         for captured in [None, Some(&snapshot)] {
-            for feature in [CAPTURE_REGION, CAPTURE_DEVICE, PIPELINE_SHADER_VALIDATION] {
+            for feature in [CAPTURE_REGION, CAPTURE_DEVICE] {
                 assert_eq!(
                     metal_capability_with_ledger(captured, None, feature),
                     CapabilityQuery {
