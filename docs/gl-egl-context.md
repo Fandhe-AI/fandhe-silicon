@@ -218,6 +218,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-g
 
 - [gl-egl-setup](gl-egl-setup.md)
 - [gl-backend-skeleton](gl-backend-skeleton.md)
+- [gl-egl-context-lifetime](gl-egl-context-lifetime.md)
 
 ## GL の debug のメッセージ（TASK-2600 のポインタ）
 

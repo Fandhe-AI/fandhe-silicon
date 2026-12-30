@@ -10,6 +10,7 @@
 - 種別を判定する関数: `DeviceType::from_unified_memory`・`DeviceType::from_physical_device_type`・`DeviceType::from_integrated_attribute`
 - 段階の対応を答える関数: `feature_level_support`（device の側は `Device::feature_level_support`）
 - 消費済みの印: `AdapterConsumption`・`ConsumptionAttempt`
+- LUID の型（TASK-2129）: `AdapterLuid`（[contract-interop-types](contract-interop-types.md)）
 - 頁が参照する、ほかの module の型: `ContractError`・`UnsupportedReason`（`crates/core/src/error.rs`、公開のパスは `fandhe_silicon_core::error`）、`BackendKind`（`crates/core/src/capability.rs`）
 
 ## 型（2/6）
