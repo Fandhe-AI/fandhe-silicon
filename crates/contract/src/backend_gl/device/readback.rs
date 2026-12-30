@@ -1,15 +1,12 @@
 //! GL の device の、CPU 側のメモリと読み戻し（TASK-2647 のポインタ）。
 //!
-//! `zeroed` は `MemoryOps::allocate` が呼ぶ。`require_gl_buffer`・`read_back`・`lookup` は、公開の操作からは呼ばない。
+//! `zeroed` は `MemoryOps::allocate` が、`require_gl_buffer` は束縛の組の作成が呼ぶ。`read_back` は公開の操作からは呼ばない。
 //! 対応付けは `read_in_turn` で読み戻す。CPU 側のメモリには `HostMemory` の口からだけ触れ、読み戻しに失敗したときは中身を渡さない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
-    expect(
-        dead_code,
-        reason = "buffer readback and the GL buffer requirement have no caller in product code"
-    )
+    expect(dead_code, reason = "buffer readback has no caller in product code")
 )]
 
 use super::super::gl::{ReadFailure, ReadPath};
