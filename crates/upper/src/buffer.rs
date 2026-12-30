@@ -292,10 +292,6 @@ impl Buffer {
 
     /// 契約の `unmap` を 1 回呼び、結果を値のまま返す。
     ///
-    /// # Errors
-    ///
-    /// 契約の `unmap` が返した値。
-    ///
     /// 束縛の組が生きている間は呼べない。
     ///
     /// ```compile_fail,E0502
@@ -319,6 +315,10 @@ impl Buffer {
     ///     let _ = buffer.unmap(d);
     /// }
     /// ```
+    ///
+    /// # Errors
+    ///
+    /// 契約の `unmap` が返した値。
     pub fn unmap(&mut self, device: &UpperDevice<'_>) -> Result<(), ContractError> {
         device.device.memory().unmap(&mut self.handle)
     }
