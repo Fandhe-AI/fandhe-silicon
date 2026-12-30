@@ -209,6 +209,18 @@ fn a_capture_is_written_without_its_destination() {
 }
 
 #[test]
+fn the_identifiers_are_written_without_their_values() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    assert!(device.registry_entry_id().is_ok());
+    assert!(device.fingerprint().is_ok());
+    assert_eq!(
+        recording.take(),
+        ["device.registry_entry_id ok", "device.fingerprint ok"]
+    );
+}
+
+#[test]
 fn a_missing_port_is_written_as_unsupported() {
     // 口を得た後に中の口が無くなる場合。
     for index in 0..port_failable().len() {
