@@ -24,7 +24,7 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::graphics::{
     DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
-    RenderEncoder, ScissorRect, Viewport,
+    RenderEncoder, RenderPipelineDescriptor, ScissorRect, Viewport,
 };
 use fandhe_silicon_core::interop::{
     ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
@@ -303,6 +303,12 @@ impl GraphicsOps for RecordingGraphics {
             depth_format,
             requirements,
         )
+    }
+    fn create_render_pipeline_with_descriptor(
+        &self,
+        desc: &RenderPipelineDescriptor<'_>,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.g().create_render_pipeline_with_descriptor(desc)
     }
     fn render_pipeline_binding_layout(
         &self,
