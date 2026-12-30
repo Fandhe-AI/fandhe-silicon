@@ -16512,6 +16512,7 @@ mod readback_wait_device_tests {
             let mut first = d.create_encoder();
             record_copy(&d, &mut first, &p, &x, &z);
             // 門で先の投入を止め、待ちが完了の印を持ったことを見てから開ける。
+            let started = Instant::now();
             assert_eq!(d.arm_gate(), Ok(()));
             let token = d.submit(first, &[]).expect("submit");
             let sequence = token.sequence;
@@ -16525,10 +16526,15 @@ mod readback_wait_device_tests {
                 .arm("event_synchronize", R::CUDA_ERROR_INVALID_VALUE);
             std::thread::scope(|s| {
                 let waiter = s.spawn(|| d.wait_blocking(token, None));
-                while holders() != Some(2) {
+                // 期限なしの待ちの持ち手は、表・時刻を読むための控え・待つ印の 3 つ。
+                while holders() != Some(3) {
                     assert!(!waiter.is_finished(), "the wait did not reach the event");
                     std::thread::sleep(Duration::from_millis(1));
                 }
+                assert!(
+                    started.elapsed() < GATE_EXPIRY / 2,
+                    "the wait was reached too late"
+                );
                 assert_eq!(d.open_gate(), Ok(()));
                 assert!(matches!(
                     waiter.join().expect("waiter"),
