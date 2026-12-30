@@ -1,11 +1,12 @@
 //! 上の層のバッファの包み（`lib.rs` から `pub use` される）。
 //!
 //! 契約の `BufferHandle`（`fandhe-silicon-core`）を値で持つ。
-//! 読み戻し（`read_async`・`read_blocking`）と `destroy` は、契約の操作を値のまま呼ぶ。
+//! 読み戻し（`read_async`・`read_blocking`）・対応付けと解除（`map_write_async`・`unmap`）・`destroy` は、
+//! 契約の操作を値のまま呼ぶ。
 //! 作成は `UpperDevice::create_buffer`。
 
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::memory::BufferHandle;
+use fandhe_silicon_core::memory::{BufferHandle, MapMode};
 
 use crate::device::UpperDevice;
 
@@ -222,5 +223,103 @@ impl Buffer {
             .device
             .memory()
             .download_blocking(&self.handle, offset, len)
+    }
+
+    /// 契約の `map_async` を `MapMode::Write` で 1 回呼び、コールバックをそのまま渡す。
+    ///
+    /// 結果は契約が渡した値のまま。上の層はコールバックを保持しない。
+    /// この版はコールバックに `Send` を求める（wasm32 では求めない）。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_upper::{Buffer, UpperDevice};
+    ///
+    /// fn probe(d: &UpperDevice<'_>, b: &Buffer) {
+    ///     b.map_write_async(d, 0, 4, Box::new(|_: Result<(), ContractError>| {}));
+    /// }
+    /// ```
+    ///
+    /// `Send` でない値を捕まえたコールバックは渡せない。
+    ///
+    /// ```compile_fail,E0277
+    /// use std::rc::Rc;
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_upper::{Buffer, UpperDevice};
+    ///
+    /// fn probe(d: &UpperDevice<'_>, b: &Buffer) {
+    ///     let local = Rc::new(0u8);
+    ///     b.map_write_async(
+    ///         d,
+    ///         0,
+    ///         4,
+    ///         Box::new(move |_: Result<(), ContractError>| {
+    ///             let _ = &local;
+    ///         }),
+    ///     );
+    /// }
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn map_write_async(
+        &self,
+        device: &UpperDevice<'_>,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>) + Send>,
+    ) {
+        device
+            .device
+            .memory()
+            .map_async(&self.handle, MapMode::Write, offset, len, callback)
+    }
+
+    /// 契約の `map_async` を `MapMode::Write` で 1 回呼び、コールバックをそのまま渡す。
+    ///
+    /// 結果は契約が渡した値のまま。上の層はコールバックを保持しない。
+    /// この版はコールバックに `Send` を求めない。
+    #[cfg(target_arch = "wasm32")]
+    pub fn map_write_async(
+        &self,
+        device: &UpperDevice<'_>,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<(), ContractError>)>,
+    ) {
+        device
+            .device
+            .memory()
+            .map_async(&self.handle, MapMode::Write, offset, len, callback)
+    }
+
+    /// 契約の `unmap` を 1 回呼び、結果を値のまま返す。
+    ///
+    /// # Errors
+    ///
+    /// 契約の `unmap` が返した値。
+    ///
+    /// 束縛の組が生きている間は呼べない。
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_upper::{BindGroup, BindGroupEntry, Buffer, UpperDevice};
+    ///
+    /// fn probe(d: &UpperDevice<'_>, mut buffer: Buffer) {
+    ///     let group = BindGroup::new(&[BindGroupEntry { slot: 0, buffer: &buffer, offset: 0 }], &[]);
+    ///     let _ = buffer.unmap(d);
+    ///     drop(group);
+    /// }
+    /// ```
+    ///
+    /// 束縛の組を落とした後は呼べる。
+    ///
+    /// ```no_run
+    /// use fandhe_silicon_upper::{BindGroup, BindGroupEntry, Buffer, UpperDevice};
+    ///
+    /// fn probe(d: &UpperDevice<'_>, mut buffer: Buffer) {
+    ///     let group = BindGroup::new(&[BindGroupEntry { slot: 0, buffer: &buffer, offset: 0 }], &[]);
+    ///     drop(group);
+    ///     let _ = buffer.unmap(d);
+    /// }
+    /// ```
+    pub fn unmap(&mut self, device: &UpperDevice<'_>) -> Result<(), ContractError> {
+        device.device.memory().unmap(&mut self.handle)
     }
 }
