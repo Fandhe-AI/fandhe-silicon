@@ -25,7 +25,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## Metal のキャッシュキー（2/4）
 
-`crates/contract/src/backend_metal.rs` の `MetalDevice` が `pipeline_cache_key` を上書きする。MSL の 4 つの入力で `Some` を返し、ほかの入力と、知らない値を含む入力では `None` を返す。パイプラインは作らない。欄は、device に触らない非公開の関数 `metal_cache_key` が組み立てる。
+`crates/contract/src/backend_metal.rs` の `MetalDevice` が `pipeline_cache_key` を上書きする。MSL の 4 つの入力と `Wgsl`（TASK-1635 のポインタ）で `Some` を返し、ほかの入力（`WgslWithOptions` を含む）と、知らない値を含む入力では `None` を返す。パイプラインは作らない。欄は、device に触らない非公開の関数 `metal_cache_key` が組み立て、`Wgsl` の欄は `metal_wgsl_cache_key` が組み立てる。
 
 | 入力 | `options_hash` の材料 | `specialization_hash` の材料 |
 | ---- | -------------------- | --------------------------- |
@@ -35,10 +35,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `MslSpecializedWithOptions` | `math_mode=<Safe\|Fast>;float_functions=<Fast\|Precise>` | `MslSpecialized` と同じ |
 
 - 材料の文字列の `sha256_u64` が各欄に入る。
-- 4 つの入力に共通の欄: `source_hash` はソースの `sha256_u64`、`compiler_id` は `"metal"`、`target` は `"metal-msl"`、`bounds_checked` は引数の値。
-- `compiler_version` と `driver_version`（`Some`）は、OS の版の文字列と device 名を NUL でつないだ文字列の `sha256_u64` で、2 欄とも同じ値。呼ぶたびに `NSProcessInfo` の `operatingSystemVersionString` と `MTLDevice::name` を読む。
+- MSL の 4 つの入力に共通の欄: `source_hash` はソースの `sha256_u64`、`compiler_id` は `"metal"`、`target` は `"metal-msl"`、`bounds_checked` は引数の値。
+- MSL の 4 つの入力の `compiler_version` と `driver_version`（`Some`）は、OS の版の文字列と device 名を NUL でつないだ文字列の `sha256_u64` で、2 欄とも同じ値。呼ぶたびに `NSProcessInfo` の `operatingSystemVersionString` と `MTLDevice::name` を読む。
+- `Wgsl` の欄: `source_hash` は WGSL のソースの `sha256_u64`、`compiler_id` は `"wgsl-msl"`、`compiler_version` は core の `__BACKEND_MSL_TRANSLATOR_VERSION`、`target` は `"metal-msl"`、`options_hash` は `math_mode=Safe;loop_bounding=true` の `sha256_u64`、`bounds_checked` は引数の値、`specialization_hash` は `entry=<入口名>` の `sha256_u64`、`driver_version` は MSL の入力の 2 欄と同じ値の `Some`。ソースの検証も変換もしない。
 - `crates/contract/Cargo.toml` の `objc2-foundation` の features に `NSProcessInfo` を足した（版は変えていない）。
-- 試験: `precheck_tests` の `cache_key_is_the_same_for_the_same_input`・`changing_one_input_changes_only_its_field`・`cache_key_fields_for_each_msl_input`・`specialized_with_options_keys_do_not_mix_with_other_inputs`・`non_msl_inputs_have_no_cache_key`・`cache_key_version_joins_os_version_and_device_name_with_nul`。macOS でだけコンパイルされる `imp::tests` の `os_version_string_for_the_cache_key_is_not_empty_and_stable`。
+- 試験: `precheck_tests` の `cache_key_is_the_same_for_the_same_input`・`changing_one_input_changes_only_its_field`・`cache_key_fields_for_each_msl_input`・`specialized_with_options_keys_do_not_mix_with_other_inputs`・`cache_key_fields_for_a_wgsl_input`・`changing_one_wgsl_material_changes_only_its_field`・`wgsl_cache_key_uses_the_translator_version_and_options`・`msl_and_wgsl_keys_of_the_same_text_differ`・`wgsl_cache_options_match_the_translated_input_and_default_selection`・`inputs_other_than_msl_and_wgsl_have_no_cache_key`・`cache_key_version_joins_os_version_and_device_name_with_nul`。macOS でだけコンパイルされる `imp::tests` の `os_version_string_for_the_cache_key_is_not_empty_and_stable`。
 - 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::precheck_tests`
 
 ## device の要る試験（3/4）
@@ -49,7 +50,7 @@ device の上でキーを確かめる試験で、すべて `#[ignore]` 付き（
 | ---- | ---- | ---- |
 | `imp::device_tests::pipeline_cache_key_of_safe_msl_with_options_is_stable` | `MslWithOptions`（`Safe`）・`bounds_checked = true` を 2 回 | どちらも `Some` で等しい。`compiler_version` は device の OS の版の文字列と device 名から決まる値、`driver_version` は同じ値の `Some`。パイプラインの表は空 |
 | `imp::device_tests::pipeline_cache_key_changes_only_the_changed_field` | 基準に対し、数学モード（`Safe`→`Fast`）・ソース・`bounds_checked` を 1 つずつ変える | 変えた欄だけが変わる |
-| `imp::device_tests::pipeline_cache_key_of_each_msl_input_matches_the_pure_key` | MSL の 4 入力 × `bounds_checked` の 2 値。`Wgsl` | 4 入力は `metal_cache_key` の値と等しい。`Wgsl` は `None`。パイプラインの表は空 |
+| `imp::device_tests::pipeline_cache_key_of_each_msl_input_matches_the_pure_key` | MSL の 4 入力と `Wgsl` × `bounds_checked` の 2 値。`WgslWithOptions` | 4 入力と `Wgsl` は `metal_cache_key` の値と等しい。`WgslWithOptions` は `None`。パイプラインの表は空 |
 | `tests/backend_metal_device.rs` の `pipeline_cache_key_reaches_through_the_public_device` | 公開の `Device` の `compute()` から `MslWithOptions`（`Safe`）を 2 回 | `Some` で等しい。`compiler_id` は `"metal"`、`target` は `"metal-msl"` |
 
 device の上で流すときのコマンド:

@@ -13,8 +13,8 @@ use fandhe_silicon_core::execution::{
     PipelineInput, SubmitToken,
 };
 use fandhe_silicon_core::graphics::{
-    CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
-    RenderEncoder, ScissorRect, Viewport,
+    CompareFunction, DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat,
+    IndexedDrawRange, PixelFormat, RenderEncoder, ScissorRect, Viewport,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::query_set::QuerySetHandle;
@@ -189,6 +189,22 @@ impl GraphicsOps for FixedGraphics {
         Ok(())
     }
 
+    fn draw_range(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _range: DrawRange,
+    ) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn draw_indexed(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _range: IndexedDrawRange,
+    ) -> Result<(), ContractError> {
+        Ok(())
+    }
+
     fn draw_mesh_tasks(
         &self,
         _encoder: &mut RenderEncoder,
@@ -354,6 +370,21 @@ fn graphics_ops_is_implementable_and_object_safe() {
     let bind_layout = BindGroupLayout::__backend_new(9, &BindGroupLayoutDescriptor::new(&[]));
     let group = BindGroup::__backend_new(9, &bind_layout, &[]);
     assert_eq!(g.set_bind_group(&mut e, 0, &group, &[]), Ok(()));
+    let range = DrawRange {
+        first_vertex: 0,
+        vertex_count: 3,
+        first_instance: 0,
+        instance_count: 1,
+    };
+    assert_eq!(g.draw_range(&mut e, range), Ok(()));
+    let range = IndexedDrawRange {
+        first_index: 0,
+        index_count: 3,
+        base_vertex: 0,
+        first_instance: 0,
+        instance_count: 1,
+    };
+    assert_eq!(g.draw_indexed(&mut e, range), Ok(()));
 
     let mut cmd = CommandEncoder::__backend_new(1, None);
     assert_eq!(g.copy_target_to_buffer(&mut cmd, &target, &buf, 0), Ok(()));

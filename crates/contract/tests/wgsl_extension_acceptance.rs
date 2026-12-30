@@ -19,7 +19,7 @@ use fandhe_silicon_core::value_key::{
 use fandhe_silicon_core::wgsl::{REQUIRES_NAMES, enable_features, validate_compute_for_slots};
 use wgsl_extension_sources::{
     BINDING_ARRAY_SOURCES, ENABLE_SOURCES, ENTRY, REQUIRES_ACCEPTED, REQUIRES_REFUSED,
-    insufficient_reason, requires_source,
+    binding_array_position, insufficient_reason, requires_source,
 };
 
 static LIMITS: LimitsTable = LimitsTable {
@@ -155,7 +155,7 @@ fn features(name: &str) -> &'static [FeatureId] {
 /// `keys` の全部が `query` のときの拒否の全文。
 fn refusal(name: &str, keys: &[FeatureId], query: CapabilityQuery) -> Result<(), String> {
     let seen: Vec<_> = keys.iter().map(|&key| (key, query)).collect();
-    Err(insufficient_reason(name, &seen))
+    Err(insufficient_reason((1, 8), name, &seen))
 }
 
 // TASK-1639: 一覧の名前は 14 で重ならず、どれも機能の鍵を持つ。
@@ -225,12 +225,7 @@ fn binding_array_variables_need_the_features_of_their_kind() {
             Ok(()),
             "{element:?}"
         );
-        // 変数の行と、名前 `t` の列。
-        let (line, column) = source
-            .lines()
-            .enumerate()
-            .find_map(|(i, text)| Some((i + 1, text.find(" t: ")? + 2)))
-            .unwrap();
+        let (line, column) = binding_array_position(source);
         assert!(!element.required_features().is_empty(), "{element:?}");
         for &key in element.required_features() {
             let feature = key.0.strip_prefix("feature:").unwrap();
