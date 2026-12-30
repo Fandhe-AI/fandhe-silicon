@@ -69,7 +69,7 @@ const SHORT: [CapabilityQuery; 9] = [
     }),
 ];
 
-/// 鍵ごとに問合せの値を決められる試験用の能力。作業グループの 4 つの上限は 256 を答える。
+/// `rows` にある鍵はその値を、ほかの鍵は `default` を返す。上限は、入口点の検査が引く 4 つだけを持つ。
 struct Caps {
     default: CapabilityQuery,
     rows: Vec<(FeatureId, CapabilityQuery)>,
@@ -231,6 +231,7 @@ fn binding_array_variables_need_the_features_of_their_kind() {
             .enumerate()
             .find_map(|(i, text)| Some((i + 1, text.find(" t: ")? + 2)))
             .unwrap();
+        assert!(!element.required_features().is_empty(), "{element:?}");
         for &key in element.required_features() {
             let feature = key.0.strip_prefix("feature:").unwrap();
             let expected = format!(
