@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use fandhe_silicon_core::allocator_report::{
     AllocationReport, AllocatorReport, InternalCounters, MemoryBlockReport, ResourceKind,
@@ -98,7 +99,13 @@ impl BlockLedger {
 }
 
 /// 照らしの後で表の錠を放す背後実装だけが呼ぶ。
-#[cfg_attr(not(feature = "backend-cuda"), allow(dead_code))]
+#[cfg_attr(
+    not(any(
+        all(feature = "backend-metal", target_os = "macos"),
+        feature = "backend-cuda"
+    )),
+    allow(dead_code)
+)]
 impl BlockLedger {
     /// 長さ `requested` の確保で `length` だけ増えても上限を超えないかを照らし、通れば `length` を押さえる。
     /// 錠を放している間の別の確保は、押さえた分を引いた残りで照らされる。
@@ -113,6 +120,61 @@ impl BlockLedger {
     /// 押さえた長さを戻す。成功した確保は、同じ錠の中で [`Self::record_new`] を呼んで数える。
     pub(crate) fn unreserve(&mut self, length: u64) {
         self.reserved = self.reserved.saturating_sub(length);
+    }
+}
+
+/// 照らしを通って押さえた長さ。下位の確保の間は表の錠を放すので、その間の別の確保は、この分を引いた残りで
+/// 照らされる。
+///
+/// [`Self::settle`] せずに落とすと、長さを戻す。戻すときに `state` の錠を取る。[`Self::hold`] が錠を受け取って放すので、
+/// 押さえたときの錠を持ったまま落とすことは無い。
+#[cfg_attr(
+    not(all(feature = "backend-metal", target_os = "macos")),
+    allow(dead_code)
+)]
+pub(crate) struct Reservation<'a, S> {
+    state: &'a Mutex<S>,
+    ledger: fn(&mut S) -> &mut BlockLedger,
+    length: u64,
+}
+
+#[cfg_attr(
+    not(all(feature = "backend-metal", target_os = "macos")),
+    allow(dead_code)
+)]
+impl<'a, S> Reservation<'a, S> {
+    /// `held`（`state` の錠）の中の台帳で照らして押さえ、錠を放す。超えるときは台帳を変えずに `AllocationFailed`。
+    pub(crate) fn hold(
+        mut held: MutexGuard<'a, S>,
+        state: &'a Mutex<S>,
+        ledger: fn(&mut S) -> &mut BlockLedger,
+        length: u64,
+        requested: u64,
+    ) -> Result<Self, ContractError> {
+        ledger(&mut held).reserve(length, requested)?;
+        drop(held);
+        Ok(Self {
+            state,
+            ledger,
+            length,
+        })
+    }
+
+    /// 錠を取り、押さえた長さを戻して、錠を返す。下位の確保ができた呼び出し元が、返った錠の中で
+    /// [`BlockLedger::record_new`] を呼んで数える。
+    pub(crate) fn settle(mut self) -> MutexGuard<'a, S> {
+        let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        (self.ledger)(&mut held).unreserve(std::mem::take(&mut self.length));
+        held
+    }
+}
+
+impl<S> Drop for Reservation<'_, S> {
+    fn drop(&mut self) {
+        if self.length != 0 {
+            let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            (self.ledger)(&mut held).unreserve(self.length);
+        }
     }
 }
 
@@ -385,5 +447,84 @@ mod tests {
         assert_eq!(ledger.check_limit(40, 40), Ok(()));
         assert_eq!(ledger.check_limit(41, 41), refused(41));
         assert_eq!(ledger.held_memory(0), HeldMemory::new(60, 0, 60, Some(100)));
+    }
+
+    fn itself(ledger: &mut BlockLedger) -> &mut BlockLedger {
+        ledger
+    }
+
+    fn hold(state: &Mutex<BlockLedger>) -> Result<Reservation<'_, BlockLedger>, ContractError> {
+        Reservation::hold(state.lock().expect("lock"), state, itself, 64, 64)
+    }
+
+    fn limited(limit: u64) -> Mutex<BlockLedger> {
+        let mut ledger = BlockLedger::default();
+        ledger.set_limit(Some(limit));
+        Mutex::new(ledger)
+    }
+
+    /// 全スレッドが照らしを終えるまで、どれも記録しない。和は上限を超えない。
+    #[test]
+    fn concurrent_reservations_never_exceed_the_limit() {
+        const THREADS: u64 = 8;
+        let counts = ResourceCounts::default();
+        let state = limited(5 * 64);
+        let checked = std::sync::Barrier::new(8);
+        let passed: usize = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS)
+                .map(|slot| {
+                    let (counts, state, checked) = (&counts, &state, &checked);
+                    scope.spawn(move || {
+                        let held = hold(state);
+                        checked.wait();
+                        match held {
+                            Ok(reservation) => {
+                                reservation.settle().record_new(counts, slot, 64, 64);
+                                1
+                            }
+                            Err(_) => 0,
+                        }
+                    })
+                })
+                .collect();
+            workers.into_iter().map(|w| w.join().expect("join")).sum()
+        });
+        assert_eq!(passed, 5);
+        let ledger = state.lock().expect("lock");
+        assert_eq!(
+            ledger.held_memory(0),
+            HeldMemory::new(320, 0, 320, Some(320))
+        );
+    }
+
+    /// 下位の確保が `?` や panic で抜けると、押さえた長さは戻る。
+    #[test]
+    fn an_abandoned_reservation_gives_its_length_back() {
+        let state = limited(64);
+        let fails = || -> Result<(), ContractError> {
+            let _reservation = hold(&state)?;
+            Err(ContractError::AllocationFailed { requested_bytes: 1 })
+        };
+        assert!(fails().is_err());
+        let panics = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _reservation = hold(&state).expect("room");
+            panic!("lower allocation");
+        }));
+        assert!(panics.is_err());
+        assert!(hold(&state).is_ok());
+    }
+
+    /// 記録した後は、長さを 1 回だけ数える。
+    #[test]
+    fn a_settled_reservation_is_counted_once() {
+        let counts = ResourceCounts::default();
+        let state = limited(128);
+        hold(&state)
+            .expect("room")
+            .settle()
+            .record_new(&counts, 1, 64, 64);
+        let ledger = state.lock().expect("lock");
+        assert_eq!(ledger.check_limit(64, 64), Ok(()));
+        assert!(ledger.check_limit(65, 65).is_err());
     }
 }
