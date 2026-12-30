@@ -4,13 +4,14 @@
 //! 契約の `CommandQueue` の操作をちょうど 1 回呼んで、結果を値のまま返す。
 //! `UpperDevice` の `poll`・`wait` も契約の `Device` の操作を 1 回呼んで値のまま返す。
 //! `UpperDevice` の `push_error_scope`・`on_uncaptured_error` も契約の `errors()` の部品の操作を 1 回呼んで値のまま渡す。
+//! `compute_ops` は契約の操作の口を返し、持たない device では `Unsupported` を返す。
 
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
 use fandhe_silicon_core::error_scope::{
     ErrorFilter, ErrorScope, ErrorScopes, UncapturedErrorCallback, UncapturedErrorNotify,
 };
-use fandhe_silicon_core::execution::GpuTiming;
+use fandhe_silicon_core::execution::{ComputeOps, GpuTiming};
 use fandhe_silicon_exec::{Exec, OptIn};
 
 use crate::encoder::{CommandBuffer, CommandEncoder, Recording, SubmitId};
@@ -49,6 +50,43 @@ impl<'d> UpperDevice<'d> {
     /// `device` を借用で包む。
     pub fn new(device: &'d dyn Device) -> Self {
         Self { device }
+    }
+
+    /// device の compute の操作の口を返す。返る借用は、包んだ device が生きる間使える。
+    ///
+    /// # Errors
+    ///
+    /// device が口を持たないときは `ContractError::Unsupported`（`op` は `"compute_ops"`、
+    /// `backend` は device の `backend()`）。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+    /// use fandhe_silicon_upper::{ComputePipeline, UpperDevice};
+    ///
+    /// fn probe(
+    ///     d: &UpperDevice<'_>,
+    ///     input: PipelineInput<'_>,
+    ///     layout: &BindingLayout,
+    /// ) -> Result<(), ContractError> {
+    ///     let _ = ComputePipeline::create_checked(
+    ///         d.compute_ops()?,
+    ///         input,
+    ///         layout,
+    ///         &[],
+    ///         [1, 1, 1],
+    ///         Vec::new(),
+    ///     )?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn compute_ops(&self) -> Result<&'d dyn ComputeOps, ContractError> {
+        self.device
+            .compute()
+            .ok_or_else(|| ContractError::Unsupported {
+                op: "compute_ops",
+                backend: self.device.backend(),
+            })
     }
 
     /// 投入の窓口を返す。失敗しない。
