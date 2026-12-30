@@ -36,8 +36,8 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 | ---- | ---- | -------- |
 | 組み立ての口 | 4 種のハンドルとも `__backend_new`（`#[doc(hidden)]`・safe）。unix では fd を `__backend_with_fd` で載せ、`__backend_take_fd` で 1 回だけ取り出す。fd の口以外は全 target で使える | `crates/core/tests/interop_types.rs` |
 | TASK-2129 のハンドルの組み立てと取り出し | 5 種とも `__backend_new`（`#[doc(hidden)]`・safe）で組み立てる。unix の 3 種は fd を `__backend_new` で受けて `into_fd` で渡し、`IpcEventHandle` は `into_bytes` で渡す。`ExternalSharedEventHandle` の中身は `__backend_into_payload`（`#[doc(hidden)]`）がハンドルを消費して取り出し、型が違えば `None` を返して中身を drop する。`IpcEventHandle`・`ShareableMemoryHandle`・`ExternalSharedEventHandle` は export 元の `Option<PhysicalGpuId>` を非公開の欄に持つ | `crates/core/tests/interop_types.rs` |
-| 識別子の運び方 | `ExternalMemoryHandle` が export 元の `Option<PhysicalGpuId>` を非公開の欄に持つ。共通の crate は照合しない | 同上 |
-| 拡張の操作 | 上書きしない型では `UnsupportedExtensionDefault { op }`（`op` は操作の名前）を返す | `crates/core/tests/interop_extension_defaults.rs`、`crates/core/tests/interop_types.rs`（`export_image` から `import_semaphore_timeline` までの 4 操作） |
+| 識別子の運び方 | `ExternalMemoryHandle`・`IpcEventHandle`・`ShareableMemoryHandle`（unix）・`ExternalSharedEventHandle` が export 元の `Option<PhysicalGpuId>` を非公開の欄に持つ。trait の既定の本体と包む型の転送は照合しない（照らしてから取り込む関数は「同一 GPU の判定」の節の表の物だけ） | 同上 |
+| 拡張の操作 | 上書きしない型では `UnsupportedExtensionDefault { op }`（`op` は操作の名前）を返す。`export_shared_event` の `Ok` の組は、1 つ目がハンドル、2 つ目がイベントの値（`u64`） | `crates/core/tests/interop_extension_defaults.rs`、`crates/core/tests/interop_types.rs`（`export_image` から `import_semaphore_timeline` までの 4 操作） |
 | `Device` の口 | 既定は `None`。`Box<dyn Device>` 越しに上書きした値が届く。既存の `Device` の実装は変更不要 | `crates/core/tests/interop_device_accessors.rs` |
 | feature | `ext-interop` を外した構成では名前が現れない。`contract` の同名 feature が転送する | `make public-api-webgpu-check`、`make core-deps-check` |
 | 範囲の外 | `check_same_physical_gpu` と取り込み前の照合は、この節の型の範囲に含めない（「同一 GPU の判定」の節。同じ feature の裏にある） | `crates/core/tests/interop_same_gpu.rs` |
