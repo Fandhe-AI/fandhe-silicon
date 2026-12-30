@@ -15,7 +15,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+use fandhe_silicon_core::execution::{BindingLayout, ComputeOps, PipelineInput};
 use fandhe_silicon_core::wgsl::{BindingArrayElement, REQUIRES_NAMES, enable_features};
 use wgsl_extension_sources::{
     BINDING_ARRAY_SOURCES, ENABLE_SOURCES, ENTRY, REQUIRES_ACCEPTED, REQUIRES_REFUSED,
@@ -24,7 +24,7 @@ use wgsl_extension_sources::{
 
 /// 指示を持たず、storage のバッファ 1 つを使うソース。
 const PLAIN_SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
-    @compute @workgroup_size(1) fn k() { a[0] = 1u; }";
+    @compute @workgroup_size(1) fn k(@builtin(global_invocation_id) id: vec3<u32>) { a[id.x] = 1u; }";
 
 fn new_device() -> Box<dyn Device> {
     match MetalDeviceProvider::request(DeviceRequest {
@@ -37,11 +37,14 @@ fn new_device() -> Box<dyn Device> {
     }
 }
 
-/// `source` からパイプラインを作り、成果物はすぐ捨てる。
-fn create(device: &dyn Device, source: &str, layout: Vec<u32>) -> Result<(), ContractError> {
-    let compute = device
+fn compute_ops(device: &dyn Device) -> &dyn ComputeOps {
+    device
         .compute()
-        .expect("a Metal device must expose compute()");
+        .expect("a Metal device must expose compute()")
+}
+
+/// `source` からパイプラインを作り、成果物はすぐ捨てる。
+fn create(compute: &dyn ComputeOps, source: &str, layout: Vec<u32>) -> Result<(), ContractError> {
     let input = PipelineInput::Wgsl {
         source,
         entry_point: ENTRY,
@@ -141,11 +144,12 @@ fn assert_fourteen_names(mut names: Vec<&str>) {
 fn enable_declarations_follow_the_device_query() {
     let device = new_device();
     let device = device.as_ref();
+    let compute = compute_ops(device);
     let mut names = Vec::new();
     let mut mismatches = Vec::new();
     for entry in &ENABLE_SOURCES {
         let source = entry.declaration();
-        let result = create(device, &source, vec![]);
+        let result = create(compute, &source, vec![]);
         println!(
             "name={} query={} result={}",
             entry.name,
@@ -168,9 +172,10 @@ fn enable_declarations_follow_the_device_query() {
 fn enable_usages_follow_the_device_query() {
     let device = new_device();
     let device = device.as_ref();
+    let compute = compute_ops(device);
     let mut mismatches = Vec::new();
     let mut check = |name: &str, source: &str, element: Option<BindingArrayElement>| {
-        let result = create(device, source, vec![]);
+        let result = create(compute, source, vec![]);
         let mut keys = features(name).to_vec();
         if let Some(element) = element {
             keys.extend(
@@ -227,6 +232,7 @@ fn enable_usages_follow_the_device_query() {
 fn requires_names_are_accepted_or_refused() {
     let device = new_device();
     let device = device.as_ref();
+    let compute = compute_ops(device);
     assert_eq!(REQUIRES_ACCEPTED, REQUIRES_NAMES);
     let accepted = REQUIRES_ACCEPTED.map(|name| (name, Ok(())));
     let refused = REQUIRES_REFUSED.map(|name| {
@@ -235,7 +241,7 @@ fn requires_names_are_accepted_or_refused() {
     });
     let mut mismatches = Vec::new();
     for (name, expected) in accepted.into_iter().chain(refused) {
-        let result = create(device, &requires_source(name), vec![]);
+        let result = create(compute, &requires_source(name), vec![]);
         println!("name={name} result={}", describe_result(&result));
         if result != expected {
             mismatches.push(format!("{name}: expected {expected:?}"));
@@ -250,6 +256,7 @@ fn requires_names_are_accepted_or_refused() {
 fn the_same_input_returns_the_same_result() {
     let device = new_device();
     let device = device.as_ref();
+    let compute = compute_ops(device);
     let mut sources: Vec<String> = ENABLE_SOURCES
         .iter()
         .flat_map(|entry| [entry.declaration(), entry.usage()])
@@ -263,8 +270,8 @@ fn the_same_input_returns_the_same_result() {
     );
     let mut mismatches = Vec::new();
     for source in &sources {
-        let first = create(device, source, vec![]);
-        let second = create(device, source, vec![]);
+        let first = create(compute, source, vec![]);
+        let second = create(compute, source, vec![]);
         if first != second {
             mismatches.push(format!("{source:?}: {first:?} then {second:?}"));
         }
@@ -285,7 +292,8 @@ fn the_same_input_returns_the_same_result() {
 fn a_refusal_leaves_the_device_usable() {
     let device = new_device();
     let device = device.as_ref();
-    let refused = create(device, &requires_source(REQUIRES_REFUSED[0]), vec![]);
+    let compute = compute_ops(device);
+    let refused = create(compute, &requires_source(REQUIRES_REFUSED[0]), vec![]);
     assert!(refused.is_err(), "a requires name outside the set passed");
     // 能力が足りない `enable` がある device では、その拒否の後も確かめる。
     let short = ENABLE_SOURCES
@@ -294,9 +302,9 @@ fn a_refusal_leaves_the_device_usable() {
         .find(|source| expected_refusal(device, source, None).is_some());
     if let Some(source) = short {
         assert!(
-            create(device, &source, vec![]).is_err(),
+            create(compute, &source, vec![]).is_err(),
             "{source:?} passed"
         );
     }
-    assert_eq!(create(device, PLAIN_SOURCE, vec![0]), Ok(()));
+    assert_eq!(create(compute, PLAIN_SOURCE, vec![0]), Ok(()));
 }
