@@ -1,6 +1,6 @@
 //! GL の device の、プログラムを組ごとに共有する表（TASK-2661）。
 //!
-//! 同じ組の取得は 1 つのプログラムを返し、最後の解放か device の破棄で 1 回だけ消す。取得と解放を呼ぶのは子の `compute_pipelines` と試験。
+//! 同じ組の取得は 1 つのプログラムを返し、最後の解放か device の破棄で 1 回だけ消す。取得と解放を呼ぶのは兄弟の `compute_pipelines` と試験。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(

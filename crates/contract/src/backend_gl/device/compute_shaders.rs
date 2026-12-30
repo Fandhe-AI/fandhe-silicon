@@ -1,6 +1,6 @@
 //! GL の device の、WGSL の計算のシェーダーの変換とコンパイル（TASK-2657）。
 //!
-//! 呼ぶのは子の `compute_pipelines` と試験。この module はプログラムをリンクしない。
+//! 呼ぶのは兄弟の `compute_pipelines` と試験。この module はプログラムをリンクしない。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
