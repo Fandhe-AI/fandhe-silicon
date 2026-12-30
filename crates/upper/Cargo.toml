@@ -13,13 +13,21 @@ publish.workspace = true
 fandhe-silicon-core = { path = "../core" }
 fandhe-silicon-exec = { path = "../exec" }
 
-# wait_blocking を載せる。core・exec の同名 feature へ転送する。既定では無効。
+# どれも既定では無効。
 [features]
+# wait_blocking を載せる。core・exec の同名 feature へ転送する。
 native-blocking-wait = ["fandhe-silicon-core/native-blocking-wait", "fandhe-silicon-exec/native-blocking-wait"]
+# instance の窓口（UpperInstance）を載せる。core の同名 feature へ転送する。
+sync-request = ["fandhe-silicon-core/sync-request"]
 
 # 試験用の device（StubDevice）を使う統合テスト用。製品の依存には入らない。
 [dev-dependencies]
 fandhe-silicon-core = { path = "../core", features = ["test-support", "fault-injection"] }
+
+# instance の窓口の統合テストは feature の下でだけ組む。
+[[test]]
+name = "upper_instance"
+required-features = ["sync-request"]
 
 # wait_blocking を呼ぶ統合テストは feature の下でだけ組む。
 [[test]]
