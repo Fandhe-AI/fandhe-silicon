@@ -1,6 +1,7 @@
 //! GL の device の、計算のパイプラインを作る内側の関数と表（TASK-2664）。
 //!
-//! 変換、コンパイル、リンク、組ごとの共有の順につなぐ。作る・引く・外すを呼ぶのは試験だけで、実行にはつながない。
+//! 変換、コンパイル、リンク、storage block の番号の設定、組ごとの共有、長さの uniform の位置の取得の順につなぐ。
+//! 作る・引く・外すを呼ぶのは試験だけで、実行にはつながない。
 //! 表はプログラムの識別子だけを持ち、GL の物はプログラムの表が消す。
 //! 錠の順は「context の順番 → この表」で、表の錠を持ったままプログラムの取得と解放を呼ばない。
 
@@ -11,11 +12,13 @@
 )]
 
 use std::collections::BTreeMap;
+use std::ffi::CString;
 
 use fandhe_silicon_core::capability_requirement::satisfies;
 use fandhe_silicon_core::downlevel_key::DOWNLEVEL_COMPUTE_SHADERS;
 use fandhe_silicon_core::execution::{BindingLayout, PipelineConstant, PipelineInput};
 
+use super::super::binding::storage_numbers;
 use super::super::gl::Program;
 use super::super::pipeline_input::accept_pipeline_input;
 use super::compute_shaders::{
@@ -33,8 +36,6 @@ pub(super) struct ComputeRequest<'a, C: Capabilities + ?Sized> {
     pub(super) layout: &'a BindingLayout,
     /// `override` に与える値。
     pub(super) constants: &'a [PipelineConstant<'a>],
-    /// （`@binding`、ソースに書く番号）。GLES だけが使う。
-    pub(super) numbers: &'a [(u32, u32)],
     /// context から読んだシェーダー言語の版。
     ///
     /// 呼び手は、1 つの device に同じ値を渡す。プログラムを共有する組はこの値を区別しない。
@@ -51,6 +52,66 @@ pub(super) struct ComputePipeline {
     pub(super) buffers: Vec<TranslatedBuffer>,
     /// 配置の slot の並び。
     pub(super) slots: Vec<u32>,
+    /// （`@binding`、storage block の番号）。`storage_numbers` が `slots` から決める。
+    pub(super) numbers: Vec<(u32, u32)>,
+    /// （`@binding`、長さの uniform の位置）。並びは `buffers` と同じ。`None` はシェーダーが長さを使わない。
+    pub(super) length_locations: Vec<(u32, Option<i32>)>,
+}
+
+/// バッファ 1 件の、GL に渡す名前と番号。
+struct BufferNames {
+    binding: u32,
+    number: u32,
+    block: CString,
+    length: CString,
+}
+
+/// `buffers` の名前と番号を揃える。GL に渡せない名前と、`numbers` に無い `@binding` は `BackendFailure`。
+fn buffer_names(
+    buffers: &[TranslatedBuffer],
+    numbers: &[(u32, u32)],
+) -> Result<Vec<BufferNames>, ContractError> {
+    let failure = |detail: &str| ContractError::BackendFailure {
+        op: OP,
+        backend: BACKEND,
+        detail: detail.to_owned(),
+    };
+    let name =
+        |text: &str| CString::new(text).map_err(|_| failure("a buffer name contains a NUL byte"));
+    buffers
+        .iter()
+        .map(|buffer| {
+            let (_, number) = numbers
+                .iter()
+                .find(|(binding, _)| *binding == buffer.binding)
+                .ok_or_else(|| failure("a storage buffer has no number"))?;
+            Ok(BufferNames {
+                binding: buffer.binding,
+                number: *number,
+                block: name(&buffer.block_name)?,
+                length: name(&buffer.length_uniform)?,
+            })
+        })
+        .collect()
+}
+
+/// リンクした `program` の storage block に番号を設定する。使われていない block は飛ばす。
+///
+/// デスクトップの context だけで呼ぶ。関数が無いときと GL のエラーがあるときは、読んだ値を返す。
+fn set_block_numbers(
+    gl: &Current<'_>,
+    program: &Program,
+    names: &[BufferNames],
+) -> Result<(), Vec<u32>> {
+    let missing = |MissingFunction| vec![GL_INVALID_OPERATION];
+    for buffer in names {
+        let index = gl.storage_block_index(program, &buffer.block);
+        if let Some(index) = index.map_err(missing)? {
+            gl.storage_block_binding(program, index, buffer.number)
+                .map_err(missing)?;
+        }
+    }
+    check_errors(gl)
 }
 
 /// パイプラインの表。
@@ -74,6 +135,7 @@ impl GlDevice {
     /// - 照らす順は、ロスト（`DeviceLost`）、能力（計算に対応しなければ `Unsupported`）、入力と WGSL（`translate_compute`）。
     ///   ここまでは GL を呼ばない。
     /// - コンパイルの失敗は `ArtifactRejected`（`kind: "glsl"`）、リンクの失敗は `kind: "compute-pipeline"`。
+    /// - storage block の番号は、GLES ではソースに書き、デスクトップではプログラムを作るときに設定する。
     /// - どの失敗でも、作った GL の物は残さず、表は変えない。
     pub(super) fn create_compute_pipeline<C: Capabilities + ?Sized>(
         &self,
@@ -83,7 +145,6 @@ impl GlDevice {
             input,
             layout,
             constants,
-            numbers,
             shading_language,
             capabilities,
         } = request;
@@ -92,11 +153,12 @@ impl GlDevice {
         if !satisfies(level, CapabilityLevel::S1) {
             return Err(unsupported(OP));
         }
+        let numbers = storage_numbers(&layout.slots);
         let translation = TranslationRequest {
             input: &input,
             slots: &layout.slots,
             constants,
-            numbers,
+            numbers: &numbers,
             context: self.context,
             shading_language,
         };
@@ -109,19 +171,48 @@ impl GlDevice {
             true,
             constants,
             &layout.slots,
-            numbers,
+            &numbers,
         )
         .ok_or_else(|| unsupported(OP))?;
+        let names = buffer_names(&translated.buffers, &numbers)?;
+        let sets_numbers = !matches!(self.context, ContextVersion::Es(_));
         // GL の物を作る前に取る。後で尽きたと分かると、取ったプログラムが残る。
         let id = self.take_compute_pipeline_id()?;
         self.in_compile_turn(OP, |gl| {
             let program = self.acquire_program(OP, gl, key, || {
-                self.link_compute_program(gl, &translated.source)
+                let program = self.link_compute_program(gl, &translated.source)?;
+                if sets_numbers && let Err(errors) = set_block_numbers(gl, &program, &names) {
+                    gl.delete_program(program);
+                    return Err(self.allocation_failure(OP, &errors));
+                }
+                Ok(program)
             })?;
+            // 失敗は使う数を戻してから返す。戻しの失敗は捨て、元の失敗を返す。
+            let release = || {
+                let _ = self.release_program(OP, gl, program);
+            };
+            let length_locations = self
+                .with_program(OP, gl, program, |program| {
+                    let locations = names
+                        .iter()
+                        .map(|buffer| {
+                            let location = gl.uniform_location(program, &buffer.length);
+                            (buffer.binding, location)
+                        })
+                        .collect();
+                    check_errors(gl).map(|()| locations)
+                })
+                .inspect_err(|_| release())?
+                .map_err(|errors| {
+                    release();
+                    self.allocation_failure(OP, &errors)
+                })?;
             let pipeline = ComputePipeline {
                 program,
                 buffers: translated.buffers,
                 slots: layout.slots.clone(),
+                numbers,
+                length_locations,
             };
             self.lock_compute_pipelines()
                 .live
@@ -239,7 +330,8 @@ mod tests {
     use super::super::super::simulation::{
         Call, EglCall, GlCall, Logged, SimulatedMarks, Simulation,
     };
-    use super::super::super::values::SAMPLE;
+    use super::super::super::values::{GlValues, SAMPLE};
+    use super::super::super::version::ContextProfile;
     use super::*;
 
     const SOURCE: &str = "override n: u32 = 1;
@@ -255,6 +347,17 @@ mod tests {
     const LINK_STATUS: Call = Call::Gl(GlCall::GetProgramiv);
     const LINK_LOG: Call = Call::Gl(GlCall::GetProgramInfoLog);
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
+    const BLOCK_INDEX: Call = Call::Gl(GlCall::GetProgramResourceIndex);
+    const LOCATION: Call = Call::Gl(GlCall::GetUniformLocation);
+    const ES: (ContextVersion, &str) = (ContextVersion::Es((3, 1)), "OpenGL ES 3.1");
+    const DESKTOP: (ContextVersion, &str) = (
+        ContextVersion::Desktop((4, 3), ContextProfile::Core),
+        "4.3 (Core Profile)",
+    );
+    /// 束縛するバッファが 2 件のソース。
+    const PAIR: &str = "@group(0) @binding(2) var<storage, read_write> a: array<u32>;
+@group(0) @binding(7) var<storage, read_write> b: array<u32>;
+@compute @workgroup_size(1) fn main() { a[0] = b[0]; }";
     const SHORT: Duration = Duration::from_millis(20);
 
     /// 計算の対応の段階と、上限に答えるかを持つ能力。
@@ -306,7 +409,6 @@ mod tests {
         entry_point: &'static str,
         constant: Option<u32>,
         slots: &'static [u32],
-        number: u32,
     }
 
     const SPEC: Spec = Spec {
@@ -314,7 +416,12 @@ mod tests {
         entry_point: "main",
         constant: None,
         slots: &[0],
-        number: 3,
+    };
+
+    const PAIR_SPEC: Spec = Spec {
+        source: PAIR,
+        slots: &[7, 2, 4],
+        ..SPEC
     };
 
     fn create_with<C: Capabilities + ?Sized>(
@@ -337,7 +444,6 @@ mod tests {
             input,
             layout: &layout,
             constants: &constants,
-            numbers: &[(0, spec.number)],
             shading_language,
             capabilities,
         })
@@ -357,6 +463,7 @@ mod tests {
     struct Fixture {
         source: Arc<SimulatedMarks>,
         part: Arc<GlPart>,
+        context: ContextVersion,
     }
 
     impl Fixture {
@@ -366,6 +473,20 @@ mod tests {
         }
 
         fn with_limit(simulation: Simulation, errors: &[u64], limit: Duration) -> Self {
+            Self::with_context(simulation, errors, limit, ES)
+        }
+
+        fn desktop(simulation: Simulation, errors: &[u64]) -> Self {
+            Self::with_context(simulation, errors, SHORT, DESKTOP)
+        }
+
+        /// `context` は device の context の版と、模擬が関数の有無を決める `GL_VERSION`。
+        fn with_context(
+            simulation: Simulation,
+            errors: &[u64],
+            limit: Duration,
+            (context, version): (ContextVersion, &'static str),
+        ) -> Self {
             let simulation = simulation
                 .answering(Call::Gl(GlCall::GenVertexArrays), &[11])
                 .answering(Call::Gl(GlCall::GenBuffers), &[22])
@@ -373,11 +494,18 @@ mod tests {
                 .answering(GET_ERROR, &[&[0], errors].concat());
             let source = Arc::new(SimulatedMarks {
                 simulation,
-                values: SAMPLE.gl,
+                values: GlValues {
+                    version: Some(version),
+                    ..SAMPLE.gl
+                },
             });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
             let part = Arc::new(GlPart::new(marks.with_limit(limit)));
-            Self { source, part }
+            Self {
+                source,
+                part,
+                context,
+            }
         }
 
         fn open(&self) -> GlDevice {
@@ -388,7 +516,7 @@ mod tests {
             };
             let labels = Labels::new(DebugChoice::Skip, InstanceFlags::empty());
             let part = Arc::clone(&self.part);
-            let context = ContextVersion::Es((3, 1));
+            let context = self.context;
             GlDevice::open(part, String::new(), None, labels, context, request).unwrap()
         }
 
@@ -426,6 +554,11 @@ mod tests {
             .count()
     }
 
+    /// デスクトップの device で作る。
+    fn create_desktop(device: &GlDevice, spec: Spec) -> Result<PipelineHandle, ContractError> {
+        create_with(device, wgsl(spec), spec, 430, &CAPS)
+    }
+
     /// シェーダーとプログラムを作れる模擬。`links` はリンクの成否を順に返す。
     fn simulation(shaders: &[u64], programs: &[u64], links: &[u64]) -> Simulation {
         Simulation::new()
@@ -437,7 +570,8 @@ mod tests {
 
     #[test]
     fn a_pipeline_is_compiled_linked_and_kept_in_the_table() {
-        let fixture = Fixture::new(simulation(&[71], &[81], &[1]), &[0, 0, 0]);
+        let simulation = simulation(&[71], &[81], &[1]).answering(LOCATION, &[4]);
+        let fixture = Fixture::new(simulation, &[0; 4]);
         let device = fixture.open();
         let (result, calls) = fixture.during(|| create(&device, SPEC));
         let handle = result.unwrap();
@@ -457,6 +591,7 @@ mod tests {
                 "glLinkProgram",
                 "glGetProgramiv",
                 "glDeleteShader",
+                "glGetUniformLocation",
             ]
         );
         assert_eq!(device.compute_pipeline_count(), 1);
@@ -464,13 +599,16 @@ mod tests {
         assert_eq!(pipeline.slots, [0]);
         assert_eq!(pipeline.buffers.len(), 1);
         assert_eq!(pipeline.buffers[0].binding, 0);
+        assert_eq!(pipeline.numbers, [(0, 0)]);
+        assert_eq!(pipeline.length_locations, [(0, Some(4))]);
         fixture.assert_all_answers_used();
     }
 
     // GL-222
     #[test]
     fn the_same_request_shares_one_program_until_the_last_release() {
-        let fixture = Fixture::new(simulation(&[71], &[81], &[1]), &[0; 6]);
+        let simulation = simulation(&[71], &[81], &[1]).answering(LOCATION, &[4, 4]);
+        let fixture = Fixture::new(simulation, &[0; 8]);
         let device = fixture.open();
         let (handles, calls) = fixture.during(|| [(); 2].map(|()| create(&device, SPEC).unwrap()));
         assert_eq!(count(&calls, "glCreateProgram"), 1);
@@ -506,11 +644,11 @@ mod tests {
                 slots: &[0, 1],
                 ..SPEC
             },
-            Spec { number: 4, ..SPEC },
         ];
-        let shaders = [71, 72, 73, 74, 75];
-        let programs = [81, 82, 83, 84, 85];
-        let fixture = Fixture::new(simulation(&shaders, &programs, &[1; 5]), &[0; 15]);
+        let shaders = [71, 72, 73, 74];
+        let programs = [81, 82, 83, 84];
+        let simulation = simulation(&shaders, &programs, &[1; 4]).answering(LOCATION, &[4; 4]);
+        let fixture = Fixture::new(simulation, &[0; 16]);
         let device = fixture.open();
         let (handles, calls) = fixture.during(|| specs.map(|spec| create(&device, spec).unwrap()));
         assert_eq!(count(&calls, "glCreateProgram"), specs.len());
@@ -607,8 +745,9 @@ mod tests {
             .answering(SHADER_STATUS, &[0, 1])
             .answering(SHADER_LOG, &[8])
             .answering(CREATE_PROGRAM, &[81])
-            .answering(LINK_STATUS, &[1]);
-        let fixture = Fixture::new(simulation, &[0; 5]);
+            .answering(LINK_STATUS, &[1])
+            .answering(LOCATION, &[4]);
+        let fixture = Fixture::new(simulation, &[0; 6]);
         let device = fixture.open();
         let (result, calls) = fixture.during(|| create(&device, SPEC));
         let reason = rejected(result, "glsl");
@@ -632,8 +771,9 @@ mod tests {
         for (bytes, reported, expected) in cases {
             let simulation = simulation(&[71, 72], &[81, 82], &[0, 1])
                 .with_info_log(bytes)
-                .answering(LINK_LOG, &[reported]);
-            let fixture = Fixture::new(simulation, &[0; 6]);
+                .answering(LINK_LOG, &[reported])
+                .answering(LOCATION, &[4]);
+            let fixture = Fixture::new(simulation, &[0; 7]);
             let device = fixture.open();
             let (result, calls) = fixture.during(|| create(&device, SPEC));
             let reason = rejected(result, "compute-pipeline");
@@ -701,7 +841,8 @@ mod tests {
 
     #[test]
     fn an_earlier_error_is_kept_and_not_charged_to_the_creation() {
-        let fixture = Fixture::new(simulation(&[71], &[81], &[1]), &[GL_INVALID_VALUE, 0, 0, 0]);
+        let simulation = simulation(&[71], &[81], &[1]).answering(LOCATION, &[4]);
+        let fixture = Fixture::new(simulation, &[GL_INVALID_VALUE, 0, 0, 0, 0]);
         let device = fixture.open();
         assert!(create(&device, SPEC).is_ok());
         assert_eq!(fixture.part.context.take_kept_errors(), [0x0501]);
@@ -710,7 +851,8 @@ mod tests {
 
     #[test]
     fn a_handle_that_is_not_in_the_table_is_refused() {
-        let fixture = Fixture::new(simulation(&[71], &[81], &[1]), &[0; 5]);
+        let simulation = simulation(&[71], &[81], &[1]).answering(LOCATION, &[4]);
+        let fixture = Fixture::new(simulation, &[0; 6]);
         let device = fixture.open();
         let handle = create(&device, SPEC).unwrap();
         let foreign = PipelineHandle::__backend_new(handle.__backend_id(), device.id + 1);
@@ -768,10 +910,10 @@ mod tests {
     #[test]
     fn concurrent_creations_share_one_program_and_drop_deletes_it_once() {
         const THREADS: usize = 4;
-        // 開いた後の読みは、順番ごとに 1 回と、作る 1 回のコンパイルとリンクの後。
+        // 開いた後の読みは、順番と位置の取得ごとに 1 回と、作る 1 回のコンパイルとリンクの後。
         let fixture = Fixture::with_limit(
-            simulation(&[71], &[81], &[1]),
-            &[0; THREADS + 2],
+            simulation(&[71], &[81], &[1]).answering(LOCATION, &[4; THREADS]),
+            &[0; THREADS * 2 + 2],
             Duration::from_secs(30),
         );
         let device = fixture.open();
@@ -795,5 +937,217 @@ mod tests {
         fixture.assert_all_answers_used();
         let ((), calls) = fixture.during(|| drop(device));
         assert_eq!(count(&calls, "glDeleteProgram"), 1);
+    }
+
+    #[test]
+    fn a_desktop_context_sets_the_block_numbers_in_slot_order() {
+        let simulation = simulation(&[71], &[81], &[1])
+            .answering(BLOCK_INDEX, &[5, 3])
+            .answering(LOCATION, &[4, 6]);
+        let fixture = Fixture::desktop(simulation, &[0; 5]);
+        let device = fixture.open();
+        let (result, calls) = fixture.during(|| create_desktop(&device, PAIR_SPEC));
+        let pipeline = device.compute_pipeline(&result.unwrap()).unwrap();
+        let blocks: Vec<&str> = calls
+            .iter()
+            .map(String::as_str)
+            .filter(|call| {
+                call.starts_with("glGetProgramResourceIndex")
+                    || call.starts_with("glShaderStorageBlockBinding")
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                "glGetProgramResourceIndex 81 0x92E6 B2",
+                "glShaderStorageBlockBinding 81 5 0",
+                "glGetProgramResourceIndex 81 0x92E6 B7",
+                "glShaderStorageBlockBinding 81 3 2",
+            ]
+        );
+        assert_eq!(pipeline.numbers, [(2, 0), (4, 1), (7, 2)]);
+        assert_eq!(pipeline.length_locations, [(2, Some(4)), (7, Some(6))]);
+        fixture.assert_all_answers_used();
+    }
+
+    #[test]
+    fn a_gles_context_writes_the_numbers_in_the_source_and_does_not_set_them() {
+        let simulation = simulation(&[71], &[81], &[1]).answering(LOCATION, &[4, 6]);
+        let fixture = Fixture::new(simulation, &[0; 4]);
+        let device = fixture.open();
+        let (result, calls) = fixture.during(|| create(&device, PAIR_SPEC));
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(count(&calls, "glGetProgramResourceIndex"), 0);
+        assert_eq!(count(&calls, "glShaderStorageBlockBinding"), 0);
+        let source = calls
+            .iter()
+            .find(|call| call.starts_with("glShaderSource"))
+            .unwrap();
+        assert!(source.contains("binding = 0) buffer B2 "), "{source}");
+        assert!(source.contains("binding = 2) buffer B7 "), "{source}");
+        fixture.assert_all_answers_used();
+    }
+
+    #[test]
+    fn a_block_the_program_does_not_use_is_skipped() {
+        let simulation = simulation(&[71], &[81], &[1])
+            .answering(BLOCK_INDEX, &[u64::from(u32::MAX), 3])
+            .answering(LOCATION, &[4, 6]);
+        let fixture = Fixture::desktop(simulation, &[0; 5]);
+        let device = fixture.open();
+        let (result, calls) = fixture.during(|| create_desktop(&device, PAIR_SPEC));
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(count(&calls, "glShaderStorageBlockBinding"), 1);
+        assert!(calls.contains(&"glShaderStorageBlockBinding 81 3 2".to_owned()));
+        fixture.assert_all_answers_used();
+    }
+
+    #[test]
+    fn a_length_that_is_not_used_has_no_location() {
+        let simulation =
+            simulation(&[71], &[81], &[1]).answering(LOCATION, &[u64::from(u32::MAX), 0]);
+        let fixture = Fixture::new(simulation, &[0; 4]);
+        let device = fixture.open();
+        let handle = create(&device, PAIR_SPEC).unwrap();
+        let pipeline = device.compute_pipeline(&handle).unwrap();
+        assert_eq!(pipeline.length_locations, [(2, None), (7, Some(0))]);
+        fixture.assert_all_answers_used();
+    }
+
+    #[test]
+    fn an_error_after_setting_the_numbers_leaves_nothing_behind() {
+        for (code, lost) in [
+            (GL_INVALID_VALUE, false),
+            (u64::from(GL_CONTEXT_LOST), true),
+        ] {
+            let mut errors = vec![0, 0, 0, code, 0];
+            let mut names: (Vec<u64>, Vec<u64>) = (vec![71], vec![81]);
+            if !lost {
+                errors.extend([0; 5]);
+                names.0.push(72);
+                names.1.push(82);
+            }
+            let attempts = names.0.len();
+            let simulation = simulation(&names.0, &names.1, &vec![1; attempts])
+                .answering(BLOCK_INDEX, &vec![0; attempts])
+                .answering(LOCATION, &vec![4; attempts - 1]);
+            let fixture = Fixture::desktop(simulation, &errors);
+            let device = fixture.open();
+            let (result, calls) = fixture.during(|| create_desktop(&device, SPEC));
+            let failure = result.unwrap_err();
+            let expected = if lost {
+                matches!(failure, ContractError::DeviceLost { .. })
+            } else {
+                matches!(failure, ContractError::BackendFailure { .. })
+            };
+            assert!(expected, "{failure:?}");
+            assert_eq!(count(&calls, "glDeleteProgram"), 1);
+            assert_eq!(count(&calls, "glGetUniformLocation"), 0);
+            assert_eq!(device.compute_pipeline_count(), 0);
+            assert_eq!(device.check_not_lost().is_err(), lost);
+            if !lost {
+                let (result, calls) = fixture.during(|| create_desktop(&device, SPEC));
+                assert!(result.is_ok(), "{result:?}");
+                assert_eq!(count(&calls, "glCreateProgram"), 1);
+            }
+            fixture.assert_all_answers_used();
+        }
+    }
+
+    #[test]
+    fn a_shared_program_does_not_set_the_numbers_again() {
+        let simulation = simulation(&[71], &[81], &[1])
+            .answering(BLOCK_INDEX, &[0])
+            .answering(LOCATION, &[4, 4]);
+        let fixture = Fixture::desktop(simulation, &[0; 7]);
+        let device = fixture.open();
+        let first = create_desktop(&device, SPEC).unwrap();
+        let (second, calls) = fixture.during(|| create_desktop(&device, SPEC).unwrap());
+        assert_eq!(calls, ["glGetUniformLocation 81 n0"]);
+        let [first, second] =
+            [first, second].map(|handle| device.compute_pipeline(&handle).unwrap());
+        assert_eq!(first.numbers, second.numbers);
+        assert_eq!(first.length_locations, second.length_locations);
+        fixture.assert_all_answers_used();
+    }
+
+    #[test]
+    fn a_context_without_the_block_functions_fails_and_keeps_no_program() {
+        let old = (
+            ContextVersion::Desktop((3, 3), ContextProfile::Core),
+            "3.3 (Core Profile)",
+        );
+        let fixture = Fixture::with_context(simulation(&[71], &[81], &[1]), &[0; 3], SHORT, old);
+        let device = fixture.open();
+        let (result, calls) = fixture.during(|| create_desktop(&device, SPEC));
+        assert!(
+            matches!(result, Err(ContractError::BackendFailure { .. })),
+            "{result:?}"
+        );
+        assert_eq!(count(&calls, "glDeleteProgram"), 1);
+        assert_eq!(device.compute_pipeline_count(), 0);
+        fixture.assert_all_answers_used();
+    }
+
+    #[test]
+    fn an_error_after_reading_a_location_deletes_a_new_program() {
+        for code in [GL_INVALID_VALUE, u64::from(GL_CONTEXT_LOST)] {
+            let simulation = simulation(&[71], &[81], &[1]).answering(LOCATION, &[4]);
+            let fixture = Fixture::new(simulation, &[0, 0, 0, code, 0]);
+            let device = fixture.open();
+            let (result, calls) = fixture.during(|| create(&device, SPEC));
+            assert!(result.is_err(), "{code:#06X}");
+            assert_eq!(count(&calls, "glDeleteProgram"), 1);
+            assert_eq!(device.compute_pipeline_count(), 0);
+            assert_eq!(
+                device.check_not_lost().is_err(),
+                code == u64::from(GL_CONTEXT_LOST)
+            );
+            fixture.assert_all_answers_used();
+        }
+    }
+
+    #[test]
+    fn an_error_after_reading_a_location_returns_the_use_of_a_shared_program() {
+        let simulation = simulation(&[71], &[81], &[1]).answering(LOCATION, &[4, 4]);
+        let errors = [0, 0, 0, 0, 0, GL_INVALID_VALUE, 0, 0];
+        let fixture = Fixture::new(simulation, &errors);
+        let device = fixture.open();
+        let handle = create(&device, SPEC).unwrap();
+        let (result, calls) = fixture.during(|| create(&device, SPEC));
+        assert!(
+            matches!(result, Err(ContractError::BackendFailure { .. })),
+            "{result:?}"
+        );
+        assert_eq!(count(&calls, "glDeleteProgram"), 0);
+        assert_eq!(device.compute_pipeline_count(), 1);
+        assert!(device.compute_pipeline(&handle).is_ok());
+        let (result, calls) = fixture.during(|| device.release_compute_pipeline(&handle));
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls, ["glDeleteProgram 81"]);
+        fixture.assert_all_answers_used();
+    }
+
+    #[test]
+    fn a_name_or_a_number_that_cannot_be_used_is_refused() {
+        let buffer = |block: &str, length: &str| TranslatedBuffer {
+            binding: 2,
+            block_name: block.to_owned(),
+            length_uniform: length.to_owned(),
+            min_size: 4,
+            align: 4,
+        };
+        let cases: [(TranslatedBuffer, &[(u32, u32)]); 3] = [
+            (buffer("B\0", "n2"), &[(2, 0)]),
+            (buffer("B2", "n\0"), &[(2, 0)]),
+            (buffer("B2", "n2"), &[]),
+        ];
+        for (buffer, numbers) in cases {
+            let result = buffer_names(&[buffer], numbers).map(|names| names.len());
+            assert!(
+                matches!(result, Err(ContractError::BackendFailure { op: OP, .. })),
+                "{result:?}"
+            );
+        }
     }
 }

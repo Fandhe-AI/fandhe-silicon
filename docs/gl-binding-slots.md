@@ -45,7 +45,7 @@ slot は、sampler・texture・storage texture・uniform buffer・storage buffer
 ## storage のバッファの番号
 
 `binding.rs` の `storage_numbers`（TASK-2659 のポインタ）は、`@binding` の並びを受け取り、（`@binding`, 番号）の組を返す。
-呼ぶのは試験だけ。この番号は、`assign_slots` の slot（宣言の並びの順）とは別に数える。番号の上限は照らさない。
+呼ぶのは計算のパイプラインを作る内側の関数（[gl-pipeline-input](gl-pipeline-input.md)）と試験。この番号は、`assign_slots` の slot（宣言の並びの順）とは別に数える。番号の上限は照らさない。
 
 | 場合 | 返す値 | 試験 |
 | ---- | ------ | ---- |

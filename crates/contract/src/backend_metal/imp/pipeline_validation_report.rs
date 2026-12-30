@@ -85,7 +85,7 @@ mod device_tests {
     use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorScopes, UncapturedErrorNotify};
     use fandhe_silicon_core::execution::{Binding, PipelineShaderValidation};
     use fandhe_silicon_core::execution::{PipelineHandle, SubmitToken};
-    use fandhe_silicon_core::memory::BufferHandle;
+    use fandhe_silicon_core::memory::{BufferHandle, MapMode};
     use fandhe_silicon_core::validation::ValidationIntake;
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -270,17 +270,63 @@ mod device_tests {
 
         fn submit(&self, pipeline: &PipelineHandle) -> (SubmitToken, BufferHandle) {
             let dst = buffer(self.device.as_ref(), &[u32::MAX, 0]);
+            (self.submit_into(pipeline, &dst), dst)
+        }
+
+        /// 書き先を、読み取りの対応付けもできる用途で確保して投入する。
+        fn submit_mappable(&self, pipeline: &PipelineHandle) -> (SubmitToken, BufferHandle) {
+            let usage = BufferUsage::STORAGE
+                | BufferUsage::UPLOAD
+                | BufferUsage::DOWNLOAD
+                | BufferUsage::MAP_READ;
+            let dst = self.device.memory().allocate(8, usage).expect("allocate");
+            (self.submit_into(pipeline, &dst), dst)
+        }
+
+        fn submit_into(&self, pipeline: &PipelineHandle, dst: &BufferHandle) -> SubmitToken {
             let queue = self.device.queue();
             let mut encoder = queue.create_encoder();
             queue
                 .dispatch(
                     &mut encoder,
                     pipeline,
-                    &[Binding::new(0, &self.src, 0), Binding::new(1, &dst, 0)],
+                    &[Binding::new(0, &self.src, 0), Binding::new(1, dst, 0)],
                     [1, 1, 1],
                 )
                 .expect("dispatch");
-            (queue.submit(encoder, &[]).expect("submit"), dst)
+            queue.submit(encoder, &[]).expect("submit")
+        }
+
+        /// `download_async` を呼び、callback が受けた値の受け口を返す。
+        fn start_read(
+            &self,
+            handle: &BufferHandle,
+        ) -> mpsc::Receiver<Result<Vec<u8>, ContractError>> {
+            let (sender, receiver) = mpsc::channel();
+            self.device.memory().download_async(
+                handle,
+                0,
+                8,
+                Box::new(move |result| {
+                    let _ = sender.send(result);
+                }),
+            );
+            receiver
+        }
+
+        /// 読み取りの向きの `map_async` を呼び、callback が受けた値の受け口を返す。
+        fn start_map(&self, handle: &BufferHandle) -> mpsc::Receiver<Result<(), ContractError>> {
+            let (sender, receiver) = mpsc::channel();
+            self.device.memory().map_async(
+                handle,
+                MapMode::Read,
+                0,
+                8,
+                Box::new(move |result| {
+                    let _ = sender.send(result);
+                }),
+            );
+            receiver
         }
 
         fn read(&self, handle: &BufferHandle) -> Result<Vec<u8>, ContractError> {
@@ -329,6 +375,69 @@ mod device_tests {
         }
     }
 
+    /// 届いた 1 件が、報告の説明を持つ `op` の拒否であること。callback はそのあと手放されている。
+    fn check_refused<T: std::fmt::Debug>(
+        receiver: &mpsc::Receiver<Result<T, ContractError>>,
+        expected_op: &str,
+    ) {
+        match receiver.try_recv() {
+            Ok(Err(ContractError::BackendFailure {
+                op,
+                backend: BackendKind::Metal,
+                detail,
+            })) => {
+                assert_eq!(op, expected_op);
+                check_message(&detail);
+            }
+            other => panic!("expected a refused {expected_op}: {other:?}"),
+        }
+        assert_eq!(
+            receiver.try_recv().err(),
+            Some(mpsc::TryRecvError::Disconnected)
+        );
+    }
+
+    /// 待たない読み戻しと読み取りの対応付け。報告のある投入の書き先は内容を渡さず、範囲の中だけの
+    /// 投入の書き先は読める。
+    fn check_async_reads(f: &Fixture, past_end: &PipelineHandle, in_bounds: &PipelineHandle) {
+        let written = [100u32, 1].map(u32::to_le_bytes).concat();
+        let memory = f.device.memory();
+        let not_mapped = |dst: &BufferHandle| {
+            assert!(matches!(
+                memory.mapped_range(dst, 0, 8),
+                Err(ContractError::InvalidArgument(_))
+            ));
+        };
+
+        // 投入の直後に呼び、`poll` で駆動する。
+        let (token, dst) = f.submit(past_end);
+        let read = f.start_read(&dst);
+        assert_eq!(poll_to_end(f, token), CompletionState::Lost);
+        check_refused(&read, "download_async");
+        // 失敗と分かった後に呼ぶと、呼び出しの中で拒む。
+        check_refused(&f.start_read(&dst), "download_async");
+
+        let (token, dst) = f.submit_mappable(past_end);
+        let map = f.start_map(&dst);
+        assert_eq!(poll_to_end(f, token), CompletionState::Lost);
+        check_refused(&map, "map_async");
+        not_mapped(&dst);
+        check_refused(&f.start_map(&dst), "map_async");
+        not_mapped(&dst);
+
+        // 範囲の中だけの投入の書き先は、どちらの口でも読める。
+        let (token, mut dst) = f.submit_mappable(in_bounds);
+        let read = f.start_read(&dst);
+        assert_eq!(poll_to_end(f, token), CompletionState::Complete);
+        assert_eq!(read.try_recv(), Ok(Ok(written.clone())));
+        assert_eq!(f.start_map(&dst).try_recv(), Ok(Ok(())));
+        {
+            let view = memory.mapped_range(&dst, 0, 8).expect("mapped range");
+            assert_eq!(&view[..], &written[..]);
+        }
+        assert_eq!(memory.unmap(&mut dst), Ok(()));
+    }
+
     fn run_report_child() {
         let f = Fixture::new();
         let queue = f.device.queue();
@@ -362,6 +471,8 @@ mod device_tests {
             // 待たずに読み戻しても、内容は渡らない。
             let (_, dst) = f.submit(&past_end);
             assert!(f.read(&dst).is_err(), "round {round}");
+
+            check_async_reads(&f, &past_end, &in_bounds);
 
             // 範囲の中だけの投入と、指定の無いパイプラインの投入は通る。
             let (token, dst) = f.submit(&in_bounds);
@@ -418,8 +529,8 @@ mod device_tests {
         println!("report: done");
     }
 
-    /// 報告のある投入は、待ち・`poll`・callback・読み戻し・引き継ぎで失敗になり、範囲の中だけの投入と
-    /// 指定の無い投入は通る。
+    /// 報告のある投入は、待ち・`poll`・callback・読み戻し（待たない読み戻しと対応付けを含む）・引き継ぎで
+    /// 失敗になり、範囲の中だけの投入と指定の無い投入は通る。
     #[test]
     #[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
     fn a_validation_report_fails_the_submission() {
