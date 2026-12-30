@@ -25,6 +25,7 @@ use fandhe_silicon_core::memory::{BufferUsage, MemoryOps};
 
 use super::select::{Miss, select};
 use super::*;
+use crate::build_backends::enabled_backends;
 
 /// 部品の列挙の結果。adapter の列か、失敗の理由。
 type Outcome = Result<Vec<Arc<MockAdapter>>, &'static str>;
@@ -1879,4 +1880,18 @@ fn a_bundled_instance_returns_only_to_its_own_type() {
     )));
     assert!(as_custom_instance::<UserInstance, _>(&*user).is_some());
     assert!(as_custom_instance::<BundledInstance, _>(&*user).is_none());
+}
+
+// 製品の表の関数は本物のライブラリを開くので、呼ばない。
+#[test]
+fn the_product_parts_hold_gl_wherever_it_is_counted() {
+    let rows = PARTS
+        .iter()
+        .filter(|(kind, _)| *kind == BackendKind::Gl)
+        .count();
+    let compiled = cfg!(all(feature = "backend-gl", not(target_arch = "wasm32")));
+    assert_eq!(rows, usize::from(compiled));
+    if enabled_backends().contains(BackendSet::GL) {
+        assert_eq!(rows, 1);
+    }
 }

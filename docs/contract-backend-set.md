@@ -41,7 +41,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | Metal | feature `backend-metal` かつ macOS |
 | Vulkan | feature `backend-vulkan` かつ wasm32 でない |
 | CUDA | feature `backend-cuda` かつ wasm32 でない |
-| GL | 数えない |
+| GL | feature `backend-gl` かつ wasm32 でも Windows でもない。Apple の target では数えるが、ライブラリを開かずに部品の作成が理由を返す |
 | DX12 の compute | 数えない |
 
 ## 完了の条件の確かめ（8/8）
@@ -84,6 +84,8 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 - 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-139）
 
 ### 再実行の契機
+
+上の表は、下の base の時点の記録。その後、`build_backends.rs` と `tests/build_backends.rs` は GL を数える条件を足した（TASK-2600 のポインタ）。今の条件は「`enabled_backends()` が数える背後実装」の表のとおり。
 
 次のいずれかが変わったときに、上の表を流し直す。
 

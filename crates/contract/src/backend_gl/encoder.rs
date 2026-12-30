@@ -3,7 +3,13 @@
 //! GL は呼ばない。`Current` を受け取らないので、記録も破棄も GL に届かない。命令で GL を呼ぶのは、列を取り出した側の仕事。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no product code records binding, query, texture copy or barrier commands"
+    )
+)]
 
 use super::device::TextureCopy;
 use std::collections::BTreeMap;

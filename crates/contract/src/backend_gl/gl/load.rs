@@ -3,8 +3,6 @@
 //! 番地の引き方（EGL・WGL・利用者の context）は呼び手が持つ。版か拡張が持たない関数は、番地が引けても表に入れない。
 //! `eglGetProcAddress` は、context が持たない関数の名前にも null でない番地を返すことがあるため。
 
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
-
 use std::ffi::{CStr, c_void};
 use std::mem::{size_of, transmute_copy};
 

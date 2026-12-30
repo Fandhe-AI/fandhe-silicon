@@ -3,7 +3,6 @@
 //! 版で決める context の設定（`FRAMEBUFFER_SRGB`）も置く。WGL と EGL の両方が呼ぶ。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::fmt;
 

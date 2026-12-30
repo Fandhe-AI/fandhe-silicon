@@ -3,7 +3,13 @@
 //! GL は呼ばない。`Current` を受け取らないので、断ったサンプラーは GL に届かない。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "sampler parameters have no caller in product code"
+    )
+)]
 
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;

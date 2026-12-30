@@ -3,7 +3,13 @@
 //! GL は呼ばない。表に在ることは、その形式を context が作れることを意味しない。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "texture upload and filtering rules have no caller in product code"
+    )
+)]
 
 use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel, TextureFormat};
 

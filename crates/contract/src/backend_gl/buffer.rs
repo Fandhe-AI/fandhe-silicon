@@ -3,7 +3,6 @@
 //! GL は呼ばない。`Current` を受け取らないので、断った確保は GL に届かない。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use fandhe_silicon_core::memory::BufferUsage;
 

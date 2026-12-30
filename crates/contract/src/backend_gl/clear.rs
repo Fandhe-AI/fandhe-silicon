@@ -5,7 +5,6 @@
 //! プログラムは、device を開くときに作る。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use super::device::Fault;
 use super::gl::{Current, Program, Shader, ShaderStage};

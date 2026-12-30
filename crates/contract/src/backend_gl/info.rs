@@ -3,7 +3,6 @@
 //! `GL_RENDERER`・`GL_VENDOR`・`GL_VERSION` から、名前・ベンダーの番号・種別・driver の詳細を決める。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::ffi::CStr;
 

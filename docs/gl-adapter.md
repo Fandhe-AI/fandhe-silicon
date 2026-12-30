@@ -32,7 +32,7 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 | GL の部品を作れない | GL を束ねた集合から外し、理由を `backend_errors` に残す | `a_gl_part_that_cannot_be_built_leaves_the_others` |
 | 版が下限に満たない | GL は束ねた集合に在って 0 件。失敗の一覧に出ず、選択の失敗の文にも理由は載らない | `a_version_below_the_minimum_lists_no_gl_adapter_and_is_not_a_failure` |
 
-- `BundledInstance::new` は GL の部品を渡さず、`enabled_backends()` は GL を数えない（`crates/contract/src/instance.rs`・`build_backends.rs`）
+- 製品の口からの到達は [gl-egl-context](gl-egl-context.md) の「公開の instance からの到達」にある。上の試験は、部品を模擬の口で作る
 
 コマンドは `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::adapter`。
 
