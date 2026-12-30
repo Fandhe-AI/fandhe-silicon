@@ -54,6 +54,11 @@ pub use layout_limits_check::{
 mod dynamic_offset_check;
 pub use dynamic_offset_check::validate_dynamic_offsets;
 
+mod pipeline_layout_check;
+pub use pipeline_layout_check::{
+    validate_bind_group_compatibility, validate_bind_group_layout_bindings, validate_immediate_size,
+};
+
 // ---- 束縛の宣言 ----
 
 /// 束縛の宣言 1 件。番号・可視性・種類・配列の要素の数を持つ。
