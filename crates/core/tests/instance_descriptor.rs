@@ -2,7 +2,9 @@
 
 use fandhe_silicon_core::backend_set::BackendSet;
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::instance::{InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions};
+use fandhe_silicon_core::instance::{
+    Gles3MinorVersion, InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
+};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
 // DEV-218
@@ -50,8 +52,10 @@ fn values_differing_in_one_field_are_not_equal() {
     log.shader_log.enabled = true;
     let mut log_bytes = base.clone();
     log_bytes.shader_log.buffer_bytes = 1;
+    let mut gl = base.clone();
+    gl.gl.gles_minor_version = Gles3MinorVersion::Version0;
 
-    let all = [base, backends, flags, creation, loss, log, log_bytes];
+    let all = [base, backends, flags, creation, loss, log, log_bytes, gl];
     for (i, a) in all.iter().enumerate() {
         for (j, b) in all.iter().enumerate() {
             assert_eq!(a == b, i == j, "{i} {j}");
@@ -95,5 +99,16 @@ fn shader_log_buffer_size_outside_the_range_is_invalid_with_and_without_the_flag
                 "{enabled}"
             );
         }
+    }
+}
+
+// TASK-2609
+#[test]
+fn the_gles_minor_version_is_automatic_by_default_and_keeps_an_assigned_value() {
+    let mut d = InstanceDescriptor::default();
+    assert_eq!(d.gl.gles_minor_version, Gles3MinorVersion::Automatic);
+    for version in [Gles3MinorVersion::Version0, Gles3MinorVersion::Version2] {
+        d.gl.gles_minor_version = version;
+        assert_eq!(d.gl.gles_minor_version, version);
     }
 }

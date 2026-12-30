@@ -555,5 +555,5 @@ pub(in super::super) fn part(
     descriptor: &InstanceDescriptor,
 ) -> Result<Arc<dyn BackendPart>, String> {
     let context = open_shared_context(descriptor.flags);
-    super::part_of(context, descriptor.flags, &super::FAILURES)
+    super::part_of(context, descriptor.flags, &super::FAILURES, &descriptor.gl)
 }

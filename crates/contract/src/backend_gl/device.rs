@@ -1477,9 +1477,7 @@ mod tests {
         fn with_values(simulation: Simulation, values: GlValues) -> Self {
             let source = Arc::new(SimulatedMarks { simulation, values });
             let context = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
-            let part = Arc::new(GlPart {
-                context: context.with_limit(Duration::from_millis(20)),
-            });
+            let part = Arc::new(GlPart::new(context.with_limit(Duration::from_millis(20))));
             Self {
                 source,
                 part,

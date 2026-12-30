@@ -4,7 +4,7 @@
 
 - 実装: `crates/core/src/instance.rs`
 - 公開のパス: `fandhe_silicon_core::instance`
-- 型と trait（feature の条件なし）: `InstanceDescriptor`・`MemoryBudgetThresholds`・`ShaderLogOptions`（[shader-log-request](shader-log-request.md)）・`BackendError`・`RequestAdapterCallback`・`RequestDeviceCallback`・`Adapter`・`Instance`
+- 型と trait（feature の条件なし）: `InstanceDescriptor`・`MemoryBudgetThresholds`・`ShaderLogOptions`（[shader-log-request](shader-log-request.md)）・`GlBackendOptions`・`Gles3MinorVersion`・`BackendError`・`RequestAdapterCallback`・`RequestDeviceCallback`・`Adapter`・`Instance`
 - 型と trait（feature `sync-request` の裏）: `SyncAdapter`・`AdapterList`・`SyncInstance`
 - 試験: `crates/core/tests/instance_descriptor.rs`・`crates/core/tests/instance_traits.rs`
 - 背後実装を束ねる型 `BundledInstance`（`contract-core` の裏）: `crates/contract/src/instance.rs`・`crates/contract/src/instance/part.rs`・`crates/contract/src/instance/select.rs`。公開のパスは `fandhe_silicon_contract::instance`
@@ -16,16 +16,19 @@
 
 | 型 | 欄 | 既定 | derive・`Default` | 作り方 |
 | -- | -- | ---- | ----------------- | ------ |
-| `InstanceDescriptor` | `backends: BackendSet`・`flags: InstanceFlags`・`memory_budget_thresholds: MemoryBudgetThresholds`・`shader_log: ShaderLogOptions` | `BackendSet::all()`・空・2 欄とも `None`・受け取らない | `Debug`・`Clone`・`PartialEq`・`Eq`。`Default` は手書き | `default()` の後に欄へ代入する。構造体の式では作れない |
+| `InstanceDescriptor` | `backends: BackendSet`・`flags: InstanceFlags`・`memory_budget_thresholds: MemoryBudgetThresholds`・`shader_log: ShaderLogOptions`・`gl: GlBackendOptions` | `BackendSet::all()`・空・2 欄とも `None`・受け取らない・`GlBackendOptions` の既定 | `Debug`・`Clone`・`PartialEq`・`Eq`。`Default` は手書き | `default()` の後に欄へ代入する。構造体の式では作れない |
 | `MemoryBudgetThresholds` | `for_resource_creation: Option<u8>`・`for_device_loss: Option<u8>` | 2 欄とも `None` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`・`Default` | `default()` の後に欄へ代入する。構造体の式では作れない |
+| `GlBackendOptions` | `gles_minor_version: Gles3MinorVersion` | `Automatic` | `Debug`・`Clone`・`PartialEq`・`Eq`・`Default` | `default()` の後に欄へ代入する。構造体の式では作れない |
+| `Gles3MinorVersion` | 値は `Automatic`・`Version0`・`Version2` | `Automatic` | `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`・`Default` | 値を名指す |
 
-どちらの型も値を持つだけで、背後実装を呼ぶ動きは持たない。
+どの型も値を持つだけで、背後実装を呼ぶ動きは持たない。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `descriptor_defaults_to_all_backends_no_flags_no_thresholds` | `shader_log` のほかの 3 欄の既定の値 |
+| `descriptor_defaults_to_all_backends_no_flags_no_thresholds` | `backends`・`flags`・`memory_budget_thresholds` の既定の値 |
 | `thresholds_keep_every_assigned_value` | 閾値の 2 欄に 0・100・255・`None` を代入すると、その値がそのまま返り、もう一方の欄は変わらない |
 | `values_differing_in_one_field_are_not_equal` | 欄が 1 つだけ違う値は等しくない |
+| `the_gles_minor_version_is_automatic_by_default_and_keeps_an_assigned_value` | `gl.gles_minor_version` の既定は `Automatic` で、代入した値がそのまま返る |
 
 ## instance と adapter の trait（3/8）
 

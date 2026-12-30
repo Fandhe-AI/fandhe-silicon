@@ -35,6 +35,9 @@
 | 外せなかった context は、以後 current にしない。client API を選べないときは、外す呼び出しをしない | `a_failed_release_retires_the_context`・`the_release_is_not_called_when_the_api_cannot_be_bound`・`a_context_that_is_not_released_after_loading_is_not_shared` |
 | GL の関数の表を作れなければ、context を外して破棄し、`DeviceUnavailable` | `a_context_whose_functions_are_not_loaded_is_released_and_destroyed` |
 | 部品を作るときは、instance の旗を context の作り方の選びに渡す | `the_flags_of_the_instance_reach_the_context` |
+| 記述子の `gl.gles_minor_version` は GLES の context の属性にだけ当たる。`Automatic` は minor の版を指定せず、`Version0` は 0、`Version2` は 2 を `EGL_CONTEXT_MINOR_VERSION` で指定する | `the_gles_minor_version_of_the_descriptor_reaches_the_context`・`the_minor_version_follows_the_major_only_in_the_gles_attributes`・`each_minor_version_choice_gives_its_attribute_value` |
+| robust access の作り直しでも同じ minor の版を指定し、minor の版を外した作り直しはしない | `the_minor_version_stays_in_every_retry_and_is_never_dropped` |
+| デスクトップの GL の context で `Automatic` 以外が指定されていれば、adapter の列挙の警告になる | `the_ignored_minor_version_is_warned_only_on_desktop_gl` |
 | 部品の作成は、context を current にして GL の関数を読み込み、current を外す。前に current だった context と client API へは戻さない | `a_display_becomes_a_part_that_lists_one_adapter` |
 | sRGB の描画先を持つ display のデスクトップの GL は、読み込みの後にもう一度 current にして `FRAMEBUFFER_SRGB` を有効にする。判定は WGL の側と同じ関数（`version.rs`） | `framebuffer_srgb_is_enabled_for_a_desktop_context_on_an_srgb_display` |
 | sRGB の描画先を持たない display と GLES では `glEnable` を呼ばず、current にし直さない | `framebuffer_srgb_is_left_alone_without_an_srgb_surface_or_on_gles` |

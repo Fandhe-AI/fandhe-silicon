@@ -847,9 +847,7 @@ mod tests {
                 .answering(GET_ERROR, &[&[0; 7], errors].concat());
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
-            let part = Arc::new(GlPart {
-                context: marks.with_limit(limit),
-            });
+            let part = Arc::new(GlPart::new(marks.with_limit(limit)));
             let fixture = Self { source, part };
             let device = fixture.another();
             let buffers = [4, 4].map(|len| device.allocate(len, BufferUsage::STORAGE).unwrap());

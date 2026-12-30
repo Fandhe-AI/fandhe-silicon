@@ -262,9 +262,7 @@ pub(super) mod tests {
                 .answering(GET_ERROR, &[&[0], errors].concat());
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
-            let part = Arc::new(GlPart {
-                context: marks.with_limit(Duration::from_millis(20)),
-            });
+            let part = Arc::new(GlPart::new(marks.with_limit(Duration::from_millis(20))));
             let fixture = Self {
                 source,
                 part,

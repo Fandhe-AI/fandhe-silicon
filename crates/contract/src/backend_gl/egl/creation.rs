@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance::Gles3MinorVersion;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
 const EGL_BAD_ATTRIBUTE: i32 = 0x3004;
@@ -75,6 +76,20 @@ pub(super) trait ContextCalls {
 
     /// `attributes`（名前と値の組の後に `EGL_NONE`）で context を作る。
     fn create_context(&self, attributes: &[i32]) -> Result<Self::Context, i32>;
+}
+
+/// GLES の context の属性に足す minor の版。指定しないときは `None`。
+///
+/// 対応を持たない指定は、別の版に読み替えず `DeviceUnavailable` にする。
+pub(super) fn es_minor(version: Gles3MinorVersion) -> Result<Option<i32>, ContractError> {
+    match version {
+        Gles3MinorVersion::Automatic => Ok(None),
+        Gles3MinorVersion::Version0 => Ok(Some(0)),
+        Gles3MinorVersion::Version2 => Ok(Some(2)),
+        _ => Err(ContractError::DeviceUnavailable(
+            "unsupported GLES minor version".into(),
+        )),
+    }
 }
 
 /// 作った context と、その作り方。
@@ -162,18 +177,27 @@ impl DisplayFacts<'_> {
         }
     }
 
-    /// 属性の並びと、debug の context を求めるか。
+    /// 属性の並びと、debug の context を求めるか。`es_minor` は GLES の属性にだけ足す。
     fn attributes(
         &self,
         api: ClientApi,
         robustness: Robustness,
         flags: InstanceFlags,
+        es_minor: Option<i32>,
     ) -> (Vec<i32>, bool) {
         let mut attributes = match api {
             ClientApi::Desktop => {
                 vec![EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3]
             }
-            ClientApi::Es => vec![EGL_CONTEXT_MAJOR_VERSION, 3],
+            ClientApi::Es => {
+                let mut es = vec![EGL_CONTEXT_MAJOR_VERSION, 3];
+                es.extend(
+                    es_minor
+                        .into_iter()
+                        .flat_map(|minor| [EGL_CONTEXT_MINOR_VERSION, minor]),
+                );
+                es
+            }
         };
         let mut debug = false;
         if flags.contains(InstanceFlags::DEBUG) {
@@ -203,11 +227,12 @@ fn create_for<C: ContextCalls>(
     facts: DisplayFacts<'_>,
     api: ClientApi,
     flags: InstanceFlags,
+    es_minor: Option<i32>,
 ) -> Result<Created<C::Context>, i32> {
     calls.bind_api(api)?;
     let mut robustness = facts.robustness();
     loop {
-        let (attributes, debug) = facts.attributes(api, robustness, flags);
+        let (attributes, debug) = facts.attributes(api, robustness, flags, es_minor);
         let code = match calls.create_context(&attributes) {
             Ok(context) => {
                 return Ok(Created {
@@ -227,23 +252,25 @@ fn create_for<C: ContextCalls>(
 
 /// デスクトップの GL 3.3 の context を先に作り、作れなければ GLES 3 の context を作る。
 ///
+/// `es_minor` は GLES の context に求める minor の版で、作り直しでも同じ値を使う。
 /// `looks_up_core_functions` が偽の display では、どの呼び出しもせずに失敗する。
 pub(super) fn create_context<C: ContextCalls>(
     calls: &C,
     facts: DisplayFacts<'_>,
     flags: InstanceFlags,
+    es_minor: Option<i32>,
 ) -> Result<Created<C::Context>, ContextFailure> {
     if !facts.looks_up_core_functions() {
         return Err(ContextFailure::NoProcAddresses);
     }
     let mut desktop = None;
     if facts.offers_desktop() {
-        match create_for(calls, facts, ClientApi::Desktop, flags) {
+        match create_for(calls, facts, ClientApi::Desktop, flags, es_minor) {
             Ok(created) => return Ok(created),
             Err(code) => desktop = Some(code),
         }
     }
-    create_for(calls, facts, ClientApi::Es, flags)
+    create_for(calls, facts, ClientApi::Es, flags, es_minor)
         .map_err(|es| ContextFailure::Creation { desktop, es })
 }
 
@@ -338,7 +365,7 @@ mod tests {
     fn without_a_way_to_look_up_the_functions_nothing_is_called() {
         let calls = Scripted::default();
         let old = facts((1, 4), "EGL_KHR_create_context");
-        let failure = create_context(&calls, old, InstanceFlags::empty()).unwrap_err();
+        let failure = create_context(&calls, old, InstanceFlags::empty(), None).unwrap_err();
         assert_eq!(failure, ContextFailure::NoProcAddresses);
         assert_eq!(*calls.calls.borrow(), []);
         let error = ContractError::from(failure);
@@ -356,7 +383,7 @@ mod tests {
                 ..facts(version, display)
             };
             let calls = Scripted::default();
-            create_context(&calls, facts, InstanceFlags::empty()).unwrap();
+            create_context(&calls, facts, InstanceFlags::empty(), None).unwrap();
         }
     }
 
@@ -365,7 +392,7 @@ mod tests {
     fn desktop_gl_is_tried_first_and_gles_after_it_fails() {
         let calls = Scripted::default();
         let flags = InstanceFlags::empty();
-        let first = create_context(&calls, facts((1, 5), ""), flags);
+        let first = create_context(&calls, facts((1, 5), ""), flags, None);
         assert_eq!(
             outcome(first),
             Ok((ClientApi::Desktop, Robustness::Core, false))
@@ -379,7 +406,7 @@ mod tests {
         );
 
         let calls = Scripted::answering(&[Err(EGL_BAD_ALLOC)]);
-        let second = create_context(&calls, facts((1, 5), ""), flags);
+        let second = create_context(&calls, facts((1, 5), ""), flags, None);
         assert_eq!(
             outcome(second),
             Ok((ClientApi::Es, Robustness::Core, false))
@@ -402,7 +429,7 @@ mod tests {
                 ..facts(version, "")
             };
             let calls = Scripted::default();
-            let made = create_context(&calls, facts, flags).unwrap();
+            let made = create_context(&calls, facts, flags, None).unwrap();
             assert_eq!(made.api, ClientApi::Es);
             assert_eq!(calls.calls.borrow()[0], Call::Bind(ClientApi::Es));
         }
@@ -412,7 +439,7 @@ mod tests {
             refused_apis: vec![ClientApi::Desktop],
             ..Scripted::default()
         };
-        let made = create_context(&calls, facts((1, 5), ""), flags).unwrap();
+        let made = create_context(&calls, facts((1, 5), ""), flags, None).unwrap();
         assert_eq!(made.api, ClientApi::Es);
         assert_eq!(calls.calls.borrow()[1], Call::Bind(ClientApi::Es));
     }
@@ -436,7 +463,7 @@ mod tests {
             for (facts, tried, last) in cases {
                 let failures = vec![Err(code); tried.len() - 1];
                 let calls = Scripted::answering(&failures);
-                let made = create_context(&calls, facts, InstanceFlags::empty()).unwrap();
+                let made = create_context(&calls, facts, InstanceFlags::empty(), None).unwrap();
                 assert_eq!(made.robustness, last);
                 let mut expected = vec![Call::Bind(ClientApi::Es)];
                 expected.extend(tried.iter().map(|robust| created(&[&ES_3, robust])));
@@ -445,11 +472,12 @@ mod tests {
         }
         // 途中の求め方で作れれば、そこで終わる。
         let calls = Scripted::answering(&[Err(EGL_BAD_MATCH)]);
-        let made = create_context(&calls, es_only((1, 5), ext), InstanceFlags::empty()).unwrap();
+        let made =
+            create_context(&calls, es_only((1, 5), ext), InstanceFlags::empty(), None).unwrap();
         assert_eq!(made.robustness, Robustness::Extension);
         // 弱めても同じ番号なら、そこで失敗する。
         let calls = Scripted::answering(&[Err(EGL_BAD_MATCH); 3]);
-        let failure = create_context(&calls, es_only((1, 5), ext), InstanceFlags::empty());
+        let failure = create_context(&calls, es_only((1, 5), ext), InstanceFlags::empty(), None);
         assert_eq!(
             outcome(failure),
             Err(ContextFailure::Creation {
@@ -464,7 +492,7 @@ mod tests {
     #[test]
     fn another_error_is_not_retried() {
         let calls = Scripted::answering(&[Err(EGL_BAD_ALLOC), Err(EGL_BAD_ALLOC)]);
-        let failure = create_context(&calls, facts((1, 5), ""), InstanceFlags::empty());
+        let failure = create_context(&calls, facts((1, 5), ""), InstanceFlags::empty(), None);
         assert_eq!(
             outcome(failure),
             Err(ContextFailure::Creation {
@@ -480,7 +508,7 @@ mod tests {
     fn desktop_gl_is_retried_without_robust_access_before_gles_is_tried() {
         let flags = InstanceFlags::empty();
         let calls = Scripted::answering(&[Err(EGL_BAD_MATCH)]);
-        let made = create_context(&calls, facts((1, 5), ""), flags);
+        let made = create_context(&calls, facts((1, 5), ""), flags, None);
         assert_eq!(
             outcome(made),
             Ok((ClientApi::Desktop, Robustness::Off, false))
@@ -493,7 +521,7 @@ mod tests {
         assert_eq!(*calls.calls.borrow(), desktop);
 
         let calls = Scripted::answering(&[Err(EGL_BAD_MATCH); 2]);
-        let made = create_context(&calls, facts((1, 5), ""), flags);
+        let made = create_context(&calls, facts((1, 5), ""), flags, None);
         assert_eq!(outcome(made), Ok((ClientApi::Es, Robustness::Core, false)));
         let es = [Call::Bind(ClientApi::Es), created(&[&ES_3, &CORE])];
         assert_eq!(*calls.calls.borrow(), [&desktop[..], &es[..]].concat());
@@ -513,8 +541,13 @@ mod tests {
         ];
         for (version, extensions, asked) in cases {
             let calls = Scripted::default();
-            let made =
-                create_context(&calls, facts(version, extensions), InstanceFlags::DEBUG).unwrap();
+            let made = create_context(
+                &calls,
+                facts(version, extensions),
+                InstanceFlags::DEBUG,
+                None,
+            )
+            .unwrap();
             assert_eq!(made.debug, !asked.is_empty());
             let robust: &[i32] = if version >= (1, 5) { &CORE } else { &[] };
             assert_eq!(
@@ -523,7 +556,12 @@ mod tests {
             );
             // 旗が無ければ、求めない。
             let calls = Scripted::default();
-            let made = create_context(&calls, facts(version, extensions), InstanceFlags::empty());
+            let made = create_context(
+                &calls,
+                facts(version, extensions),
+                InstanceFlags::empty(),
+                None,
+            );
             assert!(!made.unwrap().debug);
             assert_eq!(calls.calls.borrow()[1], created(&[&DESKTOP_33, robust]));
         }
@@ -533,7 +571,7 @@ mod tests {
     #[test]
     fn when_neither_api_gives_a_context_both_errors_are_reported() {
         let calls = Scripted::answering(&[Err(EGL_BAD_ALLOC), Err(0x3000)]);
-        let failure = create_context(&calls, facts((1, 5), ""), InstanceFlags::empty());
+        let failure = create_context(&calls, facts((1, 5), ""), InstanceFlags::empty(), None);
         let text = ContractError::from(failure.unwrap_err()).to_string();
         for part in [
             "unable to create OpenGL or GLES 3.x context",
@@ -541,6 +579,72 @@ mod tests {
             "0x3000",
         ] {
             assert!(text.contains(part), "{text}");
+        }
+    }
+
+    // TASK-2609
+    #[test]
+    fn the_minor_version_follows_the_major_only_in_the_gles_attributes() {
+        const ES_30: [i32; 4] = [0x3098, 3, 0x30FB, 0];
+        const ES_32: [i32; 4] = [0x3098, 3, 0x30FB, 2];
+        let flags = InstanceFlags::empty();
+        let gles = DisplayFacts {
+            client_apis: "OpenGL_ES",
+            ..facts((1, 5), "")
+        };
+        let cases: [(Option<i32>, &[i32]); 3] =
+            [(None, &ES_3), (Some(0), &ES_30), (Some(2), &ES_32)];
+        for (minor, es) in cases {
+            let calls = Scripted::default();
+            create_context(&calls, gles, flags, minor).unwrap();
+            assert_eq!(calls.calls.borrow()[1], created(&[es, &CORE]));
+
+            // デスクトップの GL の属性は、どの指定でも同じ。
+            let calls = Scripted::default();
+            create_context(&calls, facts((1, 5), ""), flags, minor).unwrap();
+            assert_eq!(calls.calls.borrow()[1], created(&[&DESKTOP_33, &CORE]));
+
+            // デスクトップの GL で作れずに GLES へ進むと、GLES の属性にだけ入る。
+            let calls = Scripted::answering(&[Err(EGL_BAD_ALLOC)]);
+            create_context(&calls, facts((1, 5), ""), flags, minor).unwrap();
+            assert_eq!(calls.calls.borrow()[1], created(&[&DESKTOP_33, &CORE]));
+            assert_eq!(calls.calls.borrow()[3], created(&[es, &CORE]));
+        }
+    }
+
+    // TASK-2609
+    #[test]
+    fn the_minor_version_stays_in_every_retry_and_is_never_dropped() {
+        const ES_32: [i32; 4] = [0x3098, 3, 0x30FB, 2];
+        const DEBUG: [i32; 2] = [0x31B0, 1];
+        let gles = DisplayFacts {
+            client_apis: "OpenGL_ES",
+            ..facts((1, 5), "EGL_EXT_create_context_robustness")
+        };
+        let calls = Scripted::answering(&[Err(EGL_BAD_MATCH); 3]);
+        let failure = create_context(&calls, gles, InstanceFlags::DEBUG, Some(2));
+        assert_eq!(
+            outcome(failure),
+            Err(ContextFailure::Creation {
+                desktop: None,
+                es: EGL_BAD_MATCH
+            })
+        );
+        let tried: [&[i32]; 3] = [&CORE, &EXT, &[]];
+        let mut expected = vec![Call::Bind(ClientApi::Es)];
+        expected.extend(tried.map(|robust| created(&[&ES_32, &DEBUG, robust])));
+        assert_eq!(*calls.calls.borrow(), expected);
+    }
+
+    // TASK-2609
+    #[test]
+    fn each_minor_version_choice_gives_its_attribute_value() {
+        for (version, value) in [
+            (Gles3MinorVersion::Automatic, None),
+            (Gles3MinorVersion::Version0, Some(0)),
+            (Gles3MinorVersion::Version2, Some(2)),
+        ] {
+            assert_eq!(es_minor(version), Ok(value), "{version:?}");
         }
     }
 }

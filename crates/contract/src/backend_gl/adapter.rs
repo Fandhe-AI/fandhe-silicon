@@ -15,9 +15,10 @@ use fandhe_silicon_core::device::{Device, DeviceRequest};
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::diagnostic_message::LogKind;
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
+use fandhe_silicon_core::instance::{GlBackendOptions, Gles3MinorVersion};
 
 use super::clear::{self, Dialect};
-use super::context::{MarkSource, SharedContext};
+use super::context::SharedContext;
 use super::debug::{self, DebugChoice, DebugFns, Labels};
 use super::device::GlDevice;
 use super::info;
@@ -40,21 +41,31 @@ pub(super) const NOT_SUPPORTED: CapabilityQuery = CapabilityQuery {
     evidence: None,
 };
 
+/// GLES の minor の版の指定を、デスクトップの GL の context で無視したときの警告。
+const MINOR_IGNORED: &str = "Ignoring specified GLES minor version as OpenGL is used";
+
 /// GL の背後実装の部品。
 pub(super) struct GlPart {
     pub(super) context: SharedContext,
+    /// 列挙のたびに警告に積む文。
+    warning: Option<&'static str>,
 }
 
 impl GlPart {
-    /// 印を作る口から部品を作る。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "`GlPart::new` has no caller in product code")
-    )]
-    pub(super) fn new(source: Arc<dyn MarkSource>) -> Self {
+    /// context から、警告を持たない部品を作る。
+    pub(super) fn new(context: SharedContext) -> Self {
         Self {
-            context: SharedContext::new(source),
+            context,
+            warning: None,
         }
+    }
+
+    /// context がデスクトップの GL の部品にする。GLES への指定が既定でなければ、警告を持たせる。
+    pub(super) fn on_desktop(mut self, options: &GlBackendOptions) -> Self {
+        if options.gles_minor_version != Gles3MinorVersion::Automatic {
+            self.warning = Some(MINOR_IGNORED);
+        }
+        self
     }
 
     /// 出せる context なら adapter を 1 つ返し、出せなければ内側の `Err` で理由を返す。
@@ -96,6 +107,7 @@ impl GlPart {
 impl BackendPart for GlPart {
     fn adapters(self: Arc<Self>) -> Result<PartList, String> {
         let mut list = PartList::default();
+        list.warnings.extend(self.warning.map(str::to_owned));
         match self.adapter()? {
             Ok(adapter) => list.adapters.push(adapter),
             Err(reason) => list.warnings.push(reason.to_string()),
@@ -189,6 +201,7 @@ mod tests {
     use fandhe_silicon_core::texture_format::TextureFormat;
 
     use super::super::checks::{Row, assert_calls, rejected_before_gl};
+    use super::super::context::MarkSource;
     use super::super::simulation::{Call, EglCall, GlCall, SimulatedMarks, Simulation, When};
     use super::super::values::{GlValues, SAMPLE};
     use super::super::version::{ContextProfile, ContextVersion};
@@ -224,7 +237,8 @@ mod tests {
     }
 
     fn part(source: &Arc<SimulatedMarks>) -> Arc<GlPart> {
-        Arc::new(GlPart::new(Arc::clone(source) as Arc<dyn MarkSource>))
+        let source = Arc::clone(source) as Arc<dyn MarkSource>;
+        Arc::new(GlPart::new(SharedContext::new(source)))
     }
 
     /// `source` の部品が 1 回の列挙で返す adapter の数。
@@ -279,6 +293,37 @@ mod tests {
             let source = marks(Simulation::new(), version);
             assert_eq!(count(&source), Ok(listed), "{version:?}");
             assert_calls(&source.simulation.log(), calls);
+        }
+    }
+
+    // TASK-2609
+    #[test]
+    fn a_minor_version_ignored_on_desktop_gl_is_warned_at_every_listing() {
+        let listed = |version, minor| {
+            let source = marks(Simulation::new(), Some(version));
+            let mut options = GlBackendOptions::default();
+            options.gles_minor_version = minor;
+            let context = SharedContext::new(source);
+            let part = Arc::new(GlPart::new(context).on_desktop(&options));
+            [(); 2].map(|()| {
+                let list = Arc::clone(&part).adapters().unwrap();
+                (list.adapters.len(), list.warnings)
+            })
+        };
+        let warned = "Ignoring specified GLES minor version as OpenGL is used".to_owned();
+        for minor in [Gles3MinorVersion::Version0, Gles3MinorVersion::Version2] {
+            for (count, warnings) in listed("3.3.0", minor) {
+                assert_eq!((count, warnings), (1, vec![warned.clone()]));
+            }
+            // 版が下限に満たず adapter が無くても、理由と一緒に出る。
+            for (count, warnings) in listed("3.2.0", minor) {
+                assert_eq!(count, 0);
+                assert_eq!(warnings.len(), 2, "{warnings:?}");
+                assert_eq!(warnings[0], warned);
+            }
+        }
+        for (count, warnings) in listed("3.3.0", Gles3MinorVersion::Automatic) {
+            assert_eq!((count, warnings), (1, Vec::new()));
         }
     }
 
@@ -341,7 +386,7 @@ mod tests {
             },
         });
         let context = make(SharedContext::new(source));
-        let adapter = Arc::new(GlPart { context }).adapter();
+        let adapter = Arc::new(GlPart::new(context)).adapter();
         adapter.unwrap().unwrap().srgb_clear
     }
 
@@ -566,9 +611,7 @@ mod tests {
         let source = marks(Simulation::new(), SAMPLE.gl.version);
         let limit = Duration::from_millis(20);
         let context = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
-        let part = Arc::new(GlPart {
-            context: context.with_limit(limit),
-        });
+        let part = Arc::new(GlPart::new(context.with_limit(limit)));
         let entered = part.context.enter().unwrap();
         let (listed, calls) = source
             .simulation
@@ -896,7 +939,7 @@ mod bundled_tests {
         let gl_ctor: Box<PartCtor> = Box::new(move |_| {
             count.fetch_add(1, Ordering::Relaxed);
             let source = Arc::clone(source.as_ref().map_err(|reason| (*reason).to_owned())?);
-            Ok(Arc::new(GlPart::new(source)))
+            Ok(Arc::new(GlPart::new(SharedContext::new(source))))
         });
         let metal_ctor: Box<PartCtor> = Box::new(|_| {
             let info = AdapterInfo::new(BackendKind::Metal, DeviceType::IntegratedGpu);
