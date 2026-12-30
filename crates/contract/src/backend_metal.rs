@@ -31689,6 +31689,8 @@ mod imp {
         /// `Default` は指定の無い作成と同じ。`Enabled` は、ロスト、能力（満たさなければ `Unsupported`）、
         /// `create_pipeline` と同じ照らしとコンパイル、検証を有効にした記述子での作成、読み戻し、表への登録の順。
         /// 作成の失敗は `create_pipeline` と同じ値で、読み戻した値が有効でなければ `BackendFailure`。
+        /// 記述子の指定だけで有効になることは約束しないので、読み戻しで照らす。能力が `S2` の device でも
+        /// `BackendFailure` になり得る。
         /// pipeline cache と binary archive は使わない。ほかの指定はロストの照らしの後 `Unsupported`。
         #[cfg(feature = "shader-validation")]
         fn create_pipeline_with_validation(
@@ -45911,6 +45913,41 @@ mod imp {
                         transform(&UPPER_LEFT, &TRIANGLE),
                     ],
                 );
+            }
+
+            // CMD-63
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn drawn_pixels_start_at_a_nonzero_destination_offset() {
+                let device = graphics_device();
+                let pipeline = pipeline(&device);
+                let points = points_at(&device, 0.0);
+                for (width, height) in [(SIDE, SIDE), (1280, 720)] {
+                    let target = device
+                        .create_offscreen_target(width, height, PixelFormat::Rgba8Unorm)
+                        .expect("color target");
+                    let mut encoder = color_encoder(&device, &target);
+                    assert_eq!(
+                        device.draw_ex(&mut encoder, &pipeline, &points, 3, &[]),
+                        Ok(())
+                    );
+                    wait(&device, device.submit_render(encoder, &[]).expect("draw"));
+                    let byte_len = u64::from(width) * u64::from(height) * 4;
+                    for offset in [4, 256, 257] {
+                        let bytes = copied(&device, &target, byte_len, offset);
+                        assert_eq!(
+                            mismatch(
+                                &bytes,
+                                width as usize,
+                                height as usize,
+                                CLEARED,
+                                &[TRIANGLE]
+                            ),
+                            None,
+                            "{width}x{height} at {offset}"
+                        );
+                    }
+                }
             }
         }
 

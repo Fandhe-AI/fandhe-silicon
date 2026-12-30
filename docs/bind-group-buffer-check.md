@@ -22,7 +22,8 @@
 - 拒否の条件は、関数の rustdoc の `# Errors` 節にある。
 - バッファの長さは、呼び手の渡す関数が返す。`BufferHandle::size` は使わない。
 - バッファの用途・device の識別子・可視性・シェーダーが要る大きさは照らさない。上限の値は呼び手が渡し、能力は問い合わせない。
-- 背後実装では、GL の `crates/contract/src/backend_gl/device/bind_groups.rs` がこの関数を呼び、`crates/contract/src/binding_ops.rs` の `create_bind_group` が、上限を受けない `validate_bind_group_entries` を呼ぶ。
+- 背後実装では、GL の `crates/contract/src/backend_gl/device/bind_groups.rs` が `validate_bind_group_buffers` を呼び、`crates/contract/src/binding_ops.rs` の `create_bind_group` が、上限を受けない `validate_bind_group_entries` を呼ぶ。
+- GL の公開の口 `BindingOps` の `create_bind_group` は `binding_ops.rs` を通るので、上限を受けない版で照らす。`validate_bind_group_buffers` を呼ぶのは、`GlDevice` の固有の `create_bind_group`。
 
 ## 外の crate からの試験
 

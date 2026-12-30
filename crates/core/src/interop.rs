@@ -11,6 +11,7 @@
 //! この crate はハンドルの欄の値を検査しない。受けた背後実装が、欄の値を信用せず自分の記録と照合してから使うことを要請する。
 //! 拡張の操作には既定の本体があり、上書きしない型では `ContractError::UnsupportedExtensionDefault { op }` を返す。
 
+use crate::adapter::AdapterLuid;
 use crate::error::ContractError;
 use crate::execution::{ImportedSemaphoreHandle, SubmitToken};
 use crate::memory::{BufferHandle, BufferUsage};
@@ -28,8 +29,8 @@ pub use ipc::ShareableMemoryHandle;
 
 mod same_gpu;
 pub use same_gpu::{
-    check_same_physical_gpu, import_image_checked, import_memory_checked, import_semaphore_checked,
-    import_semaphore_timeline_checked,
+    check_same_adapter_luid, check_same_physical_gpu, import_image_checked, import_memory_checked,
+    import_semaphore_checked, import_semaphore_timeline_checked,
 };
 
 mod shared_event;
@@ -46,10 +47,26 @@ pub struct PhysicalGpuId {
     pub driver_uuid: Option<[u8; 16]>,
 }
 
+/// 外部メモリの Windows の共有ハンドルの種類。
+#[cfg(windows)]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NtHandleKind {
+    /// 中身を解釈しない NT ハンドル。
+    OpaqueNt,
+    /// D3D12 の資源の NT ハンドル。
+    D3D12Resource,
+    /// D3D12 の heap の NT ハンドル。
+    D3D12Heap,
+}
+
 /// 外部メモリのハンドル。`export_memory` が作り、`import_memory` が値で受け取って消費する。
 ///
-/// 運ぶ値はすべて非公開（識別子・専用の確保かどうか・export 元の物理 GPU の識別子、unix では fd）。
+/// 運ぶ値はすべて非公開（識別子・専用の確保かどうか・export 元の物理 GPU の識別子と adapter の LUID、unix では fd、
+/// Windows では種類つきの NT ハンドル）。
 /// `Clone`・`Copy` を実装しない。fd は `OwnedFd` で持つので、取り込まれずに drop されると閉じられる。
+/// NT ハンドルは `OwnedHandle` で所有する。
 /// 取り込みに成功した背後実装は `__backend_take_fd` で fd を取り出して所有を移す。取り出した後のハンドルは fd を持たない。
 /// fd を持たないハンドル（取り出し済み、または fd を載せずに作った値）も型の上では作れる。この crate は fd の有無を検査しないので、取り込む背後実装が確かめること。
 ///
@@ -103,6 +120,9 @@ pub struct ExternalMemoryHandle {
     fd: Option<std::os::fd::OwnedFd>,
     dedicated: bool,
     source_gpu: Option<PhysicalGpuId>,
+    #[cfg(windows)]
+    nt: Option<(NtHandleKind, std::os::windows::io::OwnedHandle)>,
+    exporter_luid: Option<AdapterLuid>,
 }
 
 impl ExternalMemoryHandle {
@@ -117,6 +137,9 @@ impl ExternalMemoryHandle {
             fd: None,
             dedicated,
             source_gpu,
+            #[cfg(windows)]
+            nt: None,
+            exporter_luid: None,
         }
     }
 
@@ -152,12 +175,48 @@ impl ExternalMemoryHandle {
     pub fn __backend_source_gpu(&self) -> Option<&PhysicalGpuId> {
         self.source_gpu.as_ref()
     }
+
+    /// NT ハンドルを種類と組で載せたハンドルを返す。ハンドルが NT ハンドルの所有を持つ。
+    #[doc(hidden)]
+    #[cfg(windows)]
+    pub fn __backend_with_nt(
+        mut self,
+        kind: NtHandleKind,
+        nt: std::os::windows::io::OwnedHandle,
+    ) -> Self {
+        self.nt = Some((kind, nt));
+        self
+    }
+
+    /// NT ハンドルを種類と組で取り出して所有を移す。以後このハンドルは持たず、2 回目は `None`。
+    #[doc(hidden)]
+    #[cfg(windows)]
+    pub fn __backend_take_nt(
+        &mut self,
+    ) -> Option<(NtHandleKind, std::os::windows::io::OwnedHandle)> {
+        self.nt.take()
+    }
+
+    /// export 元の adapter の LUID を載せたハンドルを返す。
+    ///
+    /// safe で誰でも値を載せられるため、この crate は値を検査しない。
+    #[doc(hidden)]
+    pub fn __backend_with_exporter_luid(mut self, luid: AdapterLuid) -> Self {
+        self.exporter_luid = Some(luid);
+        self
+    }
+
+    /// export 元の adapter の LUID を読む。値を持たなければ `None`。
+    #[doc(hidden)]
+    pub fn __backend_exporter_luid(&self) -> Option<&AdapterLuid> {
+        self.exporter_luid.as_ref()
+    }
 }
 
 /// 外部セマフォのハンドル。`export_semaphore` などが作り、`import_semaphore` 系が値で受け取って消費する。
 ///
-/// 運ぶ値はすべて非公開（識別子・timeline かどうか、unix では fd）。`Clone`・`Copy` を実装しない。
-/// fd の所有と取り出しは `ExternalMemoryHandle` と同じ。
+/// 運ぶ値はすべて非公開（識別子・timeline かどうか、unix では fd、Windows では NT ハンドル）。`Clone`・`Copy` を実装しない。
+/// fd と NT ハンドルの所有と取り出しは `ExternalMemoryHandle` と同じ。
 /// timeline かどうかは `__backend_timeline` で読める。取り込みの操作との対応はこの crate では検査せず、取り込む背後実装が確かめること。
 ///
 /// 複製して 2 か所へ取り込む書き方は、`clone` が存在しないためコンパイルできない（INTEROP-45 のポインタ）。
@@ -174,6 +233,8 @@ pub struct ExternalSemaphoreHandle {
     #[cfg(unix)]
     fd: Option<std::os::fd::OwnedFd>,
     timeline: bool,
+    #[cfg(windows)]
+    nt: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl ExternalSemaphoreHandle {
@@ -185,6 +246,8 @@ impl ExternalSemaphoreHandle {
             #[cfg(unix)]
             fd: None,
             timeline,
+            #[cfg(windows)]
+            nt: None,
         }
     }
 
@@ -209,6 +272,21 @@ impl ExternalSemaphoreHandle {
         self.id
     }
 
+    /// NT ハンドルを載せたハンドルを返す。ハンドルが NT ハンドルの所有を持つ。
+    #[doc(hidden)]
+    #[cfg(windows)]
+    pub fn __backend_with_nt(mut self, nt: std::os::windows::io::OwnedHandle) -> Self {
+        self.nt = Some(nt);
+        self
+    }
+
+    /// NT ハンドルを取り出して所有を移す。以後このハンドルは持たず、2 回目は `None`。
+    #[doc(hidden)]
+    #[cfg(windows)]
+    pub fn __backend_take_nt(&mut self) -> Option<std::os::windows::io::OwnedHandle> {
+        self.nt.take()
+    }
+
     /// timeline のセマフォなら `true`、binary なら `false`。
     #[doc(hidden)]
     pub fn __backend_timeline(&self) -> bool {
@@ -218,14 +296,16 @@ impl ExternalSemaphoreHandle {
 
 /// 外部 image のハンドル。`export_image` 系が作り、`import_image` が値で受け取って消費する。
 ///
-/// 運ぶ値はすべて非公開（識別子・専用の確保かどうか、unix では fd）。`Clone`・`Copy` を実装しない。
-/// fd の所有と取り出しは `ExternalMemoryHandle` と同じ。
+/// 運ぶ値はすべて非公開（識別子・専用の確保かどうか、unix では fd、Windows では NT ハンドル）。`Clone`・`Copy` を実装しない。
+/// fd と NT ハンドルの所有と取り出しは `ExternalMemoryHandle` と同じ。
 #[derive(Debug)]
 pub struct ExternalImageHandle {
     id: u64,
     #[cfg(unix)]
     fd: Option<std::os::fd::OwnedFd>,
     dedicated: bool,
+    #[cfg(windows)]
+    nt: Option<std::os::windows::io::OwnedHandle>,
 }
 
 impl ExternalImageHandle {
@@ -237,6 +317,8 @@ impl ExternalImageHandle {
             #[cfg(unix)]
             fd: None,
             dedicated,
+            #[cfg(windows)]
+            nt: None,
         }
     }
 
@@ -253,6 +335,21 @@ impl ExternalImageHandle {
     #[cfg(unix)]
     pub fn __backend_take_fd(&mut self) -> Option<std::os::fd::OwnedFd> {
         self.fd.take()
+    }
+
+    /// NT ハンドルを載せたハンドルを返す。ハンドルが NT ハンドルの所有を持つ。
+    #[doc(hidden)]
+    #[cfg(windows)]
+    pub fn __backend_with_nt(mut self, nt: std::os::windows::io::OwnedHandle) -> Self {
+        self.nt = Some(nt);
+        self
+    }
+
+    /// NT ハンドルを取り出して所有を移す。以後このハンドルは持たず、2 回目は `None`。
+    #[doc(hidden)]
+    #[cfg(windows)]
+    pub fn __backend_take_nt(&mut self) -> Option<std::os::windows::io::OwnedHandle> {
+        self.nt.take()
     }
 
     /// 識別子を読む。

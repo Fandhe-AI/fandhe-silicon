@@ -4,6 +4,7 @@
 //! 確かめるもの: `dyn ExternalInterop` を作れること、必須の 4 操作だけの実装でコンパイルが通ること、
 //! 拡張の操作の既定の本体の値、ハンドルの値の出し入れ、`Clone`・`Copy` の有無、unix での fd の所有。
 
+use fandhe_silicon_core::adapter::AdapterLuid;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{ImportedSemaphoreHandle, SubmitToken};
 use fandhe_silicon_core::interop::{
@@ -238,6 +239,65 @@ fn shared_event_handle_carries_source_gpu() {
 fn shared_event_handle_is_send_and_sync() {
     fn check<T: Send + Sync>() {}
     check::<ExternalSharedEventHandle>();
+}
+
+#[test]
+fn memory_handle_carries_exporter_luid() {
+    let luid = AdapterLuid::__backend_new([1, 2, 3, 4, 5, 6, 7, 8]);
+    let handle = ExternalMemoryHandle::__backend_new(1, false, None);
+    assert_eq!(handle.__backend_exporter_luid(), None);
+    let handle = handle.__backend_with_exporter_luid(luid);
+    assert_eq!(handle.__backend_exporter_luid(), Some(&luid));
+    assert_eq!(handle.__backend_id(), 1);
+    assert_eq!(handle.__backend_source_gpu(), None);
+}
+
+#[test]
+fn adapter_luid_is_copy_eq_and_hash() {
+    fn check<T: Copy + Eq + std::hash::Hash>() {}
+    check::<AdapterLuid>();
+}
+
+/// NT ハンドルの口。Windows の target でだけコンパイルする。
+#[cfg(windows)]
+mod nt_ownership {
+    use super::*;
+    use fandhe_silicon_core::interop::NtHandleKind;
+    use std::os::windows::io::OwnedHandle;
+
+    fn some_handle() -> OwnedHandle {
+        OwnedHandle::from(std::fs::File::open("NUL").expect("open"))
+    }
+
+    #[test]
+    fn memory_handle_gives_its_nt_handle_once() {
+        for kind in [
+            NtHandleKind::OpaqueNt,
+            NtHandleKind::D3D12Resource,
+            NtHandleKind::D3D12Heap,
+        ] {
+            let mut handle = ExternalMemoryHandle::__backend_new(1, false, None);
+            assert!(handle.__backend_take_nt().is_none());
+            let mut handle = handle.__backend_with_nt(kind, some_handle());
+            assert_eq!(
+                handle.__backend_take_nt().map(|(taken, _)| taken),
+                Some(kind)
+            );
+            assert!(handle.__backend_take_nt().is_none());
+        }
+    }
+
+    #[test]
+    fn semaphore_and_image_handles_give_their_nt_handle_once() {
+        let mut semaphore =
+            ExternalSemaphoreHandle::__backend_new(1, true).__backend_with_nt(some_handle());
+        assert!(semaphore.__backend_take_nt().is_some());
+        assert!(semaphore.__backend_take_nt().is_none());
+        let mut image =
+            ExternalImageHandle::__backend_new(1, false).__backend_with_nt(some_handle());
+        assert!(image.__backend_take_nt().is_some());
+        assert!(image.__backend_take_nt().is_none());
+    }
 }
 
 #[test]

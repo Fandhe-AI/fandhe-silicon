@@ -5,12 +5,14 @@
 //! 取り込み先の識別子とハンドルが運ぶ export 元の識別子を照らし、一致したときだけ
 //! `import_memory` を呼ぶ。image・semaphore・timeline semaphore のハンドルは export 元の識別子を
 //! 運ばないので、`import_image_checked`・`import_semaphore_checked`・`import_semaphore_timeline_checked`
-//! は export 元の識別子を引数で受ける。いずれも SDK を呼ばない純粋な関数で、機材を要しない。
+//! は export 元の識別子を引数で受ける。adapter の LUID の照らしは `check_same_adapter_luid`。
+//! いずれも SDK を呼ばない純粋な関数で、device を要しない。
 
 use super::{
     ExternalImageDescriptor, ExternalImageHandle, ExternalInterop, ExternalMemoryHandle,
     ExternalSemaphoreHandle, ImportedImageHandle, PhysicalGpuId,
 };
+use crate::adapter::AdapterLuid;
 use crate::error::{ContractError, IdentityMismatchReason};
 use crate::execution::ImportedSemaphoreHandle;
 use crate::memory::{BufferHandle, BufferUsage};
@@ -45,6 +47,23 @@ pub fn check_same_physical_gpu(
         });
     }
     Ok(())
+}
+
+/// 2 つの adapter の LUID が同じ値かを照らす。
+///
+/// 一致は `Ok(())`、不一致は `Mismatch`、どちらかが `None` は `Undeterminable` の
+/// `ContractError::DeviceIdentityMismatch`。`check_same_physical_gpu` とは別の判定で、
+/// 取り込みの入口（`import_memory_checked` など）はこの関数を呼ばない。
+pub fn check_same_adapter_luid(
+    left: Option<&AdapterLuid>,
+    right: Option<&AdapterLuid>,
+) -> Result<(), ContractError> {
+    let reason = match (left, right) {
+        (Some(left), Some(right)) if left == right => return Ok(()),
+        (Some(_), Some(_)) => IdentityMismatchReason::Mismatch,
+        _ => IdentityMismatchReason::Undeterminable,
+    };
+    Err(ContractError::DeviceIdentityMismatch { reason })
 }
 
 /// export 元と取り込み先の識別子を照らしてから `interop.import_memory` を呼ぶ入口。

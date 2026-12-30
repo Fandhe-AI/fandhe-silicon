@@ -41,8 +41,8 @@ fn metal_creates_validated_pipelines_where_the_key_is_available() {
         slot: 0,
         dtype: DType::U32,
         shape: &[1],
-        stride: &[],
-        alignment: 0,
+        stride: &[1],
+        alignment: 4,
     }];
     let enabled = PipelineShaderValidation::Enabled;
     let plain = compute.create_pipeline_with_validation(input(), &layout, enabled);

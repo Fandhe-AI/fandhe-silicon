@@ -14,7 +14,9 @@ pub const CAPTURE_REGION: FeatureId = FeatureId("cap:CAPTURE_REGION");
 /// device 全体の投入を捕捉できるかを問う鍵。
 pub const CAPTURE_DEVICE: FeatureId = FeatureId("cap:CAPTURE_DEVICE");
 
-/// パイプラインにだけシェーダーの検証を効かせる指定を使えるかを問う鍵。
+/// パイプラインごとのシェーダーの検証の指定を使えるかを問う鍵。
+///
+/// 使えると答える device でも、指定した作成は、検証が有効にならなければエラーを返す。
 pub const PIPELINE_SHADER_VALIDATION: FeatureId = FeatureId("cap:PIPELINE_SHADER_VALIDATION");
 
 /// デバッグ向けの操作の能力の鍵の一覧。長さは 4 で、定数の宣言の順に並ぶ。
