@@ -15,7 +15,7 @@ fandhe-silicon-exec = { path = "../exec" }
 
 # どれも既定では無効。
 [features]
-# wait_blocking を載せる。core・exec の同名 feature へ転送する。
+# 待つ口（wait_blocking・wait・read_blocking）を載せる。core・exec の同名 feature へ転送する。
 native-blocking-wait = ["fandhe-silicon-core/native-blocking-wait", "fandhe-silicon-exec/native-blocking-wait"]
 # instance の窓口（UpperInstance）を載せる。core の同名 feature へ転送する。
 sync-request = ["fandhe-silicon-core/sync-request"]

@@ -1,6 +1,6 @@
 //! GL の dispatch が束縛するバッファの範囲を照らす内側の関数（TASK-2665）。
 //!
-//! 照らしを通った範囲だけが `CheckedRange` になる。呼ぶのは試験だけで、実行にはつながない。
+//! 照らしを通った範囲だけが `CheckedRange` になる。呼ぶのは dispatch の記録で、実行は読むだけ。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -19,7 +19,7 @@ const OFFSET_MULTIPLE: u64 = 256;
 
 /// 照らしを通った束縛の範囲 1 件。作るのは `check_storage_ranges` だけ。
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct CheckedRange {
+pub(in super::super) struct CheckedRange {
     /// WGSL の `@binding`。
     binding: u32,
     /// バッファの識別子。
@@ -30,6 +30,28 @@ pub(super) struct CheckedRange {
     size: u64,
     /// `size` と同じ値。
     length: u32,
+}
+
+impl CheckedRange {
+    pub(super) fn binding(&self) -> u32 {
+        self.binding
+    }
+
+    pub(super) fn buffer(&self) -> u64 {
+        self.buffer
+    }
+
+    pub(super) fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub(super) fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub(super) fn length(&self) -> u32 {
+        self.length
+    }
 }
 
 /// `buffers` の並びの順に束縛を照らし、同じ順の範囲を返す。

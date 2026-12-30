@@ -2617,7 +2617,7 @@ impl<'c> Current<'c> {
     }
 
     /// 印の context の識別子。同じ関数の表で作った印は同じ値。模擬の印は、模擬 1 つにつき 1 つ。
-    fn context_id(&self) -> u64 {
+    pub(super) fn context_id(&self) -> u64 {
         match &self.calls {
             Calls::Driver(functions) => functions.1,
             #[cfg(test)]
