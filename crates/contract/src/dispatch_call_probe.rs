@@ -28,7 +28,8 @@ use fandhe_silicon_core::capability::{
 };
 use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::cuda_tile::TileEntry;
-use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
+use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId};
+use fandhe_silicon_core::device_fingerprint::DeviceFingerprint;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::execution::{
     Binding, CheckedBindings, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding,
@@ -428,6 +429,14 @@ impl Device for CallProbe {
         destination: &fandhe_silicon_core::capture::CaptureDestination,
     ) -> Result<fandhe_silicon_core::capture::DeviceCapture, ContractError> {
         self.inner.start_capture(destination)
+    }
+
+    fn registry_entry_id(&self) -> Result<RegistryEntryId, ContractError> {
+        self.inner.registry_entry_id()
+    }
+
+    fn fingerprint(&self) -> Result<DeviceFingerprint, ContractError> {
+        self.inner.fingerprint()
     }
 
     fn diagnostics(&self) -> DeviceDiagnostics {

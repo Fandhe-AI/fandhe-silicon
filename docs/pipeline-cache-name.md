@@ -12,6 +12,9 @@
     - 名前は固定の接頭辞 `fandhe_silicon_cache_`（21 バイト）に、値を 0 で埋めた 16 桁の小文字の 16 進を続けた 37 バイト。
     - 文字は英小文字・数字・`_` だけで、`/`・`\`・`.`・NUL・空白・大文字を含まない。
     - 同じ値には同じ名前を返し、違う値には違う名前を返す。
+- `Device::fingerprint` は `Result<DeviceFingerprint, ContractError>`、`Device::registry_entry_id` は `Result<RegistryEntryId, ContractError>` を返す（`RegistryEntryId` は `crates/core/src/device.rs`。TASK-1417）。
+    - 既定の本体は `Unsupported` を返す。
+    - `ScopedDevice`・`ValidationLayer`・`SharedDevice`・`SharedMetalDevice` は中の device の答えを返す。`ScopedDevice` の記録の行に値は書かない。
 
 ## 契約のキャッシュキーの口との違い
 
@@ -27,6 +30,12 @@
 
 - `crates/core/tests/device_fingerprint.rs`: `name_has_the_fixed_form`・`same_value_gives_the_same_name`・`different_values_give_different_names`・`name_characters_and_length`・`fingerprint_keeps_its_value`・`name_is_not_the_artifact_cache_key`
 - module の中の試験: `prefix_is_fixed_ascii`
+- `Device` の識別の 2 操作:
+    - `crates/core/tests/device_trait_shape.rs`: `identifiers_are_unsupported_by_default`
+    - `crates/core/tests/scoped_device_forward.rs`: `values_are_returned_unchanged`
+    - `crates/core/tests/validation_layer_forward.rs`: `identity_and_capability_values_are_unchanged`
+    - `crates/contract/tests/shared_device_forward.rs`: `every_declared_method_reaches_the_shared_device`・`the_shared_metal_device_forwards_the_identifiers`
+    - `crates/core/tests/device_trace_ops.rs`: `the_identifiers_are_written_without_their_values`
 - doctest: 名前の例・値の往復の例・欄で作ると拒まれる `compile_fail` の例
 
 ## 確かめ方
