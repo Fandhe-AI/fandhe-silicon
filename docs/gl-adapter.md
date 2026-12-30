@@ -1,7 +1,7 @@
-# GL の背後実装の adapter の列挙（TASK-2596・TASK-2603・TASK-2604・TASK-2608・TASK-2610）
+# GL の背後実装の adapter の列挙（TASK-2596・TASK-2603・TASK-2604・TASK-2608・TASK-2609・TASK-2610）
 
 GL の背後実装の adapter の列挙の所在と、模擬の部品で確かめた動きを置く。
-対応は TASK-2596・TASK-2603・TASK-2604・TASK-2608・TASK-2610（private spec 側の記録に従う。ポインタのみ）。
+対応は TASK-2596・TASK-2603・TASK-2604・TASK-2608・TASK-2609・TASK-2610（private spec 側の記録に従う。ポインタのみ）。
 
 ## adapter の列挙
 
@@ -140,6 +140,23 @@ private spec 側の記録に従う（ポインタのみ）。
 | 3 | 「情報の読み方」の表の試験と、adapter の情報の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib backend_gl::info` と、同じ組の `--lib backend_gl::adapter::tests::the_adapter_belongs_to_gl_and_keeps_its_information` | どちらも終了コード 0。6 passed と 1 passed、どれも 0 failed。表の試験がすべて出力にあり、ok |
 | 4 | main の push の CI | `gh run view 51740229176 --json status,conclusion,headSha` と `git merge-base --is-ancestor 86488768 51024ad3bea8d7483677cc6dd9c5499d76e3c265` | run `51740229176`（headSha `51024ad3bea8d7483677cc6dd9c5499d76e3c265`）は completed / success。祖先の確かめは終了コード 0 |
 | 5 | `unsafe` の個数の表の前からある行と依存の記録が変わっていないこと | `git diff --numstat 86488768~1 86488768 -- crates/contract/tests/backend_gl_unsafe_count.rs` と `git diff --name-only 86488768~1 86488768 -- Cargo.lock deps-approved.toml` | 前者は足した 5 行・消した 0 行（足したのは `src/backend_gl/info.rs` の 1 項目）。後者の出力は空 |
+
+## 完了の条件の確かめ（TASK-2609 の 6/6）
+
+private spec 側の記録に従う（ポインタのみ）。
+時点のコミット: `8763ac0c19d76312a68828b0ccd7614a7a1fcd9a`。手元の確かめは、このコミットにこの頁の変更を当てた作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 2/6・3/6・4/6 の squash と PR | `git merge-base --is-ancestor <squash> <時点のコミット>` | `10d0027b`（#23529）・`6fa23ad2`（#23531）・`b42591ae`（#23540）。どれも終了コード 0 |
+| 2 | `backend-gl` だけの組の単体試験と `unsafe` の個数の試験（手元） | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib --test backend_gl_unsafe_count` | 終了コード 0。`--lib` は 826 passed、11 ignored、`backend_gl_unsafe_count` は 1 passed。どれも 0 failed |
+| 3 | 記述子の試験（手元） | `cargo test -p fandhe-silicon-core --test instance_descriptor` | 終了コード 0。8 passed、0 failed |
+| 4 | 段が足した試験のうち、この頁・[gl-egl-context](gl-egl-context.md)・[gl-wgl-context](gl-wgl-context.md)・[instance-adapter](instance-adapter.md) の表にあるもの（手元） | 3 つの squash の差分が足した試験の関数の名前を、4 頁の表の行と 2・3 の出力に照らす | 17 本（名前は 16。`an_auto_finish_fence_opens_no_device` は `backend_gl::adapter::tests` と `backend_gl::wgl::tests` の両方）がすべて出力にあり、ok |
+| 5 | GL の指定の欄と値 | 時点のコミットの `crates/core/src/instance.rs` と `crates/contract/src/backend_gl/adapter.rs`、2・3 の試験 | `GlBackendOptions` の欄は `gles_minor_version`・`debug_fns`・`fence_behavior` の 3 つ。`Gles3MinorVersion` の値は `Automatic`・`Version0`・`Version2` の 3 つ。`fence_behavior` が `AutoFinish` の device の作成は `Unsupported` |
+| 6 | `unsafe` の個数の表と依存の記録が変わっていないこと | `git diff --name-only <squash>~1 <squash> -- crates/contract/tests/backend_gl_unsafe_count.rs Cargo.lock deps-approved.toml` を squash ごと | どれも出力は空 |
+| 7 | 4/6 を含む main の push の CI | `gh run list --workflow ci.yml --branch main --event push` と `git merge-base --is-ancestor b42591ae <headSha>`。PR の CI は `gh run view 52742845538 --json status,conclusion,headSha` と `git diff --quiet 544b7a1e b42591ae` | 4/6 を含む main の push の success は確かめていない。run `52744822689`（headSha `b42591ae2d4c63db61ee519743086c765ad2066e`）は completed / cancelled、run `52744984301`（headSha `8763ac0c19d76312a68828b0ccd7614a7a1fcd9a`）は pending。どちらも祖先の確かめは終了コード 0。PR #23540 の run `52742845538`（headSha `544b7a1e3a0596fbcbfe23ab9134321434c4af47`）は completed / success で、macOS の 2 ジョブは skipped。`b42591ae` との差分の確かめは終了コード 0 |
+
+この 3 つの欄の試験は模擬の口だけを使い、欄の指定を変えて本物の GL の context で流した結果は、この頁に無い。
 
 ## 関連
 
