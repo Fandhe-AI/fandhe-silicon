@@ -5463,6 +5463,7 @@ fn check_draw_layout(
 
 /// パイプラインと記録先の画素の形式を照らす。色が違う、深度の有無が違う、両方に深度があり形式が違う、の順に当て、
 /// 最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。
+/// 形式が違うときの文は、パイプライン側と記録側の形式の名前を `name` で引いて載せる。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_attachment_formats<T: PartialEq>(
@@ -5471,19 +5472,29 @@ fn check_attachment_formats<T: PartialEq>(
     target_color: &T,
     pipeline_depth: Option<&T>,
     target_depth: Option<&T>,
+    name: impl Fn(&T) -> &'static str,
 ) -> Result<(), ContractError> {
+    let differ = |kind: &str, pipeline: &T, target: &T| {
+        format!(
+            "the pipeline and the recording differ in {kind} format (pipeline {}, recording {})",
+            name(pipeline),
+            name(target)
+        )
+    };
     let cause = if pipeline_color != target_color {
-        "the pipeline and the recording differ in color format"
+        differ("color", pipeline_color, target_color)
     } else {
         match (pipeline_depth, target_depth) {
             (None, None) => return Ok(()),
             (Some(_), None) => {
                 "the pipeline has a depth format but the recording has no depth attachment"
+                    .to_owned()
             }
             (None, Some(_)) => {
                 "the recording has a depth attachment but the pipeline has no depth format"
+                    .to_owned()
             }
-            (Some(a), Some(b)) if a != b => "the pipeline and the recording differ in depth format",
+            (Some(a), Some(b)) if a != b => differ("depth", a, b),
             (Some(_), Some(_)) => return Ok(()),
         }
     };
@@ -6399,49 +6410,71 @@ mod render_draw_tests {
         assert!(!m.starts_with("draw: "), "{m}");
     }
 
+    /// 形式の代わりに名前そのものを照らすときの、名前を返す関数。
+    fn own_name(format: &&'static str) -> &'static str {
+        format
+    }
+
+    fn formats(
+        op: &'static str,
+        color: (&'static str, &'static str),
+        depth: (Option<&'static str>, Option<&'static str>),
+    ) -> Result<(), ContractError> {
+        check_attachment_formats(
+            op,
+            &color.0,
+            &color.1,
+            depth.0.as_ref(),
+            depth.1.as_ref(),
+            own_name,
+        )
+    }
+
     #[test]
     fn formats_accept_matching_pairs() {
-        assert!(check_attachment_formats("draw", &1_u32, &1, None, None).is_ok());
-        assert!(check_attachment_formats("draw", &1_u32, &1, Some(&2), Some(&2)).is_ok());
+        let color = ("Rgba8Unorm", "Rgba8Unorm");
+        let depth = Some("Depth32Float");
+        assert!(formats("draw", color, (None, None)).is_ok());
+        assert!(formats("draw", color, (depth, depth)).is_ok());
     }
 
     #[test]
     fn formats_reject_each_cause() {
-        let m = msg(check_attachment_formats("draw", &1_u32, &2, None, None));
-        assert!(m.starts_with("draw: ") && m.contains("color"), "{m}");
-        let m = msg(check_attachment_formats(
-            "draw_ex",
-            &1_u32,
-            &1,
-            Some(&2),
-            None,
-        ));
+        let same = ("Rgba8Unorm", "Rgba8Unorm");
+        for (pipeline, recording) in [("Rgba8Unorm", "Bgra8Unorm"), ("Bgra8Unorm", "Rgba8Unorm")] {
+            let m = msg(formats("draw", (pipeline, recording), (None, None)));
+            assert!(m.starts_with("draw: ") && m.contains("color"), "{m}");
+            assert!(m.contains(&format!("pipeline {pipeline}")), "{m}");
+            assert!(m.contains(&format!("recording {recording}")), "{m}");
+        }
+        let m = msg(formats("draw_ex", same, (Some("Depth32Float"), None)));
         assert!(
             m.starts_with("draw_ex: ") && m.contains("no depth attachment"),
             "{m}"
         );
-        let m = msg(check_attachment_formats("draw", &1_u32, &1, None, Some(&2)));
+        let m = msg(formats("draw", same, (None, Some("Depth32Float"))));
         assert!(m.contains("no depth format"), "{m}");
-        let m = msg(check_attachment_formats(
-            "draw",
-            &1_u32,
-            &1,
-            Some(&2),
-            Some(&3),
-        ));
-        assert!(m.contains("depth format") && m.contains("differ"), "{m}");
+        for (pipeline, recording) in [("DepthA", "DepthB"), ("DepthB", "DepthA")] {
+            let m = msg(formats("draw", same, (Some(pipeline), Some(recording))));
+            assert!(m.contains("depth format") && m.contains("differ"), "{m}");
+            assert!(m.contains(&format!("pipeline {pipeline}")), "{m}");
+            assert!(m.contains(&format!("recording {recording}")), "{m}");
+        }
     }
 
     #[test]
     fn formats_report_color_first() {
-        let m = msg(check_attachment_formats(
+        let m = msg(formats(
             "draw",
-            &1_u32,
-            &2,
-            Some(&2),
-            Some(&3),
+            ("Rgba8Unorm", "Bgra8Unorm"),
+            (Some("DepthA"), Some("DepthB")),
         ));
         assert!(m.contains("color"), "{m}");
+        assert!(
+            m.contains("pipeline Rgba8Unorm") && m.contains("recording Bgra8Unorm"),
+            "{m}"
+        );
+        assert!(!m.contains("DepthA") && !m.contains("DepthB"), "{m}");
     }
 
     struct Probe {
@@ -32361,6 +32394,19 @@ mod imp {
         }
     }
 
+    /// 描画先の形式の名前を返す。名前は `PixelFormat`・`DepthFormat` の variant の名前にそろえる。
+    /// 上の 2 つの写しが返さない値は `unknown`。
+    #[cfg(feature = "graphics")]
+    fn metal_attachment_format_name(format: MTLPixelFormat) -> &'static str {
+        match format {
+            MTLPixelFormat::RGBA8Unorm => "Rgba8Unorm",
+            MTLPixelFormat::BGRA8Unorm => "Bgra8Unorm",
+            MTLPixelFormat::RGBA32Float => "Rgba32Float",
+            MTLPixelFormat::Depth32Float => "Depth32Float",
+            _ => "unknown",
+        }
+    }
+
     /// 深度の比較関数を Metal の比較関数に写す。写せない値は下位の呼び出しの前に `Unsupported` で返す。
     #[cfg(feature = "graphics")]
     fn metal_compare_function(
@@ -33051,6 +33097,7 @@ mod imp {
                         &found.color.pixelFormat(),
                         pipeline_depth.as_ref(),
                         target_depth.as_ref(),
+                        |format| metal_attachment_format_name(*format),
                     )?;
                     check_requirements(self, pipeline.__backend_requirements())
                 },
@@ -33639,6 +33686,29 @@ mod imp {
             _ => return None,
         };
         Some(pixel_format)
+    }
+
+    #[cfg(all(test, feature = "graphics"))]
+    mod attachment_format_name_tests {
+        use super::{
+            DepthFormat, PixelFormat, metal_attachment_format_name, metal_color_format,
+            metal_depth_format,
+        };
+
+        #[test]
+        fn names_match_the_variant_names() {
+            for format in [
+                PixelFormat::Rgba8Unorm,
+                PixelFormat::Bgra8Unorm,
+                PixelFormat::Rgba32Float,
+            ] {
+                let mapped = metal_color_format(format, "test").expect("map color format");
+                assert_eq!(metal_attachment_format_name(mapped), format!("{format:?}"));
+            }
+            let format = DepthFormat::Depth32Float;
+            let mapped = metal_depth_format(format, "test").expect("map depth format");
+            assert_eq!(metal_attachment_format_name(mapped), format!("{format:?}"));
+        }
     }
 
     #[cfg(all(test, feature = "graphics"))]
@@ -44566,20 +44636,35 @@ mod imp {
             assert!(bgra.__backend_rejected().is_none(), "{bgra:?}");
             let scale = [1_u8; 16];
             let constants = [ConstantBinding::new(1, &scale)];
-            // 各組は (記録先, `draw` に使う `slots: [0]` のパイプライン, `draw_ex` に使う `slots: [0, 1]` のパイプライン)。
-            let cases: [(&mut RenderEncoder, &PipelineHandle, &PipelineHandle); 3] = [
-                (&mut bgra, &bare_pipeline, &plain_pipeline),
-                (&mut depth, &bare_pipeline, &plain_pipeline),
-                (&mut color, &bare_depth_pipeline, &depth_pipeline),
+            // 各組は (記録先, `draw` に使う `slots: [0]` のパイプライン, `draw_ex` に使う `slots: [0, 1]` のパイプライン,
+            // 文に載る形式の名前)。
+            let cases: [(
+                &mut RenderEncoder,
+                &PipelineHandle,
+                &PipelineHandle,
+                &[&str],
+            ); 3] = [
+                (
+                    &mut bgra,
+                    &bare_pipeline,
+                    &plain_pipeline,
+                    &["pipeline Rgba8Unorm", "recording Bgra8Unorm"],
+                ),
+                (&mut depth, &bare_pipeline, &plain_pipeline, &[]),
+                (&mut color, &bare_depth_pipeline, &depth_pipeline, &[]),
             ];
-            for (encoder, draw_pipeline, draw_ex_pipeline) in cases {
-                let msg = assert_invalid(device.draw(encoder, draw_pipeline, &buffer, 3), "draw");
-                assert!(msg.contains("format"), "{msg}");
-                let msg = assert_invalid(
+            for (encoder, draw_pipeline, draw_ex_pipeline, names) in cases {
+                let draw = assert_invalid(device.draw(encoder, draw_pipeline, &buffer, 3), "draw");
+                let draw_ex = assert_invalid(
                     device.draw_ex(encoder, draw_ex_pipeline, &buffer, 3, &constants),
                     "draw_ex",
                 );
-                assert!(msg.contains("format"), "{msg}");
+                for msg in [draw, draw_ex] {
+                    assert!(msg.contains("format"), "{msg}");
+                    for name in names {
+                        assert!(msg.contains(name), "{msg}");
+                    }
+                }
                 assert!(drawn(&device, encoder).is_empty());
             }
             assert_still_records(&device, &mut depth, &bare_depth_pipeline, &buffer);

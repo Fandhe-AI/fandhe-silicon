@@ -50,7 +50,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### `check_attachment_formats`
 
-色が違う、深度の有無が違う（2 通り）、両方に深度があり形式が違う、の順に当て、最初の原因だけを `InvalidArgument` で返す。文は `{op}: ` で始まる。
+色が違う、深度の有無が違う（2 通り）、両方に深度があり形式が違う、の順に当て、最初の原因だけを `InvalidArgument` で返す。文は `{op}: ` で始まる。色・深度の形式が違うときの文は、パイプライン側と記録側の形式の名前を含む。
 
 ## 確かめ方
 
@@ -65,8 +65,8 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `constants_report_the_first_cause` | 複数に当たるとき上の順の最初の原因 |
 | `constants_messages_start_with_the_operation_name` | `draw`・`draw_ex` の 2 通りで文が `{op}: ` で始まる |
 | `formats_accept_matching_pairs` | 深度なし・ありの一致が通る |
-| `formats_reject_each_cause` | 色・深度の有無（2 通り）・深度の形式の拒否 |
-| `formats_report_color_first` | 色と深度が違うとき色の原因 |
+| `formats_reject_each_cause` | 色・深度の有無（2 通り）・深度の形式の拒否。色・深度の形式の違いの文は、両側の名前をパイプライン側・記録側の別で含む |
+| `formats_report_color_first` | 色と深度が違うとき色の原因（色の名前を含み、深度の名前を含まない） |
 | `request_stops_at_lost` | ロストでほかの関数を呼ばない |
 | `request_stops_at_device_mismatch` | 3 つの位置と複数の位置で `DeviceMismatch`、後の関数を呼ばない |
 | `request_returns_the_rejected_value` | `rejected` の複製を返し `lookup`・`check_values` を呼ばない |
@@ -74,6 +74,8 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `request_returns_the_value_check_error` | `check_values` の `Err` を返す |
 | `request_returns_the_looked_up_value` | 全部通れば `lookup` の値 |
 | `request_checks_lost_before_rejected` | ロストと `rejected` が同時ならロストが先 |
+
+文に載る形式の名前が `PixelFormat`・`DepthFormat` の variant 名と一致することは、`backend_metal::imp::attachment_format_name_tests::names_match_the_variant_names` が確かめる。macOS でだけ組まれ（上のコマンドの絞り込みには当たらない）、`#[ignore]` は無く device は要らない。
 
 ## `draw_ex` の記録（2/6）
 
@@ -131,7 +133,7 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 | `a_rejected_recording_returns_its_value` | 拒否の値を持つ記録先は、その値をそのまま返す |
 | `unknown_handles_are_rejected_with_the_operation_name_and_kind` | 解放したバッファ・表に無いパイプライン・compute のパイプライン・表に無い記録先が、操作の名前で始まり種類の名前を含む `InvalidArgument` |
 | `invalid_constants_are_rejected` | slot 0・31・重複・空・4097 バイト・合計 4097 バイトの拒否（`draw_ex: ` で始まる）と、その後の記録 |
-| `mismatched_formats_are_rejected` | 色の形式の違い・深度の有無の違い（2 通り）が、`draw`（`slots: [0]`）と `draw_ex`（`slots: [0, 1]`）の両方で、`format` を含む `InvalidArgument` になり、件数は増えない |
+| `mismatched_formats_are_rejected` | 色の形式の違い・深度の有無の違い（2 通り）が、`draw`（`slots: [0]`）と `draw_ex`（`slots: [0, 1]`）の両方で、`format` を含む `InvalidArgument` になり（色の形式の違いは、パイプライン側の `Rgba8Unorm` と記録側の `Bgra8Unorm` も含む）、件数は増えない |
 | `submit_render_completes_after_draws` | 単体試験のビルドでは、描画を記録した記録先の `submit_render` が投入の印を返し、`poll` が完了になる。投入しない記録先を持ったまま device を落としても落ちない |
 
 拒否の試験は、拒否の後に正しい引数で続けて記録できることも照らす（ロストの行を除く）。
