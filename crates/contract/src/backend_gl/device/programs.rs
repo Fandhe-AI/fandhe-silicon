@@ -1,6 +1,6 @@
 //! GL の device の、プログラムを組ごとに共有する表（TASK-2661）。
 //!
-//! 同じ組の取得は 1 つのプログラムを返し、最後の解放か device の破棄で 1 回だけ消す。取得と解放を呼ぶのは兄弟の `compute_pipelines` と試験。
+//! 同じ組の取得は 1 つのプログラムを返し、最後の解放か device の破棄で 1 回だけ消す。取得、借りる、解放を呼ぶのは兄弟の `compute_pipelines` と試験。
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -45,7 +45,7 @@ pub(super) struct ProgramKey {
     /// 鍵の順に並べる。呼び手の並びは組を区別しない。
     constants: Vec<(ConstantKey, ConstantBits)>,
     slots: Vec<u32>,
-    /// （`@binding`、ソースに書く番号）。
+    /// （`@binding`、storage block の番号）。GLES はソースに書き、デスクトップはリンクの後で設定する。
     numbers: Vec<(u32, u32)>,
 }
 
@@ -179,6 +179,25 @@ impl GlDevice {
         programs.live.insert(id, shared);
         programs.next = next;
         Ok(ProgramId(id))
+    }
+
+    /// 取得した `id` のプログラムを `body` に貸す。
+    ///
+    /// - 呼び手は context の順番を持っている。表の錠を持ったまま呼ぶので、`body` はプログラムを取得も解放もしない。
+    /// - 表に無い識別子と、表の錠が取れないときは `BackendFailure` で、`body` を呼ばない。
+    pub(super) fn with_program<T>(
+        &self,
+        op: &'static str,
+        _gl: &Current<'_>,
+        id: ProgramId,
+        body: impl FnOnce(&Program) -> T,
+    ) -> Result<T, ContractError> {
+        let programs = self.try_lock_programs(op)?;
+        let shared = programs
+            .live
+            .get(&id.0)
+            .ok_or_else(|| failure(op, "the program is not in the table"))?;
+        Ok(body(&shared.program))
     }
 
     /// 使う数を減らし、0 になれば表から外して GL から消す。表に無い識別子は何もしない。
@@ -453,6 +472,30 @@ mod tests {
         assert_ne!(again, id);
         assert_eq!(calls, [created()]);
         assert_eq!(release(), (Ok(()), vec![]));
+    }
+
+    #[test]
+    fn a_borrow_lends_the_acquired_program_until_it_is_released() {
+        let fixture = Fixture::new(&[71, 72]);
+        let device = fixture.open();
+        let gl = device.enter().unwrap();
+        let first = acquire(&device, &gl, key()).unwrap();
+        let other = ProgramKey {
+            entry_point: "other".to_owned(),
+            ..key()
+        };
+        let second = acquire(&device, &gl, other).unwrap();
+        let lent = |id| {
+            let name = |program: &Program| format!("{program:?}");
+            device.with_program(OP, &gl, id, name)
+        };
+        assert_ne!(lent(first).unwrap(), lent(second).unwrap());
+        assert!(lent(first).unwrap().contains("71"));
+        device.release_program(OP, &gl, first).unwrap();
+        let mut called = false;
+        let gone = device.with_program(OP, &gl, first, |_| called = true);
+        assert_eq!(gone, Err(failure(OP, "the program is not in the table")));
+        assert!(!called);
     }
 
     #[test]

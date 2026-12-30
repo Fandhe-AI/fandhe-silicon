@@ -587,6 +587,10 @@ name = "parity_vertex_reference"
 required-features = ["test-support", "graphics"]
 
 [[test]]
+name = "parity_multisample_reference"
+required-features = ["test-support", "graphics"]
+
+[[test]]
 name = "route_evidence_check"
 required-features = ["test-support"]
 

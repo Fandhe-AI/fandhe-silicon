@@ -17,7 +17,7 @@ use super::ast::{
 };
 use super::check::CheckedModule;
 use super::const_eval::{ConstEvaluator, size_len};
-use super::cuda_c_expr::{Buffer, Input, Kind};
+use super::cuda_c_expr::{Buffer, Input, Kind, Place};
 use super::dialect::Dialect;
 use super::msl::reserved;
 use super::reachable::reachable_declarations;
@@ -238,6 +238,10 @@ pub(super) struct Translator<'t, 'c> {
     jump: Jump,
     /// 繰り返しの `do` の前で宣言した局所の番号（関数ごと）。引くだけで、たどらない。
     hoisted: BTreeSet<u32>,
+    /// ポインタの `let` の局所の番号から指す場所（関数ごと）。引くだけで、たどらない。
+    pub(super) pointers: HashMap<u32, Place>,
+    /// `continuing` を持つ繰り返しの中。ここではポインタの `let` を受けない。
+    in_continuing: bool,
 }
 
 /// 意味の検査の失敗は、位置も綴りも運ばない句にする。
@@ -372,6 +376,8 @@ pub(super) fn translate_limited(
         bounds_checks,
         jump: Jump::default(),
         hoisted: BTreeSet::new(),
+        pointers: HashMap::new(),
+        in_continuing: false,
     };
     for line in header {
         translator.out.type_line(line)?;
@@ -725,6 +731,7 @@ impl<'t> Translator<'t, '_> {
         self.locals = local_types(checker, self.unit, self.resolution, number).map_err(failed)?;
         self.returns = checker.function_return(number).ok_or(FAILED)?;
         self.hoisted.clear();
+        self.pointers.clear();
         let result = match self.returns.clone() {
             Some(ty) => self.type_name(&ty)?,
             None => "void".to_string(),
@@ -774,6 +781,7 @@ impl<'t> Translator<'t, '_> {
             local_types(self.checker, self.unit, self.resolution, number).map_err(failed)?;
         self.returns = None;
         self.hoisted.clear();
+        self.pointers.clear();
         self.inputs(function)?;
         self.signature(name, validated)?;
         for &variable in variables {
@@ -871,6 +879,11 @@ impl<'t> Translator<'t, '_> {
         match &statement.kind {
             StatementKind::Let(d) => {
                 let (local, ty) = self.declared(&d.name)?;
+                if let Type::Pointer { store, .. } = &ty
+                    && !self.in_continuing
+                {
+                    return self.pointer_let(local, store, &d.initializer);
+                }
                 let spelled = self.type_name(&ty)?;
                 let value = self.value(&d.initializer, &ty)?.text;
                 if self.hoisted.contains(&local) {
@@ -1104,6 +1117,8 @@ impl<'t> Translator<'t, '_> {
         let mark = self.temporary()?;
         let unsigned = self.dialect.unsigned();
         self.out.line(&format!("  {unsigned} {mark} = 0u;"))?;
+        let outer_continuing = self.in_continuing;
+        self.in_continuing |= parts.continuing.is_some();
         if parts.continuing.is_some() {
             self.hoist(&parts.body.statements)?;
         }
@@ -1129,6 +1144,7 @@ impl<'t> Translator<'t, '_> {
             self.break_when(&condition)?;
         }
         self.jump = outer;
+        self.in_continuing = outer_continuing;
         self.out.line("  }")
     }
 
