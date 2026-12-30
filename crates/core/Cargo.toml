@@ -116,6 +116,10 @@ name = "ray_tracing_stub"
 required-features = ["fault-injection"]
 
 [[test]]
+name = "ray_tracing_stub_compaction"
+required-features = ["fault-injection"]
+
+[[test]]
 name = "parity_cpu_reference"
 required-features = ["test-support"]
 

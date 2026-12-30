@@ -4,7 +4,13 @@
 //! 書き込みでなければ、何も送らない。どの用途の間にも GL の状態の切り替えは無い。GL は呼ばない。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "resource transition rules have no caller in product code"
+    )
+)]
 
 use std::ops::BitOr;
 

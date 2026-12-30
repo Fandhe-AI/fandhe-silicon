@@ -16,7 +16,7 @@
 `MemoryOps` の `map_async`・`unmap`・`mapped_range`・`mapped_range_mut` は、順に `map_buffer_async`・`unmap_buffer`・
 `lend_mapped_range`・`lend_mapped_range_mut` を呼ぶ。`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の問合せは `Unsupported` のままで、
 下の節のバッファはそれでも対応付ける（`backend_gl::device::views::tests` の `the_public_operations_map_lend_and_unmap`・
-`a_buffer_with_another_usage_is_refused_when_mapped`）。この device は利用者のビルドでは作られない（[gl-device](gl-device.md)）。
+`a_buffer_with_another_usage_is_refused_when_mapped`）。利用者のビルドでは、この device は束ねた instance の GL の adapter から作る（[gl-device](gl-device.md)）。
 
 ## 対応付けられるバッファ
 
@@ -137,7 +137,7 @@ private spec 側の記録に従う（ポインタのみ）。
 - 確かめたのは、GL の呼び出しと渡すバイトまで。本物の GPU から読めることは照らしていない
 - CPU 側のメモリだけのバッファについて、ビューで書いて解除した後に GL の buffer へ写す流れを 1 本で通した試験は無い（解除の後に読めることと、CPU 側のメモリから写すことを別々に確かめた）
 - 確保は `i32` に収まる長さだけを受けるので、対応付けの操作を通すと、超える範囲は先にバッファの範囲の検査が `InvalidArgument` にする。`i32` の照らしそのものは、変換の関数の試験で確かめた
-- この device は利用者のビルドでは作られない
+- 時点のコミットでは、この device は利用者のビルドでは作られない
 
 出力 (1):
 
@@ -203,7 +203,7 @@ make verify (fmt + clippy + test): success
 make verify + build-profiles (macos-latest): success
 ```
 
-試験は模擬の関数だけを使う。本物の GL の context では流していない。
+時点のコミットの試験は模擬の関数だけを使い、本物の GL の context では流していない。
 
 ## 関連
 

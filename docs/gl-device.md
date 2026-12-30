@@ -33,7 +33,7 @@ GL の背後実装の context の順番と、device を開く処理・落とす�
 ## device を開く処理と片付け
 
 `crates/contract/src/backend_gl/device.rs` にある（TASK-2607 のポインタ）。`#![forbid(unsafe_code)]` で、公開の項目を持たない。
-context を current にする口（`MarkSource`）を製品の側で実装する型は `EglSource`（`egl.rs`）と `WglSource`（`wgl/system.rs`。Windows だけ）。`BundledInstance::new` は GL の部品を渡さないので、この device は利用者のビルドでは作られない。
+context を current にする口（`MarkSource`）を製品の側で実装する型は `EglSource`（`egl.rs`）と `WglSource`（`wgl/system.rs`。Windows だけ）。利用者のビルドでは、束ねた instance の GL の部品から作る（[gl-egl-context](gl-egl-context.md) の「公開の instance からの到達」）。
 
 | 項目 | 事実 | 試験（`backend_gl::device::tests`） |
 | ---- | ---- | ---- |
@@ -140,7 +140,7 @@ adapter が「シェーダーでクリアする」と決めた context（[gl-ada
 | 無くては動かない関数の番地が null か 1・2・3・-1 なら、その名前を返す | `a_required_function_without_an_address_is_named` |
 | 版か拡張が持つはずで番地の引けない、無くても動く欄は、空のままにする | `an_optional_function_without_an_address_is_left_out` |
 
-- `load` を呼ぶ製品のコードは無い。試験は模擬の口だけを使い、本物の GL を呼ばない
+- `load` は EGL と WGL の context を作る所が呼ぶ。上の試験は模擬の口だけを使い、本物の GL を呼ばない
 
 ## 完了の条件の確かめ（TASK-2607 の 4/4）
 

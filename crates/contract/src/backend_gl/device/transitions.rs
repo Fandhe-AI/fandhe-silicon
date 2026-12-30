@@ -4,7 +4,10 @@
 //! 何も足さない。実行は投入の中で、命令の順に送る。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no product code records resource transitions")
+)]
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::CommandEncoder;

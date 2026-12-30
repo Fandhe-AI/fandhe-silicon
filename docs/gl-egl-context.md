@@ -12,7 +12,7 @@
 | surface を持たずに current にできない display の pbuffer、current にする口と、GL の関数の読み込み | 同じファイルの `EglContext`・`EglSource`（`creation.rs` の `needs_pbuffer`） |
 | GL の部品を作る口 | 同じファイルの `part`（ウィンドウシステムへの接続を渡さない） |
 
-試験は `backend_gl::egl::display::tests`・`backend_gl::egl::creation::tests` と、EGL の呼び出しの分は `backend_gl::egl::tests`（模擬の関数ポインタ。本物の EGL は呼ばない）。呼ぶ製品のコードは無い。
+試験は `backend_gl::egl::display::tests`・`backend_gl::egl::creation::tests` と、EGL の呼び出しの分は `backend_gl::egl::tests`（模擬の関数ポインタ。本物の EGL は呼ばない）。部品を作る口 `part` は、束ねた instance が呼ぶ（「公開の instance からの到達」）。
 
 | 事実 | 試験 |
 | ---- | ---- |
@@ -108,10 +108,10 @@ private spec 側の記録に従う（ポインタのみ）。
 
 この節の範囲は次のとおり。
 
-- 部品を作る口 `part` を呼ぶ製品のコードは無い。作成の失敗は、部品の口と、差し替えの口を束ねた instance で照らした
+- 時点のコミットには、部品を作る口 `part` を呼ぶ製品のコードは無い。作成の失敗は、部品の口と、差し替えの口を束ねた instance で照らした
 - 束ねた instance の 2 本の試験は、`part` そのものではなく、`part` と同じ組み立ての関数に失敗を渡す口を使う
 - 受けたメッセージの重みは `Error`・`Warning`・`Verbose` の 3 つで、info とほかの種類はどちらも `Verbose`
-- 本物の EGL と GL は、どの OS でも流していない
+- 時点のコミットでは、本物の EGL と GL を、どの OS でも流していない
 
 出力 (1):
 
@@ -177,7 +177,37 @@ make verify (fmt + clippy + test): success
 make verify + build-profiles (macos-latest): success
 ```
 
-試験は模擬の関数だけを使う。本物の GL の context では流していない。
+時点のコミットの試験は模擬の関数だけを使い、本物の GL の context では流していない。
+
+## 公開の instance からの到達（TASK-2600 のポインタ）
+
+| 事実 | 確かめ方 |
+| ---- | -------- |
+| `enabled_backends()` は、feature `backend-gl` かつ wasm32 でも Windows でもないビルドで GL を数える | `gl_is_enabled_only_with_the_feature_off_wasm32_and_windows`・`gl_build_off_windows_counts_gl` |
+| `BundledInstance::new` と `request_with` は、同じ部品の表（`instance.rs` の `PARTS`）で GL の部品を作る。ほかの背後実装の行は無い | `the_product_parts_hold_gl_wherever_it_is_counted`（表の行だけを見る） |
+| Apple の target では数えるが、ライブラリを開かず、GL だけの記述子は理由つきの `DeviceUnavailable` | `gl_is_unavailable_without_opening_a_library_on_apple_targets`（macOS で流れる） |
+| 本物の口から instance・adapter・device まで届く | `gl_is_reached_through_the_public_entry_points`（`#[ignore]`） |
+| `new` と `request_with` は、部品の表 `PARTS` を渡す（字句の照らし） | `new_passes_the_product_parts`・`request_with_passes_the_product_parts` |
+| Windows の target の検査は、GL を数える形を通さない | `build_backends.rs` の `const _`（`make gl-windows-clippy` が評価する） |
+| `enumerate_adapters`・`request_adapter`・`request_adapter_then` は、呼ぶたびに context を current にして外す。条件に合う adapter が無くても同じ | `a_bundled_instance_makes_the_context_current_each_time_it_lists_adapters` |
+
+呼ぶ側への影響は次のとおり。
+
+- 記述子の `backends` に GL があると（既定の記述子を含む）、端末の EGL のライブラリとドライバーを開いて初期化する
+- GL を開いた後は、次の呼び出しが、呼んだスレッドの current の context と client API を置き換えて、戻さない。`BundledInstance::new`・`request_with`、返した instance の `enumerate_adapters`・`request_adapter`・`request_adapter_then`、GL の device の作成・GL を呼ぶ操作・破棄。検証の旗で作ったときは、GL の部品の最後の持ち主（instance・adapter・device のどれか）の破棄も。自分の GL か EGL の context を使うなら、呼んだ後に current にし直すか、別のスレッドで呼ぶ。GL が要らなければ記述子から外す
+- 検証の旗で EGL か GL の受け取りを登録した後は、この crate を含むライブラリをプロセスから外さない（外すと、GL か EGL が無くなった関数を呼びうる）
+- この crate の最後の GL の部品を落とすと、同じ display をほかの利用者が使っていても `eglTerminate` を呼ぶ
+
+試験の決まり。既定で流れる試験は、本物のライブラリを開かない。公開の口を呼ぶ試験は、`tests/bundled_instance.rs` の `descriptor_opening_nothing` のように GL を外した記述子を使う。本物を開く試験は `#[ignore]` にし、名指しで 1 本ずつ別のプロセスで流す。
+
+```text
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl,native-blocking-wait --lib backend_gl::egl::tests::real_library::<名前> -- --exact --ignored --test-threads=1
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --test bundled_instance gl_is_reached_through_the_public_entry_points -- --exact --ignored --test-threads=1
+```
+
+`real_library` の試験は、部品の作成・adapter の一覧・device の作成・確保・対応付けの書き込み・バッファ間のコピー・投入・読み戻しの値の照らし（feature `native-blocking-wait` のビルドでは待ちも）・全部を落とすまでを、検証の旗の有無のそれぞれで通す。同じプロセスでの作り直し、2 つの部品の片方を先に落とした後の残り、複数のスレッドでの同時の作成と破棄、別のスレッドでの使用と破棄も通す（`dyn Device` は `Send` でないので、スレッドをまたぐのは部品と adapter）。GL の受け取りの登録と解除は `a_real_gl_context_registers_the_debug_callback_and_releases_it` が通す。
+
+これらは、ソフトウェア描画の Mesa で流した。GPU のドライバーでは流していない。
 
 ## 関連
 
@@ -186,7 +216,7 @@ make verify + build-profiles (macos-latest): success
 
 ## GL の debug のメッセージ（TASK-2600 のポインタ）
 
-context の側のメッセージで、上の EGL のメッセージとは別の置き場にためる。登録の関数は `debug.rs` の `receive_messages`、受け取り関数と `glDebugMessageCallback` の呼び出しは `gl.rs` にある。EGL と WGL の部品を作る道が、context を作った直後に呼ぶ（WGL の側は [gl-wgl-context](gl-wgl-context.md)）。試験は模擬の呼び出しと模擬の関数ポインタで流し、本物の GL の context では流していない。
+context の側のメッセージで、上の EGL のメッセージとは別の置き場にためる。登録の関数は `debug.rs` の `receive_messages`、受け取り関数と `glDebugMessageCallback` の呼び出しは `gl.rs` にある。EGL と WGL の部品を作る道が、context を作った直後に呼ぶ（WGL の側は [gl-wgl-context](gl-wgl-context.md)）。下の表の試験は、模擬の呼び出しと模擬の関数ポインタで流す。本物の GL の context での登録と解除は、上の節の `a_real_gl_context_registers_the_debug_callback_and_releases_it` が通す。
 
 | 事実 | 試験 |
 | ---- | ---- |

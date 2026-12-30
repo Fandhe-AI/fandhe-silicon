@@ -14,7 +14,8 @@ use crate::execution::{
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
     DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageHandle, ExternalInterop,
-    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle, IpcEventHandle,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ExternalSharedEventHandle, ImportedImageHandle,
+    IpcEventHandle,
 };
 #[cfg(all(feature = "ext-interop", unix))]
 use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle, ShareableMemoryHandle};
@@ -1279,6 +1280,27 @@ impl ExternalInterop for ValidationLayer {
         self.call(|d| match d.external_interop() {
             Some(ops) => ops.export_ipc_event(token),
             None => Err(self.missing("export_ipc_event")),
+        })
+    }
+
+    fn export_shared_event(
+        &self,
+        token: SubmitToken,
+    ) -> Result<(ExternalSharedEventHandle, u64), ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.export_shared_event(token),
+            None => Err(self.missing("export_shared_event")),
+        })
+    }
+
+    fn import_shared_event(
+        &self,
+        external: ExternalSharedEventHandle,
+        wait_value: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        self.call(|d| match d.external_interop() {
+            Some(ops) => ops.import_shared_event(external, wait_value),
+            None => Err(self.missing("import_shared_event")),
         })
     }
 

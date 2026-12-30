@@ -1,6 +1,6 @@
-//! パイプラインごとのシェーダーの検証を効かせられない背後実装が使う断り（TASK-1570 のポインタ）。
+//! 扱えないパイプラインの検証の指定の断り（TASK-1570 のポインタ）。
 //!
-//! Metal・Vulkan・CUDA の `ComputeOps` の上書きが、作成の前に呼ぶ。
+//! Vulkan・CUDA の `ComputeOps` の上書きは作成の前に呼び、Metal の上書きは `Enabled` でない指定で呼ぶ。
 
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;

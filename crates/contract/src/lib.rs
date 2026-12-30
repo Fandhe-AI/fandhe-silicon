@@ -241,7 +241,7 @@ mod metal_cache_scratch;
 ))]
 mod no_pipeline_cache;
 
-// パイプラインごとのシェーダーの検証を効かせられない背後実装が使う断り（TASK-1570 のポインタ）。
+// 扱えないパイプラインの検証の指定の断り（TASK-1570 のポインタ）。
 #[cfg(all(
     feature = "shader-validation",
     any(

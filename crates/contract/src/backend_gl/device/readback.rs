@@ -4,7 +4,13 @@
 //! 対応付けは `read_in_turn` で読み戻す。CPU 側のメモリには `HostMemory` の口からだけ触れ、読み戻しに失敗したときは中身を渡さない。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "buffer readback and the GL buffer requirement have no caller in product code"
+    )
+)]
 
 use super::super::gl::{ReadFailure, ReadPath};
 use super::*;

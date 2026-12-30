@@ -200,3 +200,11 @@ feature の一覧は `[features]` を正とし、本書に全部を列挙し直�
 | ------ | --------------- | -------------- |
 | テスト・診断専用の feature の数 | 5 つ → 6 つ目として `shader-validation = ["fandhe-silicon-core/shader-validation"]`（`crates/contract/Cargo.toml`）が加わる。`default` と本番の組の含意の閉包に入らない点は変わらず、`feature_default_scope.rs` が検査する | `git grep -n 'shader-validation' -- crates/contract/Cargo.toml crates/contract/tests/feature_default_scope.rs` |
 | `NATIVE_SETS` の組の数と `cargo test -p fandhe-silicon-contract` の回数 | 25 組・27 回 → 26 組（`"shader-validation"` の 1 行が加わる）・28 回（既定の組 1 回、`NATIVE_SETS` の 26 組、`--all-features` 1 回） | `awk '/^NATIVE_SETS=\(/{f=1;next} f&&/^\)/{exit} f&&/^  "/{c++} END{print c}' scripts/build-profiles.sh`（26） |
+
+## 今の値の補い（`shader-validation` が Metal の header の feature を有効にした後）
+
+記録時点の表と既存の節は書き換えない。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| `shader-validation` の定義 | `["fandhe-silicon-core/shader-validation"]` → `"objc2-metal?/MTLPipeline"` が加わる。`backend-metal` を付けない組の依存は変わらない | `git grep -n '^shader-validation' -- crates/contract/Cargo.toml` |

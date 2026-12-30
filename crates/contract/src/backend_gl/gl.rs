@@ -3,7 +3,13 @@
 //! GL の関数の表（`Functions`）と、GL を呼べる間だけ在る印（`Current`）を持つ。GL の関数は `Current` を通してだけ呼べる。
 //! 印は、context を current にした側（`egl`・`wgl`）が `unsafe` で作る。
 
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "GL calls for textures, samplers, queries and labels have no caller in product code"
+    )
+)]
 
 pub(super) mod load;
 
