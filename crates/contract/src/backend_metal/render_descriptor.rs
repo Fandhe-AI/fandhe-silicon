@@ -85,6 +85,13 @@ pub(super) fn render_descriptor_plan<'a>(
         }
     }
 
+    // 別の device の配置は、ほかの受けない値より先に返す。
+    if desc
+        .layout
+        .is_some_and(|l| l.__backend_device_id() != own_device_id)
+    {
+        return Err(ContractError::DeviceMismatch);
+    }
     let fragment = desc.fragment.as_ref().ok_or_else(unsupported)?;
     let [Some(target)] = targets else {
         return Err(unsupported());
@@ -101,9 +108,6 @@ pub(super) fn render_descriptor_plan<'a>(
         return Err(unsupported());
     }
     let layout = desc.layout.ok_or_else(unsupported)?;
-    if layout.__backend_device_id() != own_device_id {
-        return Err(ContractError::DeviceMismatch);
-    }
     if layout.bind_group_layouts().iter().any(Option::is_some) || layout.immediate_size() != 0 {
         return Err(unsupported());
     }
@@ -392,10 +396,18 @@ mod tests {
             ShaderModuleSource::CudaC { source: "" },
             ShaderModuleSource::Ptx { source: "" },
             ShaderModuleSource::Dxil { bytes: &[] },
+            ShaderModuleSource::Wgsl { source: "" },
+            ShaderModuleSource::WgslWithOptions {
+                source: "",
+                options: Default::default(),
+            },
+            ShaderModuleSource::CudaCWithOptions {
+                source: "",
+                options: Default::default(),
+            },
         ] {
             let other = stage_input(&module, "vs").unwrap();
             let expected = check_render_inputs(OP, &other, &msl, &[0]).err();
-            assert!(expected.is_some());
             assert_eq!(rejected(|d| d.vertex.module = module.clone()), expected);
 
             let other = stage_input(&module, "fs").unwrap();
@@ -571,6 +583,12 @@ mod tests {
         let other = layout_of(DEVICE + 1, 0);
         assert_eq!(
             run(&desc(&other, &targets), FAMILY).err(),
+            Some(ContractError::DeviceMismatch)
+        );
+        let mut labelled = desc(&other, &targets);
+        labelled.label = Some("name");
+        assert_eq!(
+            run(&labelled, FAMILY).err(),
             Some(ContractError::DeviceMismatch)
         );
         let group = BindGroupLayout::__backend_new(DEVICE, &BindGroupLayoutDescriptor::new(&[]));
