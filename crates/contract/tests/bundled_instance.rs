@@ -1,4 +1,5 @@
-//! `BundledInstance::new` と `request_with` の戻り値を公開の口から確かめる（TASK-2967）。device には触らない。
+//! `BundledInstance::new` と `request_with` の戻り値を公開の口から確かめる（TASK-2967）。既定で流れる試験は device に
+//! 触らず、本物の GL のライブラリも開かない。GL を含みうる記述子は `descriptor_opening_nothing` で作る。
 #![cfg(feature = "contract-core")]
 
 use fandhe_silicon_contract::build_backends::enabled_backends;
@@ -12,6 +13,17 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::InstanceDescriptor;
+
+/// 既定の記述子から、本物のライブラリを開く背後実装を外したもの。
+///
+/// GL は Apple の target ではライブラリを開かないので、そこでは残す。
+fn descriptor_opening_nothing() -> InstanceDescriptor {
+    let mut descriptor = InstanceDescriptor::default();
+    if !cfg!(target_vendor = "apple") {
+        descriptor.backends = descriptor.backends.difference(BackendSet::GL);
+    }
+    descriptor
+}
 
 #[test]
 fn requests_outside_the_build_are_invalid() {
@@ -28,8 +40,13 @@ fn requests_outside_the_build_are_invalid() {
 
 #[test]
 fn default_descriptor_follows_the_build_set() {
-    let result = BundledInstance::new(&InstanceDescriptor::default());
-    if enabled_backends().is_empty() {
+    let descriptor = descriptor_opening_nothing();
+    let result = BundledInstance::new(&descriptor);
+    if descriptor
+        .backends
+        .intersection(enabled_backends())
+        .is_empty()
+    {
         assert!(
             matches!(result, Err(ContractError::InvalidCombination(_))),
             "{result:?}"
@@ -70,8 +87,10 @@ fn named_backend_outside_the_descriptor_is_invalid() {
 #[cfg(feature = "sync-request")]
 #[test]
 fn named_backend_in_the_build_is_unavailable() {
-    for backend in enabled_backends().iter().filter_map(BackendSet::to_kind) {
-        let result = requested(&InstanceDescriptor::default(), backend);
+    let descriptor = descriptor_opening_nothing();
+    let built = descriptor.backends.intersection(enabled_backends());
+    for backend in built.iter().filter_map(BackendSet::to_kind) {
+        let result = requested(&descriptor, backend);
         assert!(
             matches!(result, Err(ContractError::DeviceUnavailable(_))),
             "{backend:?}: {result:?}"
@@ -108,4 +127,47 @@ fn a_shader_log_request_to_a_backend_that_cannot_receive_it_is_unsupported() {
             "{backend:?}: {result:?}"
         );
     }
+}
+
+/// GL だけの記述子。
+#[cfg(all(feature = "backend-gl", not(target_os = "windows")))]
+fn gl_only() -> InstanceDescriptor {
+    let mut descriptor = InstanceDescriptor::default();
+    descriptor.backends = BackendSet::GL;
+    descriptor
+}
+
+/// Apple の target では、公開の口から GL の部品を作る道を通り、ライブラリを開かずに理由が返る。
+#[cfg(all(feature = "backend-gl", target_vendor = "apple"))]
+#[test]
+fn gl_is_unavailable_without_opening_a_library_on_apple_targets() {
+    let results = [
+        BundledInstance::new(&gl_only()).map(|_| ()),
+        requested(&gl_only(), BackendKind::Gl),
+    ];
+    for result in results {
+        assert!(
+            matches!(&result, Err(ContractError::DeviceUnavailable(text))
+                if text.contains("libEGL is not opened on Apple targets")),
+            "{result:?}"
+        );
+    }
+}
+
+#[cfg(all(
+    feature = "backend-gl",
+    not(target_os = "windows"),
+    not(target_vendor = "apple")
+))]
+#[test]
+#[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+fn gl_is_reached_through_the_public_entry_points() {
+    use fandhe_silicon_core::instance::{Instance, SyncInstance};
+
+    let instance = BundledInstance::new(&gl_only()).expect("instance");
+    assert_eq!(instance.backends(), BackendSet::GL);
+    let adapters = instance.enumerate_adapters().expect("adapters");
+    assert_eq!(adapters.adapters.len(), 1);
+    let device = requested(&gl_only(), BackendKind::Gl);
+    assert_eq!(device, Ok(()));
 }

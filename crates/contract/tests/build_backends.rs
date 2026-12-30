@@ -25,8 +25,21 @@ const CUDA_EXPECTED: u32 = 4;
 #[cfg(not(all(feature = "backend-cuda", not(target_arch = "wasm32"))))]
 const CUDA_EXPECTED: u32 = 0;
 
+#[cfg(all(
+    feature = "backend-gl",
+    not(target_arch = "wasm32"),
+    not(target_os = "windows")
+))]
+const GL_EXPECTED: u32 = 16;
+#[cfg(not(all(
+    feature = "backend-gl",
+    not(target_arch = "wasm32"),
+    not(target_os = "windows")
+)))]
+const GL_EXPECTED: u32 = 0;
+
 fn expected() -> BackendSet {
-    BackendSet::from_bits_retain(METAL_EXPECTED | VULKAN_EXPECTED | CUDA_EXPECTED)
+    BackendSet::from_bits_retain(METAL_EXPECTED | VULKAN_EXPECTED | CUDA_EXPECTED | GL_EXPECTED)
 }
 
 const KINDS: [(BackendKind, &str); 5] = [
@@ -58,7 +71,7 @@ fn enabled_backends_match_the_features_and_target() {
     assert_eq!(enabled_backends(), expected());
     assert_eq!(
         enabled_backends().bits(),
-        METAL_EXPECTED | VULKAN_EXPECTED | CUDA_EXPECTED
+        METAL_EXPECTED | VULKAN_EXPECTED | CUDA_EXPECTED | GL_EXPECTED
     );
 }
 
@@ -69,8 +82,24 @@ fn dx12_compute_is_not_counted() {
 }
 
 // TASK-1408
+#[cfg(all(
+    feature = "backend-gl",
+    not(target_arch = "wasm32"),
+    not(target_os = "windows")
+))]
 #[test]
-fn gl_is_not_counted() {
+fn gl_build_off_windows_counts_gl() {
+    assert!(enabled_backends().contains(BackendSet::GL));
+}
+
+// TASK-1408
+#[cfg(not(all(
+    feature = "backend-gl",
+    not(target_arch = "wasm32"),
+    not(target_os = "windows")
+)))]
+#[test]
+fn gl_is_not_counted_without_the_feature_or_on_windows() {
     assert!(!enabled_backends().contains(BackendSet::GL));
 }
 

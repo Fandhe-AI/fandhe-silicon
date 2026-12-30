@@ -2,7 +2,7 @@
 
 `backend-gl` の Windows の側で、context を作るところ。仕様の要点と理由は private spec 側の記録に従う（ポインタのみ）。
 
-`wgl` の子は、試験のビルドではどの target でもコンパイルする。試験は模擬の呼び出しで流し、Windows の実物では流していない。呼ぶ製品のコードは無い。
+`wgl` の子は、試験のビルドではどの target でもコンパイルする。試験は模擬の呼び出しで流し、Windows の実物では流していない。束ねた instance の部品の表には入るが、Windows では GL を数えないので呼ばれない。
 
 ## pixel format と最初の context
 

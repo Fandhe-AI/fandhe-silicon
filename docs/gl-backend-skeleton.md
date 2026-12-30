@@ -14,6 +14,8 @@
 
 ## target ごとの子
 
+束ねた instance は、`backend_gl.rs` の `part` を通して部品を受け取る。`part` は Windows では `wgl`、ほかでは `egl` の部品を作る。
+
 `crates/contract/src/backend_gl.rs` の `cfg` で決まる。
 
 | 子 | 条件 | Windows | Windows 以外 | wasm32 |
@@ -274,4 +276,4 @@ private spec 側の記録に従う（ポインタのみ）。
 | 7 | 失敗の種類 | 2 の出力の `every_failure_is_device_unavailable_with_its_reason_and_cause` | ok |
 | 8 | main の push の CI | `gh run view 51581749202 --json status,conclusion,headSha` と `git merge-base --is-ancestor 0ef2c419 ec571fccf40a7af8f43ba0094b2faf337f98ef67` | run `51581749202`（headSha `ec571fccf40a7af8f43ba0094b2faf337f98ef67`）は completed / success。祖先の確かめは終了コード 0 |
 
-試験は EGL のライブラリを開かない。本物のライブラリでの結果は、この頁に無い。
+時点のコミットの試験は EGL のライブラリを開かない。本物のライブラリでの結果は、この頁に無い。

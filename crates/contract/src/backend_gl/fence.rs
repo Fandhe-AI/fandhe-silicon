@@ -6,7 +6,10 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "some operations are called only from tests")
+    expect(
+        dead_code,
+        reason = "fence status queries and some waits have no caller in product code"
+    )
 )]
 
 use std::sync::Arc;

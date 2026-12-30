@@ -3,7 +3,6 @@
 //! 対応付けの状態とビューの貸し出しの数えは、背後実装で共通の `crate::map_ledger` が持つ。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use fandhe_silicon_core::error::ContractError;
 

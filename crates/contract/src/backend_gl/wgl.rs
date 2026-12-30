@@ -1,20 +1,13 @@
 //! GL の背後実装の WGL の側の子モジュール（Windows の target と、試験のビルド）。
 //!
 //! `context` と `window` は WGL と Win32 の関数を持たず、呼び出しを trait で受ける。宣言と番地の読み込みは、
-//! Windows の target だけの `system` にある。`system` の作った context は、ここの `part_of` が部品にする。呼ぶ製品のコードは無い。
-
-// Windows の試験のビルドでも、`system` の宣言は使われない。
-#![cfg_attr(
-    any(not(test), target_os = "windows"),
-    expect(
-        dead_code,
-        reason = "no product code creates a GL instance on Windows yet"
-    )
-)]
+//! Windows の target だけの `system` にある。`system` の作った context は、ここの `part_of` が部品にする。束ねた instance の部品の表には入るが、Windows では GL を数えないので呼ばれない。
 
 mod context;
 #[cfg(target_os = "windows")]
 mod system;
+#[cfg(target_os = "windows")]
+pub(super) use system::part;
 mod window;
 
 use std::sync::Arc;

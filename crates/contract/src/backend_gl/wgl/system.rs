@@ -540,12 +540,14 @@ fn open_shared_context(flags: InstanceFlags) -> Result<SharedContext, ContractEr
 ///
 /// 失敗は理由の文だけを返し、束ねた instance が GL を外して理由を残す。
 ///
-/// 製品の口へつなぐ前に、次の扱いを決める。
+/// 呼んだ側のスレッドと、このプロセスには、次のことが残る。
 ///
 /// - 作成は、呼んだスレッドの current の context を置き換えて、戻さない。前に current だった context は外れる。
 ///   GL の操作も、呼んだスレッドの current の context を置き換える。終わった後は current の context が無い。
 ///   検証の旗で受け取りを登録した部品は、最後の持ち主が落ちるときにも、解除のために context を current にする。
 /// - 受け取りは解除できないことがあるので、この crate を含むライブラリは途中で外せない。
-pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
+pub(in super::super) fn part(
+    descriptor: &InstanceDescriptor,
+) -> Result<Arc<dyn BackendPart>, String> {
     super::part_of(open_shared_context(descriptor.flags), descriptor.flags)
 }

@@ -5,7 +5,6 @@
 //! 記録の関数と実行の関数は、それぞれ範囲を表の長さと照らす。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::ops::Range;
 
@@ -127,6 +126,10 @@ impl GlDevice {
     }
 
     /// ハンドルが指す表の識別子。照らす順と拒否は、写しと埋めのハンドルと同じ。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "`checked_buffer` has no caller in product code")
+    )]
     pub(super) fn checked_buffer(
         &self,
         buffers: &Buffers,

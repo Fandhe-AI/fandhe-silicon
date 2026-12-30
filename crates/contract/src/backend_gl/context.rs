@@ -4,7 +4,13 @@
 //! 順番を取れなければ、context を current にせず、GL も呼ばない。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the turn handover to waiting threads is called only by blocking waits"
+    )
+)]
 
 use std::fmt;
 use std::ops::Deref;
