@@ -1,9 +1,10 @@
 //! 加速構造の作成と非対応の返しを模擬するスタブ（TASK-685 のポインタ）。
 //!
 //! 背後実装も `Device` も使わない。模擬する device の種類ごとに、能力の問合せの値と作成の成否を返す。
+//! BLAS の圧縮の準備は、構築の投入と終わりを呼ぶ側が起こして模擬する。
 //! 模擬のロストは `inject` で起こす。実際の背後実装の振る舞いを示すものではない。
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::FaultHooks;
@@ -15,7 +16,7 @@ use crate::capability::{
 use crate::capability_table::UNLISTED_FEATURE_QUERY;
 use crate::entry_gate::ProbeOutcome;
 use crate::error::{ContractError, DeviceLostReason, UnsupportedReason};
-use crate::ray_tracing::{BlasHandle, Tlas};
+use crate::ray_tracing::{BlasCompaction, BlasHandle, Tlas};
 
 const BLAS_NEW: FeatureId = FeatureId("api:wgpu/src/api/blas.rs:new:82");
 const BLAS_SET: FeatureId = FeatureId("api:wgpu/src/api/blas.rs:set_blas:95");
@@ -26,6 +27,22 @@ const PREPARE_COMPACTION: FeatureId =
 const READY_FOR_COMPACTION: FeatureId =
     FeatureId("api:wgpu/src/api/blas.rs:ready_for_compaction:337");
 const BLAS_ADDRESS: FeatureId = FeatureId("api:wgpu/src/api/blas.rs:handle:189");
+
+const ERR_HANDLE: &str = "unknown BLAS handle";
+const ERR_NO_PENDING_BUILD: &str = "BLAS has no build in progress";
+const ERR_CANCELED: &str = "BLAS compaction preparation was canceled";
+const ERR_NOT_READY: &str = "BLAS compaction is not ready";
+
+/// [`StubRayTracing::prepare_compaction`] に渡す、準備の成否を受ける関数。native は `Send` を要求する。
+#[cfg(not(target_arch = "wasm32"))]
+pub type PrepareCallback = Box<dyn FnOnce(Result<(), ContractError>) + Send>;
+
+/// `PrepareCallback` の wasm32 版。`Send` を要求しない。
+#[cfg(target_arch = "wasm32")]
+pub type PrepareCallback = Box<dyn FnOnce(Result<(), ContractError>)>;
+
+/// 呼ぶ callback と渡す値の組。錠を放してから呼ぶ。
+type Answer = (PrepareCallback, Result<(), ContractError>);
 
 /// handle と `DeviceLost` に使う世代。
 const GENERATION: u64 = 1;
@@ -56,9 +73,58 @@ pub enum RayTracingSupport {
 struct State {
     /// 次に払い出す識別子。BLAS と TLAS で共通で、使い回さない。
     next_id: u64,
-    /// 解放していない BLAS の識別子と、圧縮を許すかの値。
-    blases: HashMap<u64, bool>,
+    /// 解放していない BLAS の識別子ごとの記録。
+    blases: BTreeMap<u64, BlasRecord>,
     tlas_count: usize,
+}
+
+/// BLAS 1 つの記録。
+struct BlasRecord {
+    allow_compaction: bool,
+    /// 最後に投入した構築の番号。
+    build: Option<u64>,
+    /// その構築の結果。圧縮後の大きさかエラー。GPU の終わりの前は `None`。
+    result: Option<Result<u64, ContractError>>,
+    compaction: BlasCompaction<PrepareCallback>,
+}
+
+impl BlasRecord {
+    fn new(allow_compaction: bool, compaction: BlasCompaction<PrepareCallback>) -> Self {
+        Self {
+            allow_compaction,
+            build: None,
+            result: None,
+            compaction,
+        }
+    }
+
+    /// 構築の結果が在り、準備中なら、準備を終えて呼ぶ callback を返す。
+    fn settle(&mut self) -> Option<Answer> {
+        let build = self.build?;
+        let result = self.result.as_ref()?;
+        let (callback, _) = self
+            .compaction
+            .finish(build, result.as_ref().ok().copied())?;
+        Some((callback, result.as_ref().map(|_| ()).map_err(Clone::clone)))
+    }
+
+    /// 準備中なら取り消し、呼ぶ callback と `error` を返す。
+    fn cancel_with(&mut self, error: ContractError) -> Option<Answer> {
+        self.compaction
+            .cancel()
+            .map(|callback| (callback, Err(error)))
+    }
+}
+
+/// 呼ぶ物があれば呼ぶ。錠を持たずに呼ぶこと。
+fn deliver(answer: Option<Answer>) {
+    if let Some((callback, result)) = answer {
+        callback(result);
+    }
+}
+
+fn canceled() -> ContractError {
+    ContractError::InvalidArgument(ERR_CANCELED.to_string())
 }
 
 /// 加速構造の作成と非対応の返しを模擬するスタブ。
@@ -81,7 +147,7 @@ impl StubRayTracing {
             faults: FaultStub::new(),
             state: Mutex::new(State {
                 next_id: 1,
-                blases: HashMap::new(),
+                blases: BTreeMap::new(),
                 tlas_count: 0,
             }),
         }
@@ -107,7 +173,9 @@ impl StubRayTracing {
         let mut state = self.lock();
         let (id, next_id) = self.take_id(op, &state)?;
         state.next_id = next_id;
-        state.blases.insert(id, allow_compaction);
+        state
+            .blases
+            .insert(id, BlasRecord::new(allow_compaction, BlasCompaction::new()));
         Ok(BlasHandle::__backend_new(GENERATION, id, self.device_id))
     }
 
@@ -135,11 +203,11 @@ impl StubRayTracing {
     }
 
     /// BLAS を解放する。別の device・別の世代・知らない識別子の handle には何もしない。
+    ///
+    /// 圧縮の準備を待っている BLAS なら、その callback に `InvalidArgument` を渡してから戻る。
+    /// 模擬のロストの後に [`Self::poll`] より先に解放した場合も同じで、`DeviceLost` は渡らない。
     pub fn free_blas(&self, blas: BlasHandle) {
-        if blas.__backend_device_id() == self.device_id && blas.__backend_generation() == GENERATION
-        {
-            self.lock().blases.remove(&blas.__backend_id());
-        }
+        deliver(self.remove_blas(&blas));
     }
 
     /// 解放していない BLAS の数と、作った TLAS の数の和。
@@ -149,6 +217,203 @@ impl StubRayTracing {
     pub fn created_count(&self) -> usize {
         let state = self.lock();
         state.blases.len() + state.tlas_count
+    }
+
+    /// BLAS の構築を含む投入が立ったことを模擬する。
+    ///
+    /// 前の構築の結果と準備は消える。準備を待っていた callback には、この呼び出しの中で
+    /// `InvalidArgument` を渡す。
+    ///
+    /// # Errors
+    ///
+    /// 模擬のロストの後は `DeviceLost`、作れない種類は `Unsupported`、別の device の handle は
+    /// `DeviceMismatch`、知らない handle は `InvalidArgument`。構築の番号が尽きたら `BackendFailure`。
+    pub fn submit_build(&self, blas: &BlasHandle) -> Result<(), ContractError> {
+        deliver(self.record_build(blas)?);
+        Ok(())
+    }
+
+    /// 最後の構築の GPU の終わりを模擬する。`size` は圧縮後の大きさかエラー。
+    ///
+    /// callback は呼ばない（[`Self::poll`] が呼ぶ）。大きさ 0 は `BackendFailure` として覚える。
+    ///
+    /// # Errors
+    ///
+    /// 照らしの順は [`Self::submit_build`] と同じ。終わっていない構築が無ければ `InvalidArgument`。
+    pub fn end_build(
+        &self,
+        blas: &BlasHandle,
+        size: Result<u64, ContractError>,
+    ) -> Result<(), ContractError> {
+        self.admit("end_build")?;
+        let size = match size {
+            Ok(0) => Err(self.backend_failure("prepare_compaction", "compacted size is zero")),
+            other => other,
+        };
+        let mut state = self.lock();
+        let record = self.record(&mut state, blas)?;
+        if record.build.is_none() || record.result.is_some() {
+            return Err(ContractError::InvalidArgument(
+                ERR_NO_PENDING_BUILD.to_string(),
+            ));
+        }
+        record.result = Some(size);
+        Ok(())
+    }
+
+    /// BLAS の圧縮の準備を始め、成否を `callback` に渡す。
+    ///
+    /// 断るときと構築が終わっているときは、この呼び出しの中で呼ぶ。ほかは [`Self::poll`]・
+    /// [`Self::submit_build`]・[`Self::free_blas`] の中で呼ぶ。これらの口では、錠を放して 1 度呼ぶ。
+    ///
+    /// 渡す値は、成功が `Ok(())`、構築の失敗がそのエラー。断りと取り消しは `DeviceLost`・
+    /// `Unsupported`・`DeviceMismatch`・`InvalidArgument`。
+    pub fn prepare_compaction(&self, blas: &BlasHandle, callback: PrepareCallback) {
+        deliver(self.begin_preparation(blas, callback));
+    }
+
+    /// 圧縮の準備が完了しているかを返す。状態を変えず、callback も呼ばない。
+    ///
+    /// # Errors
+    ///
+    /// 模擬のロストの後は `DeviceLost`、圧縮できない種類は `Unsupported`、別の device の handle は
+    /// `DeviceMismatch`、知らない handle は `InvalidArgument`。
+    pub fn ready_for_compaction(&self, blas: &BlasHandle) -> Result<bool, ContractError> {
+        self.admit_compaction("ready_for_compaction")?;
+        let mut state = self.lock();
+        Ok(self.record(&mut state, blas)?.compaction.is_ready())
+    }
+
+    /// 駆動を模擬し、構築が終わった準備の callback を呼ぶ。
+    ///
+    /// 模擬のロストの後は、待っている callback の全部に `DeviceLost` を渡す。
+    pub fn poll(&self) {
+        for answer in self.collect_answers() {
+            deliver(Some(answer));
+        }
+    }
+
+    /// 準備が完了した BLAS から、圧縮後の新しい BLAS を作る。元の BLAS は変えない。
+    ///
+    /// # Errors
+    ///
+    /// 照らしの順は [`Self::ready_for_compaction`] と同じ。準備が完了していなければ
+    /// `InvalidArgument`、識別子が尽きたら `BackendFailure`。
+    pub fn compact(&self, blas: &BlasHandle) -> Result<BlasHandle, ContractError> {
+        let op = "compact";
+        self.admit_compaction(op)?;
+        let mut state = self.lock();
+        if !self.record(&mut state, blas)?.compaction.is_ready() {
+            return Err(ContractError::InvalidArgument(ERR_NOT_READY.to_string()));
+        }
+        let (id, next_id) = self.take_id(op, &state)?;
+        state.next_id = next_id;
+        state.blases.insert(
+            id,
+            BlasRecord::new(false, BlasCompaction::from_compaction()),
+        );
+        Ok(BlasHandle::__backend_new(GENERATION, id, self.device_id))
+    }
+
+    /// 記録を消し、待っていた callback があれば返す。
+    fn remove_blas(&self, blas: &BlasHandle) -> Option<Answer> {
+        let mut state = self.lock();
+        self.record(&mut state, blas).ok()?;
+        let mut record = state.blases.remove(&blas.__backend_id())?;
+        record.cancel_with(canceled())
+    }
+
+    /// 構築の投入を記録し、取り消された callback があれば返す。
+    fn record_build(&self, blas: &BlasHandle) -> Result<Option<Answer>, ContractError> {
+        let op = "submit_build";
+        self.admit(op)?;
+        let mut state = self.lock();
+        let record = self.record(&mut state, blas)?;
+        let build = record
+            .build
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| self.backend_failure(op, "build numbers are exhausted"))?;
+        record.build = Some(build);
+        record.result = None;
+        Ok(record.cancel_with(canceled()))
+    }
+
+    /// 準備を始め、この呼び出しの中で呼ぶ callback があれば返す。
+    fn begin_preparation(&self, blas: &BlasHandle, callback: PrepareCallback) -> Option<Answer> {
+        if let Err(error) = self.admit_compaction("prepare_compaction") {
+            return Some((callback, Err(error)));
+        }
+        let mut state = self.lock();
+        let record = match self.record(&mut state, blas) {
+            Ok(record) => record,
+            Err(error) => return Some((callback, Err(error))),
+        };
+        match record
+            .compaction
+            .begin(record.build, record.allow_compaction, callback)
+        {
+            Ok(()) => record.settle(),
+            Err((error, callback)) => Some((callback, Err(error))),
+        }
+    }
+
+    /// 駆動で呼ぶ callback を集める。
+    fn collect_answers(&self) -> Vec<Answer> {
+        let lost = self.faults.is_lost();
+        let mut state = self.lock();
+        state
+            .blases
+            .values_mut()
+            .filter_map(|record| {
+                if lost {
+                    record.cancel_with(ContractError::DeviceLost {
+                        generation: GENERATION,
+                    })
+                } else {
+                    record.settle()
+                }
+            })
+            .collect()
+    }
+
+    /// handle を照らし、その BLAS の記録を返す。
+    fn record<'a>(
+        &self,
+        state: &'a mut State,
+        blas: &BlasHandle,
+    ) -> Result<&'a mut BlasRecord, ContractError> {
+        if blas.__backend_device_id() != self.device_id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let unknown = || ContractError::InvalidArgument(ERR_HANDLE.to_string());
+        if blas.__backend_generation() != GENERATION {
+            return Err(unknown());
+        }
+        state
+            .blases
+            .get_mut(&blas.__backend_id())
+            .ok_or_else(unknown)
+    }
+
+    /// 圧縮の口の入口。[`Self::admit`] の後、圧縮できない種類を断る。
+    fn admit_compaction(&self, op: &'static str) -> Result<(), ContractError> {
+        self.admit(op)?;
+        if self.support == RayTracingSupport::WithoutCompaction {
+            return Err(ContractError::Unsupported {
+                op,
+                backend: self.backend,
+            });
+        }
+        Ok(())
+    }
+
+    fn backend_failure(&self, op: &'static str, detail: &str) -> ContractError {
+        ContractError::BackendFailure {
+            op,
+            backend: self.backend,
+            detail: detail.to_string(),
+        }
     }
 
     /// 作成の入口。模擬のロスト、種類による不在の順に照らす。
@@ -171,15 +436,10 @@ impl StubRayTracing {
 
     /// 払い出す識別子と、その次の値を返す。状態は変えない。
     fn take_id(&self, op: &'static str, state: &State) -> Result<(u64, u64), ContractError> {
-        let next_id =
-            state
-                .next_id
-                .checked_add(1)
-                .ok_or_else(|| ContractError::BackendFailure {
-                    op,
-                    backend: self.backend,
-                    detail: "identifiers are exhausted".to_string(),
-                })?;
+        let next_id = state
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| self.backend_failure(op, "identifiers are exhausted"))?;
         Ok((state.next_id, next_id))
     }
 
@@ -286,7 +546,51 @@ mod tests {
         let allowed = stub.create_blas(true, || Ok(())).unwrap();
         let refused = stub.create_blas(false, || Ok(())).unwrap();
         let state = stub.lock();
-        assert_eq!(state.blases.get(&allowed.__backend_id()), Some(&true));
-        assert_eq!(state.blases.get(&refused.__backend_id()), Some(&false));
+        let flag = |blas: &BlasHandle| {
+            state
+                .blases
+                .get(&blas.__backend_id())
+                .map(|record| record.allow_compaction)
+        };
+        assert_eq!(flag(&allowed), Some(true));
+        assert_eq!(flag(&refused), Some(false));
+    }
+
+    #[test]
+    fn exhausted_identifiers_refuse_compaction_without_side_effects() {
+        let stub = stub();
+        let blas = stub.create_blas(true, || Ok(())).unwrap();
+        stub.submit_build(&blas).unwrap();
+        stub.end_build(&blas, Ok(64)).unwrap();
+        stub.prepare_compaction(&blas, Box::new(|_| {}));
+        stub.lock().next_id = u64::MAX;
+        assert!(matches!(
+            stub.compact(&blas),
+            Err(ContractError::BackendFailure { op: "compact", .. })
+        ));
+        assert_eq!(stub.created_count(), 1);
+        assert_eq!(stub.ready_for_compaction(&blas), Ok(true));
+    }
+
+    #[test]
+    fn exhausted_build_numbers_are_an_error_without_side_effects() {
+        let stub = stub();
+        let blas = stub.create_blas(true, || Ok(())).unwrap();
+        stub.submit_build(&blas).unwrap();
+        stub.end_build(&blas, Ok(64)).unwrap();
+        stub.prepare_compaction(&blas, Box::new(|_| {}));
+        stub.lock()
+            .blases
+            .get_mut(&blas.__backend_id())
+            .unwrap()
+            .build = Some(u64::MAX);
+        assert!(matches!(
+            stub.submit_build(&blas),
+            Err(ContractError::BackendFailure {
+                op: "submit_build",
+                ..
+            })
+        ));
+        assert_eq!(stub.ready_for_compaction(&blas), Ok(true));
     }
 }
