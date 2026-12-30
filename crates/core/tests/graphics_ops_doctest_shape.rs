@@ -102,6 +102,8 @@ fn each_e0046_example_lacks_exactly_one_operation() {
         "begin_pipeline_statistics_query",
         "set_bind_group",
         "render_pipeline_binding_layout",
+        "draw_range",
+        "draw_indexed",
     ] {
         assert!(missing_all.contains(name), "{name} has an E0046 example");
     }
