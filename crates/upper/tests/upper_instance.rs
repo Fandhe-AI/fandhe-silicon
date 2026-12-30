@@ -1,4 +1,4 @@
-//! `UpperInstance` が下の層の操作を 1 回ずつ呼び、値を変えないことを模擬で確かめる（TASK-2389）。
+//! `UpperInstance` が下の層の操作を 1 回ずつ呼び、成功も失敗も値を変えないことを模擬で確かめる（TASK-2389）。
 
 use std::sync::{Arc, Mutex};
 
@@ -209,4 +209,137 @@ fn request_device_calls_only_the_given_adapter_and_the_device_wraps() {
     let queue = UpperDevice::new(&*device).queue();
     let submitted = queue.submit(queue.create_command_encoder().finish());
     assert!(submitted.is_ok());
+}
+
+/// 呼ばれたことを記録して、持っている値で失敗する instance の模擬。
+struct FailingInstance {
+    error: ContractError,
+    log: Log,
+}
+
+impl Instance for FailingInstance {
+    fn backends(&self) -> BackendSet {
+        unreachable!()
+    }
+
+    fn backend_errors(&self) -> &[BackendError] {
+        unreachable!()
+    }
+
+    fn request_adapter_then(&self, _: &AdapterOptions, _: RequestAdapterCallback) {
+        unreachable!()
+    }
+}
+
+impl SyncInstance for FailingInstance {
+    fn enumerate_adapters(&self) -> Result<AdapterList, ContractError> {
+        self.log.lock().unwrap().push(Call::Enumerate);
+        Err(self.error.clone())
+    }
+
+    fn request_adapter(
+        &self,
+        options: &AdapterOptions,
+    ) -> Result<Box<dyn SyncAdapter>, ContractError> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(Call::RequestAdapter(options.clone()));
+        Err(self.error.clone())
+    }
+}
+
+/// 呼ばれたことを記録して、持っている値で device の要求に失敗する adapter の模擬。
+struct FailingAdapter {
+    inner: MockAdapter,
+    error: ContractError,
+}
+
+impl Capabilities for FailingAdapter {
+    fn query(&self, id: FeatureId) -> CapabilityLevel {
+        self.inner.query(id)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.inner.limits()
+    }
+}
+
+impl Adapter for FailingAdapter {
+    fn info(&self) -> &AdapterInfo {
+        self.inner.info()
+    }
+
+    fn request_device_then(&self, _: DeviceRequest, _: RequestDeviceCallback) {
+        unreachable!()
+    }
+}
+
+impl SyncAdapter for FailingAdapter {
+    fn request_device(&self, req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
+        // 成功の模擬で呼び出しを記録してから、結果を失敗に差し替える。
+        self.inner.request_device(req)?;
+        Err(self.error.clone())
+    }
+}
+
+#[test]
+fn enumerate_adapters_returns_the_instance_error_as_is() {
+    let log = Log::default();
+    let error = ContractError::DeviceUnavailable("enumerate failed".into());
+    let mock = FailingInstance {
+        error: error.clone(),
+        log: Arc::clone(&log),
+    };
+    let got = UpperInstance::new(&mock).enumerate_adapters().err();
+    assert_eq!(got, Some(error));
+    assert_eq!(taken(&log), vec![Call::Enumerate]);
+}
+
+#[test]
+fn request_adapter_returns_the_instance_error_as_is() {
+    let log = Log::default();
+    let error = ContractError::DeviceUnavailable("request_adapter failed".into());
+    let mock = FailingInstance {
+        error: error.clone(),
+        log: Arc::clone(&log),
+    };
+    let options = AdapterOptions::default();
+    let got = UpperInstance::new(&mock).request_adapter(&options).err();
+    assert_eq!(got, Some(error));
+    assert_eq!(taken(&log), vec![Call::RequestAdapter(options)]);
+}
+
+#[test]
+fn request_device_returns_the_adapter_error_as_is() {
+    let instance_log = Log::default();
+    let adapter_log = Log::default();
+    let error = ContractError::DeviceUnavailable("request_device failed".into());
+    let mock = FailingInstance {
+        error: ContractError::DeviceUnavailable("instance must not be called".into()),
+        log: Arc::clone(&instance_log),
+    };
+    let adapter = FailingAdapter {
+        inner: MockAdapter::new(BackendKind::Metal, &adapter_log),
+        error: error.clone(),
+    };
+    let req = DeviceRequest {
+        backend: BackendKind::Metal,
+        profile: Profile::ComputeOnly,
+        ownership: DeviceOwnership::ProductIndependent,
+    };
+    let got = UpperInstance::new(&mock)
+        .request_device(&adapter, req)
+        .err();
+    assert_eq!(got, Some(error));
+    assert_eq!(
+        taken(&adapter_log),
+        vec![Call::RequestDevice {
+            adapter: BackendKind::Metal,
+            backend: BackendKind::Metal,
+            profile: Profile::ComputeOnly,
+            product_independent: true,
+        }]
+    );
+    assert_eq!(taken(&instance_log), vec![]);
 }
