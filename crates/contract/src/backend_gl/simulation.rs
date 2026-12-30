@@ -72,6 +72,7 @@ calls! {
         LinkProgram = "glLinkProgram",
         GetProgramiv = "glGetProgramiv",
         DeleteProgram = "glDeleteProgram",
+        GetProgramInfoLog = "glGetProgramInfoLog",
         FenceSync = "glFenceSync",
         GetSynciv = "glGetSynciv",
         DeleteSync = "glDeleteSync",
@@ -300,7 +301,7 @@ impl Simulation {
         self
     }
 
-    /// コンパイルの記録として書くバイトを決める。長さは `GetShaderInfoLog` の値で別に返す。
+    /// コンパイルとリンクの記録として書くバイトを決める。長さは `GetShaderInfoLog`・`GetProgramInfoLog` の値で別に返す。
     pub(super) fn with_info_log(self, log: &[u8]) -> Self {
         self.with_state(|state| state.info_log = log.to_vec());
         self
