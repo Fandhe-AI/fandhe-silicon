@@ -263,3 +263,72 @@ cargo test -p fandhe-silicon-core --test limit_value_query
 ### CI の run（13/13）
 
 12/13 の squash `664f5da5` を head とする main の push の run `50350523482` は success。
+
+## 配列の配置の制約の鍵と値の形（TASK-2914）
+
+### 足した鍵（TASK-2914）
+
+`XLIMIT_VALUE_KEYS` の `XLIMIT_MAX_DESCRIPTOR_HEAP_ENTRIES` の後に、次の 17 個の定数を一覧の順に足した。鍵の字句は `xlimit:array_layout_` に小文字の型の名前を続けたもの。
+
+- `XLIMIT_ARRAY_LAYOUT_INT2`・`XLIMIT_ARRAY_LAYOUT_UINT2`
+- `XLIMIT_ARRAY_LAYOUT_FLOAT4_E2M1`・`XLIMIT_ARRAY_LAYOUT_INT4`・`XLIMIT_ARRAY_LAYOUT_UINT4`
+- `XLIMIT_ARRAY_LAYOUT_FLOAT8_E5M2`・`XLIMIT_ARRAY_LAYOUT_FLOAT8_E4M3`
+- `XLIMIT_ARRAY_LAYOUT_INT8`・`XLIMIT_ARRAY_LAYOUT_UINT8`
+- `XLIMIT_ARRAY_LAYOUT_FLOAT16`・`XLIMIT_ARRAY_LAYOUT_BFLOAT16`・`XLIMIT_ARRAY_LAYOUT_INT16`・`XLIMIT_ARRAY_LAYOUT_UINT16`
+- `XLIMIT_ARRAY_LAYOUT_FLOAT32`・`XLIMIT_ARRAY_LAYOUT_INT32`・`XLIMIT_ARRAY_LAYOUT_UINT32`
+- `XLIMIT_ARRAY_LAYOUT_FLOAT8_UE8M0`
+
+`XLIMIT_VALUE_KEYS` の長さは 65。前の節の 47・48 は、それぞれの節の時点の値である。
+
+### 値の形（TASK-2914）
+
+`LimitValue` の 5 つ目の形として `ArrayLayout(ArrayLayoutConstraint)` を足した。前の節の「4 つの形」は 5 つになった。
+
+`ArrayLayoutConstraint` は欄が非公開で、公開の作る口は無い。派生は `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`。読み出しは次の 6 つ。
+
+| 読み出し | 戻りの型 | 返すもの |
+| -------- | -------- | -------- |
+| `min_rank` | `u32` | rank の下限 |
+| `max_rank` | `u32` | rank の上限 |
+| `extent_multiple` | `NonZeroU64` | extent の倍数 |
+| `stride_multiple` | `NonZeroU64` | stride の倍数 |
+| `offset_multiple` | `NonZeroU64` | offset の倍数 |
+| `allows_block_scaling` | `bool` | block scaling を持てるか |
+
+背後実装向けの非表示の表は `__BACKEND_ARRAY_LAYOUT_CONSTRAINTS`。中身は `array_layout_constraints_match_literals` が固定する。
+
+### 申告に当てたとき（TASK-2914）
+
+adapter の値がこの形のとき、`DeviceDescriptor::check_requirements` は、申告が整数でも幅と高さの組でも `InvalidArgument` を返す（[device-descriptor](device-descriptor.md)）。
+
+### 固定する試験（TASK-2914）
+
+| 試験の場所 | 試験 | 確かめること |
+| ---------- | ---- | ------------ |
+| `limit_value_keys.rs` | `xlimit_value_keys_match_literals` | 一覧の 65 件の字句と順 |
+| `limit_value_keys.rs` | `missing_or_extra_value_key_is_detected` | 鍵の欠けと余りが検出される |
+| `limit_value_keys.rs` | `array_layout_constraints_match_literals` | 非表示の表の中身 |
+| `limit_value_keys.rs` | `array_layout_keys_are_unlisted_on_every_stub_device` | 17 の鍵が 15 個の `StubDevice` で `UNLISTED_LIMIT_VALUE_QUERY` |
+| `limit_value_query.rs` | `with_value_keeps_every_form` | 新しい形も `value()` が渡した値を返す |
+| `capability_query_value.rs` | `default_query_value_is_unlisted` | `LIMIT_VALUE_KEYS`（57 件）と `XLIMIT_VALUE_KEYS`（65 件） |
+| `capability_query_value.rs` | `overridden_query_value_is_visible_through_dyn` | 値を持つ 5 つの形 |
+| `device_descriptor_requirements.rs` | `shapes_must_match_unless_the_limit_is_unlimited` | 値の形の 10 組 |
+| `limit_value.rs` の doctest | `ArrayLayoutConstraint` の `compile_fail,E0451` | 欄が非公開であること |
+
+### 完了の条件の確かめ（TASK-2914）
+
+基準は `c0bb6723`（main）。
+
+| コマンド | 結果 |
+| -------- | ---- |
+| `cargo test -p fandhe-silicon-core --features test-support --test limit_value_keys` | 11 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-silicon-core --test limit_value_query` | 6 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-silicon-core --features test-support,fault-injection --test capability_query_value` | 8 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-silicon-core --test device_descriptor_requirements` | 12 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-silicon-core --lib limit_value` | 13 passed・0 failed・0 ignored |
+| `cargo test -p fandhe-silicon-core --doc limit_value` | 7 passed（うち `compile_fail` 3）・0 failed・0 ignored |
+| `make public-api-check` | 成功 |
+| `make public-api-webgpu-check` | 成功 |
+| `make public-name-check` | 成功 |
+
+足した段の squash `5381936e` の差では、行頭の `#[ignore` の増減は 0、`Cargo.lock`・`deps-approved.toml`・各 `Cargo.toml` の差は無く、unsafe を含む差の行は 0。
