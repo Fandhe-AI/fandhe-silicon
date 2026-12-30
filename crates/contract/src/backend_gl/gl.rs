@@ -1678,7 +1678,11 @@ impl<'c> Current<'c> {
     }
 
     /// `shaders` を順に付けてリンクし、成功したかを返す。失敗の扱いは `compile_shader` と同じ。
+    /// `shaders` が空なら、GL を呼ばずに `false`。
     pub(super) fn link_program(&self, program: &Program, shaders: &[&Shader]) -> bool {
+        if shaders.is_empty() {
+            return false;
+        }
         for shader in shaders {
             match &self.calls {
                 // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、在る物でない名前はエラーになるだけ。
@@ -5055,5 +5059,19 @@ mod tests {
         assert!(!gl.compile_shader(&shader, ""));
         assert!(!gl.link_program(&program, &[&shader, &shader]));
         assert_eq!(simulation.unused_failures(), Vec::<Failure>::new());
+    }
+
+    #[test]
+    fn a_program_without_shaders_is_not_linked() {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateProgram), &[81])
+            .answering(Call::Gl(GlCall::GetProgramiv), &[1]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let program = gl.create_program().unwrap();
+        let (linked, logged) = simulation.during(|| gl.link_program(&program, &[]));
+        assert!(!linked);
+        assert!(logged.is_empty());
+        // 成否の答えは、問い合わせていないので残る。
+        assert_eq!(simulation.unused_answers().len(), 1);
     }
 }
