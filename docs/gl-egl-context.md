@@ -216,7 +216,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-g
 
 ## GL の debug のメッセージ（TASK-2600 のポインタ）
 
-context の側のメッセージで、上の EGL のメッセージとは別の置き場にためる。登録の関数は `debug.rs` の `receive_messages`、受け取り関数と `glDebugMessageCallback` の呼び出しは `gl.rs` にある。EGL と WGL の部品を作る道が、context を作った直後に呼ぶ（WGL の側は [gl-wgl-context](gl-wgl-context.md)）。試験は模擬の呼び出しと模擬の関数ポインタで流し、本物の GL の context では流していない。
+context の側のメッセージで、上の EGL のメッセージとは別の置き場にためる。登録の関数は `debug.rs` の `receive_messages`、受け取り関数と `glDebugMessageCallback` の呼び出しは `gl.rs` にある。EGL と WGL の部品を作る道が、context を作った直後に呼ぶ（WGL の側は [gl-wgl-context](gl-wgl-context.md)）。下の表の試験は、模擬の呼び出しと模擬の関数ポインタで流す。本物の GL の context での登録と解除は、上の節の `a_real_gl_context_registers_the_debug_callback_and_releases_it` が通す。
 
 | 事実 | 試験 |
 | ---- | ---- |

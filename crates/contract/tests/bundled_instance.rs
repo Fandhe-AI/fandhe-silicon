@@ -130,7 +130,11 @@ fn a_shader_log_request_to_a_backend_that_cannot_receive_it_is_unsupported() {
 }
 
 /// GL だけの記述子。
-#[cfg(all(feature = "backend-gl", not(target_os = "windows")))]
+#[cfg(all(
+    feature = "backend-gl",
+    not(target_arch = "wasm32"),
+    not(target_os = "windows")
+))]
 fn gl_only() -> InstanceDescriptor {
     let mut descriptor = InstanceDescriptor::default();
     descriptor.backends = BackendSet::GL;
@@ -156,6 +160,7 @@ fn gl_is_unavailable_without_opening_a_library_on_apple_targets() {
 
 #[cfg(all(
     feature = "backend-gl",
+    not(target_arch = "wasm32"),
     not(target_os = "windows"),
     not(target_vendor = "apple")
 ))]
