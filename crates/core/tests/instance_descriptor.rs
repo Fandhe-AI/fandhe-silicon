@@ -3,7 +3,8 @@
 use fandhe_silicon_core::backend_set::BackendSet;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::{
-    GlDebugFns, Gles3MinorVersion, InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions,
+    GlDebugFns, GlFenceBehavior, Gles3MinorVersion, InstanceDescriptor, MemoryBudgetThresholds,
+    ShaderLogOptions,
 };
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
@@ -56,9 +57,11 @@ fn values_differing_in_one_field_are_not_equal() {
     gl.gl.gles_minor_version = Gles3MinorVersion::Version0;
     let mut gl_debug = base.clone();
     gl_debug.gl.debug_fns = GlDebugFns::Disabled;
+    let mut gl_fence = base.clone();
+    gl_fence.gl.fence_behavior = GlFenceBehavior::AutoFinish;
 
     let all = [
-        base, backends, flags, creation, loss, log, log_bytes, gl, gl_debug,
+        base, backends, flags, creation, loss, log, log_bytes, gl, gl_debug, gl_fence,
     ];
     for (i, a) in all.iter().enumerate() {
         for (j, b) in all.iter().enumerate() {
@@ -129,5 +132,16 @@ fn the_debug_functions_are_automatic_by_default_and_keep_an_assigned_value() {
     ] {
         d.gl.debug_fns = setting;
         assert_eq!(d.gl.debug_fns, setting);
+    }
+}
+
+// TASK-2609
+#[test]
+fn the_fence_behavior_is_normal_by_default_and_keeps_an_assigned_value() {
+    let mut d = InstanceDescriptor::default();
+    assert_eq!(d.gl.fence_behavior, GlFenceBehavior::Normal);
+    for behavior in [GlFenceBehavior::AutoFinish, GlFenceBehavior::Normal] {
+        d.gl.fence_behavior = behavior;
+        assert_eq!(d.gl.fence_behavior, behavior);
     }
 }

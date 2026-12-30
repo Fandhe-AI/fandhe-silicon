@@ -15,7 +15,9 @@ use fandhe_silicon_core::device::{Device, DeviceRequest};
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::diagnostic_message::LogKind;
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
-use fandhe_silicon_core::instance::{GlBackendOptions, GlDebugFns, Gles3MinorVersion};
+use fandhe_silicon_core::instance::{
+    GlBackendOptions, GlDebugFns, GlFenceBehavior, Gles3MinorVersion,
+};
 
 use super::clear::{self, Dialect};
 use super::context::SharedContext;
@@ -51,21 +53,30 @@ pub(super) struct GlPart {
     warning: Option<&'static str>,
     /// 列挙が使う、debug の関数の指定。
     debug_fns: GlDebugFns,
+    /// device の作成が照らす、fence の動作の指定。
+    fence_behavior: GlFenceBehavior,
 }
 
 impl GlPart {
-    /// context から、警告を持たず、debug の関数の指定が既定の部品を作る。
+    /// context から、警告を持たず、debug の関数と fence の動作の指定が既定の部品を作る。
     pub(super) fn new(context: SharedContext) -> Self {
         Self {
             context,
             warning: None,
             debug_fns: GlDebugFns::default(),
+            fence_behavior: GlFenceBehavior::default(),
         }
     }
 
     /// debug の関数の指定を持たせる。
     pub(super) fn with_debug_fns(mut self, debug_fns: GlDebugFns) -> Self {
         self.debug_fns = debug_fns;
+        self
+    }
+
+    /// fence の動作の指定を持たせる。
+    pub(super) fn with_fence_behavior(mut self, fence_behavior: GlFenceBehavior) -> Self {
+        self.fence_behavior = fence_behavior;
         self
     }
 
@@ -175,6 +186,12 @@ impl AdapterPart for GlAdapter {
         if self.debug == DebugChoice::Refuse {
             return Err(ContractError::Unsupported {
                 op: "request(forced GL debug functions)",
+                backend: self.info.backend,
+            });
+        }
+        if self.part.fence_behavior != GlFenceBehavior::Normal {
+            return Err(ContractError::Unsupported {
+                op: "request(GL auto finish fence)",
                 backend: self.info.backend,
             });
         }
@@ -777,6 +794,27 @@ mod tests {
         let adapter = part(&opening(&[0])).adapter().unwrap().unwrap();
         let device = create(&adapter).unwrap();
         assert_eq!(device.diagnostics().adapter_name, "Simulated Renderer");
+    }
+
+    // TASK-2609
+    #[test]
+    fn an_auto_finish_fence_opens_no_device() {
+        let source = opening(&[0]);
+        let context = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
+        let auto = Arc::new(GlPart::new(context).with_fence_behavior(GlFenceBehavior::AutoFinish));
+        let list = Arc::clone(&auto).adapters().unwrap();
+        assert_eq!(list.adapters.len(), 1);
+        let refused = auto.adapter().unwrap().unwrap();
+        assert_eq!(
+            rejected_before_gl(&source.simulation, || create(&refused)),
+            ContractError::Unsupported {
+                op: "request(GL auto finish fence)",
+                backend: BackendKind::Gl,
+            }
+        );
+        // 同じ context でも、既定の指定なら開ける。
+        let normal = part(&source).adapter().unwrap().unwrap();
+        assert!(create(&normal).is_ok());
     }
 
     // GL-66

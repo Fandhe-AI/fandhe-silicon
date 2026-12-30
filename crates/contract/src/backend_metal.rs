@@ -45914,6 +45914,41 @@ mod imp {
                     ],
                 );
             }
+
+            // CMD-63
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn drawn_pixels_start_at_a_nonzero_destination_offset() {
+                let device = graphics_device();
+                let pipeline = pipeline(&device);
+                let points = points_at(&device, 0.0);
+                for (width, height) in [(SIDE, SIDE), (1280, 720)] {
+                    let target = device
+                        .create_offscreen_target(width, height, PixelFormat::Rgba8Unorm)
+                        .expect("color target");
+                    let mut encoder = color_encoder(&device, &target);
+                    assert_eq!(
+                        device.draw_ex(&mut encoder, &pipeline, &points, 3, &[]),
+                        Ok(())
+                    );
+                    wait(&device, device.submit_render(encoder, &[]).expect("draw"));
+                    let byte_len = u64::from(width) * u64::from(height) * 4;
+                    for offset in [4, 256, 257] {
+                        let bytes = copied(&device, &target, byte_len, offset);
+                        assert_eq!(
+                            mismatch(
+                                &bytes,
+                                width as usize,
+                                height as usize,
+                                CLEARED,
+                                &[TRIANGLE]
+                            ),
+                            None,
+                            "{width}x{height} at {offset}"
+                        );
+                    }
+                }
+            }
         }
 
         /// 故障の差し込みを使う試験。
