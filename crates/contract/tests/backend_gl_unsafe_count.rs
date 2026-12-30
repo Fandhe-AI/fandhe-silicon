@@ -65,6 +65,14 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_gl/device/compute_dispatch.rs",
+        source: include_str!("../src/backend_gl/device/compute_dispatch.rs"),
+        expected: UnsafeCounts {
+            block: 1,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_gl/device/compute_pipelines.rs",
         source: include_str!("../src/backend_gl/device/compute_pipelines.rs"),
         expected: UnsafeCounts::ZERO,

@@ -7,7 +7,8 @@ use fandhe_silicon_core::capability_requirement::Requirement;
 use fandhe_silicon_core::device_descriptor::{DeviceDescriptor, RequiredLimitValue};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::limit_value::{
-    LimitValue, LimitValueQuery, XLIMIT_MAX_POINT_SIZE, XLIMIT_SUBGROUP_MIN_SIZE, XLIMIT_VALUE_KEYS,
+    __BACKEND_ARRAY_LAYOUT_CONSTRAINTS, LimitValue, LimitValueQuery, XLIMIT_MAX_POINT_SIZE,
+    XLIMIT_SUBGROUP_MIN_SIZE, XLIMIT_VALUE_KEYS,
 };
 use fandhe_silicon_core::memory::PAGEABLE_DEVICE_MEMORY;
 use fandhe_silicon_core::value_key::{
@@ -252,6 +253,7 @@ fn shapes_must_match_unless_the_limit_is_unlimited() {
         width: 9,
         height: 9,
     };
+    let array_layout = LimitValue::ArrayLayout(__BACKEND_ARRAY_LAYOUT_CONSTRAINTS[0].1);
     for (actual, required, ok) in [
         (LimitValue::Integer(9), integer, true),
         (LimitValue::Integer(9), extent, false),
@@ -261,6 +263,8 @@ fn shapes_must_match_unless_the_limit_is_unlimited() {
         (LimitValue::Float(9.0), extent, false),
         (LimitValue::Unlimited, integer, true),
         (LimitValue::Unlimited, extent, true),
+        (array_layout, integer, false),
+        (array_layout, extent, false),
     ] {
         let result = limits(&[(key, required)]).check_requirements(&with_values(&[(key, actual)]));
         if ok {

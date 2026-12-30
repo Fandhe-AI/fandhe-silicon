@@ -20,6 +20,7 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::__BackendSharedEncoderCloser;
 
 use super::bind_group::Bound;
+use super::device::CheckedRange;
 use super::transition::BufferUses;
 
 /// 記録した GL の命令 1 つ。
@@ -43,6 +44,14 @@ pub(super) enum Command {
     },
     /// `buffer` の `offset` から `size` バイトを 0 で埋める。
     ClearBuffer { buffer: u64, offset: u64, size: u64 },
+    /// `pipeline` を `ranges` の束縛で `groups` の数だけ走らせる。
+    ///
+    /// 使う物を持たないので、束縛するバッファごとの `Use` を前に、barrier を後ろに、一緒に足す。
+    Dispatch {
+        pipeline: u64,
+        ranges: Vec<CheckedRange>,
+        groups: [u32; 3],
+    },
     /// `set` の組の `first` 番から `count` 個の結果を、`buffer` の `offset` から 8 バイトずつ書く。
     ResolveQuerySet {
         set: u64,
@@ -63,8 +72,7 @@ pub(super) enum Command {
     /// 試験で、識別子のバッファを束縛する命令。
     #[cfg(test)]
     BindBuffer(u64),
-    /// 試験で、GL を呼ばずに使ったことだけを残す命令。
-    #[cfg(test)]
+    /// GL を呼ばずに、使ったことだけを残す命令。
     Use(Used),
 }
 
@@ -102,7 +110,7 @@ impl Command {
             Self::ClearBuffer { buffer, .. } | Self::BufferBarrier { buffer, .. } => {
                 Some(Used::Buffer(buffer))
             }
-            Self::TextureBarrier { .. } => None,
+            Self::TextureBarrier { .. } | Self::Dispatch { .. } => None,
             Self::CopyBuffer { src, dst, .. } => {
                 return [Some(Used::Buffer(src)), Some(Used::Buffer(dst))];
             }
@@ -116,7 +124,6 @@ impl Command {
             Self::Numbered(_) => None,
             #[cfg(test)]
             Self::BindBuffer(id) => Some(Used::Buffer(id)),
-            #[cfg(test)]
             Self::Use(used) => Some(used),
         };
         [one, None]

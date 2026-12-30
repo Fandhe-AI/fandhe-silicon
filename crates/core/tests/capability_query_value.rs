@@ -11,7 +11,8 @@ use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::limit_value::{
-    LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY, XLIMIT_VALUE_KEYS,
+    __BACKEND_ARRAY_LAYOUT_CONSTRAINTS, LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY,
+    XLIMIT_VALUE_KEYS,
 };
 use fandhe_silicon_core::strict_gate::StrictFeatureGate;
 use fandhe_silicon_core::stub_device::StubDevice;
@@ -68,8 +69,8 @@ impl Capabilities for Valued {
     }
 }
 
-/// 値を持つ 4 つの形（整数・幅と高さ・浮動小数・上限なし）。
-fn forms() -> [LimitValueQuery; 4] {
+/// 値を持つ 5 つの形（整数・幅と高さ・浮動小数・上限なし・配列の配置の制約）。
+fn forms() -> [LimitValueQuery; 5] {
     [
         LimitValueQuery::with_value(CapabilityLevel::S1, None, LimitValue::Integer(64)).unwrap(),
         LimitValueQuery::with_value(
@@ -93,13 +94,19 @@ fn forms() -> [LimitValueQuery; 4] {
             LimitValue::Unlimited,
         )
         .unwrap(),
+        LimitValueQuery::with_value(
+            CapabilityLevel::S2,
+            None,
+            LimitValue::ArrayLayout(__BACKEND_ARRAY_LAYOUT_CONSTRAINTS[0].1),
+        )
+        .unwrap(),
     ]
 }
 
 #[test]
 fn default_query_value_is_unlisted() {
     assert_eq!(LIMIT_VALUE_KEYS.len(), 57);
-    assert_eq!(XLIMIT_VALUE_KEYS.len(), 48);
+    assert_eq!(XLIMIT_VALUE_KEYS.len(), 65);
     for key in LIMIT_VALUE_KEYS.iter().chain(XLIMIT_VALUE_KEYS) {
         assert_eq!(
             Plain.query_value(*key),
@@ -276,7 +283,7 @@ fn disagreements<D: Capabilities + ?Sized>(dev: &D) -> Vec<ValueKey> {
 
 /// 段階・理由・根拠の組が異なる 9 つの行。
 fn rows() -> [LimitValueQuery; 9] {
-    let [s1, s2, s3, s6] = forms();
+    let [s1, s2, s3, s6, _] = forms();
     [
         s1,
         s2,

@@ -6,6 +6,7 @@
 use crate::capability::{CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId};
 use crate::error::{ContractError, UnsupportedReason};
 use crate::value_key::ValueKey;
+use std::num::NonZeroU64;
 
 /// `xlimit:subgroup_min_size` の値の鍵。
 pub const XLIMIT_SUBGROUP_MIN_SIZE: ValueKey = ValueKey("xlimit:subgroup_min_size");
@@ -176,6 +177,57 @@ pub const XLIMIT_MAX_LINEAR_MESH_DISPATCH_WORKGROUPS: ValueKey =
 pub const XLIMIT_MAX_DESCRIPTOR_HEAP_ENTRIES: ValueKey =
     ValueKey("xlimit:max_descriptor_heap_entries");
 
+/// `xlimit:array_layout_int2` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_INT2: ValueKey = ValueKey("xlimit:array_layout_int2");
+
+/// `xlimit:array_layout_uint2` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_UINT2: ValueKey = ValueKey("xlimit:array_layout_uint2");
+
+/// `xlimit:array_layout_float4_e2m1` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_FLOAT4_E2M1: ValueKey = ValueKey("xlimit:array_layout_float4_e2m1");
+
+/// `xlimit:array_layout_int4` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_INT4: ValueKey = ValueKey("xlimit:array_layout_int4");
+
+/// `xlimit:array_layout_uint4` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_UINT4: ValueKey = ValueKey("xlimit:array_layout_uint4");
+
+/// `xlimit:array_layout_float8_e5m2` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_FLOAT8_E5M2: ValueKey = ValueKey("xlimit:array_layout_float8_e5m2");
+
+/// `xlimit:array_layout_float8_e4m3` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_FLOAT8_E4M3: ValueKey = ValueKey("xlimit:array_layout_float8_e4m3");
+
+/// `xlimit:array_layout_int8` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_INT8: ValueKey = ValueKey("xlimit:array_layout_int8");
+
+/// `xlimit:array_layout_uint8` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_UINT8: ValueKey = ValueKey("xlimit:array_layout_uint8");
+
+/// `xlimit:array_layout_float16` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_FLOAT16: ValueKey = ValueKey("xlimit:array_layout_float16");
+
+/// `xlimit:array_layout_bfloat16` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_BFLOAT16: ValueKey = ValueKey("xlimit:array_layout_bfloat16");
+
+/// `xlimit:array_layout_int16` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_INT16: ValueKey = ValueKey("xlimit:array_layout_int16");
+
+/// `xlimit:array_layout_uint16` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_UINT16: ValueKey = ValueKey("xlimit:array_layout_uint16");
+
+/// `xlimit:array_layout_float32` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_FLOAT32: ValueKey = ValueKey("xlimit:array_layout_float32");
+
+/// `xlimit:array_layout_int32` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_INT32: ValueKey = ValueKey("xlimit:array_layout_int32");
+
+/// `xlimit:array_layout_uint32` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_UINT32: ValueKey = ValueKey("xlimit:array_layout_uint32");
+
+/// `xlimit:array_layout_float8_ue8m0` の値の鍵。
+pub const XLIMIT_ARRAY_LAYOUT_FLOAT8_UE8M0: ValueKey = ValueKey("xlimit:array_layout_float8_ue8m0");
+
 /// `downlevel:SHADER_MODEL_SM2` の鍵。
 pub const DOWNLEVEL_SHADER_MODEL_SM2: FeatureId = FeatureId("downlevel:SHADER_MODEL_SM2");
 
@@ -191,7 +243,7 @@ pub const HOST_TEXTURE_COPY: FeatureId = FeatureId("cap:HOST_TEXTURE_COPY");
 /// `cap:SHADER_INDEX_64BIT` の鍵。
 pub const SHADER_INDEX_64BIT: FeatureId = FeatureId("cap:SHADER_INDEX_64BIT");
 
-/// `xlimit:` で始まる値の鍵の一覧（48 件）。鍵は互いに異なる。
+/// `xlimit:` で始まる値の鍵の一覧（65 件）。鍵は互いに異なる。
 ///
 /// # Examples
 ///
@@ -200,7 +252,7 @@ pub const SHADER_INDEX_64BIT: FeatureId = FeatureId("cap:SHADER_INDEX_64BIT");
 ///     LIMIT_CAPABILITY_KEYS, SHADER_MODEL_KEYS, XLIMIT_VALUE_KEYS,
 /// };
 ///
-/// assert_eq!(XLIMIT_VALUE_KEYS.len(), 48);
+/// assert_eq!(XLIMIT_VALUE_KEYS.len(), 65);
 /// assert_eq!(SHADER_MODEL_KEYS.len(), 3);
 /// assert_eq!(LIMIT_CAPABILITY_KEYS.len(), 2);
 /// assert_eq!(XLIMIT_VALUE_KEYS[0].0, "xlimit:subgroup_min_size");
@@ -254,6 +306,23 @@ pub const XLIMIT_VALUE_KEYS: &[ValueKey] = &[
     XLIMIT_MAX_LINEAR_DISPATCH_WORKGROUPS,
     XLIMIT_MAX_LINEAR_MESH_DISPATCH_WORKGROUPS,
     XLIMIT_MAX_DESCRIPTOR_HEAP_ENTRIES,
+    XLIMIT_ARRAY_LAYOUT_INT2,
+    XLIMIT_ARRAY_LAYOUT_UINT2,
+    XLIMIT_ARRAY_LAYOUT_FLOAT4_E2M1,
+    XLIMIT_ARRAY_LAYOUT_INT4,
+    XLIMIT_ARRAY_LAYOUT_UINT4,
+    XLIMIT_ARRAY_LAYOUT_FLOAT8_E5M2,
+    XLIMIT_ARRAY_LAYOUT_FLOAT8_E4M3,
+    XLIMIT_ARRAY_LAYOUT_INT8,
+    XLIMIT_ARRAY_LAYOUT_UINT8,
+    XLIMIT_ARRAY_LAYOUT_FLOAT16,
+    XLIMIT_ARRAY_LAYOUT_BFLOAT16,
+    XLIMIT_ARRAY_LAYOUT_INT16,
+    XLIMIT_ARRAY_LAYOUT_UINT16,
+    XLIMIT_ARRAY_LAYOUT_FLOAT32,
+    XLIMIT_ARRAY_LAYOUT_INT32,
+    XLIMIT_ARRAY_LAYOUT_UINT32,
+    XLIMIT_ARRAY_LAYOUT_FLOAT8_UE8M0,
 ];
 
 /// `downlevel:SHADER_MODEL_*` の段階の鍵の一覧（3 件）。鍵は互いに異なる。
@@ -265,6 +334,128 @@ pub const SHADER_MODEL_KEYS: &[FeatureId] = &[
 
 /// `cap:` で始まる段階の鍵の一覧（2 件）。鍵は互いに異なる。
 pub const LIMIT_CAPABILITY_KEYS: &[FeatureId] = &[HOST_TEXTURE_COPY, SHADER_INDEX_64BIT];
+
+/// 配列の配置の制約の組で、欄は非公開。
+///
+/// ```compile_fail,E0451
+/// use fandhe_silicon_core::limit_value::ArrayLayoutConstraint;
+/// use std::num::NonZeroU64;
+/// let _ = ArrayLayoutConstraint {
+///     min_rank: 0,
+///     max_rank: 1,
+///     extent_multiple: NonZeroU64::MIN,
+///     stride_multiple: NonZeroU64::MIN,
+///     offset_multiple: NonZeroU64::MIN,
+///     allows_block_scaling: false,
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrayLayoutConstraint {
+    min_rank: u32,
+    max_rank: u32,
+    extent_multiple: NonZeroU64,
+    stride_multiple: NonZeroU64,
+    offset_multiple: NonZeroU64,
+    allows_block_scaling: bool,
+}
+
+impl ArrayLayoutConstraint {
+    /// rank の下限を返す。
+    #[must_use]
+    pub const fn min_rank(&self) -> u32 {
+        self.min_rank
+    }
+
+    /// rank の上限を返す。
+    #[must_use]
+    pub const fn max_rank(&self) -> u32 {
+        self.max_rank
+    }
+
+    /// extent の倍数を返す。
+    #[must_use]
+    pub const fn extent_multiple(&self) -> NonZeroU64 {
+        self.extent_multiple
+    }
+
+    /// stride の倍数を返す。
+    #[must_use]
+    pub const fn stride_multiple(&self) -> NonZeroU64 {
+        self.stride_multiple
+    }
+
+    /// offset の倍数を返す。
+    #[must_use]
+    pub const fn offset_multiple(&self) -> NonZeroU64 {
+        self.offset_multiple
+    }
+
+    /// block scaling を持てるかを返す。
+    #[must_use]
+    pub const fn allows_block_scaling(&self) -> bool {
+        self.allows_block_scaling
+    }
+}
+
+/// 組を作る。定数の初期化でだけ呼び、合わない値はビルドを止める。
+const fn array_layout_constraint(
+    min_rank: u32,
+    max_rank: u32,
+    extent_multiple: u64,
+    stride_multiple: u64,
+    offset_multiple: u64,
+    allows_block_scaling: bool,
+) -> ArrayLayoutConstraint {
+    if min_rank > max_rank || max_rank > 16 {
+        panic!("array layout constraint: rank range is invalid");
+    }
+    let (Some(extent_multiple), Some(stride_multiple), Some(offset_multiple)) = (
+        NonZeroU64::new(extent_multiple),
+        NonZeroU64::new(stride_multiple),
+        NonZeroU64::new(offset_multiple),
+    ) else {
+        panic!("array layout constraint: multiple must not be zero");
+    };
+    ArrayLayoutConstraint {
+        min_rank,
+        max_rank,
+        extent_multiple,
+        stride_multiple,
+        offset_multiple,
+        allows_block_scaling,
+    }
+}
+
+const ARRAY_LAYOUT_ROW_A: ArrayLayoutConstraint =
+    array_layout_constraint(1, 16, 32, 512, 128, true);
+const ARRAY_LAYOUT_ROW_B: ArrayLayoutConstraint =
+    array_layout_constraint(1, 16, 32, 256, 128, true);
+const ARRAY_LAYOUT_ROW_C: ArrayLayoutConstraint =
+    array_layout_constraint(1, 16, 32, 128, 128, true);
+const ARRAY_LAYOUT_ROW_D: ArrayLayoutConstraint = array_layout_constraint(0, 16, 1, 1, 1, true);
+const ARRAY_LAYOUT_ROW_E: ArrayLayoutConstraint = array_layout_constraint(0, 16, 1, 1, 2, false);
+const ARRAY_LAYOUT_ROW_F: ArrayLayoutConstraint = array_layout_constraint(0, 16, 1, 1, 4, false);
+
+/// 背後実装だけが使う。device の問合せの答えではない。
+#[doc(hidden)]
+pub const __BACKEND_ARRAY_LAYOUT_CONSTRAINTS: &[(ValueKey, ArrayLayoutConstraint)] = &[
+    (XLIMIT_ARRAY_LAYOUT_INT2, ARRAY_LAYOUT_ROW_A),
+    (XLIMIT_ARRAY_LAYOUT_UINT2, ARRAY_LAYOUT_ROW_A),
+    (XLIMIT_ARRAY_LAYOUT_FLOAT4_E2M1, ARRAY_LAYOUT_ROW_B),
+    (XLIMIT_ARRAY_LAYOUT_INT4, ARRAY_LAYOUT_ROW_B),
+    (XLIMIT_ARRAY_LAYOUT_UINT4, ARRAY_LAYOUT_ROW_B),
+    (XLIMIT_ARRAY_LAYOUT_FLOAT8_E5M2, ARRAY_LAYOUT_ROW_C),
+    (XLIMIT_ARRAY_LAYOUT_FLOAT8_E4M3, ARRAY_LAYOUT_ROW_C),
+    (XLIMIT_ARRAY_LAYOUT_INT8, ARRAY_LAYOUT_ROW_D),
+    (XLIMIT_ARRAY_LAYOUT_UINT8, ARRAY_LAYOUT_ROW_D),
+    (XLIMIT_ARRAY_LAYOUT_FLOAT16, ARRAY_LAYOUT_ROW_E),
+    (XLIMIT_ARRAY_LAYOUT_BFLOAT16, ARRAY_LAYOUT_ROW_E),
+    (XLIMIT_ARRAY_LAYOUT_INT16, ARRAY_LAYOUT_ROW_E),
+    (XLIMIT_ARRAY_LAYOUT_UINT16, ARRAY_LAYOUT_ROW_E),
+    (XLIMIT_ARRAY_LAYOUT_FLOAT32, ARRAY_LAYOUT_ROW_F),
+    (XLIMIT_ARRAY_LAYOUT_INT32, ARRAY_LAYOUT_ROW_F),
+    (XLIMIT_ARRAY_LAYOUT_UINT32, ARRAY_LAYOUT_ROW_F),
+];
 
 /// 上限の値。外の crate からは、ワイルドカードの腕の無い `match` は書けない。
 ///
@@ -297,6 +488,7 @@ pub const LIMIT_CAPABILITY_KEYS: &[FeatureId] = &[HOST_TEXTURE_COPY, SHADER_INDE
 ///         LimitValue::Extent { .. } => 1,
 ///         LimitValue::Float(_) => 2,
 ///         LimitValue::Unlimited => 3,
+///         LimitValue::ArrayLayout(_) => 4,
 ///     }
 /// }
 /// ```
@@ -316,6 +508,8 @@ pub enum LimitValue {
     Float(f32),
     /// 上限が無いことを表す。数の値を持たない。
     Unlimited,
+    /// 配列の配置の制約の組。
+    ArrayLayout(ArrayLayoutConstraint),
 }
 
 /// 上限の問合せの結果。段階・非対応の理由・根拠・値の組で、欄は非公開。

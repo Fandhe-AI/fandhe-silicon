@@ -3,7 +3,9 @@
 use fandhe_silicon_core::capability::{CapabilityEvidence, CapabilityLevel, CapabilityQuery};
 use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
-use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
+use fandhe_silicon_core::limit_value::{
+    __BACKEND_ARRAY_LAYOUT_CONSTRAINTS, LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY,
+};
 
 #[test]
 fn with_value_level_and_evidence_rules() {
@@ -67,6 +69,7 @@ fn with_value_keeps_every_form() {
             width: 0,
             height: 0,
         },
+        LimitValue::ArrayLayout(__BACKEND_ARRAY_LAYOUT_CONSTRAINTS[0].1),
     ];
     for v in values {
         let q = LimitValueQuery::with_value(CapabilityLevel::S1, None, v).expect("通る");
