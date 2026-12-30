@@ -102,7 +102,7 @@ type ShaderSource = unsafe extern "system" fn(
     texts: *const *const c_char,
     lengths: *const i32,
 );
-/// `glGetShaderInfoLog`。
+/// `glGetShaderInfoLog`・`glGetProgramInfoLog`。
 type GetInfoLog =
     unsafe extern "system" fn(name: u32, capacity: i32, length: *mut i32, log: *mut c_char);
 /// `glAttachShader`。
@@ -726,6 +726,8 @@ pub(super) struct FunctionPointers {
     pub(super) get_programiv: GetStatus,
     /// `glDeleteProgram`。
     pub(super) delete_program: ByName,
+    /// `glGetProgramInfoLog`。
+    pub(super) get_program_info_log: GetInfoLog,
     /// `glFenceSync`。GL 3.2 または GLES 3.0 以上に在る。
     pub(super) fence_sync: FenceSync,
     /// `glGetSynciv`。在る版は `glFenceSync` と同じ。
@@ -1678,7 +1680,11 @@ impl<'c> Current<'c> {
     }
 
     /// `shaders` を順に付けてリンクし、成功したかを返す。失敗の扱いは `compile_shader` と同じ。
-    pub(super) fn link_program(&self, program: &Program, shaders: [&Shader; 2]) -> bool {
+    /// `shaders` が空なら、GL を呼ばずに `false`。
+    pub(super) fn link_program(&self, program: &Program, shaders: &[&Shader]) -> bool {
+        if shaders.is_empty() {
+            return false;
+        }
         for shader in shaders {
             match &self.calls {
                 // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、在る物でない名前はエラーになるだけ。
@@ -1694,6 +1700,43 @@ impl<'c> Current<'c> {
         }
         self.call_named(NamedCall::LinkProgram, program.0);
         self.succeeded(Status::Link, program.0)
+    }
+
+    /// `program` のリンクの記録を返す。上限と、記録が無いときの扱いは `shader_info_log` と同じ。
+    pub(super) fn program_info_log(&self, program: &Program) -> String {
+        // 終端の NUL の分を 1 バイト足す。
+        let mut buffer = [0_u8; MESSAGE_BODY_LIMIT + 1];
+        let mut reported = 0_i32;
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let Ok(capacity) = i32::try_from(buffer.len()) else {
+                    return String::new();
+                };
+                // SAFETY: context は current（`Current::new` の条件）。`reported` は書ける `i32` を 1 つ、第 4 引数は
+                // `capacity` バイトを書ける配列の先頭を指し、どちらも呼び出しの間生きている。GL は終端を含めて `capacity`
+                // バイトより多くは書かず、ポインタを残さない。書かれない分は 0 のままで、未初期化の読みは無い。
+                unsafe {
+                    (functions.0.get_program_info_log)(
+                        program.0.get(),
+                        capacity,
+                        &raw mut reported,
+                        buffer.as_mut_ptr().cast::<c_char>(),
+                    );
+                }
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                reported = simulation
+                    .answer(Call::Gl(GlCall::GetProgramInfoLog), program.0.to_string())
+                    .map_or(0, |value| {
+                        u32::try_from(value)
+                            .expect("a length fits in u32")
+                            .cast_signed()
+                    });
+                simulation.copy_info_log(&mut buffer);
+            }
+        }
+        bounded_log(&buffer, reported)
     }
 
     /// プログラムを消す。
@@ -3063,21 +3106,23 @@ mod tests {
         }
     }
 
-    /// `glGetShaderInfoLog` の模擬。`INFO_LOG` の記録を `log` へ書き、長さを `length` へ書く。
+    /// `glGetShaderInfoLog`（`K` = 1）・`glGetProgramInfoLog`（`K` = 2）の模擬。`INFO_LOG` の記録を `log` へ書き、
+    /// 長さを `length` へ書く。
     ///
     /// # Safety
     ///
     /// `length` は書き込める `i32` を 1 つ指し、`log` は `capacity` バイトを書き込めること。
-    unsafe extern "system" fn info_log_of(
+    unsafe extern "system" fn info_log_of<const K: u32>(
         name: u32,
         capacity: i32,
         length: *mut i32,
         log: *mut c_char,
     ) {
-        receive(format!("info log {name} {capacity}"));
+        receive(format!("info log {K} {name} {capacity}"));
         let (text, reported) = INFO_LOG.get();
         let written = text.len().min(usize::try_from(capacity).unwrap());
-        // SAFETY: `Current::shader_info_log` だけが呼び、生きている `i32` 1 つと `capacity` バイトの配列を渡す。
+        // SAFETY: `Current::shader_info_log`・`program_info_log` だけが呼び、生きている `i32` 1 つと `capacity`
+        // バイトの配列を渡す。
         // 書くのは `capacity` 以下で、写し元は別の領域。
         unsafe {
             std::ptr::copy_nonoverlapping(text.as_ptr(), log.cast::<u8>(), written);
@@ -3408,12 +3453,13 @@ mod tests {
                 compile_shader: by_name_of::<1>,
                 get_shaderiv: status_of::<1>,
                 delete_shader: by_name_of::<2>,
-                get_shader_info_log: info_log_of,
+                get_shader_info_log: info_log_of::<1>,
                 create_program: create_program_of,
                 attach_shader: attach_shader_of,
                 link_program: by_name_of::<3>,
                 get_programiv: status_of::<2>,
                 delete_program: by_name_of::<4>,
+                get_program_info_log: info_log_of::<2>,
                 fence_sync: fence_sync_of,
                 get_synciv: sync_status_of,
                 client_wait_sync: client_wait_sync_of,
@@ -4016,7 +4062,7 @@ mod tests {
         // 後ろに続くバイトは渡らない。
         assert!(gl.compile_shader(&vertex, &"void main() {}x"[..14]));
         assert!(gl.compile_shader(&fragment, ""));
-        assert!(gl.link_program(&program, [&vertex, &fragment]));
+        assert!(gl.link_program(&program, &[&vertex, &fragment]));
         gl.delete_shader(fragment);
         gl.delete_shader(vertex);
         gl.delete_program(program);
@@ -4057,11 +4103,47 @@ mod tests {
             RECEIVED.take(),
             [
                 "create shader 0x91B9",
-                "info log 21 4097",
-                "info log 21 4097",
-                "info log 21 4097",
+                "info log 1 21 4097",
+                "info log 1 21 4097",
+                "info log 1 21 4097",
             ]
         );
+    }
+
+    // プログラムの記録は、プログラムの側の関数で同じように読む。
+    #[test]
+    fn the_driver_program_log_is_read_up_to_the_reported_length() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(23);
+        let program = gl.create_program().unwrap();
+        for (reported, expected) in [(3, "0:1"), (0, ""), (-1, "")] {
+            INFO_LOG.set((b"0:1 rest", reported));
+            assert_eq!(gl.program_info_log(&program), expected, "{reported}");
+        }
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "info log 2 23 4097",
+                "info log 2 23 4097",
+                "info log 2 23 4097",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_simulated_program_log_is_returned_for_the_program() {
+        let call = Call::Gl(GlCall::GetProgramInfoLog);
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateProgram), &[23])
+            .answering(call, &[3])
+            .with_info_log(b"0:1 rest");
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let program = gl.create_program().unwrap();
+        assert_eq!(gl.program_info_log(&program), "0:1");
+        let log = simulation.log();
+        let last = log.last().unwrap();
+        assert_eq!((last.call, last.args.as_str()), (call, "23"));
     }
 
     // 返る長さは信じず、置き換え文字で伸びても上限のバイト数を超えない。
@@ -4095,7 +4177,7 @@ mod tests {
         for (status, succeeded) in [(Some(1), true), (Some(0), false), (None, false)] {
             INTEGER.set(status);
             assert_eq!(gl.compile_shader(&shaders[0], ""), succeeded, "{status:?}");
-            let linked = gl.link_program(&program, [&shaders[0], &shaders[1]]);
+            let linked = gl.link_program(&program, &[&shaders[0], &shaders[1]]);
             assert_eq!(linked, succeeded, "{status:?}");
         }
     }
@@ -4964,8 +5046,8 @@ mod tests {
         assert!(!gl.compile_shader(&fragment, "c"));
         let program = gl.create_program().unwrap();
         assert_eq!(gl.create_program(), None);
-        assert!(gl.link_program(&program, [&vertex, &fragment]));
-        assert!(!gl.link_program(&program, [&fragment, &vertex]));
+        assert!(gl.link_program(&program, &[&vertex, &fragment]));
+        assert!(!gl.link_program(&program, &[&fragment, &vertex]));
         gl.delete_program(program);
         gl.delete_shader(vertex);
         let calls: Vec<String> = simulation
@@ -5053,7 +5135,21 @@ mod tests {
         let shader = gl.create_shader(ShaderStage::Vertex).unwrap();
         let program = gl.create_program().unwrap();
         assert!(!gl.compile_shader(&shader, ""));
-        assert!(!gl.link_program(&program, [&shader, &shader]));
+        assert!(!gl.link_program(&program, &[&shader, &shader]));
         assert_eq!(simulation.unused_failures(), Vec::<Failure>::new());
+    }
+
+    #[test]
+    fn a_program_without_shaders_is_not_linked() {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateProgram), &[81])
+            .answering(Call::Gl(GlCall::GetProgramiv), &[1]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let program = gl.create_program().unwrap();
+        let (linked, logged) = simulation.during(|| gl.link_program(&program, &[]));
+        assert!(!linked);
+        assert!(logged.is_empty());
+        // 成否の答えは、問い合わせていないので残る。
+        assert_eq!(simulation.unused_answers().len(), 1);
     }
 }

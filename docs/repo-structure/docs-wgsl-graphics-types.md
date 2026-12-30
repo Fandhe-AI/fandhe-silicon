@@ -24,6 +24,7 @@
 ├── docs/multiview-types.md  # multiview の view のマスクの型の所在（TASK-2203）
 ├── docs/multisample-state-types.md  # マルチサンプルの状態の型と検査の関数の所在（TASK-2231）
 ├── docs/vertex-format-types.md  # 頂点形式の型と表の所在（TASK-2210）
+├── docs/parity-vertex-reference.md  # 頂点形式の値の CPU の参照の所在と確かめ（TASK-2212）
 ├── docs/vertex-layout-types.md  # 頂点バッファの配置の型と検査の関数の所在（TASK-2211）
 ├── docs/blend-state-types.md  # ブレンドの状態の型と検査の関数の所在（TASK-2236）
 ├── docs/render-pass-descriptor.md  # 描画パスの記述子の型の所在（TASK-2251）
