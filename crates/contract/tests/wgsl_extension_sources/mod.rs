@@ -137,7 +137,8 @@ pub const ENABLE_SOURCES: [EnableSource; 14] = [
 
 /// 入口点から届かない `binding_array` の変数 1 つを、種類ごとに持つソース。
 ///
-/// 変数の名前は、どれも `t`。
+/// 変数の名前は、どれも `t`。`var<uniform>` と `var<storage, read>` の行も要素をテクスチャにするのは、検証が
+/// どちらの空間の `binding_array` にも資源の要素だけを受けるため。
 pub const BINDING_ARRAY_SOURCES: [(BindingArrayElement, &str); 5] = [
     (
         BindingArrayElement::SampledTexture,
