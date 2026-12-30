@@ -87,6 +87,12 @@ WGL の context はデスクトップの GL なので、記述子の `gl.gles_mi
 | ---- | ---------------- |
 | 記述子の `gl.debug_fns` は部品の列挙に届く。`ForceEnabled` は、GPU の名前が `mali` を含むか読めなければ、device の作成が `Unsupported` | `forced_debug_functions_open_no_device_on_mali_or_an_unnamed_gpu` |
 
+## fence の動作の指定（TASK-2609 のポインタ）
+
+| 事実 | 確かめ方（試験） |
+| ---- | ---------------- |
+| 記述子の `gl.fence_behavior` は部品に届く。`AutoFinish` は、device の作成が `Unsupported` | `an_auto_finish_fence_opens_no_device` |
+
 ## Win32 と WGL の宣言
 
 `crates/contract/src/backend_gl/wgl/system.rs` にある。Windows の target だけでコンパイルし、試験は無い（`make gl-windows-clippy` は型検査だけ）。次は、コードの形の説明。

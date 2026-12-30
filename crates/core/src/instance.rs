@@ -1,5 +1,5 @@
 //! instance と adapter の trait と、その値の型を持つ（TASK-2967）。
-//! `InstanceDescriptor` と、その欄の型（`MemoryBudgetThresholds`・`ShaderLogOptions`・`GlBackendOptions`・`Gles3MinorVersion`・`GlDebugFns`）は
+//! `InstanceDescriptor` と、その欄の型（`MemoryBudgetThresholds`・`ShaderLogOptions`・`GlBackendOptions`・`Gles3MinorVersion`・`GlDebugFns`・`GlFenceBehavior`）は
 //! 値を持つだけで、背後実装を呼ぶ動きは持たない。
 //! trait の `Instance`・`Adapter` は結果をコールバックで受ける口で、feature の条件なしで公開される。
 //! その場で結果を返す `SyncInstance`・`SyncAdapter` と `AdapterList` は feature `sync-request` の裏にある。
@@ -158,12 +158,25 @@ pub enum GlDebugFns {
     Disabled,
 }
 
+/// GL の背後実装の fence の動作の指定（TASK-2609 のポインタ）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GlFenceBehavior {
+    /// GL の sync object で投入の完了を確かめる。
+    #[default]
+    Normal,
+    /// GL の背後実装は、この指定の device の作成を `ContractError::Unsupported` にする。
+    AutoFinish,
+}
+
 /// GL の背後実装への指定。
 ///
 /// 外の crate は `default()` の後に欄へ代入して組み立てる。
 ///
 /// ```
-/// use fandhe_silicon_core::instance::{Gles3MinorVersion, GlBackendOptions, GlDebugFns};
+/// use fandhe_silicon_core::instance::{
+///     Gles3MinorVersion, GlBackendOptions, GlDebugFns, GlFenceBehavior,
+/// };
 ///
 /// let mut options = GlBackendOptions::default();
 /// assert_eq!(options.gles_minor_version, Gles3MinorVersion::Automatic);
@@ -172,16 +185,22 @@ pub enum GlDebugFns {
 /// assert_eq!(options.debug_fns, GlDebugFns::Auto);
 /// options.debug_fns = GlDebugFns::Disabled;
 /// assert_eq!(options.debug_fns, GlDebugFns::Disabled);
+/// assert_eq!(options.fence_behavior, GlFenceBehavior::Normal);
+/// options.fence_behavior = GlFenceBehavior::AutoFinish;
+/// assert_eq!(options.fence_behavior, GlFenceBehavior::AutoFinish);
 /// ```
 ///
 /// 構造体の式では作れない。
 ///
 /// ```compile_fail,E0639
-/// use fandhe_silicon_core::instance::{Gles3MinorVersion, GlBackendOptions, GlDebugFns};
+/// use fandhe_silicon_core::instance::{
+///     Gles3MinorVersion, GlBackendOptions, GlDebugFns, GlFenceBehavior,
+/// };
 ///
 /// let _options = GlBackendOptions {
 ///     gles_minor_version: Gles3MinorVersion::Automatic,
 ///     debug_fns: GlDebugFns::Auto,
+///     fence_behavior: GlFenceBehavior::Normal,
 /// };
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -191,6 +210,8 @@ pub struct GlBackendOptions {
     pub gles_minor_version: Gles3MinorVersion,
     /// 物の名前とグループを GL に渡す関数の使い方。既定は `Auto`。
     pub debug_fns: GlDebugFns,
+    /// 投入の完了の確かめ方。既定は `Normal`。
+    pub fence_behavior: GlFenceBehavior,
 }
 
 /// instance を作るときに渡す記述子。

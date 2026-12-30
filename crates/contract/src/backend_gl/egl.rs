@@ -1095,7 +1095,9 @@ fn part_from(
     });
     match context {
         Ok((context, api)) => {
-            let part = GlPart::new(context).with_debug_fns(options.debug_fns);
+            let part = GlPart::new(context)
+                .with_debug_fns(options.debug_fns)
+                .with_fence_behavior(options.fence_behavior);
             Ok(Arc::new(match api {
                 ClientApi::Desktop => part.on_desktop(options),
                 ClientApi::Es => part,
@@ -1168,7 +1170,7 @@ mod tests {
     use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
     use fandhe_silicon_core::diagnostic_message::LogKind;
     use fandhe_silicon_core::instance::{
-        GlDebugFns, Instance, MemoryBudgetThresholds, ShaderLogOptions,
+        GlDebugFns, GlFenceBehavior, Instance, MemoryBudgetThresholds, ShaderLogOptions,
     };
     #[cfg(feature = "sync-request")]
     use fandhe_silicon_core::{
@@ -3016,6 +3018,52 @@ mod tests {
         }
     }
 
+    /// `adapter` に、compute だけの device を作らせる。
+    fn create_compute(
+        adapter: &dyn AdapterPart,
+        flags: InstanceFlags,
+    ) -> Result<Box<dyn Device>, ContractError> {
+        let request = DeviceRequest {
+            backend: BackendKind::Gl,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        let context = PartContext {
+            flags,
+            memory_budget_thresholds: MemoryBudgetThresholds::default(),
+            shader_log: ShaderLogOptions::default(),
+        };
+        adapter.create_device(request, context)
+    }
+
+    // TASK-2609
+    #[test]
+    fn an_auto_finish_fence_of_the_descriptor_opens_no_device() {
+        for (apis, gl_version, shading) in [
+            (c"OpenGL OpenGL_ES", c"4.3", c"4.30"),
+            (c"OpenGL_ES", c"OpenGL ES 3.2", c"OpenGL ES GLSL ES 3.00"),
+        ] {
+            CLIENT_APIS.set(apis);
+            GL_VERSION_TEXT.set(gl_version);
+            SHADING_TEXT.set(shading);
+            let mut descriptor = InstanceDescriptor::default();
+            descriptor.gl.fence_behavior = GlFenceBehavior::AutoFinish;
+            let part = part_from(Ok(lasting_display()), descriptor.flags, &descriptor.gl)
+                .map_err(drop)
+                .unwrap();
+            let adapters = part.adapters().unwrap().adapters;
+            assert_eq!(adapters.len(), 1, "{apis:?}");
+            assert_eq!(
+                create_compute(&*adapters[0], descriptor.flags).err(),
+                Some(ContractError::Unsupported {
+                    op: "request(GL auto finish fence)",
+                    backend: BackendKind::Gl,
+                }),
+                "{apis:?}"
+            );
+        }
+    }
+
     // TASK-2609
     #[test]
     fn forced_debug_functions_of_the_descriptor_open_no_device_on_an_unnamed_gpu() {
@@ -3033,18 +3081,8 @@ mod tests {
                 .unwrap();
             let adapters = part.adapters().unwrap().adapters;
             assert_eq!(adapters.len(), 1, "{apis:?}");
-            let request = DeviceRequest {
-                backend: BackendKind::Gl,
-                profile: Profile::ComputeOnly,
-                ownership: DeviceOwnership::ProductIndependent,
-            };
-            let context = PartContext {
-                flags: descriptor.flags,
-                memory_budget_thresholds: MemoryBudgetThresholds::default(),
-                shader_log: ShaderLogOptions::default(),
-            };
             assert_eq!(
-                adapters[0].create_device(request, context).err(),
+                create_compute(&*adapters[0], descriptor.flags).err(),
                 Some(ContractError::Unsupported {
                     op: "request(forced GL debug functions)",
                     backend: BackendKind::Gl,

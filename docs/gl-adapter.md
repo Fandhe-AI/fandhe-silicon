@@ -22,6 +22,7 @@ GL の背後実装の adapter の列挙の所在と、模擬の部品で確か�
 | 能力の問合せと上限 | 鍵の問合せは理由 `NotSupported` の `Unsupported`、同期の組と値の問合せは `Unsupported`、上限はどれも 0 | `tests::the_adapter_answers_that_nothing_is_supported` |
 | 電力の好み | どの好みにも合わないと答える | `tests::the_adapter_fits_no_preference` |
 | device の作成 | adapter の context に [gl-device](gl-device.md) の device を作る。device の診断の名前は adapter の名前で、読めなかったときは空の文字列 | `tests::a_device_keeps_the_name_of_its_adapter`・`tests::a_device_of_an_unnamed_adapter_has_an_empty_name`・`tests::running_out_of_memory_ends_every_adapter_of_the_context` |
+| fence の動作の指定 | 記述子の `gl.fence_behavior` が `Normal` でなくても adapter は列挙する。その adapter の device の作成は、GL を呼ばずに `Unsupported` | `tests::an_auto_finish_fence_opens_no_device` |
 
 `BundledInstance::from_parts` に GL の部品と Metal の模擬の部品を渡した試験（`backend_gl::adapter::bundled_tests`）が示すこと。
 
