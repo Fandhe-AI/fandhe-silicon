@@ -721,5 +721,9 @@ required-features = ["wgsl"]
 name = "wgsl_validation_front"
 required-features = ["wgsl"]
 
+[[test]]
+name = "wgsl_extension_acceptance"
+required-features = ["wgsl"]
+
 [lints]
 workspace = true
