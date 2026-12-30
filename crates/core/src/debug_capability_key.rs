@@ -16,6 +16,11 @@ pub const CAPTURE_DEVICE: FeatureId = FeatureId("cap:CAPTURE_DEVICE");
 
 /// パイプラインごとのシェーダーの検証の指定を使えるかを問う鍵。
 ///
+/// Metal の背後実装は、device を開くときに検証を有効にした小さなパイプラインを 1 回作り、有効と読み戻せた
+/// device でだけ `S2` と答える。そのためには、利用する側がプログラムの起動の前に `MTL_SHADER_VALIDATION=1` を
+/// 付ける（基盤はこの変数を読まず、書かない）。指定したパイプラインにだけ効かせるには、Metal の説明のとおり
+/// `MTL_SHADER_VALIDATION_DEFAULT_STATE=none` も付ける。
+///
 /// 使えると答える device でも、指定した作成は、検証が有効にならなければエラーを返す。
 pub const PIPELINE_SHADER_VALIDATION: FeatureId = FeatureId("cap:PIPELINE_SHADER_VALIDATION");
 
