@@ -31,7 +31,7 @@ use super::adapter::GlPart;
 use super::context::{Held, MarkSource, SharedContext};
 use super::debug;
 use super::gl::{self, Current, HoldsCurrent};
-use super::message_store::MessageStore;
+use super::message_store::{LoggedPart, MessageStore};
 use super::version::enable_framebuffer_srgb;
 
 use self::creation::{
@@ -39,7 +39,7 @@ use self::creation::{
     needs_pbuffer,
 };
 use self::display::{DisplayCalls, OpenFailure, Route, WindowSystem, open_display, open_library};
-use self::messages::{COMMAND_BYTES, CONTROL_ATTRIBUTES, LoggedPart, TEXT_BYTES};
+use self::messages::{COMMAND_BYTES, CONTROL_ATTRIBUTES, TEXT_BYTES};
 use self::setup::{
     DisplayUses, Setup, SetupCalls, SetupFailure, SrgbFramebuffer, TierRules, set_up,
 };
@@ -132,6 +132,9 @@ type DebugMessageControl =
 
 /// `EGL_KHR_debug` で受けたメッセージと、破棄と終了の失敗の置き場。受け取る関数は値を運べないので、プロセスで 1 つ。
 static MESSAGES: MessageStore = MessageStore::new("EGL");
+
+/// surface と context の破棄と `eglTerminate` の失敗の置き場。どの instance の列挙も、旗に依らず取り出す。
+static FAILURES: MessageStore = MessageStore::new("EGL");
 
 thread_local! {
     /// このスレッドで、このモジュールが context を current にしたままか。
@@ -471,7 +474,7 @@ struct Initialized<'f, 'w> {
     functions: &'f Functions,
     uses: &'f DisplayUses,
     display: Display<'w>,
-    /// 破棄と終了の失敗を積む置き場。列挙が取り出さない（検証の旗が無い）なら `None`。
+    /// 破棄と終了の失敗を積む置き場。`prepare` が渡すまでは `None`。
     report: Option<&'static MessageStore>,
 }
 
@@ -919,10 +922,11 @@ impl<'f, 'w> EglDisplay<'f, 'w> {
 /// ウィンドウシステムへの接続は渡さない。display を得て context を作り、GL の関数の表を読み込む。
 /// 失敗は理由の文だけを返し、束ねた instance が GL を外して理由を残す。
 ///
-/// 検証の旗のときのメッセージの受け取りは、置き場も登録もプロセスで 1 つ。どの instance の列挙も置き場の全部を
-/// 取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。検証の旗で作った部品の、context と
-/// surface の破棄と `eglTerminate` の失敗も同じ置き場に積むので、後の列挙に出る。登録は、このプロセスのほかの EGL の
-/// 利用者の登録を置き換える。ほかの利用者が後で登録し直すと受け取りは止まり、この crate は気付かない。
+/// context と surface の破棄と `eglTerminate` の失敗は、旗に依らずプロセスで 1 つの置き場に積み、後の列挙に出る。
+///
+/// 検証の旗のときのメッセージの受け取りは、置き場も登録もプロセスで 1 つ。検証の旗の instance の列挙は置き場の全部を
+/// 取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。破棄と終了の失敗の置き場も同じで、
+/// 取り出した列挙の背後実装のものとは限らない。登録は、このプロセスのほかの EGL の利用者の登録を置き換える。ほかの利用者が後で登録し直すと受け取りは止まり、この crate は気付かない。
 /// 同じプロセスのほかの EGL の利用者の呼び出しのメッセージも受ける。
 ///
 /// 呼んだ側のスレッドと、このプロセスには、次のことが残る。
@@ -942,30 +946,38 @@ pub(super) fn part(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPar
     let logs = Functions::loaded()
         .map_err(ContractError::from)
         .and_then(|functions| enable_debug_output(functions, flags, &REGISTERED, &MESSAGES));
-    part_with_logs(logs, || open(None, flags), flags)
+    part_with_logs(
+        logs,
+        |failures| open(None, flags, failures),
+        flags,
+        &FAILURES,
+    )
 }
 
-/// 登録の結果と display から部品を作る。`logs` は、列挙へ渡すものがあるときの置き場。
+/// 登録の結果と display から部品を作る。`logs` は受けたメッセージの置き場で、`failures` は破棄の失敗の置き場。
+/// `display` には `failures` をそのまま渡し、積む側と列挙が取り出す側を同じ置き場にする。
 ///
-/// 登録が失敗なら display を得ずに、その理由を返す。置き場があれば、それを列挙へ渡す部品で包む。
+/// 登録が失敗なら display を得ずに、その理由を返す。部品は、置き場を列挙へ渡す部品で包む。
 fn part_with_logs(
     logs: Result<Option<&'static MessageStore>, ContractError>,
-    display: impl FnOnce() -> Result<EglDisplay<'static, 'static>, ContractError>,
+    display: impl FnOnce(&'static MessageStore) -> Result<EglDisplay<'static, 'static>, ContractError>,
     flags: InstanceFlags,
+    failures: &'static MessageStore,
 ) -> Result<Arc<dyn BackendPart>, String> {
     let (display, store) = match logs {
-        Ok(store) => (display(), store),
+        Ok(store) => (display(failures), store),
         Err(failure) => (Err(failure), None),
     };
     let part = part_from(display, flags)?;
-    Ok(match store {
-        Some(store) => Arc::new(LoggedPart { inner: part, store }),
-        None => part,
-    })
+    Ok(Arc::new(LoggedPart {
+        inner: part,
+        failures,
+        received: store,
+    }))
 }
 
-/// 検証の旗があれば、列挙へ渡す置き場（`store`）を返す。旗が無ければ `None`。client の拡張に `EGL_KHR_debug` があれば、
-/// メッセージを受け取る関数も登録する。拡張が無くても置き場を渡すのは、破棄と終了の失敗が積まれるため。
+/// 検証の旗があれば、受けたメッセージの置き場（`store`）を返す。旗が無ければ `None`。client の拡張に `EGL_KHR_debug` があれば、
+/// メッセージを受け取る関数も登録する。拡張が無くても置き場は返す。
 ///
 /// 登録はプロセスに 1 つで、このプロセスのほかの EGL の利用者が登録した関数は置き換わる。成功した後は呼び直さない。
 /// 登録の呼び出しが失敗したら、受け取らないまま進み、`store` に警告を 1 件ためて返す。関数を引けないときは失敗。
@@ -1082,35 +1094,33 @@ fn part_from(
 }
 
 /// EGL のライブラリを開き、display を得て、config を選ぶ。
-pub(super) fn open(
-    native: Option<NativeDisplay<'_>>,
+pub(super) fn open<'w>(
+    native: Option<NativeDisplay<'w>>,
     flags: InstanceFlags,
-) -> Result<EglDisplay<'static, '_>, ContractError> {
+    failures: &'static MessageStore,
+) -> Result<EglDisplay<'static, 'w>, ContractError> {
     /// プロセスで 1 つの表。
     static USES: DisplayUses = DisplayUses::new();
     let functions = Functions::loaded()?;
     let (route, display) = open_with(functions, native, flags)?;
     let rules = TierRules::new(cfg!(target_os = "android"), cfg!(target_env = "ohos"));
-    Ok(prepare(
-        functions, &USES, route, display, rules, flags, &MESSAGES,
-    )?)
+    Ok(prepare(functions, &USES, route, display, rules, failures)?)
 }
 
 /// `display` を初期化して config を選ぶ。失敗したら、初期化を取り消してから返す。
 ///
-/// 検証の旗があれば、破棄と終了の失敗を `store` に積む。旗が無ければ、列挙が取り出さないので積まない。
+/// 破棄と終了の失敗は `failures` に積む。
 fn prepare<'f, 'w>(
     functions: &'f Functions,
     uses: &'f DisplayUses,
     route: Route,
     display: Display<'w>,
     rules: TierRules,
-    flags: InstanceFlags,
-    store: &'static MessageStore,
+    failures: &'static MessageStore,
 ) -> Result<EglDisplay<'f, 'w>, SetupFailure> {
     let (mut initialized, version) = Initialized::new(functions, uses, display)?;
     // 後の段の失敗で終了するときの失敗も積むので、初期化の直後に渡す。
-    initialized.report = flags.contains(InstanceFlags::VALIDATION).then_some(store);
+    initialized.report = Some(failures);
     let setup = set_up(&initialized, version, rules)?;
     Ok(EglDisplay {
         initialized,
@@ -1669,15 +1679,13 @@ mod tests {
             raw: Handle(DISPLAY),
             _connection: PhantomData,
         };
-        let (flags, store) = (InstanceFlags::empty(), leaked_store());
         prepare(
             functions,
             uses,
             Route::Default,
             display,
             DESKTOP,
-            flags,
-            store,
+            leaked_store(),
         )
     }
 
@@ -1936,35 +1944,60 @@ mod tests {
 
     // GL-31
     #[test]
-    fn a_failed_termination_is_warned_only_with_the_validation_flag_even_without_a_context() {
-        for (flags, warned) in [
-            (InstanceFlags::empty(), false),
-            (InstanceFlags::DEBUG, false),
-            (InstanceFlags::VALIDATION, true),
+    fn a_failed_termination_is_warned_even_without_a_context() {
+        let (functions, uses) = (functions(None), DisplayUses::new());
+        let store = leaked_store();
+        let display = Display {
+            raw: Handle(DISPLAY),
+            _connection: PhantomData,
+        };
+        // config が選べないので、初期化した display をその場で終了する。
+        CHOSEN.set((ptr::null_mut(), 0));
+        TERMINATE_FAILS.set(true);
+        let prepared = prepare(&functions, &uses, Route::Default, display, DESKTOP, store);
+        assert!(prepared.is_err());
+        let warning = (LogKind::Warning, "eglTerminate failed: 0x3003".to_owned());
+        assert_eq!(store.take(), [warning]);
+        assert_eq!(ERROR.get(), EGL_SUCCESS);
+    }
+
+    // GL-31
+    #[cfg(feature = "sync-request")]
+    #[test]
+    fn the_display_is_given_the_store_that_the_part_hands_over() {
+        let failures = leaked_store();
+        let part = part_with_logs(
+            Ok(None),
+            |given| {
+                given.warn("eglTerminate failed: 0x3003".to_owned());
+                Ok(lasting_display())
+            },
+            InstanceFlags::empty(),
+            failures,
+        )
+        .map_err(drop)
+        .unwrap();
+        let warning = (LogKind::Warning, "eglTerminate failed: 0x3003".to_owned());
+        assert_eq!(part.take_logs(), [warning]);
+    }
+
+    // GL-31
+    #[cfg(feature = "sync-request")]
+    #[test]
+    fn a_part_hands_over_the_teardown_warnings_with_or_without_the_validation_flag() {
+        for flags in [
+            InstanceFlags::empty(),
+            InstanceFlags::DEBUG,
+            InstanceFlags::VALIDATION,
         ] {
-            let (functions, uses) = (functions(None), DisplayUses::new());
-            let store = leaked_store();
-            let display = Display {
-                raw: Handle(DISPLAY),
-                _connection: PhantomData,
-            };
-            // config が選べないので、初期化した display をその場で終了する。
-            CHOSEN.set((ptr::null_mut(), 0));
-            TERMINATE_FAILS.set(true);
-            let prepared = prepare(
-                &functions,
-                &uses,
-                Route::Default,
-                display,
-                DESKTOP,
-                flags,
-                store,
-            );
-            assert!(prepared.is_err());
+            let failures = leaked_store();
+            failures.warn("eglTerminate failed: 0x3003".to_owned());
+            let part = part_with_logs(Ok(None), |_| Ok(lasting_display()), flags, failures)
+                .map_err(drop)
+                .unwrap();
             let warning = (LogKind::Warning, "eglTerminate failed: 0x3003".to_owned());
-            let expected: Vec<_> = warned.then_some(warning).into_iter().collect();
-            assert_eq!(store.take(), expected, "{flags:?}");
-            assert_eq!(ERROR.get(), EGL_SUCCESS, "{flags:?}");
+            assert_eq!(part.take_logs(), [warning], "{flags:?}");
+            assert_eq!(part.take_logs(), [], "{flags:?}");
         }
     }
 
@@ -2344,8 +2377,9 @@ mod tests {
         let store = leaked_store();
         let part = part_with_logs(
             Ok(Some(store)),
-            || Ok(lasting_display()),
+            |_| Ok(lasting_display()),
             InstanceFlags::VALIDATION,
+            leaked_store(),
         )
         .map_err(drop)
         .unwrap();
@@ -2724,7 +2758,8 @@ mod tests {
         let ctor = |_: &InstanceDescriptor| {
             Ok(Arc::new(LoggedPart {
                 inner: Arc::new(Empty),
-                store: &MESSAGES,
+                failures: leaked_store(),
+                received: Some(&MESSAGES),
             }) as Arc<dyn BackendPart>)
         };
         let mut descriptor = InstanceDescriptor::default();
@@ -2787,8 +2822,9 @@ mod tests {
             store.push(0x3000, None, 0x33BB, None);
             let part = part_with_logs(
                 Ok(given.then_some(store)),
-                || Ok(lasting_display()),
+                |_| Ok(lasting_display()),
                 InstanceFlags::VALIDATION,
+                leaked_store(),
             )
             .map_err(drop)
             .unwrap();
@@ -2809,8 +2845,9 @@ mod tests {
         );
         let reason = part_with_logs(
             logs,
-            || panic!("the display is not opened"),
+            |_| panic!("the display is not opened"),
             InstanceFlags::VALIDATION,
+            leaked_store(),
         )
         .map(drop)
         .unwrap_err();
@@ -2825,8 +2862,9 @@ mod tests {
         let store = leaked_store();
         let reason = part_with_logs(
             Ok(Some(store)),
-            || Err(ContractError::DeviceUnavailable("no display".into())),
+            |_| Err(ContractError::DeviceUnavailable("no display".into())),
             InstanceFlags::VALIDATION,
+            leaked_store(),
         )
         .map(drop)
         .unwrap_err();
@@ -2892,6 +2930,7 @@ mod tests {
         use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode};
 
         use super::super::{open, part};
+        use super::leaked_store;
         use crate::backend_gl::debug;
         use crate::instance::part::{AdapterPart, BackendPart, PartContext, PartList};
 
@@ -3182,7 +3221,7 @@ mod tests {
         #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
         fn a_real_gl_context_registers_the_debug_callback_and_releases_it() {
             let flags = InstanceFlags::VALIDATION;
-            let display = open(None, flags).expect("display");
+            let display = open(None, flags, leaked_store()).expect("display");
             let context = display.into_context(flags).expect("context");
             let mut context = context.into_shared().expect("shared context");
             debug::receive_messages(&mut context, flags).expect("release");

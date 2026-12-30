@@ -18,6 +18,7 @@ use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as WindowsLi
 
 use super::super::context::{Held, MarkSource, SharedContext};
 use super::super::gl::{self, Current, HoldsCurrent, load::is_function_address};
+use super::super::message_store::MessageStore;
 use super::super::version::enable_framebuffer_srgb;
 use super::context::{
     ContextCalls, DESCRIPTOR_SIZE, ExtensionCalls, PixelFormatDescriptor, PooledContext,
@@ -372,6 +373,10 @@ impl ContextCalls for SystemCalls {
         succeeded(unsafe { (self.0.make_current)(handle(dc), handle(context)) })
     }
 
+    fn failures(&self) -> &'static MessageStore {
+        &super::FAILURES
+    }
+
     fn delete_context(&self, context: NonZeroUsize) -> Result<(), String> {
         // SAFETY: `context` はこの実装が作った値で、1 回だけ消す（`OwnedContext`）。ほかのスレッドで current の context を
         // 渡した場合は、失敗が返る（Microsoft の `wglDeleteContext` の頁）。
@@ -549,5 +554,6 @@ fn open_shared_context(flags: InstanceFlags) -> Result<SharedContext, ContractEr
 pub(in super::super) fn part(
     descriptor: &InstanceDescriptor,
 ) -> Result<Arc<dyn BackendPart>, String> {
-    super::part_of(open_shared_context(descriptor.flags), descriptor.flags)
+    let context = open_shared_context(descriptor.flags);
+    super::part_of(context, descriptor.flags, &super::FAILURES)
 }

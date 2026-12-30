@@ -18,6 +18,7 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 use super::adapter::GlPart;
 use super::context::SharedContext;
 use super::debug;
+use super::message_store::{LoggedPart, MessageStore};
 use crate::instance::part::BackendPart;
 
 /// WGL の経路が開くライブラリ。先頭が GL の実装で、ほかは Win32 の関数を持つ。
@@ -40,13 +41,19 @@ fn open_libraries<L>(
     Ok([one(gl)?, one(gdi)?, one(user)?, one(kernel)?])
 }
 
+/// context の削除の失敗の置き場。どの instance の列挙も、旗に依らず取り出す。
+#[cfg(target_os = "windows")]
+static FAILURES: MessageStore = MessageStore::new("WGL");
+
 /// 作った context か、作るまでの失敗から、GL の部品を作る。検証の旗があれば、context の debug のメッセージの受け取りも
 /// 登録する。失敗は理由の文だけを返す（種類は束ねた側が付ける）。
 ///
 /// 受け取りの解除は、部品の最後の持ち主が落ちるときに `SharedContext` が行う。context を持つ印の口が落ちるより前になる。
+/// 部品は、`failures` に積まれた削除の失敗を列挙へ渡す。
 fn part_of(
     context: Result<SharedContext, ContractError>,
     flags: InstanceFlags,
+    failures: &'static MessageStore,
 ) -> Result<Arc<dyn BackendPart>, String> {
     let context = context.and_then(|mut context| {
         debug::receive_messages(&mut context, flags).map_err(|_| {
@@ -58,7 +65,11 @@ fn part_of(
         Ok(context)
     });
     match context {
-        Ok(context) => Ok(Arc::new(GlPart { context })),
+        Ok(context) => Ok(Arc::new(LoggedPart {
+            inner: Arc::new(GlPart { context }),
+            failures,
+            received: None,
+        })),
         Err(ContractError::DeviceUnavailable(reason)) => Err(reason),
         Err(other) => Err(other.to_string()),
     }
@@ -153,13 +164,37 @@ mod tests {
         (source, marks)
     }
 
+    fn leaked_store() -> &'static MessageStore {
+        Box::leak(Box::new(MessageStore::new("WGL")))
+    }
+
+    // GL-31
+    #[cfg(feature = "sync-request")]
+    #[test]
+    fn a_wgl_part_hands_over_the_deletion_warnings_with_or_without_the_validation_flag() {
+        for flags in [
+            InstanceFlags::empty(),
+            InstanceFlags::DEBUG,
+            InstanceFlags::VALIDATION,
+        ] {
+            let failures = leaked_store();
+            failures.warn("wglDeleteContext failed: x".to_owned());
+            let (source, _marks) = source(false);
+            let shared = SharedContext::new(Arc::new(source));
+            let part = part_of(Ok(shared), flags, failures).map_err(drop).unwrap();
+            let warning = (LogKind::Warning, "wglDeleteContext failed: x".to_owned());
+            assert_eq!(part.take_logs(), [warning], "{flags:?}");
+            assert_eq!(part.take_logs(), [], "{flags:?}");
+        }
+    }
+
     // GL-40
     #[test]
     fn a_wgl_part_registers_the_debug_callback_once_and_releases_it_before_the_context_goes() {
         let (source, marks) = source(false);
         let at_drop = Arc::clone(&source.at_drop);
         let shared = SharedContext::new(Arc::new(source));
-        let part = part_of(Ok(shared), InstanceFlags::VALIDATION)
+        let part = part_of(Ok(shared), InstanceFlags::VALIDATION, leaked_store())
             .map_err(drop)
             .unwrap();
         let [id] = callbacks(&marks)[..] else {
@@ -184,9 +219,13 @@ mod tests {
     fn a_wgl_part_without_the_validation_flag_registers_nothing() {
         for flags in [InstanceFlags::empty(), InstanceFlags::DEBUG] {
             let (source, marks) = source(false);
-            let part = part_of(Ok(SharedContext::new(Arc::new(source))), flags)
-                .map_err(drop)
-                .unwrap();
+            let part = part_of(
+                Ok(SharedContext::new(Arc::new(source))),
+                flags,
+                leaked_store(),
+            )
+            .map_err(drop)
+            .unwrap();
             drop(part);
             assert_eq!(calls(&marks), [], "{flags:?}");
         }
@@ -197,7 +236,7 @@ mod tests {
     fn a_wgl_context_that_is_not_released_after_registering_gives_no_part() {
         let (source, marks) = source(true);
         let shared = SharedContext::new(Arc::new(source));
-        let reason = part_of(Ok(shared), InstanceFlags::VALIDATION)
+        let reason = part_of(Ok(shared), InstanceFlags::VALIDATION, leaked_store())
             .map(drop)
             .unwrap_err();
         assert_eq!(
@@ -213,7 +252,7 @@ mod tests {
     #[test]
     fn a_wgl_context_that_is_not_created_gives_its_reason_without_a_part() {
         let failure = ContractError::DeviceUnavailable("no window".into());
-        let reason = part_of(Err(failure), InstanceFlags::VALIDATION)
+        let reason = part_of(Err(failure), InstanceFlags::VALIDATION, leaked_store())
             .map(drop)
             .unwrap_err();
         assert_eq!(reason, "no window");
@@ -226,6 +265,7 @@ mod tests {
         let part = part_of(
             Ok(SharedContext::new(Arc::new(source))),
             InstanceFlags::VALIDATION,
+            leaked_store(),
         )
         .map_err(drop)
         .unwrap();

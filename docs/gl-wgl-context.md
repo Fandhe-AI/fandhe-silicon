@@ -68,6 +68,8 @@ GL の操作も、呼んだスレッドの current の context を置き換え�
 | context を作るまでの失敗の理由はそのまま返す | `a_wgl_context_that_is_not_created_gives_its_reason_without_a_part` |
 | ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る | `a_gl_debug_message_of_a_wgl_part_reaches_the_enumeration_once` |
 
+`wglDeleteContext` の失敗は、instance の旗に依らず、WGL の置き場に警告として積み、後の列挙の `messages` に載せる（`a_context_that_is_not_deleted_is_warned`・`a_wgl_part_hands_over_the_deletion_warnings_with_or_without_the_validation_flag`）。ウィンドウと DC の片付けの失敗は積まない。
+
 検証の旗で受け取りを登録した部品は、最後の持ち主が落ちるときに解除のために context を current にする。落としたスレッドの current の context は置き換わり、戻さない。
 解除できないことがあるので、この crate を含むライブラリを途中で外さないことを前提にする。
 

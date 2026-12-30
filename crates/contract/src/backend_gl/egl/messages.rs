@@ -1,16 +1,13 @@
-//! `EGL_KHR_debug` で受けたメッセージを文にする口と、置き場を列挙へ渡す部品（TASK-2599 のポインタ）。
+//! `EGL_KHR_debug` で受けたメッセージを文にする口（TASK-2599 のポインタ）。
 //!
 //! EGL の関数もネイティブのポインタも持たない。受け取る関数は、呼び手の値を運ぶ引数を持たず、どのスレッドからも呼ばれうるので、
 //! 置き場はプロセスで 1 つの `static` にする。置き場の型は `backend_gl/message_store.rs` にある。
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
-
 use fandhe_silicon_core::diagnostic_message::{LogKind, MESSAGE_BODY_LIMIT};
 
 use crate::backend_gl::message_store::MessageStore;
-use crate::instance::part::{BackendPart, PartList};
 
 /// 1 件から写す `command` のバイト数の上限。
 pub(super) const COMMAND_BYTES: usize = 128;
@@ -69,25 +66,6 @@ impl MessageStore {
             text(message)
         );
         self.keep(log_kind(message_type), body);
-    }
-}
-
-/// 置き場のメッセージを列挙へ渡す部品。adapter は中の部品のものをそのまま返す。
-pub(super) struct LoggedPart {
-    pub(super) inner: Arc<dyn BackendPart>,
-    pub(super) store: &'static MessageStore,
-}
-
-impl BackendPart for LoggedPart {
-    fn adapters(self: Arc<Self>) -> Result<PartList, String> {
-        Arc::clone(&self.inner).adapters()
-    }
-
-    #[cfg(feature = "sync-request")]
-    fn take_logs(&self) -> Vec<(LogKind, String)> {
-        let mut logs = self.store.take();
-        logs.extend(self.inner.take_logs());
-        logs
     }
 }
 

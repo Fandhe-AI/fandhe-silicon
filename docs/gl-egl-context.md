@@ -27,7 +27,7 @@
 | 作れなければ display を手放す。破棄の失敗の番号は、後の呼び出しの失敗に混ぜない | `a_display_without_a_context_is_terminated_and_nothing_is_destroyed`・`a_failed_destruction_leaves_no_error_behind` |
 | context を落とすときの順は、surface の破棄・context の破棄・`eglTerminate`。GL の debug の受け取りを登録した context では、その前に、current にする・受け取りの解除・current から外す | `the_context_is_released_before_the_surface_the_context_and_the_display_are_destroyed` |
 | surface・context の破棄と `eglTerminate` の失敗は返さず、番号を読んで、残りの破棄と終了を続ける | `a_failed_destruction_or_termination_is_warned_and_the_rest_still_runs` |
-| 検証の旗があれば、その失敗を番号つきの警告として EGL の置き場に積む。旗が無ければ積まない | `a_failed_destruction_or_termination_is_warned_and_the_rest_still_runs`・`a_failed_termination_is_warned_only_with_the_validation_flag_even_without_a_context` |
+| その失敗は、instance の旗に依らず、番号つきの警告として破棄の失敗の置き場に積み、`enumerate_adapters` の `messages` に載せる | `a_failed_destruction_or_termination_is_warned_and_the_rest_still_runs`・`a_failed_termination_is_warned_even_without_a_context`・`a_part_hands_over_the_teardown_warnings_with_or_without_the_validation_flag` |
 | EGL が 1.5 未満で `EGL_KHR_surfaceless_context` が無ければ、1×1 の pbuffer の surface を作って current にする。作れなければ context を破棄して `DeviceUnavailable` | `a_pbuffer_is_needed_only_without_a_way_to_go_surfaceless`・`a_display_without_surfaceless_contexts_gets_a_pbuffer`・`a_pbuffer_that_is_not_created_destroys_the_context` |
 | 順番を取った側だけが context を current にし、落とすと外す。current にできなければ印を渡さない | `a_mark_makes_the_context_current_and_releases_it_when_dropped`・`a_context_that_cannot_be_made_current_gives_no_mark`・`threads_take_turns_making_the_context_current` |
 | このスレッドで context を current にしている間は、別の context を current にしない | `a_second_context_is_not_made_current_over_the_first` |
@@ -48,7 +48,7 @@
 | 文は NUL か上限（`command` は 128、`message` は 4096 バイト）までを写し、null は `<none>` | `a_text_is_copied_up_to_its_end_or_the_limit`・`a_missing_text_is_told_and_taking_empties_the_store` |
 | ためるのは 64 件までで、超えた分は古い順に捨て、捨てた数を 1 件で伝える | `the_oldest_messages_are_dropped_and_counted` |
 | 写す長さの上限は、`command` と `message` のそれぞれの定数 | `a_received_message_reaches_the_enumeration_once_with_its_kind` |
-| 部品が置き場を列挙へ渡すのは、置き場を受け取ったときだけ。置き場を受け取るのは検証の旗があるときで、`EGL_KHR_debug` が無くても受け取る | `a_part_hands_over_the_logs_only_when_it_is_given_a_store`・`debug_output_is_not_registered_without_the_flag_or_the_extension` |
+| 部品が受けたメッセージの置き場を列挙へ渡すのは、置き場を受け取ったときだけ。受け取るのは検証の旗があるときで、`EGL_KHR_debug` が無くても受け取る | `a_part_hands_over_the_logs_only_when_it_is_given_a_store`・`debug_output_is_not_registered_without_the_flag_or_the_extension` |
 | `eglDebugMessageControlKHR` を引けないときは display を得ず、部品を作らない（登録の呼び出しの失敗では部品を作る）。display の失敗の理由はそのまま返す | `a_failed_registration_opens_no_display_and_gives_its_reason`・`a_display_failure_is_returned_as_it_is` |
 | ためたメッセージは `enumerate_adapters` の `messages` に 1 回だけ載る。`request_adapter` は取り出さない | `a_received_message_reaches_the_enumeration_once_with_its_kind` |
 | display から作った部品は adapter を 1 件列挙し、adapter が在る間は context を壊さない | `a_display_becomes_a_part_that_lists_one_adapter` |
@@ -56,12 +56,13 @@
 | ライブラリを開けない・display を得られない・Apple の target で開かないとき、ほかの背後実装と束ねた instance は GL を集合から外し、理由を `backend_errors` に残す。列挙に GL の adapter は出ない | `a_failure_before_the_display_drops_gl_from_the_bundled_set` |
 | context を作れなければ部品を作らず、理由の文を返して display を手放す | `a_context_that_is_not_created_gives_its_reason_without_a_part` |
 
-メッセージの置き場と受け取る関数の登録は、プロセスで 1 つ。どの instance の列挙も置き場の全部を取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。
+受けたメッセージの置き場と受け取る関数の登録は、プロセスで 1 つ。検証の旗の instance の列挙は置き場の全部を取り出すので、別の instance や、作成に失敗した部品のときのメッセージも混ざる。
+破棄の失敗の置き場もプロセスで 1 つで、件数の上限は同じ。旗に依らず、どの instance の列挙も全部を取り出す。
+本物の口がこの置き場を渡すことは、字句で照らす（`the_egl_part_hands_the_failure_store_to_the_display_and_the_part`・`the_wgl_part_and_its_context_use_the_failure_store`）。
 登録は、このプロセスのほかの EGL の利用者の登録を置き換える。ほかの利用者が後で登録し直すと受け取りは止まり、この crate は気付かない。登録は解除しない。
 同じプロセスのほかの EGL の利用者の呼び出しのメッセージも受ける。
 受け取る関数の登録はプロセスが終わるまで残るので、この crate を含むライブラリを途中で外さないことを前提にする。
-破棄と `eglTerminate` は instance の列挙より後に走ることがあるので、その警告は後の検証の旗の instance の列挙に出る。
-`eglTerminate` は最後の利用者が落ちるときに呼ぶので、その失敗を積むのは、最後に落ちた部品が検証の旗で作られたときだけ。
+破棄と `eglTerminate` は instance の列挙より後に走ることがあるので、その警告は後の instance の列挙に出る。
 EGL のメッセージの受け取りも登録してあれば、1 つの失敗について、EGL が渡すメッセージとこの警告の両方が載ることがある。
 
 ## 完了の条件の確かめ（TASK-2599 の 8/8）
