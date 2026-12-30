@@ -44,6 +44,17 @@ use crate::exec_ops::UpperExec;
 #[doc = "    let _ = d.wait(None);"]
 #[doc = "}"]
 #[doc = "```"]
+///
+/// `graphics` を有効にしないビルドには `graphics_ops` が無い。
+///
+#[cfg_attr(not(feature = "graphics"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "graphics", doc = "```")]
+#[doc = "use fandhe_silicon_upper::UpperDevice;"]
+#[doc = ""]
+#[doc = "fn probe(d: &UpperDevice<'_>) {"]
+#[doc = "    let _ = d.graphics_ops();"]
+#[doc = "}"]
+#[doc = "```"]
 pub struct UpperDevice<'d> {
     device: &'d dyn Device,
 }
