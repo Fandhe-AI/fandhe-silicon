@@ -254,6 +254,7 @@ TASK-136 の作業を進めるにあたり、記録の所在と本リポの現�
 | 項目 | 内容 |
 | ---- | ---- |
 | feature の名前 | `core` と契約の crate の `sync-request`（契約の側は `core` へ転送する）。既定では無効 |
+| 上の層の同名の feature | `upper` の `sync-request` は `core` の同名 feature へ転送し、instance の窓口（`UpperInstance`）を載せる。既定では無効。上の層だけで有効にした組は `cargo test -p fandhe-silicon-upper --features sync-request` で確かめる（`make build-profiles` が流す） |
 | 有効にする feature | 契約の crate の `backend-*`、`core` の `test-support`（契約の crate の `test-support` は `core` の同名 feature へ転送する） |
 | `DeviceProvider` が無い組 | `sync-request` も、上の行の feature も有効にしない構成 |
 | 解決できないことの確かめ | `device` モジュールの先頭の doctest（`cargo test -p fandhe-silicon-core --doc`） |
