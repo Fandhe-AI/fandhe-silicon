@@ -342,7 +342,7 @@ impl GlDevice {
     }
 
     /// `ty` の組の `index` 番の query が在ることを照らし、組の識別子を返す。種類と個数は、ハンドルでなく表のもの。
-    fn check_query(
+    pub(super) fn check_query(
         &self,
         handle: &QuerySetHandle,
         ty: QueryType,

@@ -12,8 +12,10 @@
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
     Binding, CommandEncoder, ConstantBinding, DispatchOptions, PipelineHandle, ThreadgroupMemory,
+    validate_dispatch_timestamp_writes,
 };
 use fandhe_silicon_core::memory::{UsageRole, validate_usage_for_role};
+use fandhe_silicon_core::query_set::QueryType;
 
 use super::super::encoder::{Command, Used};
 use super::super::gl::Current;
@@ -32,7 +34,9 @@ const RUN_OP: &str = "dispatch";
 impl GlDevice {
     /// `encoder` の記録に、`dims` の数の workgroup の dispatch と、束縛したバッファの barrier を足す。
     ///
-    /// - 戻り値: `Err` のときと、`dims` に 0 があるときの `Ok` は、記録を変えない。
+    /// `options` の時刻の書き込みは、開始を dispatch の前、終了を barrier の後に足す。
+    ///
+    /// - 戻り値: `Err` は記録を変えない。`dims` に 0 があれば時刻の書き込みだけを足し、指定も無ければ何も足さない。
     #[expect(
         clippy::too_many_arguments,
         reason = "the arguments are those of the contract dispatch operation"
@@ -87,31 +91,54 @@ impl GlDevice {
             uses.push((entry.id, declared_buffer_uses(entry.usage)));
         }
         let ranges = check_storage_ranges(&pipeline.buffers, &bound)?;
-        // `timestamp_writes` のある指定は受けない。
-        if options.timestamp_writes.is_some() {
-            return Err(unsupported(RECORD_OP));
+        let [beginning, end] = self.timestamp_commands(options)?;
+
+        let runs = !dims.contains(&0);
+        let mut commands: Vec<Command> = Vec::new();
+        if runs {
+            let used = uses.iter().map(|&(id, _)| Command::Use(Used::Buffer(id)));
+            commands.extend(used);
         }
-        if dims.contains(&0) {
+        commands.extend(beginning);
+        if runs {
+            commands.push(Command::Dispatch {
+                pipeline: pipeline_id,
+                ranges,
+                groups: dims,
+            });
+            // barrier は束縛の全部に足し、dispatch との間に何も挟まない。
+            commands.extend(
+                uses.into_iter()
+                    .map(|(buffer, to)| Command::BufferBarrier { buffer, to }),
+            );
+        }
+        commands.extend(end);
+        if commands.is_empty() {
             return Ok(());
         }
-
-        let mut commands: Vec<Command> = uses
-            .iter()
-            .map(|&(id, _)| Command::Use(Used::Buffer(id)))
-            .collect();
-        commands.push(Command::Dispatch {
-            pipeline: pipeline_id,
-            ranges,
-            groups: dims,
-        });
-        // barrier は、束縛の全部に足す。
-        commands.extend(
-            uses.into_iter()
-                .map(|(buffer, to)| Command::BufferBarrier { buffer, to }),
-        );
         self.encoders.record_all(encoder.__backend_id(), commands)?;
         encoder.__backend_record();
         Ok(())
+    }
+
+    /// 時刻の書き込みの指定を照らし、開始と終了の命令にする。指定の無い側は `None`。
+    fn timestamp_commands(
+        &self,
+        options: &DispatchOptions<'_>,
+    ) -> Result<[Option<Command>; 2], ContractError> {
+        let Some(writes) = &options.timestamp_writes else {
+            return Ok([None, None]);
+        };
+        validate_dispatch_timestamp_writes(writes)?;
+        let command = |index: Option<u32>| {
+            index
+                .map(|index| {
+                    let set = self.check_query(writes.query_set, QueryType::Timestamp, index)?;
+                    Ok::<_, ContractError>(Command::WriteTimestamp { set, index })
+                })
+                .transpose()
+        };
+        Ok([command(writes.beginning_index)?, command(writes.end_index)?])
     }
 
     /// `Dispatch` の実行。`Err` は、dispatch を呼ばなかったときの操作の名前。
@@ -253,15 +280,17 @@ mod tests {
         LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY,
     };
     use fandhe_silicon_core::memory::{MapMode, MemoryOps};
-    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
+    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QueryType};
     use fandhe_silicon_core::value_key::ValueKey;
 
     use super::super::super::context::MarkSource;
     use super::super::super::debug::DebugChoice;
+    use super::super::super::gl::IntegerName;
     use super::super::super::simulation::{
         Call, EglCall, GlCall, Logged, SimulatedMarks, Simulation,
     };
     use super::super::super::values::{GlValues, SAMPLE};
+    use super::super::super::version::ContextProfile;
     use super::super::compute_pipelines::ComputeRequest;
     use super::super::compute_shaders::TranslatedBuffer;
     use super::*;
@@ -299,6 +328,16 @@ mod tests {
         }
     }
 
+    /// device の context の版、模擬が関数の有無を決める `GL_VERSION`、変換先の言語の版。
+    type Target = (ContextVersion, &'static str, u16);
+
+    const ES: Target = (ContextVersion::Es((3, 1)), "OpenGL ES 3.1", 310);
+    const DESKTOP: Target = (
+        ContextVersion::Desktop((4, 3), ContextProfile::Core),
+        "4.3 (Core Profile)",
+        430,
+    );
+
     struct Fixture {
         source: Arc<SimulatedMarks>,
         device: GlDevice,
@@ -312,6 +351,21 @@ mod tests {
 
         /// GLES 3.1 の device に、バッファの名前 61 からと、パイプライン 1 つを用意する。
         fn with(simulation: Simulation, syncs: &[u64]) -> Self {
+            Self::with_target(simulation, syncs, ES)
+        }
+
+        /// `glQueryCounter` の在る、デスクトップ 4.3 の device。
+        fn desktop() -> Self {
+            let blocks = Call::Gl(GlCall::GetProgramResourceIndex);
+            let simulation = Simulation::new().answering(blocks, &[0, 1]);
+            Self::with_target(simulation, &[SIGNALED; 32], DESKTOP)
+        }
+
+        fn with_target(
+            simulation: Simulation,
+            syncs: &[u64],
+            (context, version, shading_language): Target,
+        ) -> Self {
             let simulation = simulation
                 .answering(Call::Gl(GlCall::GenVertexArrays), &[11])
                 .answering(
@@ -332,16 +386,27 @@ mod tests {
                 .answering(Call::Gl(GlCall::MapBufferRange), &[1])
                 .answering(Call::Gl(GlCall::UnmapBuffer), &[1])
                 .answering(Call::Gl(GlCall::ClientWaitSync), &[0x911C; 32])
-                .answering(Call::Gl(GlCall::GenQueries), &[91, 92])
+                .answering(
+                    Call::Gl(GlCall::GenQueries),
+                    &[91, 92, 93, 94, 95, 96, 97, 98],
+                )
                 .answering(GET_ERROR, &[0; 512]);
+            // debug の組を使う試験のために、名前の長さと深さも答える。
+            let mut integers = SAMPLE.gl.integers.to_vec();
+            integers.extend([
+                (IntegerName::MAX_DEBUG_MESSAGE_LENGTH, 8),
+                (IntegerName::DEBUG_GROUP_STACK_DEPTH, 1),
+                (IntegerName::MAX_DEBUG_GROUP_STACK_DEPTH, 4),
+            ]);
             let values = GlValues {
-                version: Some("OpenGL ES 3.1"),
+                version: Some(version),
+                integers: integers.leak(),
                 ..SAMPLE.gl
             };
             let source = Arc::new(SimulatedMarks { simulation, values });
             let marks = SharedContext::new(Arc::clone(&source) as Arc<dyn MarkSource>);
             let part = Arc::new(GlPart::new(marks.with_limit(Duration::from_millis(20))));
-            let device = open(part);
+            let device = open(part, context);
             let layout = BindingLayout::new(vec![7, 2, 9]);
             let pipeline = device
                 .create_compute_pipeline(ComputeRequest {
@@ -351,7 +416,7 @@ mod tests {
                     },
                     layout: &layout,
                     constants: &[],
-                    shading_language: 310,
+                    shading_language,
                     capabilities: &Caps,
                 })
                 .unwrap();
@@ -373,13 +438,23 @@ mod tests {
             buffers: &[BufferHandle; 3],
             dims: [u32; 3],
         ) -> Result<(), ContractError> {
+            self.record_with_options(encoder, buffers, dims, &DispatchOptions::new())
+        }
+
+        fn record_with_options(
+            &self,
+            encoder: &mut CommandEncoder,
+            buffers: &[BufferHandle; 3],
+            dims: [u32; 3],
+            options: &DispatchOptions<'_>,
+        ) -> Result<(), ContractError> {
             let [a, b, unused] = buffers;
             let bindings = [
                 Binding::new(2, a, 256),
                 Binding::new(7, b, 0),
                 Binding::new(9, unused, 0),
             ];
-            self.record_bindings(encoder, &bindings, dims)
+            self.record_bindings_with(encoder, &bindings, dims, options)
         }
 
         fn record_bindings(
@@ -387,6 +462,16 @@ mod tests {
             encoder: &mut CommandEncoder,
             bindings: &[Binding<'_>],
             dims: [u32; 3],
+        ) -> Result<(), ContractError> {
+            self.record_bindings_with(encoder, bindings, dims, &DispatchOptions::new())
+        }
+
+        fn record_bindings_with(
+            &self,
+            encoder: &mut CommandEncoder,
+            bindings: &[Binding<'_>],
+            dims: [u32; 3],
+            options: &DispatchOptions<'_>,
         ) -> Result<(), ContractError> {
             self.device.record_compute_dispatch(
                 encoder,
@@ -396,8 +481,13 @@ mod tests {
                 dims,
                 THREADS,
                 &[],
-                &DispatchOptions::new(),
+                options,
             )
+        }
+
+        fn query_set(&self, ty: QueryType, count: u32) -> QuerySetHandle {
+            let descriptor = QuerySetDescriptor::new(ty, count);
+            self.device.create_query_set(&descriptor).unwrap()
         }
 
         /// 1 つの dispatch を積んだ記録先。
@@ -471,14 +561,13 @@ mod tests {
         }
     }
 
-    fn open(part: Arc<GlPart>) -> GlDevice {
+    fn open(part: Arc<GlPart>, context: ContextVersion) -> GlDevice {
         let request = DeviceRequest {
             backend: BACKEND,
             profile: Profile::ComputeOnly,
             ownership: DeviceOwnership::ProductIndependent,
         };
         let labels = Labels::new(DebugChoice::Skip, InstanceFlags::empty());
-        let context = ContextVersion::Es((3, 1));
         GlDevice::open(part, String::new(), None, labels, context, request).unwrap()
     }
 
@@ -704,13 +793,210 @@ mod tests {
             &none,
         );
         assert!(unsupported(&error.unwrap_err()));
-        let set = QuerySetDescriptor::new(QueryType::Occlusion, 1);
-        let set = fixture.device.create_query_set(&set).unwrap();
-        let mut options = DispatchOptions::new();
-        options.timestamp_writes = Some(DispatchTimestampWrites::new(&set));
-        let error = record.with(&mut encoder, &fixture.pipeline, &[], THREADS, &[], &options);
-        assert!(unsupported(&error.unwrap_err()));
         assert_eq!(fixture.recorded(&encoder), []);
+    }
+
+    /// `set` の添字 `beginning`・`end` へ時刻を書く指定。
+    fn timed(
+        set: &QuerySetHandle,
+        beginning: Option<u32>,
+        end: Option<u32>,
+    ) -> DispatchOptions<'_> {
+        let mut writes = DispatchTimestampWrites::new(set);
+        writes.beginning_index = beginning;
+        writes.end_index = end;
+        let mut options = DispatchOptions::new();
+        options.timestamp_writes = Some(writes);
+        options
+    }
+
+    /// 命令の並びを、種類の名前にする。時刻は添字も持つ。
+    fn kinds(commands: &[Command]) -> Vec<String> {
+        commands
+            .iter()
+            .map(|command| match command {
+                Command::Use(_) => "use".to_owned(),
+                Command::Dispatch { .. } => "dispatch".to_owned(),
+                Command::BufferBarrier { .. } => "barrier".to_owned(),
+                Command::WriteTimestamp { index, .. } => format!("time {index}"),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    // GL-225
+    #[test]
+    fn timestamps_are_written_before_the_dispatch_and_after_the_barriers() {
+        // 組の query の名前は、添字の順に 91・92。
+        for (beginning, end) in [(Some(1), Some(0)), (Some(1), None), (None, Some(0))] {
+            let fixture = Fixture::desktop();
+            let buffers = fixture.buffers();
+            let set = fixture.query_set(QueryType::Timestamp, 2);
+            let options = timed(&set, beginning, end);
+            let [first, second] = [(); 2].map(|()| {
+                let mut encoder = fixture.device.create_encoder();
+                fixture
+                    .record_with_options(&mut encoder, &buffers, [5, 6, 7], &options)
+                    .unwrap();
+                encoder
+            });
+
+            let mut expected = vec!["use", "use", "use"];
+            expected.extend(beginning.map(|_| "time 1"));
+            expected.extend(["dispatch", "barrier", "barrier", "barrier"]);
+            expected.extend(end.map(|_| "time 0"));
+            assert_eq!(kinds(&fixture.recorded(&first)), expected);
+
+            let (result, calls) = fixture.submit(second);
+            assert_eq!(fixture.failure(result.unwrap()), None);
+            let times = position(&calls, "glQueryCounter");
+            let written: Vec<&str> = times.iter().map(|&at| calls[at].as_str()).collect();
+            let mut expected = Vec::new();
+            expected.extend(beginning.map(|_| "glQueryCounter 92 0x8E28"));
+            expected.extend(end.map(|_| "glQueryCounter 91 0x8E28"));
+            assert_eq!(written, expected);
+            let program = position(&calls, "glUseProgram 53")[0];
+            let dispatch = position(&calls, "glDispatchCompute")[0];
+            let barrier = position(&calls, "glMemoryBarrier")[2];
+            let fence = position(&calls, "glFenceSync")[0];
+            assert!(program < dispatch && dispatch < barrier, "{calls:?}");
+            if beginning.is_some() {
+                assert!(times[0] < program, "{calls:?}");
+            }
+            if end.is_some() {
+                let last = times[times.len() - 1];
+                assert!(barrier < last && last < fence, "{calls:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn refused_timestamp_writes_record_nothing() {
+        let fixture = Fixture::new();
+        let other = Fixture::new();
+        let buffers = fixture.buffers();
+        let occlusion = fixture.query_set(QueryType::Occlusion, 2);
+        let set = fixture.query_set(QueryType::Timestamp, 2);
+        let released = fixture.query_set(QueryType::Timestamp, 2);
+        fixture.device.destroy_query_set(&released);
+        let theirs = other.query_set(QueryType::Timestamp, 2);
+        let cases = [
+            timed(&occlusion, Some(0), None),
+            timed(&set, None, None),
+            timed(&set, Some(1), Some(1)),
+            timed(&set, Some(2), None),
+            timed(&set, None, Some(2)),
+            timed(&released, Some(0), Some(1)),
+            timed(&theirs, Some(0), Some(1)),
+        ];
+        let mut encoder = fixture.device.create_encoder();
+        for (index, options) in cases.iter().enumerate() {
+            for dims in [[1; 3], [0, 1, 1]] {
+                let (result, logged) = fixture
+                    .source
+                    .simulation
+                    .during(|| fixture.record_with_options(&mut encoder, &buffers, dims, options));
+                let error = result.unwrap_err();
+                // 最後の指定は、ほかの device の組。
+                let expected = if index + 1 == cases.len() {
+                    error == ContractError::DeviceMismatch
+                } else {
+                    matches!(error, ContractError::InvalidArgument(_))
+                };
+                assert!(expected, "{index}: {error:?}");
+                assert_eq!(logged, [], "{index}");
+            }
+        }
+        assert_eq!(fixture.recorded(&encoder), []);
+    }
+
+    // GL-226
+    #[test]
+    fn a_zero_dimension_writes_only_the_timestamps() {
+        let fixture = Fixture::desktop();
+        let buffers = fixture.buffers();
+        let set = fixture.query_set(QueryType::Timestamp, 2);
+        let options = timed(&set, Some(1), Some(0));
+        for dims in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+            let mut encoder = fixture.device.create_encoder();
+            fixture
+                .record_with_options(&mut encoder, &buffers, dims, &options)
+                .unwrap();
+            assert_eq!(kinds(&fixture.recorded(&encoder)), ["time 1", "time 0"]);
+        }
+        let mut encoder = fixture.device.create_encoder();
+        fixture
+            .record_with_options(&mut encoder, &buffers, [0; 3], &options)
+            .unwrap();
+        let (result, calls) = fixture.submit(encoder);
+        assert_eq!(fixture.failure(result.unwrap()), None);
+        assert_eq!(position(&calls, "glQueryCounter").len(), 2, "{calls:?}");
+        for name in ["glUseProgram", "glDispatchCompute", "glMemoryBarrier"] {
+            assert_eq!(position(&calls, name), [], "{calls:?}");
+        }
+    }
+
+    // GL-225
+    #[test]
+    fn a_debug_group_of_the_label_surrounds_the_timestamps_and_the_dispatch() {
+        let mut fixture = Fixture::desktop();
+        fixture.device.labels = Labels::new(DebugChoice::Use, InstanceFlags::empty());
+        let buffers = fixture.buffers();
+        let set = fixture.query_set(QueryType::Timestamp, 2);
+        let mut encoder = fixture.device.create_encoder();
+        fixture
+            .device
+            .set_encoder_label(&mut encoder, "pass")
+            .unwrap();
+        let options = timed(&set, Some(0), Some(1));
+        fixture
+            .record_with_options(&mut encoder, &buffers, [1; 3], &options)
+            .unwrap();
+        let (result, calls) = fixture.submit(encoder);
+        assert_eq!(fixture.failure(result.unwrap()), None);
+        let push = position(&calls, "glPushDebugGroup");
+        let pop = position(&calls, "glPopDebugGroup");
+        assert_eq!((push.len(), pop.len()), (1, 1), "{calls:?}");
+        let times = position(&calls, "glQueryCounter");
+        let dispatch = position(&calls, "glDispatchCompute")[0];
+        let barrier = position(&calls, "glMemoryBarrier")[2];
+        let order = [push[0], times[0], dispatch, barrier, times[1], pop[0]];
+        assert!(order.is_sorted(), "{calls:?}");
+    }
+
+    #[test]
+    fn a_range_of_exactly_the_minimum_size_is_dispatched() {
+        let fixture = Fixture::new();
+        // 名前は 61・62・63。binding 7 の block の最小の大きさは 16 バイト。
+        let buffers =
+            [512, 16, 16].map(|len| fixture.device.allocate(len, BufferUsage::STORAGE).unwrap());
+        let encoder = fixture.dispatched(&buffers);
+        let (result, calls) = fixture.submit(encoder);
+        assert_eq!(fixture.failure(result.unwrap()), None);
+        let range = position(&calls, "glBindBufferRange 0x90D2 1 62 0 16");
+        let length = position(&calls, "glUniform1ui 6 16");
+        let dispatch = position(&calls, "glDispatchCompute");
+        assert_eq!(
+            (range.len(), length.len(), dispatch.len()),
+            (1, 1, 1),
+            "{calls:?}"
+        );
+        assert!(range[0] < length[0] && length[0] < dispatch[0], "{calls:?}");
+    }
+
+    #[test]
+    fn a_timed_dispatch_is_refused_at_the_submission_without_query_counter() {
+        let fixture = Fixture::new();
+        let buffers = fixture.buffers();
+        let set = fixture.query_set(QueryType::Timestamp, 2);
+        let mut encoder = fixture.device.create_encoder();
+        let options = timed(&set, Some(0), Some(1));
+        fixture
+            .record_with_options(&mut encoder, &buffers, [1; 3], &options)
+            .unwrap();
+        let (result, calls) = fixture.submit(encoder);
+        assert!(matches!(result, Err(ContractError::Unsupported { .. })));
+        assert_eq!(position(&calls, "glDispatchCompute"), []);
     }
 
     #[test]
