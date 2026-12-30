@@ -45,7 +45,7 @@ pub(super) struct ProgramKey {
     /// 鍵の順に並べる。呼び手の並びは組を区別しない。
     constants: Vec<(ConstantKey, ConstantBits)>,
     slots: Vec<u32>,
-    /// （`@binding`、ソースに書く番号）。
+    /// （`@binding`、storage block の番号）。GLES はソースに書き、デスクトップはリンクの後で設定する。
     numbers: Vec<(u32, u32)>,
 }
 
