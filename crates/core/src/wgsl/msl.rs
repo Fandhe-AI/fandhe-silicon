@@ -1,4 +1,4 @@
-//! 検証を通した compute の入口点を MSL の文字列にする（TASK-1627）。背後実装へは `__backend_translate_msl` だけを渡す。
+//! 検証を通した compute の入口点を MSL の文字列にする（TASK-1627）。背後実装へは `__backend_translate_msl` と `__BACKEND_MSL_TRANSLATOR_VERSION` だけを渡す。
 //!
 //! 文と式の組み立ては `cuda_c`・`cuda_c_expr` と共通で、ここは入口の宣言と名前だけを持つ。
 //! バッファの長さは、基盤が作る `unsigned long` の列を、WGSL が使わない番号の引数から読む。
@@ -7,6 +7,10 @@ use super::cuda_c::{FAILED, Translator, translate_as};
 use super::cuda_c_expr::{Input, Kind};
 use super::dialect::Dialect;
 use super::validate_compute::ValidatedCompute;
+
+/// 背後実装だけが使う。MSL への変換の版。`__backend_translate_msl` の出力が変わる変更で上げる。
+#[doc(hidden)]
+pub const __BACKEND_MSL_TRANSLATOR_VERSION: u64 = 1;
 
 /// バッファの引数の番号の上限。
 const MAX_BUFFER_INDEX: u32 = 30;

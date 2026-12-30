@@ -1,5 +1,6 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
 //! 束縛の組は子の `bind_groups`、テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets`、
+//! 組ごとに共有するプログラムは子の `programs`、
 //! 投入は子の `submission`、CPU 側のメモリは子の `readback` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
@@ -26,6 +27,7 @@ mod bind_groups;
 mod compute_shaders;
 mod map_copy;
 mod map_ops;
+mod programs;
 mod query_sets;
 mod readback;
 mod samplers;
@@ -83,6 +85,7 @@ use crate::map_ledger::MapLedger;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
 use map_copy::HostCopy;
 use map_ops::MapWait;
+use programs::Programs;
 use query_sets::QuerySets;
 use samplers::Samplers;
 use submission::{Callbacks, Submissions};
@@ -398,6 +401,8 @@ pub(super) struct GlDevice {
     texture_support: Support,
     textures: Mutex<Textures>,
     samplers: Mutex<Samplers>,
+    /// 組ごとに共有するプログラムの表。
+    programs: Mutex<Programs>,
     query_sets: Mutex<QuerySets>,
     submissions: Mutex<Submissions>,
     /// `on_complete` で預かった通知先。
@@ -472,6 +477,7 @@ impl GlDevice {
             texture_support,
             textures: Mutex::default(),
             samplers: Mutex::default(),
+            programs: Mutex::default(),
             query_sets: Mutex::default(),
             submissions: Mutex::default(),
             callbacks: Mutex::default(),
@@ -813,6 +819,11 @@ impl Drop for GlDevice {
         let textures = mem::take(&mut *self.lock_textures());
         let samplers = mem::take(&mut *self.lock_samplers());
         let query_sets = mem::take(&mut *self.lock_query_sets());
+        let programs = mem::take(
+            self.programs
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         let submissions = mem::take(&mut *self.lock_submissions());
         // 順番も印も無しに GL は呼べない。得られなければ、物は context が終わるまで残る。
         if let Ok(gl) = self.part.context.enter() {
@@ -820,6 +831,7 @@ impl Drop for GlDevice {
             textures.delete_all(&gl);
             samplers.delete_all(&gl);
             query_sets.delete_all(&gl);
+            programs.delete_all(&gl);
             let doomed = buffers.doomed.into_iter().filter_map(|d| d.buffer.name);
             let live = buffers.live.into_values().filter_map(|buffer| buffer.name);
             for name in doomed.chain(live) {
