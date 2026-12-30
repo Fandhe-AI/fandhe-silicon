@@ -160,10 +160,7 @@ fn zero_mask_updates_none_or_is_rejected_when_count_is_one() {
 
     let mut samples = initial(1);
     let result = reference_multisample_write(&state(1, 0), &[1], COLOR, &mut samples);
-    assert!(
-        matches!(result, Err(ContractError::InvalidArgument(_))),
-        "{result:?}"
-    );
+    assert_invalid(result);
     assert_eq!(samples, initial(1));
 }
 
