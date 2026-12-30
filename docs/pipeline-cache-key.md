@@ -52,13 +52,18 @@ device の上でキーを確かめる試験で、すべて `#[ignore]` 付き（
 | `imp::device_tests::pipeline_cache_key_changes_only_the_changed_field` | 基準に対し、数学モード（`Safe`→`Fast`）・ソース・`bounds_checked` を 1 つずつ変える | 変えた欄だけが変わる |
 | `imp::device_tests::pipeline_cache_key_of_each_msl_input_matches_the_pure_key` | MSL の 4 入力と `Wgsl` × `bounds_checked` の 2 値。`WgslWithOptions` | 4 入力と `Wgsl` は `metal_cache_key` の値と等しい。`WgslWithOptions` は `None`。パイプラインの表は空 |
 | `tests/backend_metal_device.rs` の `pipeline_cache_key_reaches_through_the_public_device` | 公開の `Device` の `compute()` から `MslWithOptions`（`Safe`）を 2 回 | `Some` で等しい。`compiler_id` は `"metal"`、`target` は `"metal-msl"` |
+| `tests/backend_metal_cache_key_fields.rs` の `wgsl_key_is_stable_and_has_the_expected_fields`（TASK-1635） | 公開の `Device` の `compute()` から `Wgsl` を `bounds_checked` の 2 値で 2 回ずつ | 等しい。`compiler_id` は `"wgsl-msl"`、`compiler_version` は `__BACKEND_MSL_TRANSLATOR_VERSION`、`target` は `"metal-msl"`、`driver_version` は device の OS の版の文字列と device 名から決まる値の `Some` |
+| `tests/backend_metal_cache_key_fields.rs` の `wgsl_key_changes_only_the_changed_field`（TASK-1635） | 同じ口の `Wgsl` で、基準に対し、ソースの 1 文字・入口の名前・`bounds_checked` を 1 つずつ変える | 変えた値の欄（`source_hash`・`specialization_hash`・`bounds_checked`）だけが変わる |
 
 device の上で流すときのコマンド:
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignored pipeline_cache_key_
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --test backend_metal_device -- --ignored pipeline_cache_key_reaches_through_the_public_device
+cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_cache_key_fields -- --ignored wgsl_key_
 ```
+
+`wgsl_key_` で始まる 2 本は、device の上では流していない。
 
 ## 完了の条件の確かめ（4/4）
 

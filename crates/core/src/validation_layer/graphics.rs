@@ -13,7 +13,7 @@ use crate::execution::{
 };
 use crate::graphics::{
     DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
-    RenderEncoder, ScissorRect, Viewport,
+    RenderEncoder, RenderPipelineDescriptor, ScissorRect, Viewport,
 };
 use crate::memory::{BufferHandle, UsageRole};
 use crate::query_set::QuerySetHandle;
@@ -75,6 +75,16 @@ impl GraphicsOps for ValidationLayer {
                 requirements,
             ),
             None => Err(self.missing("create_render_pipeline_with_depth_and_requirements")),
+        })
+    }
+
+    fn create_render_pipeline_with_descriptor(
+        &self,
+        desc: &RenderPipelineDescriptor<'_>,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.call(|d| match d.graphics() {
+            Some(ops) => ops.create_render_pipeline_with_descriptor(desc),
+            None => Err(self.missing("create_render_pipeline_with_descriptor")),
         })
     }
 

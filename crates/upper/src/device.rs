@@ -3,6 +3,7 @@
 //! `&dyn Device` を借用で包み、`Queue` の各操作は呼ぶたびに `device.queue()` で得た
 //! 契約の `CommandQueue` の操作をちょうど 1 回呼んで、結果を値のまま返す。
 //! `UpperDevice` の `poll`・`wait` も契約の `Device` の操作を 1 回呼んで値のまま返す。
+//! `UpperDevice` の `create_buffer` は契約の `memory()` の `allocate` を 1 回呼び、結果を `Buffer` に包んで返す。
 //! `UpperDevice` の `push_error_scope`・`on_uncaptured_error` も契約の `errors()` の部品の操作を 1 回呼んで値のまま渡す。
 //! `compute_ops`・`graphics_ops`（feature `graphics`）は契約の操作の口を返し、持たない device では `Unsupported` を返す。
 
@@ -14,8 +15,10 @@ use fandhe_silicon_core::error_scope::{
 use fandhe_silicon_core::execution::{ComputeOps, GpuTiming};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::GraphicsOps;
+use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_exec::{Exec, OptIn};
 
+use crate::buffer::Buffer;
 use crate::encoder::{CommandBuffer, CommandEncoder, Recording, SubmitId};
 use crate::exec_ops::UpperExec;
 
@@ -56,13 +59,29 @@ use crate::exec_ops::UpperExec;
 #[doc = "}"]
 #[doc = "```"]
 pub struct UpperDevice<'d> {
-    device: &'d dyn Device,
+    pub(crate) device: &'d dyn Device,
 }
 
 impl<'d> UpperDevice<'d> {
     /// `device` を借用で包む。
     pub fn new(device: &'d dyn Device) -> Self {
         Self { device }
+    }
+
+    /// 契約の `allocate(byte_len, usage)` を 1 回呼び、返ったハンドルを `Buffer` に包む。
+    ///
+    /// # Errors
+    ///
+    /// 契約の `allocate` が返した値。
+    pub fn create_buffer(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<Buffer, ContractError> {
+        self.device
+            .memory()
+            .allocate(byte_len, usage)
+            .map(Buffer::from_handle)
     }
 
     /// device の compute の操作の口を返す。返る借用は、包んだ device が生きる間使える。

@@ -16,7 +16,7 @@ use crate::execution::{
 use crate::feature_key::FEATURE_TIMESTAMP_QUERY_INSIDE_PASSES;
 use crate::graphics::{
     DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
-    RenderEncoder, ScissorRect, Viewport,
+    RenderEncoder, RenderPipelineDescriptor, ScissorRect, Viewport,
 };
 use crate::memory::BufferHandle;
 use crate::query_set::QuerySetHandle;
@@ -148,6 +148,36 @@ impl GraphicsOps for ScopedDevice {
                     None => {
                         Err(self.unsupported("create_render_pipeline_with_depth_and_requirements"))
                     }
+                }
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn create_render_pipeline_with_descriptor(
+        &self,
+        desc: &RenderPipelineDescriptor<'_>,
+    ) -> Result<PipelineHandle, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("vertex_buffers", desc.vertex.buffers.len() as u64),
+                ("targets", desc.color_targets().len() as u64),
+            ]
+        });
+        self.run(
+            "graphics.create_render_pipeline_with_descriptor",
+            fields,
+            |d| {
+                self.gate_module(
+                    "create_render_pipeline_with_descriptor",
+                    &desc.vertex.module,
+                )?;
+                if let Some(fragment) = &desc.fragment {
+                    self.gate_module("create_render_pipeline_with_descriptor", &fragment.module)?;
+                }
+                match d.graphics() {
+                    Some(ops) => ops.create_render_pipeline_with_descriptor(desc),
+                    None => Err(self.unsupported("create_render_pipeline_with_descriptor")),
                 }
             },
             |v| vec![("id", v.__backend_id())],
