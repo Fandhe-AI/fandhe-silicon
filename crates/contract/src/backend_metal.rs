@@ -140,6 +140,7 @@ use fandhe_silicon_core::debug_capability_key::{
     CAPTURE_DEVICE, CAPTURE_REGION, LABEL_DELIVERY, PIPELINE_SHADER_VALIDATION,
 };
 use fandhe_silicon_core::device::Profile;
+use fandhe_silicon_core::device_fingerprint::DeviceFingerprint;
 use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::diagnostic_message::SHADER_LOG;
 use fandhe_silicon_core::error::DeviceLostReason;
@@ -439,6 +440,16 @@ fn cache_device_id(os_version: &str, device_name: &str) -> [u8; 32] {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn cache_key_version(os_version: &str, device_name: &str) -> u64 {
     sha256_u64(format!("{os_version}\0{device_name}").as_bytes())
+}
+
+/// `Device::fingerprint` が返す値を組み立てる。device にも Metal の API にも触らない。
+///
+/// `metal`・device 名・OS の版の文字列を、この順に NUL（`\0`）でつないだ文字列の `sha256_u64`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn fingerprint_of(os_version: &str, device_name: &str) -> DeviceFingerprint {
+    DeviceFingerprint::from_u64(sha256_u64(
+        format!("metal\0{device_name}\0{os_version}").as_bytes(),
+    ))
 }
 
 /// 数学モードの語。知らない値（`#[non_exhaustive]`）は `None`。
@@ -15048,6 +15059,30 @@ mod shader_misc_feature_tests {
 }
 
 #[cfg(test)]
+mod device_identifier_tests {
+    use super::fingerprint_of;
+
+    #[test]
+    fn fingerprint_of_a_fixed_input_has_the_expected_value() {
+        // `printf 'metal\0gpu\0os' | sha256sum` の先頭 8 バイト。
+        assert_eq!(fingerprint_of("os", "gpu").as_u64(), 0xa539_a138_1648_305b);
+    }
+
+    #[test]
+    fn fingerprint_of_changes_with_the_device_name_or_the_os_version() {
+        let base = fingerprint_of("os", "gpu");
+        assert_ne!(base, fingerprint_of("os", "gpu2"));
+        assert_ne!(base, fingerprint_of("os2", "gpu"));
+    }
+
+    #[test]
+    fn fingerprint_of_separates_the_two_strings() {
+        assert_ne!(fingerprint_of("a", "bc"), fingerprint_of("ab", "c"));
+        assert_ne!(fingerprint_of("os", "gpu"), fingerprint_of("gpu", "os"));
+    }
+}
+
+#[cfg(test)]
 mod pipeline_cache_tests {
     //! パイプラインのキャッシュの口を使える線・封筒の識別・能力の問合せの値の確かめ（TASK-506。どの OS でも流れる）。
     use super::*;
@@ -23308,8 +23343,8 @@ mod imp {
     };
     use super::{
         DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, PRODUCT_RUNNABLE_ORIGINS,
-        PipelineOrigin, cache_key_version, check_pipeline_origins, host_range, metal_cache_key,
-        usage_access_range,
+        PipelineOrigin, cache_key_version, check_pipeline_origins, fingerprint_of, host_range,
+        metal_cache_key, usage_access_range,
     };
     use super::{InFlightUses, only_buffer_copies_and_clears, touched_buffer_ids};
     use super::{
@@ -23379,8 +23414,9 @@ mod imp {
     };
     use fandhe_silicon_core::device::{
         __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
-        DeviceRequest, Profile,
+        DeviceRequest, Profile, RegistryEntryId,
     };
+    use fandhe_silicon_core::device_fingerprint::DeviceFingerprint;
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::device_lost::{DeviceLostNotify, LostCallback};
     use fandhe_silicon_core::error::DeviceLostReason;
@@ -25767,6 +25803,10 @@ mod imp {
         budget_override: Option<u64>,
         /// `MTLDevice::name` の文字列。
         adapter_name: String,
+        /// 作るときに読んだ `MTLDevice::registryID`。
+        registry_entry_id: RegistryEntryId,
+        /// 作るときに読んだ device 名と OS の版から組み立てた識別の値。
+        fingerprint: DeviceFingerprint,
         /// 作るときに計算した上限の表。
         limits: LimitsTable,
         /// 作るときに捕捉した能力の判定の材料。`None` は捕捉の失敗（差し込みでだけ作られる）。
@@ -28221,6 +28261,14 @@ mod imp {
         ) -> Self {
             let (query_support, timestamp_counter_set) =
                 capture_query_support(&MetalQueryProbe(&device));
+            let registry_entry_id = RegistryEntryId::from_u64(device.registryID());
+            // 引数の `adapter_name` は呼び出し側が自由に渡せるので、材料は device から読む。
+            let fingerprint = fingerprint_of(
+                &NSProcessInfo::processInfo()
+                    .operatingSystemVersionString()
+                    .to_string(),
+                &device.name().to_string(),
+            );
             let mut created = Self {
                 id,
                 generation: AtomicU64::new(generation),
@@ -28234,6 +28282,8 @@ mod imp {
                 #[cfg(test)]
                 budget_override: None,
                 adapter_name,
+                registry_entry_id,
+                fingerprint,
                 limits,
                 capabilities: Some(capture_capabilities(&device)),
                 has_unified_memory: device.hasUnifiedMemory(),
@@ -29576,6 +29626,16 @@ mod imp {
                 adapter_name: self.adapter_name.clone(),
                 backend_name: BACKEND_NAME,
             }
+        }
+
+        /// 作るときに読んだ値を返す。
+        fn registry_entry_id(&self) -> Result<RegistryEntryId, ContractError> {
+            Ok(self.registry_entry_id)
+        }
+
+        /// 作るときに組み立てた値を返す。
+        fn fingerprint(&self) -> Result<DeviceFingerprint, ContractError> {
+            Ok(self.fingerprint)
         }
 
         /// いつも `Unsupported`。
