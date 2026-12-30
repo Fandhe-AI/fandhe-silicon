@@ -105,6 +105,13 @@ type ShaderSource = unsafe extern "system" fn(
 /// `glGetShaderInfoLog`・`glGetProgramInfoLog`。
 type GetInfoLog =
     unsafe extern "system" fn(name: u32, capacity: i32, length: *mut i32, log: *mut c_char);
+/// `glGetUniformLocation`。
+type GetUniformLocation = unsafe extern "system" fn(program: u32, name: *const c_char) -> i32;
+/// `glGetProgramResourceIndex`。
+type GetProgramResourceIndex =
+    unsafe extern "system" fn(program: u32, interface: u32, name: *const c_char) -> u32;
+/// `glShaderStorageBlockBinding`。
+type ShaderStorageBlockBinding = unsafe extern "system" fn(program: u32, index: u32, binding: u32);
 /// `glAttachShader`。
 type AttachShader = unsafe extern "system" fn(program: u32, shader: u32);
 /// `glCompileShader`・`glLinkProgram`・`glDeleteShader`・`glDeleteProgram`。
@@ -552,6 +559,8 @@ impl Query {
 }
 
 const GL_RENDERBUFFER: u32 = 0x8D41;
+const GL_SHADER_STORAGE_BLOCK: u32 = 0x92E6;
+const GL_INVALID_INDEX: u32 = 0xFFFF_FFFF;
 const GL_MAP_READ_BIT: u32 = 0x0001;
 const GL_QUERY_RESULT: u32 = 0x8866;
 /// 書き戻しの対応付けの旗（`GL_MAP_WRITE_BIT`・`GL_MAP_FLUSH_EXPLICIT_BIT`・`GL_MAP_PERSISTENT_BIT`）。中身を捨てる旗は入れない。
@@ -728,6 +737,12 @@ pub(super) struct FunctionPointers {
     pub(super) delete_program: ByName,
     /// `glGetProgramInfoLog`。
     pub(super) get_program_info_log: GetInfoLog,
+    /// `glGetUniformLocation`。
+    pub(super) get_uniform_location: GetUniformLocation,
+    /// `glGetProgramResourceIndex`。GL 4.3・GLES 3.1 より前は `None`。
+    pub(super) get_program_resource_index: Option<GetProgramResourceIndex>,
+    /// `glShaderStorageBlockBinding`。GL 4.3 より前と GLES は `None`。
+    pub(super) shader_storage_block_binding: Option<ShaderStorageBlockBinding>,
     /// `glFenceSync`。GL 3.2 または GLES 3.0 以上に在る。
     pub(super) fence_sync: FenceSync,
     /// `glGetSynciv`。在る版は `glFenceSync` と同じ。
@@ -1737,6 +1752,106 @@ impl<'c> Current<'c> {
             }
         }
         bounded_log(&buffer, reported)
+    }
+
+    /// リンクした `program` の uniform `name` の位置を返す。GL が -1 を返せば `None`。
+    ///
+    /// -1 は、名前の uniform が使われていないときに返る。GL のエラーのときの値は区別に使えないので、呼び手は返った値に
+    /// かかわらずエラーを読んでから位置を使う。
+    pub(super) fn uniform_location(&self, program: &Program, name: &CStr) -> Option<i32> {
+        let location = match &self.calls {
+            // SAFETY: context は current（`Current::new` の条件）。`name` は NUL 終端の文字列で、呼び出しの間生きている。
+            // GL は読むだけで、ポインタを残さない。
+            Calls::Driver(functions) => unsafe {
+                (functions.0.get_uniform_location)(program.0.get(), name.as_ptr())
+            },
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{} {}", program.0, name.to_string_lossy());
+                simulation
+                    .answer(Call::Gl(GlCall::GetUniformLocation), args)
+                    .map_or(-1, |value| simulated_u32(value).cast_signed())
+            }
+        };
+        (location != -1).then_some(location)
+    }
+
+    /// `program` の storage block `name` の番号を返す。GL が `GL_INVALID_INDEX` を返せば `None`。
+    /// 関数が無ければ、GL を呼ばずに `Err` を返す。
+    ///
+    /// GL のエラーのときの値は、在る block の番号と区別できないことがある。呼び手はエラーを読んでから番号を使う。
+    pub(super) fn storage_block_index(
+        &self,
+        program: &Program,
+        name: &CStr,
+    ) -> Result<Option<u32>, MissingFunction> {
+        let index = match &self.calls {
+            Calls::Driver(functions) => {
+                let get = functions
+                    .0
+                    .get_program_resource_index
+                    .ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                // `name` は NUL 終端の文字列で、呼び出しの間生きている。GL は読むだけで、ポインタを残さない。
+                unsafe { get(program.0.get(), GL_SHADER_STORAGE_BLOCK, name.as_ptr()) }
+            }
+            #[cfg(test)]
+            Calls::Simulated {
+                simulation, values, ..
+            } => {
+                if !required_version(values.version.map(str::to_owned))
+                    .is_ok_and(ContextVersion::has_program_interface_query)
+                {
+                    return Err(MissingFunction);
+                }
+                let args = format!(
+                    "{} {GL_SHADER_STORAGE_BLOCK:#06X} {}",
+                    program.0,
+                    name.to_string_lossy()
+                );
+                simulation
+                    .answer(Call::Gl(GlCall::GetProgramResourceIndex), args)
+                    .map_or(0, simulated_u32)
+            }
+        };
+        Ok((index != GL_INVALID_INDEX).then_some(index))
+    }
+
+    /// `program` の `index` の storage block が使う束縛の番号を `number` にする。関数が無ければ、GL を呼ばずに
+    /// `Err` を返す。
+    ///
+    /// 在る block でない `index` と、上限以上の `number` は、GL のエラーになり、番号は変わらない。呼び手はエラーを
+    /// 読んで確かめる。
+    pub(super) fn storage_block_binding(
+        &self,
+        program: &Program,
+        index: u32,
+        number: u32,
+    ) -> Result<(), MissingFunction> {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let set = functions
+                    .0
+                    .shader_storage_block_binding
+                    .ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                // 渡すのは整数だけで、この呼び出しで GL はホストのメモリを読み書きしない。
+                unsafe { set(program.0.get(), index, number) };
+            }
+            #[cfg(test)]
+            Calls::Simulated {
+                simulation, values, ..
+            } => {
+                if !required_version(values.version.map(str::to_owned))
+                    .is_ok_and(ContextVersion::has_storage_block_binding)
+                {
+                    return Err(MissingFunction);
+                }
+                let args = format!("{} {index} {number}", program.0);
+                simulated_call(simulation, GlCall::ShaderStorageBlockBinding, args);
+            }
+        }
+        Ok(())
     }
 
     /// プログラムを消す。
@@ -3130,6 +3245,40 @@ mod tests {
         }
     }
 
+    /// `glGetUniformLocation` の模擬。名前を記録し、`INTEGER` の値を返す。
+    ///
+    /// # Safety
+    ///
+    /// `name` は、呼び出しの間は有効な NUL 終端の文字列を指すこと。
+    unsafe extern "system" fn uniform_location_of(program: u32, name: *const c_char) -> i32 {
+        // SAFETY: `Current::uniform_location` だけが呼び、生きている NUL 終端の文字列を渡す。
+        let name = unsafe { CStr::from_ptr(name) };
+        receive(format!("uniform location {program} {name:?}"));
+        INTEGER.get().unwrap_or(-1)
+    }
+
+    /// `glGetProgramResourceIndex` の模擬。名前を記録し、`INTEGER` の値を返す。
+    ///
+    /// # Safety
+    ///
+    /// `name` は、呼び出しの間は有効な NUL 終端の文字列を指すこと。
+    unsafe extern "system" fn resource_index_of(
+        program: u32,
+        interface: u32,
+        name: *const c_char,
+    ) -> u32 {
+        // SAFETY: `Current::storage_block_index` だけが呼び、生きている NUL 終端の文字列を渡す。
+        let name = unsafe { CStr::from_ptr(name) };
+        receive(format!(
+            "resource index {program} {interface:#06X} {name:?}"
+        ));
+        INTEGER.get().unwrap_or(0).cast_unsigned()
+    }
+
+    extern "system" fn block_binding_of(program: u32, index: u32, binding: u32) {
+        receive(format!("block binding {program} {index} {binding}"));
+    }
+
     extern "system" fn fence_sync_of(condition: u32, flags: u32) -> *mut c_void {
         receive(format!("fence sync {condition:#06X} {flags}"));
         simulated_sync(NAME.get().into())
@@ -3460,6 +3609,9 @@ mod tests {
                 get_programiv: status_of::<2>,
                 delete_program: by_name_of::<4>,
                 get_program_info_log: info_log_of::<2>,
+                get_uniform_location: uniform_location_of,
+                get_program_resource_index: Some(resource_index_of),
+                shader_storage_block_binding: Some(block_binding_of),
                 fence_sync: fence_sync_of,
                 get_synciv: sync_status_of,
                 client_wait_sync: client_wait_sync_of,
@@ -4144,6 +4296,77 @@ mod tests {
         let log = simulation.log();
         let last = log.last().unwrap();
         assert_eq!((last.call, last.args.as_str()), (call, "23"));
+    }
+
+    #[test]
+    fn the_driver_block_queries_pass_the_names_and_numbers() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(23);
+        let program = gl.create_program().unwrap();
+        INTEGER.set(Some(0));
+        assert_eq!(gl.uniform_location(&program, c"n0"), Some(0));
+        assert_eq!(gl.storage_block_index(&program, c"B0"), Ok(Some(0)));
+        // `GL_INVALID_INDEX` と -1 は同じ 32 bit の並び。
+        INTEGER.set(Some(-1));
+        assert_eq!(gl.uniform_location(&program, c"n0"), None);
+        assert_eq!(gl.storage_block_index(&program, c"B0"), Ok(None));
+        assert_eq!(gl.storage_block_binding(&program, 2, 5), Ok(()));
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "uniform location 23 \"n0\"",
+                "resource index 23 0x92E6 \"B0\"",
+                "uniform location 23 \"n0\"",
+                "resource index 23 0x92E6 \"B0\"",
+                "block binding 23 2 5",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_block_functions_are_told_and_call_no_gl_function() {
+        let mut functions = functions();
+        functions.0.get_program_resource_index = None;
+        functions.0.shader_storage_block_binding = None;
+        let gl = driver(&functions);
+        NAME.set(23);
+        let program = gl.create_program().unwrap();
+        assert_eq!(
+            gl.storage_block_index(&program, c"B0"),
+            Err(MissingFunction)
+        );
+        assert_eq!(
+            gl.storage_block_binding(&program, 0, 0),
+            Err(MissingFunction)
+        );
+        assert_eq!(RECEIVED.take(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn simulated_block_functions_follow_the_version_of_the_context() {
+        for (version, index, binding) in [
+            ("3.3 (Core Profile)", false, false),
+            ("4.3 (Core Profile)", true, true),
+            ("OpenGL ES 3.0", false, false),
+            ("OpenGL ES 3.1", true, false),
+        ] {
+            let mut values = SAMPLE.gl;
+            values.version = Some(version);
+            let simulation = Simulation::new()
+                .answering(Call::Gl(GlCall::CreateProgram), &[23])
+                .answering(Call::Gl(GlCall::GetUniformLocation), &[4])
+                .answering(Call::Gl(GlCall::GetProgramResourceIndex), &[1]);
+            let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+            let program = gl.create_program().unwrap();
+            assert_eq!(gl.uniform_location(&program, c"n0"), Some(4), "{version}");
+            let found = gl.storage_block_index(&program, c"B0");
+            assert_eq!(found == Ok(Some(1)), index, "{version}");
+            let set = gl.storage_block_binding(&program, 1, 2);
+            assert_eq!(set.is_ok(), binding, "{version}");
+            let log = simulation.log();
+            assert_eq!(log.len(), 2 + usize::from(index) + usize::from(binding));
+        }
     }
 
     // 返る長さは信じず、置き換え文字で伸びても上限のバイト数を超えない。
