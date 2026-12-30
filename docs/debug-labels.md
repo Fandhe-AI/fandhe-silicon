@@ -37,9 +37,14 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `LABEL_DELIVERY` | `cap:LABEL_DELIVERY` | 記録先や資源に付けた名前が、GPU の側の道具から見えるか |
 | `CAPTURE_REGION` | `cap:CAPTURE_REGION` | queue の投入の区間を捕捉できるか |
 | `CAPTURE_DEVICE` | `cap:CAPTURE_DEVICE` | device 全体の投入を捕捉できるか |
-| `PIPELINE_SHADER_VALIDATION` | `cap:PIPELINE_SHADER_VALIDATION` | パイプラインごとのシェーダーの検証の指定を使えるか（使えると答えても、指定した作成は、検証が有効にならなければエラーを返す） |
+| `PIPELINE_SHADER_VALIDATION` | `cap:PIPELINE_SHADER_VALIDATION` | パイプラインごとのシェーダーの検証の指定を使えるか（値の決まり方は下の箇条） |
 | `DEBUG_CAPABILITY_KEYS` | 上の 4 つをこの順に並べた一覧 | - |
 
+- `PIPELINE_SHADER_VALIDATION` の値（Metal。feature `shader-validation` のビルド）
+    - macOS 15 以降で Apple の GPU family の世代 6 以上の device は、開くときに検証を有効にした小さなパイプラインを 1 回作り、有効と読み戻せれば `S2`、そうでなければ `Unsupported`（理由 `NotSupported`）。試しに作る処理の失敗は、開くことを失敗にしない
+    - `S2` になるには、利用する側がプログラムの起動の前に `MTL_SHADER_VALIDATION=1` を付ける。基盤はこの変数を読まず、書かない。`Unsupported` の device では、`Enabled` の作成も `Unsupported`
+    - 指定したパイプラインにだけ効かせるには、Metal の説明のとおり `MTL_SHADER_VALIDATION_DEFAULT_STATE=none` も付ける
+    - `S2` でも、ラベルを指定する設定などで個別に打ち消されたパイプラインは、`Enabled` の作成が `BackendFailure`
 - 鍵があることは、使えることを意味しない。行の無い表の答えは `UNLISTED_FEATURE_QUERY`
 - `STRICT_WEBGPU_COMPLIANCE` の旗があるとき、4 つとも非対応（理由 `NotSupported`）になる
 

@@ -1829,6 +1829,16 @@ pub use attachment_contents::{
     AttachmentAspect, AttachmentContentUse, AttachmentContents, AttachmentShape,
     AttachmentSubresource, ContentFill, PlannedContents,
 };
+mod render_pipeline_desc;
+pub use render_pipeline_desc::{
+    FragmentState, MeshPipelineDescriptor, MeshState, RenderPipelineDescriptor, ShaderModuleSource,
+    TaskState, VertexState,
+};
+mod render_pipeline_check;
+pub use render_pipeline_check::{
+    ShaderEntry, ShaderEntryStage, check_color_formats_match, check_color_target_formats,
+    check_pipeline_outputs, select_shader_entry,
+};
 
 /// `PixelFormat`・`DepthFormat` の値の数と、`TextureFormat` への変換で名前が保たれることを core の中で固定する試験。
 /// 番号を返す `match` は `_` の腕を持たないので、値を足すとコンパイルが落ちて番号を足させる。

@@ -11006,14 +11006,37 @@ fn metal_pipeline_validation_query(snapshot: Option<&MetalCapabilitySnapshot>) -
     }
 }
 
-/// 検証を有効にして作る前の能力の照らし。`S2` でなければ（捕捉の失敗を含む）`Unsupported`。
+/// 開いた device の、パイプラインの検証の指定の鍵の値。`metal_pipeline_validation_query` の値が `S2` でも、
+/// device を開くときに試したパイプラインで検証が有効にならなければ（`probe_enabled` が偽）`Unsupported`。
+/// ほかの値（規則の外の `Unsupported`、捕捉の失敗の `S0`）はそのまま返す。
+#[cfg(feature = "shader-validation")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_pipeline_validation_device_query(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    probe_enabled: bool,
+) -> CapabilityQuery {
+    let rule = metal_pipeline_validation_query(snapshot);
+    if rule.level == CapabilityLevel::S2 && !probe_enabled {
+        CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: rule.evidence,
+        }
+    } else {
+        rule
+    }
+}
+
+/// 検証を有効にして作る前の能力の照らし。開いた device の鍵の値が `S2` でなければ `Unsupported`。
 #[cfg(feature = "shader-validation")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_pipeline_validation_available(
     op: &'static str,
     snapshot: Option<&MetalCapabilitySnapshot>,
+    probe_enabled: bool,
 ) -> Result<(), ContractError> {
-    if metal_pipeline_validation_query(snapshot).level == CapabilityLevel::S2 {
+    if metal_pipeline_validation_device_query(snapshot, probe_enabled).level == CapabilityLevel::S2
+    {
         Ok(())
     } else {
         Err(ContractError::Unsupported {
@@ -13058,7 +13081,7 @@ mod pipeline_validation_tests {
                     "{family:?} {version:?}"
                 );
                 assert_eq!(
-                    check_pipeline_validation_available(OP, Some(&snapshot)),
+                    check_pipeline_validation_available(OP, Some(&snapshot), true),
                     if supported {
                         Ok(())
                     } else {
@@ -13076,9 +13099,66 @@ mod pipeline_validation_tests {
                 evidence: None,
             }
         );
-        assert_eq!(check_pipeline_validation_available(OP, None), unsupported);
+        assert_eq!(
+            check_pipeline_validation_available(OP, None, true),
+            unsupported
+        );
         assert!(msl_version_for_macos(14, 9) < Some((3, 2)));
         assert_eq!(msl_version_for_macos(15, 0), Some((3, 2)));
+    }
+
+    #[cfg(feature = "shader-validation")]
+    #[test]
+    fn the_device_value_needs_both_the_rule_and_the_probe() {
+        let query = |level, reason, evidence| CapabilityQuery {
+            level,
+            unsupported_reason: reason,
+            evidence,
+        };
+        let usable = query(
+            CapabilityLevel::S2,
+            None,
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let unsupported_value = query(
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let capture_failed = query(CapabilityLevel::S0, None, None);
+
+        let mut inputs = vec![(None, capture_failed, capture_failed)];
+        for family in [None, Some(1), Some(5), Some(6), Some(9), Some(10)] {
+            for version in [None, Some((3, 1)), Some((3, 2)), Some((4, 0))] {
+                let snapshot = MetalCapabilitySnapshot {
+                    apple_family: family,
+                    bc_texture_compression: false,
+                    msl_version: version,
+                };
+                let rule =
+                    matches!(family, Some(6..=10)) && matches!(version, Some((3, 2) | (4, 0)));
+                inputs.push(if rule {
+                    (Some(snapshot), unsupported_value, usable)
+                } else {
+                    (Some(snapshot), unsupported_value, unsupported_value)
+                });
+            }
+        }
+        for (snapshot, without_probe, with_probe) in inputs {
+            for (probe_enabled, expected) in [(false, without_probe), (true, with_probe)] {
+                assert_eq!(
+                    metal_pipeline_validation_device_query(snapshot.as_ref(), probe_enabled),
+                    expected,
+                    "{snapshot:?} {probe_enabled}"
+                );
+                assert_eq!(
+                    check_pipeline_validation_available(OP, snapshot.as_ref(), probe_enabled)
+                        .is_ok(),
+                    expected == usable,
+                    "{snapshot:?} {probe_enabled}"
+                );
+            }
+        }
     }
 
     #[cfg(feature = "shader-validation")]
@@ -25917,6 +25997,9 @@ mod imp {
         target_fill_calls: AtomicU64,
         /// 作るときに流した probe の結果。`None` は probe を流していない。
         probe: Option<MetalProbeSnapshot>,
+        /// device を開くときに、検証を有効にしたパイプラインが有効と読み戻せたか。開いた後は変えない。
+        #[cfg(feature = "shader-validation")]
+        pipeline_validation_enabled: bool,
         /// 試験専用。probe のコンパイルを試みた回数の通算。試みる直前に 1 つ増やす。
         /// 製品のビルドには存在しない。
         #[cfg(test)]
@@ -28373,6 +28456,8 @@ mod imp {
                 #[cfg(test)]
                 native_allocation_calls: AtomicU64::new(0),
                 probe: None,
+                #[cfg(feature = "shader-validation")]
+                pipeline_validation_enabled: false,
                 #[cfg(test)]
                 probe_compile_calls: AtomicU64::new(0),
                 #[cfg(test)]
@@ -28393,6 +28478,10 @@ mod imp {
                 injected_errors: Mutex::new(Vec::new()),
             };
             created.probe = Some(created.run_probes());
+            #[cfg(feature = "shader-validation")]
+            {
+                created.pipeline_validation_enabled = created.probe_pipeline_validation();
+            }
             created
         }
 
@@ -29362,6 +29451,13 @@ mod imp {
                 feature,
             ) {
                 return q;
+            }
+            #[cfg(feature = "shader-validation")]
+            if feature == fandhe_silicon_core::debug_capability_key::PIPELINE_SHADER_VALIDATION {
+                return super::metal_pipeline_validation_device_query(
+                    self.capabilities.as_ref(),
+                    self.pipeline_validation_enabled,
+                );
             }
             metal_capability_with_ledger(self.capabilities.as_ref(), self.probe.as_ref(), feature)
         }
@@ -31689,8 +31785,11 @@ mod imp {
         /// `Default` は指定の無い作成と同じ。`Enabled` は、ロスト、能力（満たさなければ `Unsupported`）、
         /// `create_pipeline` と同じ照らしとコンパイル、検証を有効にした記述子での作成、読み戻し、表への登録の順。
         /// 作成の失敗は `create_pipeline` と同じ値で、読み戻した値が有効でなければ `BackendFailure`。
-        /// 記述子の指定だけで有効になることは約束しないので、読み戻しで照らす。能力が `S2` の device でも
-        /// `BackendFailure` になり得る。
+        ///
+        /// 記述子の指定だけでは検証は有効にならない。利用する側が、プログラムの起動の前に
+        /// `MTL_SHADER_VALIDATION=1` を付ける（基盤は読まず、書かない）。device を開くときに 1 回だけ試し、
+        /// 有効にならなければ鍵は `Unsupported` で、この作成も `Unsupported`。鍵が `S2` でも、ラベルを指定する
+        /// 設定などで個別に打ち消されたパイプラインは `BackendFailure` になる。
         /// pipeline cache と binary archive は使わない。ほかの指定はロストの照らしの後 `Unsupported`。
         #[cfg(feature = "shader-validation")]
         fn create_pipeline_with_validation(
