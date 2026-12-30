@@ -1,5 +1,7 @@
 //! 加速構造のスタブの作成・解放・能力の問合せ・作れない種類の返し（TASK-685）。
 
+use std::sync::{Arc, Mutex};
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId,
 };
@@ -330,4 +332,135 @@ fn a_lost_device_refuses_every_kind_before_the_arguments() {
         .unwrap();
         refused_with(&stub, &lost, &lost);
     }
+}
+
+fn query_failed() -> StubRayTracing {
+    StubRayTracing::new(
+        BackendKind::Metal,
+        RayTracingSupport::QueryFailed,
+        DEVICE_ID,
+    )
+}
+
+fn insufficient(key: &'static str) -> ContractError {
+    ContractError::CapabilityInsufficient {
+        feature: FeatureId(key),
+        required: CapabilityLevel::S2,
+        actual: CapabilityLevel::S0,
+    }
+}
+
+#[test]
+fn a_failed_capability_query_answers_s0_for_every_key() {
+    let stub = query_failed();
+    for key in CREATION_KEYS
+        .into_iter()
+        .chain(COMPACTION_KEYS)
+        .chain([ADDRESS_KEY])
+    {
+        let got = stub.query_ex(FeatureId(key));
+        assert_eq!(got.level, CapabilityLevel::S0, "{key}");
+        assert_eq!(got.unsupported_reason, None, "{key}");
+        assert_eq!(got.evidence, None, "{key}");
+        assert_eq!(stub.query(FeatureId(key)), CapabilityLevel::S0, "{key}");
+    }
+    assert_eq!(
+        stub.query_ex(FeatureId("feature:none")),
+        UNLISTED_FEATURE_QUERY
+    );
+}
+
+#[test]
+fn a_failed_capability_query_refuses_creation_without_side_effects() {
+    let stub = query_failed();
+    let mut calls = 0;
+    for round in 1..=2 {
+        let blas = stub.create_blas(true, || {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(
+            blas.unwrap_err(),
+            insufficient("api:wgpu/src/api/device.rs:create_blas:754")
+        );
+        assert_eq!(calls, 2 * round - 1);
+        let tlas = stub.create_tlas(1, || {
+            calls += 1;
+            Ok(())
+        });
+        assert_eq!(
+            tlas.unwrap_err(),
+            insufficient("api:wgpu/src/api/device.rs:create_tlas:777")
+        );
+        assert_eq!(calls, 2 * round);
+    }
+    assert_eq!(stub.created_count(), 0);
+}
+
+#[test]
+fn a_failed_capability_query_is_reported_after_the_arguments() {
+    let stub = query_failed();
+    let invalid = bad_arguments().unwrap_err();
+    refused_with(&stub, &invalid, &invalid);
+    inject(
+        Some(&stub),
+        HookFault::DeviceLost(DeviceLostReason::Unknown),
+    )
+    .unwrap();
+    let lost = ContractError::DeviceLost { generation: 1 };
+    let mut calls = 0;
+    let blas = stub.create_blas(true, || {
+        calls += 1;
+        bad_arguments()
+    });
+    assert_eq!(blas.unwrap_err(), lost);
+    let tlas = stub.create_tlas(1, || {
+        calls += 1;
+        bad_arguments()
+    });
+    assert_eq!(tlas.unwrap_err(), lost);
+    assert_eq!(calls, 0);
+}
+
+/// 準備と問合せの両方が同じエラーを返し、callback は 1 回だけ呼ばれることを確かめる。
+fn compaction_refused_with(
+    stub: &StubRayTracing,
+    blas: &BlasHandle,
+    expected: impl Fn(&ContractError) -> bool,
+) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    stub.prepare_compaction(
+        blas,
+        Box::new(move |result| record.lock().unwrap().push(result)),
+    );
+    stub.poll();
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        matches!(seen.as_slice(), [Err(error)] if expected(error)),
+        "{seen:?}"
+    );
+    let ready = stub.ready_for_compaction(blas);
+    assert!(matches!(&ready, Err(error) if expected(error)), "{ready:?}");
+}
+
+#[test]
+fn a_failed_capability_query_checks_compaction_handles_first() {
+    let stub = query_failed();
+    let unknown = BlasHandle::__backend_new(1, 1, DEVICE_ID);
+    let other_device = BlasHandle::__backend_new(1, 1, DEVICE_ID + 1);
+    compaction_refused_with(&stub, &unknown, |e| {
+        matches!(e, ContractError::InvalidArgument(_))
+    });
+    compaction_refused_with(&stub, &other_device, |e| {
+        *e == ContractError::DeviceMismatch
+    });
+    inject(
+        Some(&stub),
+        HookFault::DeviceLost(DeviceLostReason::Unknown),
+    )
+    .unwrap();
+    compaction_refused_with(&stub, &other_device, |e| {
+        *e == ContractError::DeviceLost { generation: 1 }
+    });
 }
