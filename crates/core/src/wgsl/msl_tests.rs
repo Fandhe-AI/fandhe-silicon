@@ -1,10 +1,11 @@
-//! MSL への変換の試験（TASK-1627）。期待は手で書いた字句か、CUDA C の出力と照らす。
+//! MSL への変換の試験（TASK-1627）。期待は手で書いた字句、CUDA C の出力、出力のハッシュと照らす。
 
 use super::cuda_c;
 use super::cuda_c_tests::{Caps, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
-use super::msl::{MslSource, translate};
+use super::msl::{__BACKEND_MSL_TRANSLATOR_VERSION, MslSource, translate};
 use super::{ValidatedCompute, validate_compute_for_slots};
 use crate::capability::BackendKind;
+use crate::hash::sha256_bytes;
 
 /// 番号 0〜99 を配置に持つ検証を通した入口点。検証が拒む入力は試験を失敗させる。
 fn validated(source: &str, entry: &str) -> ValidatedCompute {
@@ -119,16 +120,21 @@ fn respelled(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// 宣言と用意の行のほかは、CUDA C の出力と同じ行が同じ順に並ぶ。添字の照らしと繰り返しの上限も含む。
-#[test]
-fn the_body_is_the_same_as_the_cuda_c_output() {
-    let mut sources: Vec<(String, &str)> = vec![
+/// 変換を照らす WGSL のソースと入口の名前の組。
+fn sources() -> Vec<(String, &'static str)> {
+    let mut sources = vec![
         (MATRIX_PRODUCT.to_string(), "matrix_product"),
         (ELEMENTWISE.to_string(), "elementwise"),
         (TOP_K.to_string(), "top_k"),
     ];
     sources.extend(BODIES.iter().map(|b| (module(b), "e")));
-    for (source, entry) in &sources {
+    sources
+}
+
+/// 宣言と用意の行のほかは、CUDA C の出力と同じ行が同じ順に並ぶ。添字の照らしと繰り返しの上限も含む。
+#[test]
+fn the_body_is_the_same_as_the_cuda_c_output() {
+    for (source, entry) in &sources() {
         let v = validated(source, entry);
         for bounds_checks in [true, false] {
             let msl = translate(&v, bounds_checks).unwrap();
@@ -153,6 +159,44 @@ fn the_body_is_the_same_as_the_cuda_c_output() {
             }
         }
     }
+}
+
+/// `sources` の出力（`bounds_checks` の真偽の両方）のハッシュと、変換の版の組。
+#[test]
+fn the_output_and_the_translator_version_change_together() {
+    let mut bytes = Vec::new();
+    let push = |bytes: &mut Vec<u8>, text: &str| {
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    };
+    for (source, entry) in &sources() {
+        let v = validated(source, entry);
+        for bounds_checks in [true, false] {
+            let msl = translate(&v, bounds_checks).unwrap();
+            push(&mut bytes, &msl.source);
+            push(&mut bytes, &msl.entry_point);
+            match msl.lengths {
+                None => bytes.push(0),
+                Some(n) => {
+                    bytes.push(1);
+                    bytes.extend_from_slice(&n.to_le_bytes());
+                }
+            }
+        }
+    }
+    let digest: String = sha256_bytes(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        (__BACKEND_MSL_TRANSLATOR_VERSION, digest.as_str()),
+        (
+            1,
+            "d25264278f8cee6aa391461f1604e78e639a404bfbcb6867f21b47acb9bb55a0"
+        ),
+        "if the MSL output changed, raise __BACKEND_MSL_TRANSLATOR_VERSION and record the new pair; \
+        if only the inputs changed, update the digest alone"
+    );
 }
 
 #[test]
