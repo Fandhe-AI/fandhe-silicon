@@ -599,10 +599,13 @@ fn every_driving_call_answers_a_finished_preparation() {
         let (blas, record) = pending(&stub);
         stub.end_build(&blas, Ok(64)).unwrap();
         assert_eq!(record.seen(), [], "{name}");
+        let created = stub.created_count();
         call();
         assert_eq!(record.seen(), [Ok(())], "{name}");
         call();
         assert_eq!(record.seen(), [Ok(())], "{name}");
+        // 駆動する呼び出しは何も作らない。
+        assert_eq!(stub.created_count(), created, "{name}");
     }
 }
 
