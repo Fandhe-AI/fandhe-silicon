@@ -75,6 +75,8 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `request_returns_the_looked_up_value` | 全部通れば `lookup` の値 |
 | `request_checks_lost_before_rejected` | ロストと `rejected` が同時ならロストが先 |
 
+文に載る形式の名前が `PixelFormat`・`DepthFormat` の variant 名と一致することは、`backend_metal::imp::attachment_format_name_tests::names_match_the_variant_names` が確かめる。macOS でだけ組まれ（上のコマンドの絞り込みには当たらない）、`#[ignore]` は無く device は要らない。
+
 ## `draw_ex` の記録（2/6）
 
 `crates/contract/src/backend_metal.rs` の `MetalDevice::record_draw` が `draw_ex` の本体で、`draw_ex` は操作の名前 `draw_ex` を渡して呼ぶだけ。投入（`submit_render`）は [metal-render-submit](./metal-render-submit.md)。
