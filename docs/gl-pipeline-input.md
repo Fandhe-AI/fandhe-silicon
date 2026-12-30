@@ -4,13 +4,90 @@
 
 ## 所在と動き
 
-`crates/contract/src/backend_gl/pipeline_input.rs` にある（TASK-2656 のポインタ）。`#![forbid(unsafe_code)]` で、GL を呼ばず、物を作らない。GL の device の作る操作は、まだこの子を呼ばない。
+`crates/contract/src/backend_gl/pipeline_input.rs` にある（TASK-2656 のポインタ）。`#![forbid(unsafe_code)]` で、GL を呼ばず、物を作らない。GL の device の作る操作は、まだこの子を呼ばない。呼ぶのは下の計算のシェーダーの変換で、これを呼ぶのも試験だけ。
 
 | 事実 | 確かめ方（試験） |
 | ---- | ---------------- |
 | `Wgsl` は、ソースと入口の名前を借りたまま返す | `wgsl_is_accepted_as_borrowed_text` |
 | MSL の 4 種類・`SpirV`・`Dxil`・CUDA C の 2 種類・`Ptx` は、種類の名前を載せた `ArtifactRejected`（`kind` は `unsupported-input`） | `artifacts_of_other_kinds_are_rejected_by_name` |
 | `WgslWithOptions` は、呼んだ操作の名前を載せた `Unsupported`。知らない種類も同じ扱いで、こちらは試験が無い | `wgsl_with_runtime_check_options_is_unsupported_under_the_calling_operation` |
+
+## 計算のシェーダーの変換とコンパイル
+
+`crates/contract/src/backend_gl/device/compute_shaders.rs` にある（TASK-2657 のポインタ）。`#![forbid(unsafe_code)]`。
+どちらも呼ぶのは試験だけで、パイプラインを作る操作にはつないでいない。プログラムはリンクしない。
+`translate_compute` は GL を呼ばず、入力の種類の照らし、WGSL の検証、[GLSL への変換](wgsl-glsl.md) の順に進む。
+`compile_compute_shader` は変換したソースを計算のシェーダーとしてコンパイルする。
+
+| 事実 | 確かめ方（試験。`backend_gl::device::compute_shaders::tests`） |
+| ---- | ---- |
+| `#version` と番号は、context の種類と版に従う | `the_translation_follows_the_version_and_kind_of_the_context` |
+| 検証の失敗は `kind: "wgsl"`、変換の失敗は `"wgsl-translate"`、ほかの言語の入力は `"unsupported-input"` の `ArtifactRejected` | `a_translation_failure_names_its_kind` |
+| 計算の段のシェーダーに変換したソースを渡し、成功したら記録を読まずに返す | `a_compiled_shader_is_returned_without_reading_its_log` |
+| ロストした device は、順番を待たずに `DeviceLost` を返し、GL と EGL を呼ばない | `a_lost_device_answers_without_waiting_for_the_turn` |
+| 前から溜まっていたエラーは、コンパイルの失敗にしない | `an_earlier_error_is_kept_and_not_charged_to_the_compile` |
+| 失敗は `kind: "glsl"` の `ArtifactRejected` で、段の名前と記録を載せ、シェーダーを消す。device は使い続けられる | `a_compile_failure_carries_the_log_and_deletes_the_shader` |
+| 記録は上限と最初の NUL で切り、UTF-8 でないバイトは置き換える。空になれば `(no log)` にする | `a_broken_log_from_the_driver_is_cut_replaced_or_named_absent` |
+| コンパイルの後に GL のエラーがあれば、ソースの拒否にしない。context のロストは device のロストにする | `an_error_after_compiling_is_not_reported_as_a_rejected_source` |
+| シェーダーの名前が 0 ならコンパイルしない。エラーが読めないか、続けられないエラーなら device のロストにし、ロストの後は GL を呼ばない | `a_shader_that_is_not_created_is_not_compiled` |
+| 名前が 0 でも、続けられるエラー（`GL_INVALID_ENUM` など）なら `BackendFailure` で、ロストにしない | `a_shader_not_created_for_a_continuable_error_leaves_the_device_usable` |
+
+記録は `glGetShaderInfoLog` で読み、`MESSAGE_BODY_LIMIT` バイトまでにする（`backend_gl::gl::tests` の `the_driver_info_log_is_read_up_to_the_reported_length`・`a_log_is_bounded_and_keeps_to_character_boundaries`）。
+
+試験は、検証が読む計算の上限を答える能力を `translate_compute` に渡す。
+試験は模擬の口と関数だけを使い、本物の GL ではコンパイルしていない。
+
+## 計算の分の確かめ（TASK-2657 の 8/8）
+
+private spec 側の記録に従う（ポインタのみ）。
+対象は計算の段で、GLSL への変換は計算の入口点だけを受ける。描画の段のシェーダーの変換とコンパイルは無い。
+時点のコミット: `1a0f3b8bea54d73cc875dca50be8a845bf896927`。手元の確かめは、このコミットの作業木で、Linux で流した。
+試験は、生成した文字列と模擬の GL を見る。
+
+| 段 | PR | squash |
+| -- | -- | ------ |
+| 2/8 | #23467 | `d730750d` |
+| 3/8 | #23478 | `6aca9e30` |
+| 4/8 | #23551 | `1a0f3b8b` |
+| 5/8 | #23488 | `4a7a1fd4` |
+| 6/8 | #23492 | `39122126` |
+
+1/8・7/8 の PR は無い。コンパイルの失敗と記録の試験は 4/8 に入れた。
+
+下の表の「変換」は `crates/core/src/wgsl/glsl_tests.rs`、「GL」は `crates/contract/src/backend_gl/` の試験。
+
+| 確かめる項目 | 試験 |
+| ------------ | ---- |
+| 受ける版ごとに `#version` の行（ES は `es` と `precision` の行）が変わり、`main` の本文は同じ。下限より下の版は固定の句で断る。GL の側は context の種類と版を渡す | 変換の `every_accepted_version_writes_its_own_head_over_the_same_body`・`a_version_below_the_floor_is_refused_before_the_numbers`、GL の `the_translation_follows_the_version_and_kind_of_the_context` |
+| 試験の入力の実行時の添字の読み書きが、条件の中にある（出力の文字列を試験の照らしで読む） | 変換の `every_run_time_index_is_guarded`・`run_time_accesses_in_control_flow_are_guarded` |
+| 出力から読んだ境目で計算すると、触る終わりは、試験の表の長さと、固定の大きさの場所の最小の大きさを超えない | 変換の `run_time_lengths_stay_inside_the_bound_range`・`fixed_places_stay_inside_the_minimum_size` |
+| 出力の条件・個数・間隔を書き換えると、試験の照らしが拒むか、計算した終わりが範囲を超える | 変換の `the_guard_check_rejects_a_missing_condition`・`the_guard_check_rejects_one_of_two_successive_conditions`・`the_edge_check_sees_a_wrong_count` |
+| 試験の入力の繰り返しに、2 語の数えの上限の形が入る。形を崩した出力は、試験の照らしが拒む | 変換の `every_loop_is_bounded_by_two_words`・`the_loop_check_rejects_a_broken_bound` |
+| 試験の挙げる版・番号・宣言・入力・文・式・型・代入の先は、固定の英語の句で断る | 変換の `versions_numbers_and_words_are_refused_with_fixed_phrases`・`unsupported_module_variables_are_refused`・`unsupported_inputs_statements_expressions_types_and_targets_are_refused` |
+| 試験の入力の出力に、試験が挙げる、ほかの言語の語と入力の名前が無い | 変換の `no_word_of_the_other_languages_or_of_the_input_is_written` |
+| コンパイルの失敗は、段の名前とドライバーの記録を持つ `ArtifactRejected` | GL の `a_compile_failure_carries_the_log_and_deletes_the_shader` |
+| 記録は、長さが負・上限を超える場合、UTF-8 でないバイト、NUL があっても、上限の中の文字列になる | GL の `a_broken_log_from_the_driver_is_cut_replaced_or_named_absent`・`a_log_is_bounded_and_keeps_to_character_boundaries`・`the_driver_info_log_is_read_up_to_the_reported_length` |
+
+出力 (1):
+
+```text
+$ cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::glsl 2>&1 | grep '^test result'
+test result: ok. 41 passed; 0 failed; 0 ignored; 0 measured; 1311 filtered out; finished in 0.21s
+```
+
+出力 (2):
+
+```text
+$ cargo test -p fandhe-silicon-contract --no-default-features --features backend-gl --lib -- compute_shaders:: the_driver_info_log_is_read a_log_is_bounded each_field_holds 2>&1 | grep '^test result'
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 838 filtered out; finished in 0.01s
+```
+
+確かめていないこと:
+
+- 変換の出力は、本物の GL ではまだコンパイルしていない。リンクもしていない（計算のシェーダーをプログラムにするコードは無い）
+- パイプラインを作る操作につないだ動き。`translate_compute`・`compile_compute_shader` を呼ぶのは試験だけ
+- 束縛した範囲が宣言の最小の大きさに満たないとき・位置の整列が合わないときに断ること。変換は大きさと整列を返すが、`backend_gl` にこの値を読むコードは無い
+- GL の device 自身の能力を渡した変換。device は計算の上限の値の問合せを上書きしていない。試験は、上限を答える能力を渡す
 
 ## 完了の条件の確かめ（TASK-2656 の 4/4）
 

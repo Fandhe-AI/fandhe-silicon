@@ -47,10 +47,10 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 |---|---|---|
 | `contract-core`・`cpu-isa`・`cpu-ops` | ✓ | CPU のみの構成 |
 | `backend-metal`・`backend-vulkan`・`backend-cuda` | | 各 GPU の背後実装。いずれも `contract-core` を有効にする（`--no-default-features` でも共通契約の入口は含まれる）。`backend-vulkan`・`backend-cuda` は `wasm32` では有効にならない |
-| `backend-gl` | | GL（GLES）の背後実装。既定では無効。`contract-core` を有効にする。`wasm32` ではモジュールが無い。公開の項目を持たない。Windows 以外では `enabled_backends` が GL を数え、`BundledInstance::new`・`request_with` が端末の EGL を開く（Apple の target では開かない。[docs/gl-egl-context.md](docs/gl-egl-context.md)） |
+| `backend-gl` | | GL（GLES）の背後実装。既定では無効。`contract-core` と `wgsl` を有効にする。`wasm32` ではモジュールが無い。公開の項目を持たない。Windows 以外では `enabled_backends` が GL を数え、`BundledInstance::new`・`request_with` が端末の EGL を開く（Apple の target では開かない。[docs/gl-egl-context.md](docs/gl-egl-context.md)） |
 | `backend-dx12-compute` | | DX12 の compute の背後実装の置き場（名前は仮）。現時点で中身はなく、既定では無効。`contract-core` を有効にする |
 | `graphics`・`ext-interop`・`native-blocking-wait` | | 描画・外部 API との相互運用・ブロッキング待機 |
-| `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-metal`・`backend-cuda` はこの feature を有効にする |
+| `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-metal`・`backend-cuda`・`backend-gl` はこの feature を有効にする |
 | `native-handles` | | Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の行の値を選ぶ（既定では無効・空の feature） |
 | `sync-request` | | `core` の同名 feature へ転送し、`core` の同期の `request` の口（`device::DeviceProvider`）と、instance・adapter のその場で返す口（`instance::SyncInstance`・`SyncAdapter`・`AdapterList`）を載せる（既定では無効）。`contract-core` も有効なら、`contract` の、記述子と要求から device を作る関数（`instance::request_with`）も載せる。`backend-*` が有効にする |
 | `test-support`・`fault-injection`・`artifact-inspection`・`api-validation`・`shader-validation` | | テスト・診断専用（本番ビルドに含めない）。`api-validation` は `core` の同名 feature（device を包む検証の層）へ転送する。`shader-validation` は `core` の同名 feature（パイプラインごとのシェーダーの検証の指定）へ転送し、Metal の背後実装では `objc2-metal` の header の feature `MTLPipeline` も有効にする。`test-support` は `core` の同名 feature（検証用の道具）へ、`fault-injection` は `core` の同名 feature（故障の差し込み口）へ転送する。`artifact-inspection` は `core` の同名 feature（成果物の検査の口）へも転送する。`artifact-inspection` は `backend-metal`（したがって `contract-core`）も有効にするため、`--no-default-features` でこの feature だけを選んでも Metal の背後実装と共通契約の入口が含まれる |
@@ -613,7 +613,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/gl-buffer-transfer.md` | GL の背後実装のバッファの 0 クリアとコピー（TASK-2680）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-egl-context.md` | GL の背後実装の EGL の context の作成（TASK-2599）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-egl-context-lifetime.md` | GL の背後実装の EGL の context の sRGB の有効化・debug のメッセージ・順番・破棄の、完了の条件の確かめ（TASK-2600） |
-| `docs/gl-pipeline-input.md` | GL の背後実装が受けるパイプラインの入力の種類の照らし（TASK-2656）の所在と動き・完了の条件の確かめ |
+| `docs/gl-pipeline-input.md` | GL の背後実装が受けるパイプラインの入力の種類の照らし（TASK-2656）・計算のシェーダーの変換とコンパイル（TASK-2657）の所在と動き・完了の条件の確かめ |
 | `docs/gl-egl-setup.md` | GL の背後実装の EGL の display の用意（TASK-2598）の所在と動き・完了の条件の確かめ（TASK-2598 の 8/8） |
 | `docs/gl-command-encoder.md` | GL の背後実装の記録先と命令の列（TASK-2686）の所在と、模擬で確かめた動き・完了の条件の確かめ |
 | `docs/gl-fence.md` | GL の背後実装の fence（TASK-2692）と待ち（TASK-2693）の所在と、模擬で確かめた動き・完了の条件の確かめ |
