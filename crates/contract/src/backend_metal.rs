@@ -23504,8 +23504,8 @@ mod imp {
     use fandhe_silicon_core::execution::ConstantBinding;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::graphics::{
-        CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
-        RenderEncoder, ScissorRect, Viewport,
+        CompareFunction, DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat,
+        IndexedDrawRange, PixelFormat, RenderEncoder, ScissorRect, Viewport,
     };
     use fandhe_silicon_core::instance::MemoryBudgetThresholds;
     #[cfg(feature = "native-blocking-wait")]
@@ -34324,6 +34324,22 @@ mod imp {
                     }
                 },
             )
+        }
+
+        fn draw_range(
+            &self,
+            _encoder: &mut RenderEncoder,
+            _range: DrawRange,
+        ) -> Result<(), ContractError> {
+            graphics_unsupported("draw_range")
+        }
+
+        fn draw_indexed(
+            &self,
+            _encoder: &mut RenderEncoder,
+            _range: IndexedDrawRange,
+        ) -> Result<(), ContractError> {
+            graphics_unsupported("draw_indexed")
         }
 
         fn draw_mesh_tasks(

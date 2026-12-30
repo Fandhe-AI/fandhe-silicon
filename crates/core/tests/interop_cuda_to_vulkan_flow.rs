@@ -23,8 +23,8 @@ use fandhe_silicon_core::execution::{
     PipelineHandle, PipelineInput, SubmitToken,
 };
 use fandhe_silicon_core::graphics::{
-    DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect,
-    Viewport,
+    DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
+    RenderEncoder, ScissorRect, Viewport,
 };
 use fandhe_silicon_core::interop::{
     ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
@@ -443,6 +443,22 @@ impl GraphicsOps for RecordingGraphics {
         reference: u32,
     ) -> Result<(), ContractError> {
         self.g().set_stencil_reference(encoder, reference)
+    }
+
+    fn draw_range(
+        &self,
+        encoder: &mut RenderEncoder,
+        range: DrawRange,
+    ) -> Result<(), ContractError> {
+        self.g().draw_range(encoder, range)
+    }
+
+    fn draw_indexed(
+        &self,
+        encoder: &mut RenderEncoder,
+        range: IndexedDrawRange,
+    ) -> Result<(), ContractError> {
+        self.g().draw_indexed(encoder, range)
     }
     fn draw_mesh_tasks(
         &self,

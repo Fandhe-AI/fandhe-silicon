@@ -12,8 +12,8 @@ use crate::execution::{
     PipelineInput, SubmitToken,
 };
 use crate::graphics::{
-    DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect,
-    Viewport,
+    DepthConfig, DepthFormat, DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, PixelFormat,
+    RenderEncoder, ScissorRect, Viewport,
 };
 use crate::memory::{BufferHandle, UsageRole};
 use crate::query_set::QuerySetHandle;
@@ -292,6 +292,28 @@ impl GraphicsOps for ValidationLayer {
         self.call(|d| match d.graphics() {
             Some(ops) => ops.set_stencil_reference(encoder, reference),
             None => Err(self.missing("set_stencil_reference")),
+        })
+    }
+
+    fn draw_range(
+        &self,
+        encoder: &mut RenderEncoder,
+        range: DrawRange,
+    ) -> Result<(), ContractError> {
+        self.call(|d| match d.graphics() {
+            Some(ops) => ops.draw_range(encoder, range),
+            None => Err(self.missing("draw_range")),
+        })
+    }
+
+    fn draw_indexed(
+        &self,
+        encoder: &mut RenderEncoder,
+        range: IndexedDrawRange,
+    ) -> Result<(), ContractError> {
+        self.call(|d| match d.graphics() {
+            Some(ops) => ops.draw_indexed(encoder, range),
+            None => Err(self.missing("draw_indexed")),
         })
     }
 
