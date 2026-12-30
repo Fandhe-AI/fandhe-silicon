@@ -262,6 +262,14 @@ mod tests {
     }
 
     #[test]
+    fn kind_is_carried_as_passed() {
+        assert!(matches!(
+            select_shader_entry("spirv", &[], S::Vertex, None),
+            Err(ContractError::ArtifactRejected { kind: "spirv", .. })
+        ));
+    }
+
+    #[test]
     fn nul_in_name_is_checked_before_the_list() {
         let expected = Err(ContractError::InvalidArgument(
             "entry point name contains NUL".to_string(),
