@@ -1,7 +1,8 @@
 //! 頂点形式のバイト列から、頂点シェーダーが受ける値を計算する CPU の参照（TASK-2212）。試験から呼ばれる。
 //!
 //! feature `test-support` と `graphics` の両方があるときだけ公開される。
-//! 扱うのは整数と正規化の形式で、ほかの形式と長さの合わない入力は `Err` を返す。
+//! 扱うのは整数の形式と、8・16 ビット成分の正規化の形式（`Unorm8x4Bgra` を除く）。
+//! 浮動小数・詰めた形式（`Unorm10_10_10_2`）・64 ビット・`Unorm8x4Bgra` と、長さの合わない入力は `Err` を返す。
 
 use crate::error::ContractError;
 use crate::graphics::VertexFormat;
@@ -32,8 +33,10 @@ pub enum VertexValue {
 ///
 /// # Errors
 ///
-/// `bytes` の長さが `format.byte_size()` と違うとき、または扱わない形式のときは
-/// [`ContractError::InvalidArgument`]。
+/// 次のときは [`ContractError::InvalidArgument`]。
+///
+/// - `bytes` の長さが `format.byte_size()` と違う
+/// - `format` が浮動小数・詰めた形式（`Unorm10_10_10_2`）・64 ビット・`Unorm8x4Bgra`
 pub fn reference_vertex_value(
     format: VertexFormat,
     bytes: &[u8],
