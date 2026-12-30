@@ -176,13 +176,15 @@ private spec 側の記録に従う（ポインタのみ）。
 | 3/6 | `b7ee805c`（#23511）・`f1257f0a`（#23534）・`36cfe187`（#23560）・`e263e1df`（#23581） |
 | 5/6 | `8c22aa34`（#23594） |
 
+1/6（#15870）と 4/6（#15873）の Issue は not planned で閉じていて、この 2 つの段に当たる squash は無い。
+
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
 | 1 | device の要らない試験の件数 | 「確かめ方」の最初の 7 行の命令を順に流し、最後の doctest は `--features shader-validation` を足した形でも流す | どれも終了コード 0、failed・ignored は 0。順に 108（`device_trace_ops` 22・`pipeline_shader_validation` 4・`scoped_device_forward` 25・`scoped_device_strict` 17・`stub_device_dispatch_checked` 8・`validation_layer_forward` 32）、22、1、5、1、23、1、1 passed |
 | 2 | 頁の試験の名前と main の一致 | 段の squash の差分が足した `#[test]` の関数の名前を main と「試験」の表に照らし、表の名前を main に照らす。device の要らない試験は 1 の出力にも照らす | 段が足して main に残る試験の関数は 48（表の 45 と、子のプロセス用の `child` 2・`report_child` 1）で、すべて頁にある。表の名前はすべて main にある。`a37dd4e1` の `metal_refuses_only_the_enabled_validation` は `b7ee805c` で `metal_answers_the_validation_as_its_key_says` に置き換わった |
 | 3 | device の要る試験の属性の数 | 行頭の `#[ignore` の属性を数える | `backend_metal_pipeline_validation` 3、`pipeline_shader_validation_without_support` 3、`imp/pipeline_validation_report.rs` 4。手元では流していない |
 | 4 | `unsafe` の個数 | `cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count` と表の行 | 終了コード 0、1 passed。`imp/pipeline_validation.rs` は block 1、`imp/pipeline_validation_report.rs` は block 2、`validation_report.rs` は 0 |
-| 5 | feature の定義と依存の記録 | `git grep -n '^shader-validation'` を contract と core の `Cargo.toml` に当てる。squash ごとに `git diff --name-only <squash>^ <squash> -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github`。`make deps-check` | core は `[]`。contract は core への転送と `objc2-metal` の `MTLPipeline`・`MTLFunctionLog`。`Cargo.lock` と `.github` はどの squash の一覧にも無い。`make deps-check` は終了コード 0 |
+| 5 | feature の定義と依存の記録 | `git grep -n '^shader-validation'` を contract と core の `Cargo.toml` に当てる。squash ごとに `git diff --name-only <squash>^ <squash> -- Cargo.lock deps-approved.toml Cargo.toml '*/Cargo.toml' .github`。`make deps-check` | core は `[]`。contract は core への転送と `objc2-metal` の `MTLPipeline`・`MTLFunctionLog`。`Cargo.lock` と `.github` はどの squash の一覧にも無い。`deps-approved.toml` は `b7ee805c` と `e263e1df` の一覧にあり、差はどちらも既にある `objc2-metal` の記録の書き換え（`b7ee805c` は `approval_ref` と `purpose`、`e263e1df` は `purpose`）。`make deps-check` は終了コード 0 |
 | 6 | この段の差 | `git diff --name-only origin/main...HEAD` | この頁・`README.md`・`docs/repo-structure/docs-contract-types.md` の 3 件。コード・試験・`unsafe`・依存の差は無い |
 | 7 | main の push の CI | `gh run view <run> --json status,conclusion,headSha,jobs` と `git merge-base --is-ancestor e263e1df ceb0aa1a` | run `52818088739`（headSha `ceb0aa1a`）は completed / success で、macOS の `make verify + build-profiles` も success。祖先の確かめは終了コード 0。時点のコミットの run `52826915364` は、確かめた時に pending |
 | 8 | 全体の検査（手元） | この頁の節を書いた作業木で `make check`・`make verify`・`make deny`・`make deps-check`・`make build-profiles-shard-1`・`make build-profiles-shard-2`・`make build-profiles-shard-check` | どれも終了コード 0。`make build-profiles` は分担の 2 つに分けて流し、`make build-profiles-shard-check` は分担が全部の命令を重複なく含むことを示した |
