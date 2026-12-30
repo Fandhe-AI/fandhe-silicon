@@ -49,7 +49,8 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::interop::{
     DrmDeviceNumber, DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageFormat,
     ExternalImageHandle, ExternalImageLayout, ExternalImageTiling, ExternalInterop,
-    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle, IpcEventHandle,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ExternalSharedEventHandle, ImportedImageHandle,
+    IpcEventHandle, PhysicalGpuId,
 };
 #[cfg(all(feature = "ext-interop", unix))]
 use fandhe_silicon_core::interop::{
@@ -1755,6 +1756,38 @@ impl ExternalInterop for Counted {
         self.result(IpcEventHandle::__backend_new(bytes, None))
     }
 
+    // 引数が届いたことを見分けられるよう、通し番号を中身にして返す。
+    fn export_shared_event(
+        &self,
+        token: SubmitToken,
+    ) -> Result<(ExternalSharedEventHandle, u64), ContractError> {
+        self.op("export_shared_event");
+        let source = PhysicalGpuId {
+            device_uuid: [72; 16],
+            driver_uuid: None,
+        };
+        self.result((
+            ExternalSharedEventHandle::__backend_new(token.sequence, Some(source)),
+            73,
+        ))
+    }
+
+    // 引数が届いたことを見分けられるよう、中身と識別子と待つ値を戻り値の id に写す。
+    fn import_shared_event(
+        &self,
+        external: ExternalSharedEventHandle,
+        wait_value: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        self.op("import_shared_event");
+        let source = external
+            .__backend_source_gpu()
+            .map_or(0, |id| u64::from(id.device_uuid[0]));
+        let payload = external.__backend_into_payload::<u64>().unwrap_or(0);
+        self.result(ImportedSemaphoreHandle::__backend_new(
+            payload * 1_000_000 + source * 1_000 + wait_value,
+        ))
+    }
+
     // 引数が届いたことを見分けられるよう、候補と記述子の値を戻り値に写す。
     #[cfg(unix)]
     fn export_image_drm(
@@ -2588,6 +2621,25 @@ pub fn check_process_exports(device: &dyn Device, buffer: &BufferHandle) {
     let _ = buffer;
 }
 
+/// 共有イベントの export と import の引数と戻り値が、包みを通っても変わらないこと。
+#[cfg(feature = "ext-interop")]
+pub fn check_shared_events(device: &dyn Device) {
+    let interop = device.external_interop().unwrap();
+    let source = PhysicalGpuId {
+        device_uuid: [72; 16],
+        driver_uuid: None,
+    };
+    let (handle, value) = interop
+        .export_shared_event(SubmitToken::__backend_new(1, 0x0102, 1))
+        .unwrap();
+    assert_eq!(value, 73);
+    assert_eq!(handle.__backend_source_gpu(), Some(&source));
+    assert_eq!(handle.__backend_into_payload::<u64>(), Some(0x0102));
+    let handle = ExternalSharedEventHandle::__backend_new(5_u64, Some(source));
+    let imported = interop.import_shared_event(handle, 7).unwrap();
+    assert_eq!(imported.__backend_id(), 5_072_007);
+}
+
 /// 任意の口が要る `Result` を返す操作の表。
 pub fn port_failable() -> Vec<Failable> {
     #[cfg_attr(
@@ -2780,7 +2832,7 @@ pub fn port_failable() -> Vec<Failable> {
         }),
     ];
     #[cfg(feature = "ext-interop")]
-    rows.extend::<[Failable; 11]>([
+    rows.extend::<[Failable; 13]>([
         ("export_memory", |d| {
             d.external_interop()
                 .unwrap()
@@ -2846,6 +2898,18 @@ pub fn port_failable() -> Vec<Failable> {
             d.external_interop()
                 .unwrap()
                 .export_ipc_event(&token())
+                .map(drop)
+        }),
+        ("export_shared_event", |d| {
+            d.external_interop()
+                .unwrap()
+                .export_shared_event(token())
+                .map(drop)
+        }),
+        ("import_shared_event", |d| {
+            d.external_interop()
+                .unwrap()
+                .import_shared_event(ExternalSharedEventHandle::__backend_new((), None), 5)
                 .map(drop)
         }),
     ]);

@@ -4,7 +4,6 @@
 //! 版の下限を満たすときだけ adapter を 1 つ返す。adapter は部品を共有所有で持つので、adapter が在る間は context も在る。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use std::sync::Arc;
 
@@ -48,6 +47,10 @@ pub(super) struct GlPart {
 
 impl GlPart {
     /// 印を作る口から部品を作る。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "`GlPart::new` has no caller in product code")
+    )]
     pub(super) fn new(source: Arc<dyn MarkSource>) -> Self {
         Self {
             context: SharedContext::new(source),

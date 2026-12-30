@@ -8,7 +8,13 @@
 //! Mali の GPU を分けるのは、`glPushDebugGroup` で落ちる報告があるため（<https://docs.rs/wgpu-types/30.0.1/wgpu_types/enum.GlDebugFns.html>）。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "product code chooses the debug functions only automatically"
+    )
+)]
 
 use std::collections::BTreeMap;
 use std::ffi::CString;

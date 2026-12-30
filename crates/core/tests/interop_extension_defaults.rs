@@ -3,7 +3,7 @@
 //! `interop_types.rs` の既定値の確認を、上書きの有無で対にして補う。
 //! 試験用の型はこのファイルの中だけにあり、公開 API ではない。機材には触れず、実際の背後実装の返しは含まない。
 //! `RequiredOnly` は必須の 4 操作だけを実装した基盤の外の利用者の型（上書きなし）、
-//! `Overriding` は拡張の操作（7 つと、unix だけの 3 つ）を上書きして `Unsupported { op, backend }` を返す試験用の型。
+//! `Overriding` は拡張の操作（9 つと、unix だけの 3 つ）を上書きして `Unsupported { op, backend }` を返す試験用の型。
 
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
@@ -11,7 +11,8 @@ use fandhe_silicon_core::execution::{ImportedSemaphoreHandle, SubmitToken};
 use fandhe_silicon_core::interop::{
     DrmDeviceNumber, DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageFormat,
     ExternalImageHandle, ExternalImageLayout, ExternalImageTiling, ExternalInterop,
-    ExternalMemoryHandle, ExternalSemaphoreHandle, ImportedImageHandle, IpcEventHandle,
+    ExternalMemoryHandle, ExternalSemaphoreHandle, ExternalSharedEventHandle, ImportedImageHandle,
+    IpcEventHandle,
 };
 #[cfg(unix)]
 use fandhe_silicon_core::interop::{
@@ -28,6 +29,8 @@ const IMPORT_TIMELINE: &str = "import_semaphore_timeline";
 const FORMAT_MODIFIERS: &str = "drm_format_modifiers";
 const DRM_NODE: &str = "drm_node";
 const EXPORT_IPC_EVENT: &str = "export_ipc_event";
+const EXPORT_SHARED_EVENT: &str = "export_shared_event";
+const IMPORT_SHARED_EVENT: &str = "import_shared_event";
 #[cfg(unix)]
 const EXPORT_IMAGE_DRM: &str = "export_image_drm";
 #[cfg(unix)]
@@ -44,6 +47,8 @@ const EXTENSION_OPS: &[&str] = &[
     FORMAT_MODIFIERS,
     DRM_NODE,
     EXPORT_IPC_EVENT,
+    EXPORT_SHARED_EVENT,
+    IMPORT_SHARED_EVENT,
     #[cfg(unix)]
     EXPORT_IMAGE_DRM,
     #[cfg(unix)]
@@ -174,6 +179,27 @@ impl ExternalInterop for Overriding {
         })
     }
 
+    fn export_shared_event(
+        &self,
+        _: SubmitToken,
+    ) -> Result<(ExternalSharedEventHandle, u64), ContractError> {
+        Err(ContractError::Unsupported {
+            op: EXPORT_SHARED_EVENT,
+            backend: self.backend,
+        })
+    }
+
+    fn import_shared_event(
+        &self,
+        _: ExternalSharedEventHandle,
+        _: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: IMPORT_SHARED_EVENT,
+            backend: self.backend,
+        })
+    }
+
     #[cfg(unix)]
     fn export_image_drm(
         &self,
@@ -240,6 +266,10 @@ fn call_extension_ops(interop: &dyn ExternalInterop) -> Vec<ContractError> {
             .unwrap_err(),
         interop.drm_node().unwrap_err(),
         interop.export_ipc_event(&token()).unwrap_err(),
+        interop.export_shared_event(token()).unwrap_err(),
+        interop
+            .import_shared_event(ExternalSharedEventHandle::__backend_new((), None), 1)
+            .unwrap_err(),
     ];
     #[cfg(unix)]
     errors.extend([
@@ -352,6 +382,55 @@ fn drm_queries_are_extension_defaults() {
     assert_eq!(
         OnlyDrmNode.drm_node(),
         Ok(DrmNode::new(Some(DrmDeviceNumber::new(226, 0)), None))
+    );
+}
+
+/// 共有イベントの 2 操作は拡張の操作で、片方だけの上書きはもう片方に及ばない。
+#[test]
+fn shared_event_ops_are_extension_defaults() {
+    struct OnlyExport;
+    impl ExternalInterop for OnlyExport {
+        required_ops!();
+
+        fn export_shared_event(
+            &self,
+            _: SubmitToken,
+        ) -> Result<(ExternalSharedEventHandle, u64), ContractError> {
+            Ok((ExternalSharedEventHandle::__backend_new(5_u32, None), 6))
+        }
+    }
+    struct OnlyImport;
+    impl ExternalInterop for OnlyImport {
+        required_ops!();
+
+        fn import_shared_event(
+            &self,
+            _: ExternalSharedEventHandle,
+            wait_value: u64,
+        ) -> Result<ImportedSemaphoreHandle, ContractError> {
+            Ok(ImportedSemaphoreHandle::__backend_new(wait_value))
+        }
+    }
+
+    let handle = || ExternalSharedEventHandle::__backend_new(5_u32, None);
+    let (exported, value) = OnlyExport.export_shared_event(token()).expect("export");
+    assert_eq!(
+        (exported.__backend_into_payload::<u32>(), value),
+        (Some(5), 6)
+    );
+    assert_eq!(
+        OnlyExport.import_shared_event(handle(), 1).unwrap_err(),
+        ContractError::UnsupportedExtensionDefault {
+            op: IMPORT_SHARED_EVENT
+        }
+    );
+    let imported = OnlyImport.import_shared_event(handle(), 8).expect("import");
+    assert_eq!(imported.__backend_id(), 8);
+    assert_eq!(
+        OnlyImport.export_shared_event(token()).unwrap_err(),
+        ContractError::UnsupportedExtensionDefault {
+            op: EXPORT_SHARED_EVENT
+        }
     );
 }
 

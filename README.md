@@ -47,13 +47,13 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 |---|---|---|
 | `contract-core`・`cpu-isa`・`cpu-ops` | ✓ | CPU のみの構成 |
 | `backend-metal`・`backend-vulkan`・`backend-cuda` | | 各 GPU の背後実装。いずれも `contract-core` を有効にする（`--no-default-features` でも共通契約の入口は含まれる）。`backend-vulkan`・`backend-cuda` は `wasm32` では有効にならない |
-| `backend-gl` | | GL（GLES）の背後実装。既定では無効。`contract-core` を有効にする。`wasm32` ではモジュールが無い。公開の項目を持たない |
+| `backend-gl` | | GL（GLES）の背後実装。既定では無効。`contract-core` を有効にする。`wasm32` ではモジュールが無い。公開の項目を持たない。Windows 以外では `enabled_backends` が GL を数え、`BundledInstance::new`・`request_with` が端末の EGL を開く（Apple の target では開かない。[docs/gl-egl-context.md](docs/gl-egl-context.md)） |
 | `backend-dx12-compute` | | DX12 の compute の背後実装の置き場（名前は仮）。現時点で中身はなく、既定では無効。`contract-core` を有効にする |
 | `graphics`・`ext-interop`・`native-blocking-wait` | | 描画・外部 API との相互運用・ブロッキング待機 |
 | `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-metal`・`backend-cuda` はこの feature を有効にする |
 | `native-handles` | | Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の行の値を選ぶ（既定では無効・空の feature） |
 | `sync-request` | | `core` の同名 feature へ転送し、`core` の同期の `request` の口（`device::DeviceProvider`）と、instance・adapter のその場で返す口（`instance::SyncInstance`・`SyncAdapter`・`AdapterList`）を載せる（既定では無効）。`contract-core` も有効なら、`contract` の、記述子と要求から device を作る関数（`instance::request_with`）も載せる。`backend-*` が有効にする |
-| `test-support`・`fault-injection`・`artifact-inspection`・`api-validation`・`shader-validation` | | テスト・診断専用（本番ビルドに含めない）。`api-validation` は `core` の同名 feature（device を包む検証の層）へ転送する。`shader-validation` は `core` の同名 feature（パイプラインごとのシェーダーの検証の指定）へ転送する。`test-support` は `core` の同名 feature（検証用の道具）へ、`fault-injection` は `core` の同名 feature（故障の差し込み口）へ転送する。`artifact-inspection` は `core` の同名 feature（成果物の検査の口）へも転送する。`artifact-inspection` は `backend-metal`（したがって `contract-core`）も有効にするため、`--no-default-features` でこの feature だけを選んでも Metal の背後実装と共通契約の入口が含まれる |
+| `test-support`・`fault-injection`・`artifact-inspection`・`api-validation`・`shader-validation` | | テスト・診断専用（本番ビルドに含めない）。`api-validation` は `core` の同名 feature（device を包む検証の層）へ転送する。`shader-validation` は `core` の同名 feature（パイプラインごとのシェーダーの検証の指定）へ転送し、Metal の背後実装では `objc2-metal` の header の feature `MTLPipeline` も有効にする。`test-support` は `core` の同名 feature（検証用の道具）へ、`fault-injection` は `core` の同名 feature（故障の差し込み口）へ転送する。`artifact-inspection` は `core` の同名 feature（成果物の検査の口）へも転送する。`artifact-inspection` は `backend-metal`（したがって `contract-core`）も有効にするため、`--no-default-features` でこの feature だけを選んでも Metal の背後実装と共通契約の入口が含まれる |
 
 wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `deny.toml` で依存グラフへの混入を禁止しています。
 
@@ -167,6 +167,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/surface-config-types.md` | 表示装置の HDR 情報・提示の時刻・表示先の能力と設定の型（TASK-2321）の所在・HDR 情報の型（1/5）・提示の時刻の型（1/5）・表示先の能力と設定の型（2/5）・照らしの関数（2/5）・公開テスト（3/5）・公開 API の検査と確かめ（4/5） |
 | `docs/contract-memory-types.md` | バッファ・メモリ操作の公開の型（TASK-308）の所在と、本リポの現状の事実・現状の形（2/6）・試験（3/6）・試験（4/6）・試験（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 25d8dc2）・今の値の補い（base 3e32680） |
 | `docs/contract-binding-types.md` | 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型（TASK-419）と作る操作の口（TASK-152）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
+| `docs/binding-array-layout.md` | 束縛の能力の鍵と、配列の配置の型・検査（TASK-2004）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/binding-type-check.md` | 束縛の種類の型（TASK-1999）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/bind-group-buffer-check.md` | 束縛の組の項目を配置・バッファの長さ・上限に照らす関数（TASK-2001。上限を受けない版は TASK-152）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/binding-layout-limits-check.md` | 束縛の配置の宣言を上限に、動的なオフセットを整列とバッファの長さに照らす関数（TASK-2002）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
@@ -476,7 +477,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-capability-probe.md` | CUDA の背後実装の能力の問合せの probe（TASK-184）の所在と、本リポの現状の事実・登録の表と S3 を返す規則（1/4）・request の中の probe と接続（2/4）・device の試験（3/4）・完了の条件の確かめ |
 | `docs/cuda-capability-list.md` | CUDA の背後実装の能力の一覧・形式単位・表示先の鍵・上限（TASK-181）の所在と、本リポの現状の事実・能力の一覧・形式単位・表示先の鍵の試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/cuda-decision-policies.md` | CUDA の能力の問合せの結果を決定表と 2 つの利用コードの模擬へ流す試験（TASK-1365）の所在と、本リポの現状の事実・能力の問合せの結果を利用コードの模擬へ流す試験（2/3）・段 |
-| `docs/cuda-ext-accessors.md` | CUDA の背後実装の拡張アクセサ（TASK-197）の所在と、本リポの現状の事実・物理 GPU の識別子（1/4）・相互運用と故障の差し込みの口（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 788d89a）・今の値の補い（base 1417dc5）・今の値の補い（base 70ab958）・今の値の補い（base 283f144）・今の値の補い（base 6e269d6）・成果物の検査の口（5/5）・段（5/5）・今の値の補い（base e56c74a） |
+| `docs/cuda-ext-accessors.md` | CUDA の背後実装の拡張アクセサ（TASK-197）の所在と、本リポの現状の事実・物理 GPU の識別子（1/4）・相互運用と故障の差し込みの口（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 788d89a）・今の値の補い（base 1417dc5）・今の値の補い（base 70ab958）・今の値の補い（base 283f144）・今の値の補い（base 6e269d6）・成果物の検査の口（5/5）・段（5/5）・今の値の補い（base e56c74a）・今の値の補い（base 2ff141a） |
 | `docs/cuda-import-semaphore-timeline.md` | CUDA の背後実装の timeline semaphore の取り込みの照らし（TASK-727）の所在と、本リポの現状の事実・ハンドルの照らしと試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-simulated-device-lost.md` | CUDA の背後実装の模擬のロスト（TASK-2934）の所在と、本リポの現状の事実・世代の読み方と `free` の照合（1/4）・模擬のロスト（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 1417dc5）・今の値の補い（base 70ab958）・今の値の補い（base 283f144）・今の値の補い（base 931ba492） |
 | `docs/cuda-profile-returns.md` | CUDA の背後実装の `CpuOnly`・`Graphics` の要求と鍵の一覧の外の機能 ID の返し（TASK-169）の所在と、本リポの現状の事実・プロファイルと所有形態の組の拒否と一覧の外の機能 ID（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |

@@ -3,7 +3,10 @@
 //! 組は、渡した項目と配置を持つだけの値で、GL の物を持たない。GL は呼ばない。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no product code creates a GL bind group")
+)]
 
 use std::collections::BTreeMap;
 

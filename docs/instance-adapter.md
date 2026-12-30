@@ -70,7 +70,7 @@ trait を実装する側が守る振る舞いは次のとおり。
 
 `BundledInstance::new` は `InstanceDescriptor` を受け、背後実装ごとの部品を作って 1 つに束ねる。
 作るのは、記述子の `backends` と、ビルドが持つ集合（`enabled_backends`）の積だけで、順は `BackendSet::iter` の順。
-`new` はどの背後実装の部品も渡さないので、積が空でなければ `DeviceUnavailable` を返す。
+`new` が部品を渡すのは GL だけ（`instance.rs` の `PARTS`。[gl-egl-context](gl-egl-context.md) の「公開の instance からの到達」）。積に GL が無いか、GL の部品を作れなければ `DeviceUnavailable` を返す。
 `BundledInstance` は `Instance` を条件なしで、`SyncInstance` を feature `sync-request` の裏で実装する（列挙と選択は次の節）。
 
 | 場合 | 戻り値 |
@@ -227,7 +227,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 
 先頭の adapter には、選択の条件（段階・好みなど）を当てない。
 記述子の `flags`・`memory_budget_thresholds`・`shader_log` は部品に届く。
-`request_with` はどの背後実装の部品も渡さないので、順 1・2 と `shader_log` の照らしを通ると `DeviceUnavailable`（理由は `adapter enumeration is not provided`）を返す。
+`request_with` が渡す部品の表は `new` と同じ。GL のほかを名指すと、順 1・2 と `shader_log` の照らしを通った後に `DeviceUnavailable`（理由は `adapter enumeration is not provided`）を返す。
 
 単体の試験は模擬の部品を使い、すべて `sync-request` の裏にある。
 
@@ -298,7 +298,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 名指しの失敗 | `named_backend_failure_reports_the_reason_and_builds_no_other_part`・`named_backend_outside_the_descriptor_is_rejected`・`named_backend_outside_the_build_is_rejected`・`named_backend_without_adapters_or_with_a_failed_listing_is_unavailable`。公開は `named_backend_outside_the_descriptor_is_invalid`・`named_backend_in_the_build_is_unavailable` |
 | 並び | `parts_are_built_in_declaration_order`・`enumeration_follows_the_declaration_order_and_keeps_each_part_order` |
 
-`BundledInstance::new` は部品を 1 つも渡さない（`from_parts(descriptor, enabled_backends(), &[])`）。
+時点のコミットの `BundledInstance::new` は部品を 1 つも渡さない（`from_parts(descriptor, enabled_backends(), &[])`）。
 記述子の `backends` とビルドの集合の積が空でなければ `DeviceUnavailable`、空なら `InvalidCombination` を返す。
 公開の試験 `default_descriptor_follows_the_build_set` は、既定の feature では集合が空の側を通り、`backend-vulkan,backend-cuda` を付けた実行ではもう一方の側を通る。
 

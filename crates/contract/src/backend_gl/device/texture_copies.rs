@@ -4,7 +4,6 @@
 //! バッファは、実行の時点の中身を書く。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
 
 use fandhe_silicon_core::texture::{
     TextureAspect, TextureCopySpec, TextureDataLayout, TextureDescriptor, TextureExtent,
@@ -121,6 +120,10 @@ impl GlDevice {
     /// - 書けないのは、深度とステンシルを持つ形式のステンシル、GL 4.4 より前の context の `Stencil8`、GLES の
     ///   context の `Bgra8*`。
     /// - 拒んだときは、記録を変えない。
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no product code records a buffer to texture copy")
+    )]
     pub(super) fn record_buffer_to_texture(
         &self,
         encoder: &mut CommandEncoder,

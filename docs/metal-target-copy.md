@@ -61,7 +61,9 @@ device の要らない試験（Linux でも流れる）:
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib target_copy_tests
 ```
 
-device の要る試験は `#[ignore]` 付きで、11 本ある（`fault-injection` の無い組では 10 本）。
+device の要る試験は `#[ignore]` 付きで、12 本ある（`fault-injection` の無い組では 11 本）。
+
+- `unknown_and_freed_copy_operands_are_rejected_without_recording`: 破棄した描画先・表に無い描画先・解放した `dst`・開いていない記録先は `InvalidArgument` で、記録の件数は変わらず、先に記録した写しは投入できる
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-blocking-wait,fault-injection --lib -- --ignored --test-threads=1 render_submit_device_tests::target_copies

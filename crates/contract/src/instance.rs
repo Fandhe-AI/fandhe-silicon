@@ -42,6 +42,14 @@ use fandhe_silicon_core::value_key::ValueKey;
 use crate::build_backends::enabled_backends;
 use part::{AdapterPart, BackendPart, PartContext, PartCtor, PartList};
 
+/// `new` と `request_with` が渡す、背後実装ごとの部品を作る関数の表。表に無い種類は `NOT_PROVIDED` になる。
+///
+/// ビルドの集合で絞った種類だけを呼ぶので、数えない target の行は呼ばれない。
+const PARTS: &[(BackendKind, &PartCtor)] = &[
+    #[cfg(all(feature = "backend-gl", not(target_arch = "wasm32")))]
+    (BackendKind::Gl, &crate::backend_gl::part),
+];
+
 /// 部品の無い背後実装の失敗の理由。
 const NOT_PROVIDED: &str = "adapter enumeration is not provided";
 
@@ -91,7 +99,28 @@ struct Shared {
 impl BundledInstance {
     /// `descriptor` の集合とビルドが持つ集合の積から instance を作る。
     ///
-    /// どの背後実装の部品も渡さないので、積が空でなければ `DeviceUnavailable` を返す。
+    /// 部品を渡すのは GL だけ。積に GL が無いか、GL の部品を作れなければ `DeviceUnavailable` を返す。
+    ///
+    /// # 呼んだスレッドへの影響
+    ///
+    /// 積に GL があるときは、端末の EGL のライブラリとドライバーを開いて初期化する（Apple の target では開かない）。
+    /// GL を開いた後は、次の呼び出しが、呼んだスレッドの current の context と、選んだ client API を置き換えて、戻さない。
+    ///
+    /// - `new` と `request_with`
+    /// - 返した instance の `enumerate_adapters`・`request_adapter`・`request_adapter_then`。呼ぶたびに GL の adapter を
+    ///   列挙するので、条件に合う adapter が無くても置き換わる
+    /// - GL の adapter の device の作成、その device の GL を呼ぶ操作と破棄
+    /// - 検証の旗で作ったときは、GL の部品の最後の持ち主（instance・adapter・device のどれか）の破棄も
+    ///
+    /// このスレッドで自分の GL か EGL の context を使うなら、呼んだ後に current にし直すか、別のスレッドで呼ぶ。
+    /// GL が要らなければ、記述子の `backends` から `BackendSet::GL` を外す。
+    ///
+    /// # プロセスへの影響
+    ///
+    /// - 検証の旗があると、EGL と GL にメッセージを受け取る関数を登録することがある。EGL の登録は解除せず、GL の登録も
+    ///   解除できないことがある。登録した後は、この crate を含むライブラリをプロセスから外さないこと（外すと、GL か
+    ///   EGL が無くなった関数を呼びうる）
+    /// - この crate の最後の GL の部品を落とすと、同じ display をほかの利用者が使っていても `eglTerminate` を呼ぶ
     ///
     /// # Errors
     ///
@@ -111,7 +140,7 @@ impl BundledInstance {
     /// assert!(matches!(result, Err(ContractError::InvalidCombination(_))));
     /// ```
     pub fn new(descriptor: &InstanceDescriptor) -> Result<Self, ContractError> {
-        Self::from_parts(descriptor, enabled_backends(), &[])
+        Self::from_parts(descriptor, enabled_backends(), PARTS)
     }
 
     /// `new` の本体。ビルドの集合 `enabled` と部品を作る関数 `parts` を引数で受ける。
@@ -237,7 +266,13 @@ impl BundledInstance {
 
 /// `descriptor` を使い、`req.backend` の背後実装だけで device を 1 つ作る。
 ///
-/// どの背後実装の部品も渡さないので、名指しが通っても `DeviceUnavailable` を返す。
+/// 部品を渡すのは GL だけ。ほかの背後実装は、名指しが通っても `DeviceUnavailable` を返す。
+///
+/// GL を名指すと、端末の EGL のライブラリとドライバーを開いて初期化し（Apple の target では開かない）、呼んだ
+/// スレッドの current の context と client API を置き換えて、戻さない。自分の GL か EGL の context を使うなら、
+/// 呼んだ後に current にし直すか、別のスレッドで呼ぶ。返した device の操作と破棄も、呼んだスレッドの current の
+/// context を置き換える。GL 以外を名指せば、GL は開かない。
+/// プロセスに残る影響（ライブラリを外さないこと・`eglTerminate`）は [`BundledInstance::new`] と同じ。
 ///
 /// # Errors
 ///
@@ -274,7 +309,7 @@ pub fn request_with(
     request_from_parts(
         descriptor,
         enabled_backends(),
-        &[],
+        PARTS,
         SHADER_LOG_BACKENDS,
         req,
     )
@@ -346,6 +381,8 @@ impl Instance for BundledInstance {
         &self.shared.errors
     }
 
+    /// GL の部品を持つ instance では、呼んだスレッドの current の context を置き換える（[`BundledInstance::new`] の
+    /// 「呼んだスレッドへの影響」）。
     fn request_adapter_then(&self, options: &AdapterOptions, callback: RequestAdapterCallback) {
         callback(
             self.pick(options)
@@ -357,6 +394,9 @@ impl Instance for BundledInstance {
 #[cfg(feature = "sync-request")]
 impl SyncInstance for BundledInstance {
     /// 一部の列挙の失敗は `errors` に、部品の警告とためたログは `messages` に添え、全部の部品が失敗したときだけ `Err` を返す。
+    ///
+    /// GL の部品を持つ instance では、呼んだスレッドの current の context を置き換える（[`BundledInstance::new`] の
+    /// 「呼んだスレッドへの影響」）。
     fn enumerate_adapters(&self) -> Result<AdapterList, ContractError> {
         let mut messages = Vec::new();
         let Listing { adapters, failures } = self.list(|kind, warnings| {
@@ -388,6 +428,8 @@ impl SyncInstance for BundledInstance {
         Ok(AdapterList::new(adapters, backend_errors(failures)).with_messages(messages))
     }
 
+    /// GL の部品を持つ instance では、呼んだスレッドの current の context を置き換える（[`BundledInstance::new`] の
+    /// 「呼んだスレッドへの影響」）。
     fn request_adapter(
         &self,
         options: &AdapterOptions,

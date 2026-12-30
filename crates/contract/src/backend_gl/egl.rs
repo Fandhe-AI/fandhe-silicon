@@ -5,7 +5,10 @@
 //! `creation` が受け持ち、このモジュールは呼び出しを行う（TASK-2597・TASK-2598・TASK-2599 のポインタ）。
 //! 作った context は `EglSource` に入れ、順番（`SharedContext`）を取った側だけが current にする。
 
-#![expect(dead_code, reason = "the entry point has no caller")]
+#![expect(
+    dead_code,
+    reason = "window system connections are not passed, and some load and route details are not read"
+)]
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
@@ -922,7 +925,7 @@ impl<'f, 'w> EglDisplay<'f, 'w> {
 /// 利用者の登録を置き換える。ほかの利用者が後で登録し直すと受け取りは止まり、この crate は気付かない。
 /// 同じプロセスのほかの EGL の利用者の呼び出しのメッセージも受ける。
 ///
-/// 製品の口へつなぐ前に、次の 4 つの扱いを決める。
+/// 呼んだ側のスレッドと、このプロセスには、次のことが残る。
 ///
 /// - 作成は、呼んだスレッドの current の context と、選んだ client API を置き換えて、戻さない。
 /// - ここで得る display はプロセスの中で共有されうるが、`DisplayUses` はこの crate の分しか数えない。
@@ -2431,6 +2434,28 @@ mod tests {
         assert_eq!(LIFE.take(), ["destroy", "terminate"]);
     }
 
+    #[test]
+    fn a_bundled_instance_makes_the_context_current_each_time_it_lists_adapters() {
+        fn gl(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
+            part_from(Ok(lasting_display()), descriptor.flags)
+        }
+        let mut descriptor = InstanceDescriptor::default();
+        descriptor.backends = BackendSet::GL;
+        let parts = [(BackendKind::Gl, &gl as &PartCtor)];
+        let instance =
+            BundledInstance::from_parts(&descriptor, BackendSet::GL, &parts).expect("instance");
+        LIFE.take();
+        let mut options = AdapterOptions::default();
+        instance.enumerate_adapters().expect("adapters");
+        assert_eq!(LIFE.take(), ["current", "release"]);
+        // 条件に合わなくても、列挙はする。
+        options.force_fallback_adapter = true;
+        assert!(instance.request_adapter(&options).is_err());
+        assert_eq!(LIFE.take(), ["current", "release"]);
+        instance.request_adapter_then(&options, Box::new(|result| assert!(result.is_err())));
+        assert_eq!(LIFE.take(), ["current", "release"]);
+    }
+
     /// EGL のライブラリを開けないときの部品の口。
     fn without_library(descriptor: &InstanceDescriptor) -> Result<Arc<dyn BackendPart>, String> {
         let failure = open_library(false, |_| Err::<(), _>("missing")).unwrap_err();
@@ -2850,5 +2875,321 @@ mod tests {
     fn the_part_has_the_shape_of_a_part_constructor() {
         // 本物の EGL を開くので、呼ばない。
         let _: &PartCtor = &part;
+    }
+
+    /// 本物の EGL と GL を開く試験。既定では流さず、名指しで 1 本ずつ別のプロセスで流す。
+    #[cfg(not(target_vendor = "apple"))]
+    mod real_library {
+        use std::sync::{Arc, Barrier, Mutex};
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        use fandhe_silicon_core::capability::BackendKind;
+        use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
+        use fandhe_silicon_core::error::CompletionState;
+        use fandhe_silicon_core::instance::InstanceDescriptor;
+        use fandhe_silicon_core::instance_flags::InstanceFlags;
+        use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode};
+
+        use super::super::{open, part};
+        use crate::backend_gl::debug;
+        use crate::instance::part::{AdapterPart, BackendPart, PartContext, PartList};
+
+        const LEN: u64 = 64;
+        const WAIT: Duration = Duration::from_secs(5);
+
+        /// `done` が真になるまで device を進める。上限を過ぎたら失敗。
+        fn drive(device: &dyn Device, mut done: impl FnMut() -> bool) {
+            let started = Instant::now();
+            loop {
+                device.poll_device();
+                if done() {
+                    return;
+                }
+                assert!(started.elapsed() < WAIT, "timed out");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn map(device: &dyn Device, buffer: &BufferHandle, mode: MapMode) {
+            let seen = Arc::new(Mutex::new(None));
+            let slot = Arc::clone(&seen);
+            let callback = Box::new(move |result| *slot.lock().unwrap() = Some(result));
+            device.memory().map_async(buffer, mode, 0, LEN, callback);
+            drive(device, || seen.lock().unwrap().is_some());
+            assert_eq!(seen.lock().unwrap().take(), Some(Ok(())), "map_async");
+        }
+
+        /// 作った部品と、そこから作った device。欄の順（device・adapter の一覧・部品）に落ちる。
+        struct Live {
+            device: Box<dyn Device>,
+            adapters: Vec<Arc<dyn AdapterPart>>,
+            part: Arc<dyn BackendPart>,
+        }
+
+        /// 部品を作り、adapter を列挙して device を 1 つ作る。
+        fn build(flags: InstanceFlags) -> Live {
+            let (adapters, part) = open_part(flags);
+            let device = create_device(&*adapters[0], flags);
+            Live {
+                device,
+                adapters,
+                part,
+            }
+        }
+
+        /// 部品を作り、adapter を 1 つ列挙する。
+        fn open_part(flags: InstanceFlags) -> (Vec<Arc<dyn AdapterPart>>, Arc<dyn BackendPart>) {
+            let mut descriptor = InstanceDescriptor::default();
+            descriptor.flags = flags;
+            let part = part(&descriptor).expect("part");
+            let PartList { adapters, warnings } = Arc::clone(&part).adapters().expect("adapters");
+            println!("flags={flags:?} warnings={warnings:?}");
+            assert_eq!(adapters.len(), 1);
+            println!("adapter={:?}", adapters[0].info());
+            (adapters, part)
+        }
+
+        /// `adapter` から device を 1 つ作る。
+        fn create_device(adapter: &dyn AdapterPart, flags: InstanceFlags) -> Box<dyn Device> {
+            let descriptor = InstanceDescriptor::default();
+            let context = PartContext {
+                flags,
+                memory_budget_thresholds: descriptor.memory_budget_thresholds,
+                shader_log: descriptor.shader_log,
+            };
+            let request = DeviceRequest {
+                backend: BackendKind::Gl,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            };
+            adapter.create_device(request, context).expect("device")
+        }
+
+        /// 確保・対応付けの書き込み・コピー・投入・読み戻しの値の照らし・解放を 1 回通す。
+        fn copy_and_read_back(device: &dyn Device) {
+            let memory = device.memory();
+
+            let mut source = memory
+                .allocate(LEN, BufferUsage::MAP_WRITE | BufferUsage::DOWNLOAD)
+                .expect("source");
+            let middle = memory
+                .allocate(LEN, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+                .expect("middle");
+            let mut destination = memory
+                .allocate(LEN, BufferUsage::UPLOAD | BufferUsage::MAP_READ)
+                .expect("destination");
+            let pattern: Vec<u8> = (0..LEN as u8).map(|i| i.wrapping_mul(7) ^ 0x5A).collect();
+            map(device, &source, MapMode::Write);
+            memory
+                .mapped_range_mut(&mut source, 0, LEN)
+                .expect("write view")
+                .copy_from_slice(&pattern)
+                .expect("write");
+            memory.unmap(&mut source).expect("unmap source");
+
+            let queue = device.queue();
+            let mut encoder = queue.create_encoder();
+            memory
+                .copy_buffer_to_buffer(&mut encoder, &source, 0, &middle, 0, LEN)
+                .expect("copy to the middle");
+            memory
+                .copy_buffer_to_buffer(&mut encoder, &middle, 8, &destination, 4, 32)
+                .expect("copy between GL buffers");
+            let token = queue.submit(encoder, &[]).expect("submit");
+            // 待つ口があるビルドでは、本物の GL の待ちを通す。
+            #[cfg(feature = "native-blocking-wait")]
+            {
+                queue
+                    .wait_blocking(token, Some(WAIT))
+                    .expect("wait_blocking");
+                device.wait_device(Some(WAIT)).expect("wait_device");
+                println!("waited");
+            }
+            drive(device, || queue.poll(token) != CompletionState::Pending);
+            assert_eq!(queue.poll(token), CompletionState::Complete);
+
+            map(device, &destination, MapMode::Read);
+            let mut expected = vec![0u8; LEN as usize];
+            expected[4..36].copy_from_slice(&pattern[8..40]);
+            {
+                let view = memory
+                    .mapped_range(&destination, 0, LEN)
+                    .expect("read view");
+                assert_eq!(&*view, expected.as_slice());
+            }
+            memory.unmap(&mut destination).expect("unmap destination");
+            memory.free(source);
+            memory.free(middle);
+            memory.free(destination);
+            device.poll_device();
+            println!("copied and read back {LEN} bytes");
+        }
+
+        /// 部品の作成から全部を落とすまでを 1 回通し、読み戻した値を照らす。
+        fn round_trip(flags: InstanceFlags) {
+            let live = build(flags);
+            copy_and_read_back(&*live.device);
+            #[cfg(feature = "sync-request")]
+            println!("messages={:?}", live.part.take_logs());
+            drop(live);
+            println!("dropped");
+        }
+
+        /// 2 つの部品を同時に持ち、片方を落とした後も残りで通す。落とす方は両方の順を通す。
+        fn keep_working_after_the_other_is_dropped(flags: InstanceFlags) {
+            for drop_the_older in [true, false] {
+                let older = build(flags);
+                let newer = build(flags);
+                copy_and_read_back(&*older.device);
+                copy_and_read_back(&*newer.device);
+                let (dropped, kept) = if drop_the_older {
+                    (older, newer)
+                } else {
+                    (newer, older)
+                };
+                drop(dropped);
+                println!("dropped one, older={drop_the_older}");
+                copy_and_read_back(&*kept.device);
+                drop(kept);
+                println!("dropped both, older={drop_the_older}");
+            }
+        }
+
+        /// 4 つのスレッドがそろって部品を作り、そろって使い、そろって落とすのを 3 回通す。
+        fn build_use_and_drop_from_many_threads(flags: InstanceFlags) {
+            const THREADS: usize = 4;
+            let barrier = Barrier::new(THREADS);
+            thread::scope(|scope| {
+                for _ in 0..THREADS {
+                    scope.spawn(|| {
+                        for _ in 0..3 {
+                            barrier.wait();
+                            let live = build(flags);
+                            barrier.wait();
+                            copy_and_read_back(&*live.device);
+                            barrier.wait();
+                            drop(live);
+                        }
+                    });
+                }
+            });
+            println!("threads joined");
+        }
+
+        /// 部品を作ったスレッドと別のスレッドで、device を作って使い、落とす。作る側と落とす側は両方の向きを通す。
+        ///
+        /// `dyn Device` は `Send` でないので、スレッドをまたぐのは部品と adapter だけ。
+        fn use_and_drop_on_another_thread(flags: InstanceFlags) {
+            let Live {
+                device,
+                adapters,
+                part,
+            } = build(flags);
+            copy_and_read_back(&*device);
+            drop(device);
+            thread::spawn(move || {
+                let device = create_device(&*adapters[0], flags);
+                copy_and_read_back(&*device);
+                drop(device);
+                drop(adapters);
+                drop(part);
+            })
+            .join()
+            .expect("use and drop on another thread");
+            println!("used and dropped on another thread");
+
+            let (adapters, part) = thread::spawn(move || {
+                let live = build(flags);
+                copy_and_read_back(&*live.device);
+                drop(live.device);
+                (live.adapters, live.part)
+            })
+            .join()
+            .expect("build on another thread");
+            let device = create_device(&*adapters[0], flags);
+            copy_and_read_back(&*device);
+            drop(device);
+            drop(adapters);
+            drop(part);
+            println!("built on another thread and dropped here");
+            round_trip(flags);
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn a_real_egl_part_copies_and_reads_back() {
+            round_trip(InstanceFlags::empty());
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn a_real_egl_part_with_validation_copies_and_reads_back() {
+            round_trip(InstanceFlags::VALIDATION);
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn a_real_egl_part_can_be_built_again_after_it_is_dropped() {
+            round_trip(InstanceFlags::empty());
+            round_trip(InstanceFlags::empty());
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn a_real_egl_part_with_validation_can_be_built_again_after_it_is_dropped() {
+            round_trip(InstanceFlags::VALIDATION);
+            round_trip(InstanceFlags::VALIDATION);
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn a_real_egl_part_keeps_working_after_another_part_is_dropped() {
+            keep_working_after_the_other_is_dropped(InstanceFlags::empty());
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn a_real_egl_part_with_validation_keeps_working_after_another_part_is_dropped() {
+            keep_working_after_the_other_is_dropped(InstanceFlags::VALIDATION);
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn real_egl_parts_are_built_used_and_dropped_by_many_threads_at_once() {
+            build_use_and_drop_from_many_threads(InstanceFlags::empty());
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn real_egl_parts_with_validation_are_built_used_and_dropped_by_many_threads_at_once() {
+            build_use_and_drop_from_many_threads(InstanceFlags::VALIDATION);
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn a_real_egl_part_is_used_and_dropped_on_another_thread() {
+            use_and_drop_on_another_thread(InstanceFlags::empty());
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn a_real_egl_part_with_validation_is_used_and_dropped_on_another_thread() {
+            use_and_drop_on_another_thread(InstanceFlags::VALIDATION);
+        }
+
+        #[test]
+        #[ignore = "opens the real EGL library; run alone with --ignored --exact"]
+        fn a_real_gl_context_registers_the_debug_callback_and_releases_it() {
+            let flags = InstanceFlags::VALIDATION;
+            let display = open(None, flags).expect("display");
+            let context = display.into_context(flags).expect("context");
+            let mut context = context.into_shared().expect("shared context");
+            debug::receive_messages(&mut context, flags).expect("release");
+            assert!(context.debug_registration().is_some());
+            println!("registered");
+            drop(context);
+            println!("dropped");
+        }
     }
 }

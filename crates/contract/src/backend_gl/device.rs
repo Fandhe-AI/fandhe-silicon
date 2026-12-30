@@ -14,7 +14,13 @@
 //! そこでロストへ移すことがある。
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), expect(dead_code, reason = "called only from tests"))]
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "bind group, query set, sampler, texture and object label operations have no caller in product code"
+    )
+)]
 
 mod bind_groups;
 mod map_copy;

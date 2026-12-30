@@ -12,9 +12,11 @@ use fandhe_silicon_core::error::ContractError;
 /// - Metal: feature `backend-metal` かつ macOS
 /// - Vulkan: feature `backend-vulkan` かつ wasm32 でない
 /// - CUDA: feature `backend-cuda` かつ wasm32 でない
+/// - GL: feature `backend-gl` かつ wasm32 でも Windows でもない。Apple の target では数えるが、ライブラリを開かずに、
+///   部品の作成が理由を返す
 ///
 /// DX12 の compute は背後実装の module が無いので数えない。
-/// GL は module に公開の項目が無いので数えない。
+/// Windows の GL（WGL）は、module はあるが数えない（TASK-2602 のポインタ）。
 pub const fn enabled_backends() -> BackendSet {
     let mut set = BackendSet::empty();
     if cfg!(all(feature = "backend-metal", target_os = "macos")) {
@@ -26,8 +28,19 @@ pub const fn enabled_backends() -> BackendSet {
     if cfg!(all(feature = "backend-cuda", not(target_arch = "wasm32"))) {
         set.insert(BackendSet::CUDA);
     }
+    if cfg!(all(
+        feature = "backend-gl",
+        not(target_arch = "wasm32"),
+        not(target_os = "windows")
+    )) {
+        set.insert(BackendSet::GL);
+    }
     set
 }
+
+// Windows の target では、試験を流さない検査（`cargo check`・clippy）もこの式を評価し、GL を数える形を通さない。
+#[cfg(target_os = "windows")]
+const _: () = assert!(!enabled_backends().contains(BackendSet::GL));
 
 /// `req.backend` がこのビルドに含まれるか照らす。
 ///
@@ -81,9 +94,16 @@ mod tests {
     }
 
     #[test]
-    fn gl_is_never_enabled() {
-        assert!(!enabled_backends().contains(BackendSet::GL));
-        assert_rejected_with_name(BackendKind::Gl, "Gl");
+    fn gl_is_enabled_only_with_the_feature_off_wasm32_and_windows() {
+        let counted = cfg!(all(
+            feature = "backend-gl",
+            not(target_arch = "wasm32"),
+            not(target_os = "windows")
+        ));
+        assert_eq!(enabled_backends().contains(BackendSet::GL), counted);
+        if !counted {
+            assert_rejected_with_name(BackendKind::Gl, "Gl");
+        }
     }
 
     #[test]

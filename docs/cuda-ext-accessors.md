@@ -222,3 +222,12 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-c
 | ------ | --------------- | -------------- |
 | 「相互運用と故障の差し込みの口（2/4）」の拡張の操作の文 | 拡張の 4 操作の値だけ → 前からの 4 操作の値は変わらない。`CudaDevice` は `drm_format_modifiers`・`drm_node`・`export_ipc_event`・`export_image_drm`・`export_memory_dma_buf`・`export_memory_shareable` をどれも上書きし、`Unsupported { op, backend: Cuda }` を返す（`export_image_drm`・`export_memory_dma_buf`・`export_memory_shareable` は unix のビルドだけ） | `git grep -n -e "fn drm_" -e "fn export_" -- crates/contract/src/backend_cuda.rs` |
 | 同じ節の対応する試験の文 | 上の 6 操作の試験の記載なし → `drm_queries_are_unsupported`・`dma_buf_exports_are_unsupported`（unix）・`process_exports_are_unsupported`。どれも `#[ignore = "requires a CUDA device"]` | `grep -n -B3 -e "fn drm_queries_are_unsupported" -e "fn dma_buf_exports_are_unsupported" -e "fn process_exports_are_unsupported" crates/contract/tests/backend_cuda_ext_interop.rs` |
+
+## 今の値の補い（base 2ff141a）
+
+記録時点の表と既存の節は書き換えない。以下は base `2ff141a` に共有イベントの 2 操作を足した木で観測した今の値（実行環境は GPU なしの Linux）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「相互運用と故障の差し込みの口（2/4）」の拡張の操作の文 | 共有イベントの操作の記載なし → `CudaDevice` は `export_shared_event`・`import_shared_event` を上書きし、`Unsupported { op, backend: Cuda }` を返す（unix に限らない） | `git grep -n -e "fn export_shared_event" -e "fn import_shared_event" -- crates/contract/src/backend_cuda.rs` |
+| 同じ節の対応する試験の文 | 上の 2 操作の試験の記載なし → `shared_event_ops_are_unsupported`。`#[ignore = "requires a CUDA device"]` | `grep -n -B3 "fn shared_event_ops_are_unsupported" crates/contract/tests/backend_cuda_ext_interop.rs` |
