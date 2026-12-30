@@ -1678,7 +1678,11 @@ impl<'c> Current<'c> {
     }
 
     /// `shaders` を順に付けてリンクし、成功したかを返す。失敗の扱いは `compile_shader` と同じ。
-    pub(super) fn link_program(&self, program: &Program, shaders: [&Shader; 2]) -> bool {
+    /// `shaders` が空なら、GL を呼ばずに `false`。
+    pub(super) fn link_program(&self, program: &Program, shaders: &[&Shader]) -> bool {
+        if shaders.is_empty() {
+            return false;
+        }
         for shader in shaders {
             match &self.calls {
                 // SAFETY: context は current（`Current::new` の条件）。ポインタは渡さず、在る物でない名前はエラーになるだけ。
@@ -4016,7 +4020,7 @@ mod tests {
         // 後ろに続くバイトは渡らない。
         assert!(gl.compile_shader(&vertex, &"void main() {}x"[..14]));
         assert!(gl.compile_shader(&fragment, ""));
-        assert!(gl.link_program(&program, [&vertex, &fragment]));
+        assert!(gl.link_program(&program, &[&vertex, &fragment]));
         gl.delete_shader(fragment);
         gl.delete_shader(vertex);
         gl.delete_program(program);
@@ -4095,7 +4099,7 @@ mod tests {
         for (status, succeeded) in [(Some(1), true), (Some(0), false), (None, false)] {
             INTEGER.set(status);
             assert_eq!(gl.compile_shader(&shaders[0], ""), succeeded, "{status:?}");
-            let linked = gl.link_program(&program, [&shaders[0], &shaders[1]]);
+            let linked = gl.link_program(&program, &[&shaders[0], &shaders[1]]);
             assert_eq!(linked, succeeded, "{status:?}");
         }
     }
@@ -4964,8 +4968,8 @@ mod tests {
         assert!(!gl.compile_shader(&fragment, "c"));
         let program = gl.create_program().unwrap();
         assert_eq!(gl.create_program(), None);
-        assert!(gl.link_program(&program, [&vertex, &fragment]));
-        assert!(!gl.link_program(&program, [&fragment, &vertex]));
+        assert!(gl.link_program(&program, &[&vertex, &fragment]));
+        assert!(!gl.link_program(&program, &[&fragment, &vertex]));
         gl.delete_program(program);
         gl.delete_shader(vertex);
         let calls: Vec<String> = simulation
@@ -5053,7 +5057,21 @@ mod tests {
         let shader = gl.create_shader(ShaderStage::Vertex).unwrap();
         let program = gl.create_program().unwrap();
         assert!(!gl.compile_shader(&shader, ""));
-        assert!(!gl.link_program(&program, [&shader, &shader]));
+        assert!(!gl.link_program(&program, &[&shader, &shader]));
         assert_eq!(simulation.unused_failures(), Vec::<Failure>::new());
+    }
+
+    #[test]
+    fn a_program_without_shaders_is_not_linked() {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateProgram), &[81])
+            .answering(Call::Gl(GlCall::GetProgramiv), &[1]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let program = gl.create_program().unwrap();
+        let (linked, logged) = simulation.during(|| gl.link_program(&program, &[]));
+        assert!(!linked);
+        assert!(logged.is_empty());
+        // 成否の答えは、問い合わせていないので残る。
+        assert_eq!(simulation.unused_answers().len(), 1);
     }
 }

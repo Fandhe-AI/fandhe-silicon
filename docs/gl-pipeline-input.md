@@ -15,15 +15,19 @@
 ## 計算のシェーダーの変換とコンパイル
 
 `crates/contract/src/backend_gl/device/compute_shaders.rs` にある（TASK-2657 のポインタ）。`#![forbid(unsafe_code)]`。
-どちらも呼ぶのは試験だけで、パイプラインを作る操作にはつないでいない。プログラムはリンクしない。
-`translate_compute` は GL を呼ばず、入力の種類の照らし、WGSL の検証、[GLSL への変換](wgsl-glsl.md) の順に進む。
-`compile_compute_shader` は変換したソースを計算のシェーダーとしてコンパイルする。
+どれも呼ぶのは試験だけで、パイプラインを作る操作にはつないでいない。この module はプログラムをリンクしない。
+`translate_compute` は GL を呼ばず、入力の種類の照らし、WGSL の検証、[GLSL への変換](wgsl-glsl.md) の順に進む。`override` に与える定数を受け、束縛するバッファを `TranslatedBuffer` の一覧で返す。
+`compile_compute_shader` は変換したソースを計算のシェーダーとしてコンパイルする。`in_compile_turn` が取った順番の中で呼び、返したシェーダーは呼び手が同じ順番の中で消す。
 
 | 事実 | 確かめ方（試験。`backend_gl::device::compute_shaders::tests`） |
 | ---- | ---- |
 | `#version` と番号は、context の種類と版に従う | `the_translation_follows_the_version_and_kind_of_the_context` |
 | 検証の失敗は `kind: "wgsl"`、変換の失敗は `"wgsl-translate"`、ほかの言語の入力は `"unsupported-input"` の `ArtifactRejected` | `a_translation_failure_names_its_kind` |
+| 与えた定数は、`@workgroup_size` と本体に反映される | `an_override_value_reaches_the_workgroup_size_and_the_body` |
+| 宣言に無い名前の定数は `kind: "wgsl"` の `ArtifactRejected` | `a_constant_with_an_unknown_key_is_rejected` |
+| バッファの一覧は、`@binding`・ブロック名・長さの変数名・最小の大きさ・整列を持つ | `the_buffer_table_names_each_field` |
 | 計算の段のシェーダーに変換したソースを渡し、成功したら記録を読まずに返す | `a_compiled_shader_is_returned_without_reading_its_log` |
+| 返したシェーダーは、同じ順番の中で 1 枚だけでリンクして消せる | `a_compiled_shader_is_linked_alone_and_deleted_in_the_same_turn` |
 | ロストした device は、順番を待たずに `DeviceLost` を返し、GL と EGL を呼ばない | `a_lost_device_answers_without_waiting_for_the_turn` |
 | 前から溜まっていたエラーは、コンパイルの失敗にしない | `an_earlier_error_is_kept_and_not_charged_to_the_compile` |
 | 失敗は `kind: "glsl"` の `ArtifactRejected` で、段の名前と記録を載せ、シェーダーを消す。device は使い続けられる | `a_compile_failure_carries_the_log_and_deletes_the_shader` |
