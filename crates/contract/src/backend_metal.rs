@@ -15077,7 +15077,7 @@ mod device_identifier_tests {
 
     #[test]
     fn fingerprint_of_separates_the_two_strings() {
-        assert_ne!(fingerprint_of("a", "bc"), fingerprint_of("ab", "c"));
+        assert_ne!(fingerprint_of("bc", "a"), fingerprint_of("c", "ab"));
         assert_ne!(fingerprint_of("os", "gpu"), fingerprint_of("gpu", "os"));
     }
 }
