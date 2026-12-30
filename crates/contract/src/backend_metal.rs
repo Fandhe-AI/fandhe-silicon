@@ -46761,6 +46761,166 @@ mod imp {
             }
         }
 
+        /// 記述子で色の形式を指定した描画先へ描いて読み戻し、CPU の参照と照らす試験（TASK-849 のポインタ）。
+        #[cfg(feature = "test-support")]
+        mod color_formats {
+            use super::target_copies::copied;
+            use super::*;
+            use fandhe_silicon_core::binding::{BindingOps, PipelineLayoutDescriptor};
+            use fandhe_silicon_core::graphics::{
+                ColorTargetState, FragmentState, RenderPipelineDescriptor, ShaderModuleSource,
+                VertexState,
+            };
+            use fandhe_silicon_core::parity::pixel::{PixelView, T3, compare_pixels};
+            use fandhe_silicon_core::texture_format::TextureFormat;
+
+            const SIZES: [(u32, u32); 2] = [(64, 64), (1280, 720)];
+            /// R・G・B・A の順。4 つの値が違うので、並びの取り違えが分かる。
+            const COLOR: [u8; 4] = [51, 102, 204, 255];
+            /// 画面全体を覆う三角形。
+            const COVERING: [[f32; 4]; 3] = [
+                [-1.0, -1.0, 0.0, 1.0],
+                [3.0, -1.0, 0.0, 1.0],
+                [-1.0, 3.0, 0.0, 1.0],
+            ];
+
+            fn color_f32() -> [f32; 4] {
+                COLOR.map(|b| f32::from(b) / 255.0)
+            }
+
+            fn graphics_device() -> MetalDevice {
+                let mut device = new_graphics_device();
+                // 1280×720 の描画先の写し先は、既定の上限を超える。
+                device.limits.max_buffer_bytes = 1 << 23;
+                device
+            }
+
+            fn covering_points(device: &MetalDevice) -> BufferHandle {
+                let handle = device.allocate(16 * 3, usage()).expect("vertex buffer");
+                let bytes: Vec<u8> = COVERING
+                    .iter()
+                    .flatten()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect();
+                device.upload(&handle, 0, &bytes).expect("upload");
+                handle
+            }
+
+            /// `points[id]` を返す頂点関数と、`color` を返すフラグメント関数。
+            fn shaders(color: [f32; 4]) -> String {
+                let [r, g, b, a] = color;
+                format!(
+                    "#include <metal_stdlib>\n\
+                    using namespace metal;\n\
+                    vertex float4 point_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {{\n\
+                        return points[id];\n\
+                    }}\n\
+                    fragment float4 color_fragment() {{ return float4({r:?}, {g:?}, {b:?}, {a:?}); }}\n"
+                )
+            }
+
+            /// 色の形式が `format` の、束縛の組を持たない配置のパイプライン。
+            fn format_pipeline(
+                device: &MetalDevice,
+                format: TextureFormat,
+                color: [f32; 4],
+            ) -> PipelineHandle {
+                let source = shaders(color);
+                let module = ShaderModuleSource::Msl { source: &source };
+                let layout = device
+                    .create_pipeline_layout(&PipelineLayoutDescriptor::new(&[], 0))
+                    .expect("pipeline layout");
+                let targets = [Some(ColorTargetState::new(format))];
+                let mut vertex = VertexState::new(module.clone());
+                vertex.entry_point = Some("point_vertex");
+                let mut fragment = FragmentState::new(module);
+                fragment.entry_point = Some("color_fragment");
+                fragment.targets = &targets;
+                let mut desc = RenderPipelineDescriptor::new(vertex);
+                desc.fragment = Some(fragment);
+                desc.layout = Some(&layout);
+                device
+                    .create_render_pipeline_with_descriptor(&desc)
+                    .expect("render pipeline")
+            }
+
+            /// 全部の画素が B・G・R・A の順の `COLOR` であることを照らす。
+            fn assert_bgra(bytes: &[u8], width: u32, height: u32) {
+                let (width, height) = (width as usize, height as usize);
+                let [r, g, b, a] = COLOR;
+                let expected = [b, g, r, a].repeat(width * height);
+                let comparison = compare_pixels(
+                    PixelView::new(&expected, width, height).expect("reference view"),
+                    PixelView::new(bytes, width, height).expect("actual view"),
+                    T3,
+                )
+                .expect("same size");
+                let outlier = comparison.first_beyond_near().map(|at| {
+                    let range = at * 4..at * 4 + 4;
+                    (at, &expected[range.clone()], &bytes[range])
+                });
+                assert!(
+                    comparison.is_match(),
+                    "{width}x{height} (pixel, expected, actual) = {outlier:?}"
+                );
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_bgra8_pipeline_paints_the_given_color() {
+                let device = graphics_device();
+                let pipeline = format_pipeline(&device, TextureFormat::Bgra8Unorm, color_f32());
+                let points = covering_points(&device);
+                for (width, height) in SIZES {
+                    let byte_len = u64::from(width) * u64::from(height) * 4;
+                    let [first, second] = [(); 2].map(|()| {
+                        let target = device
+                            .create_offscreen_target(width, height, PixelFormat::Bgra8Unorm)
+                            .expect("color target");
+                        let mut encoder = color_encoder(&device, &target);
+                        draw(&device, &mut encoder, &pipeline, &points);
+                        wait(&device, device.submit_render(encoder, &[]).expect("draw"));
+                        let bytes = copied(&device, &target, byte_len, 0);
+                        assert_bgra(&bytes, width, height);
+                        bytes
+                    });
+                    assert!(first == second, "{width}x{height}");
+                }
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_bgra8_target_takes_the_given_clear_color() {
+                let device = graphics_device();
+                for (width, height) in SIZES {
+                    let byte_len = u64::from(width) * u64::from(height) * 4;
+                    let [first, second] = [(); 2].map(|()| {
+                        let (color, depth) = device
+                            .create_offscreen_target_with_depth(
+                                width,
+                                height,
+                                PixelFormat::Bgra8Unorm,
+                                DepthConfig {
+                                    format: DepthFormat::Depth32Float,
+                                    clear_value: 1.0,
+                                    compare: CompareFunction::Less,
+                                    write_enabled: true,
+                                },
+                            )
+                            .expect("color and depth targets");
+                        let encoder =
+                            device.create_render_encoder_with_depth(&color, &depth, color_f32());
+                        assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+                        wait(&device, device.submit_render(encoder, &[]).expect("clear"));
+                        let bytes = copied(&device, &color, byte_len, 0);
+                        assert_bgra(&bytes, width, height);
+                        bytes
+                    });
+                    assert!(first == second, "{width}x{height}");
+                }
+            }
+        }
+
         /// 故障の差し込みを使う試験。
         #[cfg(feature = "fault-injection")]
         mod faults {

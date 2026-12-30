@@ -115,9 +115,10 @@ device の列の「要」は、`#[ignore]` 付きで対応する device が要�
 | `backend_metal_pipeline_validation_source` の `only_enabled_takes_the_validated_path`・`the_capability_is_checked_before_the_creation_and_the_state_is_read_before_use`・`the_state_is_read_back_in_one_place_and_judged`・`the_validated_path_does_not_disable_nor_use_an_archive_nor_the_environment`・`the_device_value_comes_from_one_probe_at_creation` | Metal のつなぎの字句 | 不要 |
 | `backend_metal_pipeline_validation` の `the_key_follows_the_validation_variable_of_the_process` | 環境変数の有無による鍵の値 | 要（Apple6 以上・macOS 15 以降） |
 | 同 `metal_creates_validated_pipelines_where_the_key_is_available` | 鍵の値と作成の結果が合う | 要 |
+| `imp/pipeline_validation/disabled_tests.rs` の `a_pipeline_disabled_by_label_is_rejected` | 記述子にラベルを足して打ち消しの変数の対象にしたパイプラインは、読み戻しの照らしで `BackendFailure` | 要（Apple6 以上・macOS 15 以降） |
 | `pipeline_shader_validation_without_support` の `metal_answers_the_validation_as_its_key_says`・`vulkan_refuses_only_the_enabled_validation`・`cuda_refuses_only_the_enabled_validation` | 公開の口の返し | 要 |
 
-`backend_metal_pipeline_validation` の `child` は、ほかの試験が子のプロセスとして起動する。
+`backend_metal_pipeline_validation` の `child` と `disabled_tests` の `child` は、ほかの試験が子のプロセスとして起動する。
 
 ### 投入の報告（`crates/contract/src/backend_metal/`）
 
@@ -152,7 +153,7 @@ cargo test -p fandhe-silicon-contract --doc ShaderValidationGate
 Metal の device のある macOS（Apple6 以上・macOS 15 以降）では、次を足す。検証の環境変数は、親の試験が子のプロセスにだけ付ける。
 
 ```sh
-cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,shader-validation --lib -- --ignored --test-threads=1 --nocapture a_validation_report_fails_the_submission a_returned_report_reaches_the_scope_and_not_the_intake
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,shader-validation --lib -- --ignored --test-threads=1 --nocapture a_validation_report_fails_the_submission a_returned_report_reaches_the_scope_and_not_the_intake a_pipeline_disabled_by_label_is_rejected
 cargo test -p fandhe-silicon-contract --features backend-metal,shader-validation --test backend_metal_pipeline_validation --test pipeline_shader_validation_without_support -- --ignored --nocapture
 ```
 

@@ -79,8 +79,15 @@ fn the_capability_is_checked_before_the_creation_and_the_state_is_read_before_us
             "self.check_not_lost()?;",
             "check_pipeline_validation_available(OP,self.capabilities.as_ref(),self.pipeline_validation_enabled,)?;",
             "self.create_pipeline_by(",
-            "&validated_descriptor(function),",
-            "check_created_state(OP,&state)?;",
+            "self.create_read_back_state(OP,&validated_descriptor(function))",
+        ],
+    );
+    // 作った状態は、返す前に読み戻して照らす。
+    assert_order(
+        &body(VALIDATION, "fn create_read_back_state("),
+        &[
+            "newComputePipelineStateWithDescriptor_options_reflection_error(",
+            "check_created_state(op,&state)?;",
             "Ok(state)",
         ],
     );
