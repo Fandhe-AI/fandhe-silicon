@@ -36,7 +36,7 @@ pub(super) struct CheckedRange {
 ///
 /// - 引数: `bound` の組は（slot, バッファの識別子, バッファの長さ, offset）の順。長さと offset はバイト。
 /// - 前提: slot の重なりと `buffers` に無い slot は呼び手が照らす。
-/// - エラー: 束縛の欠け、位置の倍数・型の整列の違反、最小の大きさの不足、大きすぎる範囲は
+/// - エラー: 束縛の欠け、位置の倍数・型の整列の違反、最小の大きさの不足、大きすぎる位置・範囲は
 ///   `InvalidArgument`。1 件でも失敗すれば範囲を返さない。
 pub(super) fn check_storage_ranges(
     buffers: &[TranslatedBuffer],
@@ -78,8 +78,12 @@ fn check_storage_range(
             "binding slot {slot} is smaller than the minimum size of its WGSL type"
         )));
     };
-    // GL へは大きさを `isize` で、長さの変数を `u32` で渡すため、両方に入ることを求める。
-    let (Ok(length), Ok(_)) = (u32::try_from(size), isize::try_from(size)) else {
+    // GL へは位置と大きさを `isize` で、長さの変数を `u32` で渡すため、それぞれに入ることを求める。
+    let (Ok(length), Ok(_), Ok(_)) = (
+        u32::try_from(size),
+        isize::try_from(size),
+        isize::try_from(offset),
+    ) else {
         return Err(invalid(format!("binding slot {slot} range is too large")));
     };
     Ok(CheckedRange {
@@ -175,6 +179,18 @@ mod tests {
     fn rejects_an_offset_at_or_past_the_end() {
         assert_eq!(check_one(4, 4, 256, 512), rejected(TOO_SMALL));
         assert_eq!(check_one(4, 4, 256, 256), rejected(TOO_SMALL));
+    }
+
+    #[test]
+    fn rejects_an_offset_longer_than_isize() {
+        let limit = u64::try_from(isize::MAX).unwrap();
+        let last = limit - limit % OFFSET_MULTIPLE;
+        assert_eq!(
+            check_one(16, 4, last + 16, last),
+            Ok(vec![range(3, 7, last, 16, 16)])
+        );
+        let over = last + OFFSET_MULTIPLE;
+        assert_eq!(check_one(16, 4, over + 16, over), rejected(TOO_LARGE));
     }
 
     #[test]
