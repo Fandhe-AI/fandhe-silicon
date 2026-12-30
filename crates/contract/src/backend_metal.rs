@@ -257,6 +257,11 @@ mod multi_queue;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod validation_report;
 
+// 描画のパイプラインの記述子の照らしと作成の計画（TASK-849 のポインタ）。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod render_descriptor;
+
 use self::indirect_dispatch::DispatchGrid;
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
@@ -5360,6 +5365,11 @@ fn check_color_and_depth_targets(
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DRAW_VERTEX_BUFFER_INDEX: usize = 0;
 
+/// 描画が必ず使う頂点バッファの slot。`DRAW_VERTEX_BUFFER_INDEX` と同じ番号。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const DRAW_VERTEX_SLOT: u32 = DRAW_VERTEX_BUFFER_INDEX as u32;
+
 /// 1 頂点が頂点バッファから読む最小のバイト数（32 ビットの値 1 つ）。頂点バッファの長さの下限の照らしに使う。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -5427,8 +5437,7 @@ fn check_draw_layout(
     layout_slots: &[u32],
     constant_slots: &[u32],
 ) -> Result<(), ContractError> {
-    const VERTEX_SLOT: u32 = DRAW_VERTEX_BUFFER_INDEX as u32;
-    let used: Vec<u32> = std::iter::once(VERTEX_SLOT)
+    let used: Vec<u32> = std::iter::once(DRAW_VERTEX_SLOT)
         .chain(constant_slots.iter().copied())
         .collect();
     let mut seen = HashSet::new();
@@ -23592,7 +23601,7 @@ mod imp {
     #[cfg(feature = "graphics")]
     use super::{MetalCopyLocation, resolve_texture_copy};
     #[cfg(feature = "graphics")]
-    use super::{RenderStage, check_render_inputs};
+    use super::{RenderStage, check_render_inputs, render_descriptor::render_descriptor_plan};
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
     use super::{WaitedState, validation_report::ValidationWatch};
@@ -23641,6 +23650,8 @@ mod imp {
     use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::texture_format::TextureFormat;
+    #[cfg(feature = "graphics")]
+    use fandhe_silicon_core::texture_format_features::TextureFormatFeature;
 
     #[cfg(feature = "artifact-inspection")]
     use super::artifact_path_str;
@@ -32337,7 +32348,7 @@ mod imp {
         })
     }
 
-    /// 描画のパイプラインの色の添え物 0 の形式。2 つの作成の口は形式の引数を持たず、どちらもこの形式で作る。
+    /// `BindingLayout` を受ける作成の口が使う、色の添え物 0 の形式。これらの口は形式の引数を持たない。
     #[cfg(feature = "graphics")]
     const RENDER_PIPELINE_COLOR_FORMAT: PixelFormat = PixelFormat::Rgba8Unorm;
 
@@ -32369,7 +32380,8 @@ mod imp {
 
         /// 描画のパイプラインを 1 つ作り、形式と `layout` の写しと一緒に表に置いて handle を返す。
         ///
-        /// `create_render_pipeline`・`create_render_pipeline_with_depth` の実体。順は、ロストの照らし、入力の照らし
+        /// `create_render_pipeline`・`create_render_pipeline_with_depth`・`create_render_pipeline_with_descriptor` の実体。
+        /// 色の形式は引数の `color_format`。順は、ロストの照らし、入力の照らし
         /// （`check_render_inputs`）、形式の写し、頂点の関数、フラグメントの関数、状態の作成、表への登録。
         /// どの失敗でも表は変わらない。
         fn new_render_pipeline(
@@ -32379,10 +32391,11 @@ mod imp {
             fs: &PipelineInput<'_>,
             layout: &BindingLayout,
             depth_format: Option<DepthFormat>,
+            color_format: PixelFormat,
         ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
             check_render_inputs(op, vs, fs, &layout.slots)?;
-            let color_pixel_format = metal_color_format(RENDER_PIPELINE_COLOR_FORMAT, op)?;
+            let color_pixel_format = metal_color_format(color_format, op)?;
             let depth_pixel_format = depth_format
                 .map(|format| metal_depth_format(format, op))
                 .transpose()?;
@@ -32421,7 +32434,7 @@ mod imp {
                 id,
                 RenderPipelineEntry {
                     state,
-                    color_format: RENDER_PIPELINE_COLOR_FORMAT,
+                    color_format,
                     depth_format,
                     layout: layout.clone(),
                 },
@@ -32446,7 +32459,14 @@ mod imp {
             let merged = merge_requirements(&[], requirements)?;
             check_render_inputs(op, vs, fs, &layout.slots)?;
             check_requirements(self, &merged)?;
-            let handle = self.new_render_pipeline(op, vs, fs, layout, depth_format)?;
+            let handle = self.new_render_pipeline(
+                op,
+                vs,
+                fs,
+                layout,
+                depth_format,
+                RENDER_PIPELINE_COLOR_FORMAT,
+            )?;
             Ok(PipelineHandle::__backend_new_with_requirements(
                 handle.__backend_id(),
                 self.id,
@@ -34188,7 +34208,14 @@ mod imp {
             fs: PipelineInput<'_>,
             layout: &BindingLayout,
         ) -> Result<PipelineHandle, ContractError> {
-            self.new_render_pipeline("create_render_pipeline", &vs, &fs, layout, None)
+            self.new_render_pipeline(
+                "create_render_pipeline",
+                &vs,
+                &fs,
+                layout,
+                None,
+                RENDER_PIPELINE_COLOR_FORMAT,
+            )
         }
 
         /// `create_render_pipeline` と同じ手順で、深度の形式も作成の時点で指定した描画のパイプラインを作る。
@@ -34207,6 +34234,7 @@ mod imp {
                 &fs,
                 layout,
                 Some(depth_format),
+                RENDER_PIPELINE_COLOR_FORMAT,
             )
         }
 
@@ -34249,11 +34277,33 @@ mod imp {
             )
         }
 
+        /// 色の形式を記述子で指定して、描画のパイプラインを作る（TASK-849 のポインタ）。
+        ///
+        /// - 受ける値: 入口の名前を指定した MSL の 2 段、空の `buffers`、色の出力 1 つ（`Rgba8Unorm`・`Bgra8Unorm`・`Rgba32Float`、
+        ///   ブレンドなし、全チャネル）、束縛の組と immediate を持たない配置、既定の `primitive`・`multisample`、ほかの欄は `None`。
+        /// - エラー: 描画先にできない色の形式は、形式の鍵を持つ `CapabilityInsufficient`。3 形式でない描画先の形式は `Unsupported`、
+        ///   別の device の配置は `DeviceMismatch`、ほかの受けない値も誤り。ロストの後は、記述子を照らす前に `DeviceLost`。
+        /// - 記述子の照らしの拒否では、Metal を呼ばず、表を変えない。
         fn create_render_pipeline_with_descriptor(
             &self,
-            _desc: &RenderPipelineDescriptor<'_>,
+            desc: &RenderPipelineDescriptor<'_>,
         ) -> Result<PipelineHandle, ContractError> {
-            graphics_unsupported("create_render_pipeline_with_descriptor")
+            let op = "create_render_pipeline_with_descriptor";
+            self.check_not_lost()?;
+            let apple_family = self.capabilities.as_ref().and_then(|c| c.apple_family);
+            let plan = render_descriptor_plan(op, desc, self.id, apple_family, |format| {
+                self.texture_format_features(format)
+                    .feature(TextureFormatFeature::UsageRenderAttachment)
+                    .level
+            })?;
+            self.new_render_pipeline(
+                op,
+                &plan.vs,
+                &plan.fs,
+                &plan.layout,
+                None,
+                plan.color_format,
+            )
         }
 
         fn render_pipeline_binding_layout(

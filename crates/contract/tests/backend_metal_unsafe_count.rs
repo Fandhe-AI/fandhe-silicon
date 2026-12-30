@@ -129,6 +129,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/render_descriptor.rs",
+        source: include_str!("../src/backend_metal/render_descriptor.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/residency.rs",
         source: include_str!("../src/backend_metal/residency.rs"),
         expected: UnsafeCounts::ZERO,
