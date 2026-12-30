@@ -278,7 +278,7 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
     DrmFormatModifier, DrmNode, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
-    IpcEventHandle, PhysicalGpuId,
+    ExternalSharedEventHandle, IpcEventHandle, PhysicalGpuId,
 };
 #[cfg(all(feature = "ext-interop", unix))]
 use fandhe_silicon_core::interop::{
@@ -9573,7 +9573,7 @@ impl Device for CudaDevice {
     }
 }
 
-/// 相互運用の操作。必須の 4 操作と、DRM の問合せ、DRM の画像と dma-buf の export、イベントとメモリの export は `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
+/// 相互運用の操作。必須の 4 操作と、DRM の問合せ、DRM の画像と dma-buf の export、イベントとメモリの export、共有イベントの export と import は `Unsupported { op, backend: Cuda }`（`op` は呼んだ操作の名前）を返す。
 #[cfg(feature = "ext-interop")]
 impl ExternalInterop for CudaDevice {
     fn export_memory(&self, _buffer: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
@@ -9645,6 +9645,25 @@ impl ExternalInterop for CudaDevice {
     fn export_ipc_event(&self, _token: &SubmitToken) -> Result<IpcEventHandle, ContractError> {
         Err(ContractError::Unsupported {
             op: "export_ipc_event",
+            backend: BACKEND,
+        })
+    }
+    fn export_shared_event(
+        &self,
+        _token: SubmitToken,
+    ) -> Result<(ExternalSharedEventHandle, u64), ContractError> {
+        Err(ContractError::Unsupported {
+            op: "export_shared_event",
+            backend: BACKEND,
+        })
+    }
+    fn import_shared_event(
+        &self,
+        _external: ExternalSharedEventHandle,
+        _wait_value: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "import_shared_event",
             backend: BACKEND,
         })
     }

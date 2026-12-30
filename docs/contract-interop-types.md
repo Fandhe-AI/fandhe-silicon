@@ -8,7 +8,7 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 
 ## 公開に足した名前
 
-下の表の名前はすべて feature `ext-interop` の裏。場所は `crates/core/src/interop.rs`（`interop` モジュール）、`crates/core/src/interop/drm.rs`・`crates/core/src/interop/ipc.rs`（どちらも `interop` から再公開）、`crates/core/src/device.rs`。
+下の表の名前はすべて feature `ext-interop` の裏。場所は `crates/core/src/interop.rs`（`interop` モジュール）、`crates/core/src/interop/drm.rs`・`crates/core/src/interop/ipc.rs`・`crates/core/src/interop/shared_event.rs`（どれも `interop` から再公開）、`crates/core/src/device.rs`。
 
 | 名前 | 種類 |
 | ---- | ---- |
@@ -18,12 +18,13 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 | `ImportedImageHandle` | 構造体（識別子だけ。`Clone`・`Copy` なし。`import_image` の戻り値） |
 | `ExternalImageDescriptor`・`DedicatedInfo` | 構造体（公開の欄。`Clone`・`Copy`） |
 | `ExternalImageFormat`・`ExternalImageTiling`・`ExternalImageLayout` | enum（`#[non_exhaustive]`） |
-| `ExternalInterop` | trait（必須は `export_memory`・`import_memory`・`export_semaphore`・`import_semaphore`。拡張は `export_image`・`import_image`・`export_semaphore_timeline`・`import_semaphore_timeline`・`drm_format_modifiers`・`drm_node`・`export_ipc_event` と、unix だけの `export_image_drm`・`export_memory_dma_buf`・`export_memory_shareable`。拡張はどれも既定の本体を持つ） |
+| `ExternalInterop` | trait（必須は `export_memory`・`import_memory`・`export_semaphore`・`import_semaphore`。拡張は `export_image`・`import_image`・`export_semaphore_timeline`・`import_semaphore_timeline`・`drm_format_modifiers`・`drm_node`・`export_ipc_event`・`export_shared_event`・`import_shared_event` と、unix だけの `export_image_drm`・`export_memory_dma_buf`・`export_memory_shareable`。拡張はどれも既定の本体を持つ） |
 | `Device::external_interop`・`Device::physical_gpu_id` | `Device` の既定の本体を持つメソッド（どちらも既定は `None`） |
 | `DrmFormatModifier`・`DrmDeviceNumber`・`DrmNode`（TASK-2129） | 構造体（公開の欄・`#[non_exhaustive]`・`new`。`Clone`・`Copy`） |
 | `DrmPlaneLayout`（TASK-2129） | unix だけ。構造体（公開の欄・`#[non_exhaustive]`・`new`。`Clone`・`Copy`） |
 | `ExternalDmaBufHandle`・`ExternalDrmImageHandle`・`ShareableMemoryHandle`（TASK-2129） | unix だけ。構造体（フィールド非公開。`Clone`・`Copy` なし。fd を必ず 1 つ持ち、`into_fd` で取り出す）。読み出しは、dma-buf と共有メモリが `byte_len`・`allocation_size`、画像が `modifier`・`planes` |
 | `IpcEventHandle`（TASK-2129） | 全 target。構造体（フィールド非公開。`Clone`・`Copy` なし。`into_bytes` で 64 バイトを取り出す。`Debug` は 64 バイトを出さない） |
+| `ExternalSharedEventHandle`（TASK-2129） | 全 target。構造体（フィールド非公開。`Clone`・`Copy` なし。中身は型を消して持つ。`Debug` は中身を出さない） |
 
 `ImportedSemaphoreHandle` は `crates/core/src/execution.rs` にあるものを使い、動かしていない。
 
@@ -34,7 +35,7 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 組み立ての口 | 4 種のハンドルとも `__backend_new`（`#[doc(hidden)]`・safe）。unix では fd を `__backend_with_fd` で載せ、`__backend_take_fd` で 1 回だけ取り出す。fd の口以外は全 target で使える | `crates/core/tests/interop_types.rs` |
-| TASK-2129 のハンドルの組み立てと取り出し | 4 種とも `__backend_new`（`#[doc(hidden)]`・safe）で組み立てる。unix の 3 種は fd を `__backend_new` で受けて `into_fd` で渡し、`IpcEventHandle` は `into_bytes` で渡す。`IpcEventHandle` と `ShareableMemoryHandle` は export 元の `Option<PhysicalGpuId>` を非公開の欄に持つ | `crates/core/tests/interop_types.rs` |
+| TASK-2129 のハンドルの組み立てと取り出し | 5 種とも `__backend_new`（`#[doc(hidden)]`・safe）で組み立てる。unix の 3 種は fd を `__backend_new` で受けて `into_fd` で渡し、`IpcEventHandle` は `into_bytes` で渡す。`ExternalSharedEventHandle` の中身は `__backend_into_payload`（`#[doc(hidden)]`）がハンドルを消費して取り出し、型が違えば `None` を返して中身を drop する。`IpcEventHandle`・`ShareableMemoryHandle`・`ExternalSharedEventHandle` は export 元の `Option<PhysicalGpuId>` を非公開の欄に持つ | `crates/core/tests/interop_types.rs` |
 | 識別子の運び方 | `ExternalMemoryHandle` が export 元の `Option<PhysicalGpuId>` を非公開の欄に持つ。共通の crate は照合しない | 同上 |
 | 拡張の操作 | 上書きしない型では `UnsupportedExtensionDefault { op }`（`op` は操作の名前）を返す | `crates/core/tests/interop_extension_defaults.rs`、`crates/core/tests/interop_types.rs`（`export_image` から `import_semaphore_timeline` までの 4 操作） |
 | `Device` の口 | 既定は `None`。`Box<dyn Device>` 越しに上書きした値が届く。既存の `Device` の実装は変更不要 | `crates/core/tests/interop_device_accessors.rs` |
@@ -48,15 +49,16 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 | ------ | ---- |
 | `ExternalMemoryHandle` の rustdoc（`compile_fail,E0382`） | 同じハンドルを `import_memory` に 2 回渡す書き方が拒まれること。同じ前置きで 1 回だけの取り込みが通ること |
 | `ExternalSemaphoreHandle` の rustdoc（`compile_fail,E0599`） | `.clone()` が拒まれること |
-| `ExternalDmaBufHandle`・`ExternalDrmImageHandle`・`IpcEventHandle`・`ShareableMemoryHandle` の rustdoc（`compile_fail,E0599`） | `.clone()` が拒まれること |
+| `ExternalDmaBufHandle`・`ExternalDrmImageHandle`・`IpcEventHandle`・`ShareableMemoryHandle`・`ExternalSharedEventHandle` の rustdoc（`compile_fail,E0599`） | `.clone()` が拒まれること |
 | `crates/core/tests/interop_types.rs` | `dyn ExternalInterop`、必須の 4 操作だけの実装、拡張の操作の既定の値、`Copy` の有無、識別子の保持、unix の fd の所有 |
 | `crates/core/tests/interop_types.rs`（TASK-2129 の型） | 欄の保持、unix の fd の所有（drop で閉じる、`into_fd` で移る）、`IpcEventHandle` の 64 バイトの取り出しと `Debug` |
+| `crates/core/tests/interop_types.rs`（共有イベントのハンドル） | 中身が 1 回だけ drop される、同じ型で取り出せる、違う型は `None` で中身が drop される、`Debug` が中身を出さない、識別子の保持、`Send + Sync` |
 | `crates/core/tests/interop_device_accessors.rs` | `Device` の 2 つの口の既定と上書き |
 | `crates/core/tests/interop_extension_defaults.rs`（上書きの有無ごと） | 拡張の操作の返し。上書きしない型は操作ごとに `UnsupportedExtensionDefault { op: <操作の名前> }`、上書きした試験用の型は `Unsupported { op, backend }`、一部だけ上書きした型は上書きした操作だけが変わること。実際の背後実装の返しは含まない |
 | `crates/core/tests/interop_extension_defaults.rs`（`dyn` 越し） | 必須の 4 操作だけの型が `Box<dyn ExternalInterop>` 越しで、拡張の操作に既定の値を返すこと |
-| `crates/core/tests/interop_extension_defaults.rs`（片方だけの上書き） | `drm_queries_are_extension_defaults`・`export_operations_are_extension_defaults`（unix）・`process_exports_are_extension_defaults`（unix）。組の片方だけを上書きしても、もう片方は既定の値のままであること |
+| `crates/core/tests/interop_extension_defaults.rs`（片方だけの上書き） | `drm_queries_are_extension_defaults`・`export_operations_are_extension_defaults`（unix）・`process_exports_are_extension_defaults`（unix）・`shared_event_ops_are_extension_defaults`。組の片方だけを上書きしても、もう片方は既定の値のままであること |
 | `crates/contract/tests/interop_extension_defaults.rs` | 上の 3 行と同じ確かめを契約の crate の側から行う。feature `ext-interop` の裏。`cargo test -p fandhe-silicon-contract --features ext-interop --test interop_extension_defaults` |
-| `crates/core/tests/scoped_device_forward.rs`・`crates/core/tests/validation_layer_forward.rs` | 包む型の転送。`drm_queries_reach_the_wrapped_device`・`dma_buf_exports_reach_the_wrapped_device`（unix）・`process_exports_reach_the_wrapped_device` |
+| `crates/core/tests/scoped_device_forward.rs`・`crates/core/tests/validation_layer_forward.rs` | 包む型の転送。`drm_queries_reach_the_wrapped_device`・`dma_buf_exports_reach_the_wrapped_device`（unix）・`process_exports_reach_the_wrapped_device`・`shared_events_reach_the_wrapped_device` |
 
 ## 同一 GPU の判定（TASK-145）
 
