@@ -44667,6 +44667,51 @@ mod imp {
             }
         }
 
+        // REND-97
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn recordings_made_after_a_loss_return_device_lost_on_draw_and_submit() {
+            let device = new_graphics_device();
+            let flat = pipeline(&device);
+            let deep = depth_pipeline(&device);
+            let buffer = vertex_buffer(&device);
+            let target = color_target(&device);
+            let (color, depth) = depth_targets(&device);
+            let submitted = device.test_submitted_count();
+            device
+                .enter_lost(DeviceLostReason::Unknown, "render_submit_device_tests")
+                .expect("enter the lost state");
+            let lost = ContractError::DeviceLost {
+                generation: device.current_generation(),
+            };
+            for with_depth in [false, true] {
+                // `submit_render` は値で受けるので、記録先は投入ごとに作る。
+                let recording = || {
+                    let encoder = if with_depth {
+                        device.create_render_encoder_with_depth(&color, &depth, [0.0; 4])
+                    } else {
+                        device.create_render_encoder(&target)
+                    };
+                    assert_eq!(encoder.__backend_rejected(), Some(&lost));
+                    encoder
+                };
+                let pipeline = if with_depth { &deep } else { &flat };
+                let mut encoder = recording();
+                assert_eq!(
+                    device.draw(&mut encoder, pipeline, &buffer, 3),
+                    Err(lost.clone())
+                );
+                assert_eq!(
+                    device.draw_ex(&mut encoder, pipeline, &buffer, 3, &[]),
+                    Err(lost.clone())
+                );
+                assert_eq!(device.submit_render(encoder, &[]), Err(lost.clone()));
+                // `draw` を呼ばない記録先の投入も同じ値。
+                assert_eq!(device.submit_render(recording(), &[]), Err(lost.clone()));
+                assert_eq!(device.test_submitted_count(), submitted);
+            }
+        }
+
         /// 描画先からバッファへの写しの中身・順序・拒否・手放しの遅延を確かめる試験（TASK-597 のポインタ）。
         mod target_copies {
             use super::*;
