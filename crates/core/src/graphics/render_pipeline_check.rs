@@ -90,7 +90,10 @@ pub fn select_shader_entry<'a>(
         let mut in_stage = entries.iter().filter(|e| e.stage == stage);
         let stage = stage.name();
         return match (in_stage.next(), in_stage.next()) {
-            (Some(entry), None) => Ok(*entry),
+            (Some(entry), None) => {
+                check_entry_point_name(entry.name)?;
+                Ok(*entry)
+            }
             (None, _) => Err(rejected(format!(
                 "no entry point was found for stage {stage}"
             ))),
@@ -99,11 +102,7 @@ pub fn select_shader_entry<'a>(
             ))),
         };
     };
-    if name.contains('\0') {
-        return Err(ContractError::InvalidArgument(
-            "entry point name contains NUL".to_string(),
-        ));
-    }
+    check_entry_point_name(name)?;
     if let Some(entry) = entries.iter().find(|e| e.stage == stage && e.name == name) {
         return Ok(*entry);
     }
@@ -115,6 +114,16 @@ pub fn select_shader_entry<'a>(
         ),
         None => "entry point not found".to_string(),
     }))
+}
+
+/// 入口の名前に NUL があれば `InvalidArgument`。名前の指定と自動選択の両方の経路で使う。
+fn check_entry_point_name(name: &str) -> Result<(), ContractError> {
+    if name.contains('\0') {
+        return Err(ContractError::InvalidArgument(
+            "entry point name contains NUL".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// 色の出力の並びの長さと形式を照らす。
@@ -278,6 +287,17 @@ mod tests {
         assert_eq!(
             select_shader_entry("msl", &[], S::Vertex, Some("\0")),
             expected
+        );
+    }
+
+    #[test]
+    fn nul_in_auto_selected_name_is_rejected() {
+        let entries = [ShaderEntry::new("main\0", S::Vertex)];
+        assert_eq!(
+            select_shader_entry("msl", &entries, S::Vertex, None),
+            Err(ContractError::InvalidArgument(
+                "entry point name contains NUL".to_string(),
+            ))
         );
     }
 
