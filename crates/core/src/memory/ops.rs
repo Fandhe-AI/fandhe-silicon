@@ -704,12 +704,15 @@ pub trait MemoryOps {
 
     /// `heap` の purgeable の状態を問う口。
     ///
-    /// この crate の試験用の device と、契約の crate の背後実装は、どれも何も変えずに `Unsupported` を返す。
-    /// ただし、device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
+    /// 契約の crate の Metal の背後実装は、状態を変えずに今の状態を返す。
+    /// 契約の crate のほかの背後実装と、この crate の試験用の device は、何も変えずに `Unsupported` を返す。
+    /// device を失った後の契約の crate の背後実装は `DeviceLost` を返す。
     ///
     /// # Errors
     ///
     /// device を失った後は `DeviceLost`、扱わない背後実装は `Unsupported`。
+    /// Metal の背後実装は、別の device のヒープなら `DeviceMismatch`、この device に無いヒープは
+    /// `InvalidArgument`、Metal が 3 つの状態のどれでもない値を返せば `BackendFailure`。
     fn heap_purgeable_state(&self, heap: &HeapHandle) -> Result<PurgeableState, ContractError>;
 
     /// `byte_len` バイトで `usage` の用途のバッファに要る大きさと整列を問う口。

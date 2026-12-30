@@ -19,6 +19,8 @@ fandhe-silicon-exec = { path = "../exec" }
 native-blocking-wait = ["fandhe-silicon-core/native-blocking-wait", "fandhe-silicon-exec/native-blocking-wait"]
 # instance の窓口（UpperInstance）を載せる。core の同名 feature へ転送する。
 sync-request = ["fandhe-silicon-core/sync-request"]
+# 描画の操作の口（UpperDevice::graphics_ops）を載せる。core の同名 feature へ転送する。
+graphics = ["fandhe-silicon-core/graphics"]
 
 # 試験用の device（StubDevice）を使う統合テスト用。製品の依存には入らない。
 [dev-dependencies]
