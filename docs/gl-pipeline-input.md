@@ -45,13 +45,15 @@
 
 `crates/contract/src/backend_gl/device/compute_pipelines.rs` にある（TASK-2664 のポインタ）。`#![forbid(unsafe_code)]`。
 `create_compute_pipeline` は、能力の照らし、変換、コンパイル、リンク、組ごとの共有（TASK-2661 のポインタ）の順に進み、`PipelineHandle` を返す。引く `compute_pipeline` と、外す `release_compute_pipeline` がある。
+storage block の番号は、配置の slot から `storage_numbers` が決める（[gl-binding-slots](gl-binding-slots.md)）。GLES ではソースに書き、デスクトップではプログラムを作るときに、リンクの後で block ごとに設定する（TASK-2659 のポインタ）。
+プログラムを得た後、バッファごとに長さの uniform の位置を取り、番号と一緒にパイプラインに持つ。
 呼ぶのは試験だけで、GL の device は `ComputeOps` を実装せず、実行にはつながらない。能力と計算の上限は引数で受ける。
 
 | 事実 | 確かめ方（試験。`backend_gl::device::compute_pipelines::tests`） |
 | ---- | ---- |
-| コンパイル、リンク、シェーダーの削除の順に呼び、表に 1 件入れる | `a_pipeline_is_compiled_linked_and_kept_in_the_table` |
+| コンパイル、リンク、シェーダーの削除、長さの位置の取得の順に呼び、表に 1 件入れる | `a_pipeline_is_compiled_linked_and_kept_in_the_table` |
 | 同じ組はプログラムを共有してハンドルは別になり、最後に外したときだけプログラムを消す | `the_same_request_shares_one_program_until_the_last_release` |
-| 定数の値・入口・slot の並び・番号のどれかが違えば、別のプログラムになる | `a_request_that_differs_gets_its_own_program` |
+| 定数の値・入口・slot の並びのどれかが違えば、別のプログラムになる | `a_request_that_differs_gets_its_own_program` |
 | 計算の対応が `Unsupported` か `S0` の能力と、GL の device 自身を渡すと、GL を呼ばずに `Unsupported` | `a_device_without_compute_is_refused_without_a_gl_call` |
 | 版が 300 の GLSL、ほかの言語の入力、壊れた WGSL、`var<workgroup>`、上限を超える `@workgroup_size`、上限に答えない能力は、GL を呼ばずに失敗 | `an_input_that_cannot_be_translated_is_refused_without_a_gl_call` |
 | コンパイルの失敗は `kind: "glsl"` で、プログラムを作らず、シェーダーを消し、同じ組を作り直せる | `a_compile_failure_leaves_nothing_behind` |
@@ -63,6 +65,16 @@
 | 識別子が尽きたら、GL を呼ばずに `BackendFailure` | `an_exhausted_id_space_fails_without_a_gl_call` |
 | ロストした device は、順番を待たずに `DeviceLost` | `a_lost_device_answers_without_waiting_for_the_turn` |
 | 複数のスレッドから同じ組を作ってもプログラムは 1 つで、device を落とすと 1 回だけ消す | `concurrent_creations_share_one_program_and_drop_deletes_it_once` |
+| デスクトップでは、`@binding` の昇順の番号を block ごとに設定する | `a_desktop_context_sets_the_block_numbers_in_slot_order` |
+| GLES では番号をソースに書き、block の問合せも設定も呼ばない | `a_gles_context_writes_the_numbers_in_the_source_and_does_not_set_them` |
+| 使われていない block は飛ばす | `a_block_the_program_does_not_use_is_skipped` |
+| GL が -1 を返した長さの位置は `None`、0 は `Some(0)` | `a_length_that_is_not_used_has_no_location` |
+| 番号の設定の後に GL のエラーがあれば、プログラムを消し、表に入れない。context のロストは device のロストにする | `an_error_after_setting_the_numbers_leaves_nothing_behind` |
+| 共有したプログラムには、番号を設定し直さない | `a_shared_program_does_not_set_the_numbers_again` |
+| 番号を設定する関数の無い context では失敗し、プログラムを残さない | `a_context_without_the_block_functions_fails_and_keeps_no_program` |
+| 位置の取得の後に GL のエラーがあれば失敗にする。新しく作ったプログラムは消す | `an_error_after_reading_a_location_deletes_a_new_program` |
+| 位置の取得の後の失敗は、共有中のプログラムの使う数を戻し、先のパイプラインを残す | `an_error_after_reading_a_location_returns_the_use_of_a_shared_program` |
+| GL に渡せない名前と、番号の無い `@binding` は `BackendFailure` | `a_name_or_a_number_that_cannot_be_used_is_refused` |
 
 試験は模擬の GL を使い、本物の GL ではコンパイルもリンクもしていない。
 
