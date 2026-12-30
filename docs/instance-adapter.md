@@ -97,12 +97,12 @@ trait を実装する側が守る振る舞いは次のとおり。
 | `backend_without_a_part_is_reported` | 部品の無い背後実装は理由つきの失敗になる |
 | `parts_are_built_in_declaration_order` | 渡す順に依らず、宣言の順に作る |
 
-公開の口の試験は次の 2 つ。
+GL を除く公開の口の試験は次の 2 つ。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `requests_outside_the_build_are_invalid` | 空の集合と `Dx12Compute` だけの指定は `InvalidCombination` |
-| `default_descriptor_follows_the_build_set` | 既定の記述子は、ビルドの集合が空なら `InvalidCombination`、そうでなければ `DeviceUnavailable` |
+| `default_descriptor_follows_the_build_set` | Apple 以外では GL を外した既定の記述子で、ビルドの集合との積が空なら `InvalidCombination`、ほかは `DeviceUnavailable` |
 
 ## 束ねた列挙と選択（5/8）
 
@@ -251,7 +251,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `named_backend_outside_the_descriptor_is_invalid` | 全種類について、記述子に無い名指しは `InvalidCombination` |
-| `named_backend_in_the_build_is_unavailable` | ビルドの集合の各種類の名指しは `DeviceUnavailable` |
+| `named_backend_in_the_build_is_unavailable` | ビルドの集合の各種類（Apple 以外は GL を除く）の名指しは `DeviceUnavailable` |
 
 ## 確かめ方
 
@@ -272,6 +272,8 @@ make wasm-verify
 ```
 
 ## 完了の条件の確かめ（8/8）
+
+この節は 7/8 のマージ時点の記録。今の形は「背後実装を束ねる instance の作成（4/8）」の節。
 
 private spec 側の記録に従う（ポインタのみ）。
 時点のコミットは `67278dfd14bbb7f9f8b6ad68ea4a431dda372df3`。手元の確かめは、このコミットそのままの作業木で流した。
