@@ -30,6 +30,12 @@
 
 - `crates/core/tests/device_fingerprint.rs`: `name_has_the_fixed_form`・`same_value_gives_the_same_name`・`different_values_give_different_names`・`name_characters_and_length`・`fingerprint_keeps_its_value`・`name_is_not_the_artifact_cache_key`
 - module の中の試験: `prefix_is_fixed_ascii`
+- `Device` の識別の 2 操作:
+    - `crates/core/tests/device_trait_shape.rs`: `identifiers_are_unsupported_by_default`
+    - `crates/core/tests/scoped_device_forward.rs`: `values_are_returned_unchanged`
+    - `crates/core/tests/validation_layer_forward.rs`: `identity_and_capability_values_are_unchanged`
+    - `crates/contract/tests/shared_device_forward.rs`: `every_declared_method_reaches_the_shared_device`・`the_shared_metal_device_forwards_the_identifiers`
+    - `crates/core/tests/device_trace_ops.rs`: `the_identifiers_are_written_without_their_values`
 - doctest: 名前の例・値の往復の例・欄で作ると拒まれる `compile_fail` の例
 
 ## 確かめ方
