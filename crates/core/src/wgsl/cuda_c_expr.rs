@@ -112,6 +112,7 @@ pub(super) struct Buffer {
 }
 
 /// 書き換わりうる場所の根。
+#[derive(Clone)]
 enum Root {
     /// 局所の `var` と `var<private>` の道。
     Named(NamedPath),
@@ -124,6 +125,7 @@ enum Root {
 }
 
 /// 局所の `var` と `var<private>` の道。`length` は [`Dialect::named_read`] の字句の長さ。
+#[derive(Clone)]
 struct NamedPath {
     segments: Vec<Segment>,
     length: usize,
@@ -148,8 +150,9 @@ impl NamedPath {
     }
 }
 
-/// 読み書きする場所。
-struct Place {
+/// 読み書きする場所。添字と個数はリテラルか書き換わらない一時の変数だけなので、後で使っても同じ所を指す。
+#[derive(Clone)]
+pub(super) struct Place {
     root: Root,
     ty: Type,
     /// 触ってよい条件（` && ` 区切り。空なら無条件）。書き換わらない値だけで組む。
@@ -851,6 +854,10 @@ impl Translator<'_, '_> {
         let Some(Binding::Local(number)) = self.resolution.binding(name) else {
             return Err(UNSUPPORTED_EXPRESSION);
         };
+        // ポインタは出力の変数を持たないので、値としては使えない。
+        if self.pointers.contains_key(&number) {
+            return Err(UNSUPPORTED_EXPRESSION);
+        }
         match self.resolution.local(number).map(|d| d.kind()) {
             Some(LocalKind::Let) => {}
             Some(LocalKind::Parameter) => match self.inputs.get(&number).copied() {
@@ -1178,6 +1185,67 @@ impl Translator<'_, '_> {
         }
     }
 
+    /// ポインタの `let`。指す場所をここで 1 回だけ求め、`local` の番号で控える。ポインタの宣言は出力しない。
+    ///
+    /// `&` の後の根が `var` かバッファの名前である形だけを受ける。
+    #[inline(never)]
+    pub(super) fn pointer_let(
+        &mut self,
+        local: u32,
+        store: &Type,
+        initializer: &Expression,
+    ) -> Result<(), &'static str> {
+        let ExpressionKind::Unary(unary) = &unparenthesized(initializer).kind else {
+            return Err(UNSUPPORTED_EXPRESSION);
+        };
+        if !matches!(unary.operators.as_slice(), [o] if o.operator == UnaryOperator::AddressOf) {
+            return Err(UNSUPPORTED_EXPRESSION);
+        }
+        let mut root = &*unary.operand;
+        loop {
+            match &root.kind {
+                ExpressionKind::Paren(inner) => root = inner,
+                ExpressionKind::Postfix(p) => root = &p.base,
+                ExpressionKind::Identifier(i) if self.variable(&i.name)?.is_some() => break,
+                _ => return Err(UNSUPPORTED_EXPRESSION),
+            }
+        }
+        let place = self.place(&unary.operand)?;
+        if place.ty != *store {
+            return Err(FAILED);
+        }
+        self.pointers.insert(local, place);
+        Ok(())
+    }
+
+    /// 式がポインタの `let` の名前（括弧は可）なら、指す場所。
+    #[inline(never)]
+    fn pointee(&self, expression: &Expression) -> Option<Place> {
+        let ExpressionKind::Identifier(ident) = &unparenthesized(expression).kind else {
+            return None;
+        };
+        match self.resolution.binding(&ident.name) {
+            Some(Binding::Local(number)) => self.pointers.get(&number).cloned(),
+            _ => None,
+        }
+    }
+
+    /// `*p` の形なら、指す場所。
+    #[inline(never)]
+    fn dereferenced(&self, unary: &UnaryExpression) -> Option<Place> {
+        match unary.operators.as_slice() {
+            [o] if o.operator == UnaryOperator::Indirection => self.pointee(&unary.operand),
+            _ => None,
+        }
+    }
+
+    /// ポインタの指す値を読み出す。
+    #[inline(never)]
+    fn load_pointee(&mut self, pointer: &Expression) -> Result<Value, &'static str> {
+        let place = self.pointee(pointer).ok_or(UNSUPPORTED_EXPRESSION)?;
+        self.load(&place)
+    }
+
     /// 後置の式の基底。書き換わりうるものは、読み出さずに場所のまま返す。
     fn operand(&mut self, expression: &Expression) -> Result<Operand, &'static str> {
         self.tick(expression.span)?;
@@ -1185,6 +1253,13 @@ impl Translator<'_, '_> {
             ExpressionKind::Paren(inner) => self.operand(inner),
             ExpressionKind::Postfix(p) => self.accessed(p),
             ExpressionKind::Identifier(i) => match self.variable(&i.name)? {
+                Some(place) => Ok(Operand::Place(place)),
+                None => match self.pointee(expression) {
+                    Some(place) => Ok(Operand::Place(place)),
+                    None => self.operand_value(expression),
+                },
+            },
+            ExpressionKind::Unary(u) => match self.dereferenced(u) {
                 Some(place) => Ok(Operand::Place(place)),
                 None => self.operand_value(expression),
             },
@@ -1475,9 +1550,18 @@ impl Translator<'_, '_> {
     /// 単項演算。内側の演算子から順に当てる。まとまりは成分ごと。
     #[inline(never)]
     fn unary(&mut self, unary: &UnaryExpression) -> Result<Value, &'static str> {
-        let ty = self.value_type(&unary.operand)?.concretize();
-        let mut current = self.value(&unary.operand, &ty)?;
-        for operation in unary.operators.iter().rev() {
+        // 一番内側が `*` のときは、ポインタの指す値を読んでから残りを当てる。
+        let (operators, mut current) = match unary.operators.split_last() {
+            Some((inner, rest)) if inner.operator == UnaryOperator::Indirection => {
+                (rest, self.load_pointee(&unary.operand)?)
+            }
+            _ => {
+                let ty = self.value_type(&unary.operand)?.concretize();
+                let value = self.value(&unary.operand, &ty)?;
+                (unary.operators.as_slice(), value)
+            }
+        };
+        for operation in operators.iter().rev() {
             self.tick(operation.operator_span)?;
             let leaf = current.ty.leaf_scalar().ok_or(UNSUPPORTED_EXPRESSION)?;
             let kind = Kind::of(&Type::Scalar(leaf))?;
@@ -1969,14 +2053,19 @@ impl Translator<'_, '_> {
         self.out.line(&format!("  return {};", value.text))
     }
 
-    /// 代入の左辺。局所の `var`・`var<private>`・バッファと、その成分・メンバー・添字を受ける。
+    /// 代入の左辺。局所の `var`・`var<private>`・バッファ（ポインタを通すものを含む）と、その成分・メンバー・添字を受ける。
     fn place(&mut self, target: &Expression) -> Result<Place, &'static str> {
         self.tick(target.span)?;
         match &target.kind {
             ExpressionKind::Paren(inner) => self.place(inner),
             ExpressionKind::Identifier(i) => self.variable(&i.name)?.ok_or(UNSUPPORTED_TARGET),
+            ExpressionKind::Unary(u) => self.dereferenced(u).ok_or(UNSUPPORTED_TARGET),
             ExpressionKind::Postfix(p) => {
-                let mut current = Operand::Place(self.place(&p.base)?);
+                let base = match self.pointee(&p.base) {
+                    Some(place) => place,
+                    None => self.place(&p.base)?,
+                };
+                let mut current = Operand::Place(base);
                 for accessor in &p.accessors {
                     current = self.access(current, accessor, as_target)?;
                 }
