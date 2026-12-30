@@ -1,8 +1,10 @@
 //! 上の層のバッファの包み（`lib.rs` から `pub use` される）。
 //!
 //! 契約の `BufferHandle`（`fandhe-silicon-core`）を値で持つ。
-//! ここで契約の操作を呼ぶのは `destroy` だけ。作成は `UpperDevice::create_buffer`。
+//! 読み戻し（`read_async`・`read_blocking`）と `destroy` は、契約の操作を値のまま呼ぶ。
+//! 作成は `UpperDevice::create_buffer`。
 
+use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::BufferHandle;
 
 use crate::device::UpperDevice;
@@ -47,6 +49,17 @@ use crate::device::UpperDevice;
 ///     b.into_handle()
 /// }
 /// ```
+///
+/// `native-blocking-wait` を有効にしないビルドには `read_blocking` が無い。
+///
+#[cfg_attr(not(feature = "native-blocking-wait"), doc = "```compile_fail,E0599")]
+#[cfg_attr(feature = "native-blocking-wait", doc = "```")]
+#[doc = "use fandhe_silicon_upper::{Buffer, UpperDevice};"]
+#[doc = ""]
+#[doc = "fn probe(d: &UpperDevice<'_>, b: &Buffer) {"]
+#[doc = "    let _ = b.read_blocking(d, 0, 4);"]
+#[doc = "}"]
+#[doc = "```"]
 #[derive(Debug)]
 pub struct Buffer {
     handle: BufferHandle,
@@ -113,5 +126,101 @@ impl Buffer {
     /// ```
     pub fn destroy(self, device: &UpperDevice<'_>) {
         device.device.memory().destroy(self.handle)
+    }
+
+    /// 契約の `download_async` を 1 回呼び、コールバックをそのまま渡す。
+    ///
+    /// 結果は契約が渡した値のまま。上の層はコールバックを保持しない。
+    /// この版はコールバックに `Send` を求める（wasm32 では求めない）。
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicBool, Ordering};
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_upper::{Buffer, UpperDevice};
+    ///
+    /// fn probe(d: &UpperDevice<'_>, b: &Buffer) {
+    ///     let done = Arc::new(AtomicBool::new(false));
+    ///     let flag = Arc::clone(&done);
+    ///     b.read_async(
+    ///         d,
+    ///         0,
+    ///         4,
+    ///         Box::new(move |_: Result<Vec<u8>, ContractError>| {
+    ///             flag.store(true, Ordering::SeqCst);
+    ///         }),
+    ///     );
+    ///     let _ = done.load(Ordering::SeqCst);
+    /// }
+    /// ```
+    ///
+    /// `Send` でない値を捕まえたコールバックは渡せない。
+    ///
+    /// ```compile_fail,E0277
+    /// use std::rc::Rc;
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_upper::{Buffer, UpperDevice};
+    ///
+    /// fn probe(d: &UpperDevice<'_>, b: &Buffer) {
+    ///     let local = Rc::new(0u8);
+    ///     b.read_async(
+    ///         d,
+    ///         0,
+    ///         4,
+    ///         Box::new(move |_: Result<Vec<u8>, ContractError>| {
+    ///             let _ = &local;
+    ///         }),
+    ///     );
+    /// }
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_async(
+        &self,
+        device: &UpperDevice<'_>,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+    ) {
+        device
+            .device
+            .memory()
+            .download_async(&self.handle, offset, len, callback)
+    }
+
+    /// 契約の `download_async` を 1 回呼び、コールバックをそのまま渡す。
+    ///
+    /// 結果は契約が渡した値のまま。上の層はコールバックを保持しない。
+    /// この版はコールバックに `Send` を求めない。
+    #[cfg(target_arch = "wasm32")]
+    pub fn read_async(
+        &self,
+        device: &UpperDevice<'_>,
+        offset: u64,
+        len: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>)>,
+    ) {
+        device
+            .device
+            .memory()
+            .download_async(&self.handle, offset, len, callback)
+    }
+
+    /// 契約の `download_blocking` を 1 回呼び、結果を値のまま返す。
+    /// feature `native-blocking-wait` のビルドにだけある。
+    ///
+    /// # Errors
+    ///
+    /// 契約の `download_blocking` が返した値。
+    #[cfg(feature = "native-blocking-wait")]
+    pub fn read_blocking(
+        &self,
+        device: &UpperDevice<'_>,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, ContractError> {
+        device
+            .device
+            .memory()
+            .download_blocking(&self.handle, offset, len)
     }
 }
