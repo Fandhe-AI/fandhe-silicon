@@ -16,6 +16,7 @@
 - 待つのは、呼び出しの時点で終わりを確かめていない投入のうち、そのバッファを使った番号。ほかの投入は、終わっていなくても失敗していても待たない
 - バッファを最後に使った投入が呼ぶ前に失敗して終わっていれば、内容を渡さず `DeviceLost`（`download_blocking` も同じ）。Vulkan で投入が失敗として終わるのは device のロストだけである。`download_blocking` は、入口の照らしの後に呼び出しの中の回収で失敗が分かったときも `DeviceLost`（長さ 0 は見ない）。試験は `only_a_reclaimed_failure_of_the_last_use_is_reported` と、device の要る `reads_of_a_buffer_whose_last_use_failed_unobserved_are_lost`・`a_blocking_read_does_not_return_bytes_of_a_failure_found_inside_the_call`
 - `wait_blocking` の待ちが失敗した投入が使ったバッファの `download_blocking` は、完了を確かめた後も内容を渡さず、`download_async` と同じ `BackendFailure`（長さ 0 は見ない。[vulkan-wait-blocking](vulkan-wait-blocking.md)）
+- 問合せの結果の解決先は、解決の投入の完了を確かめていないことの照らしが先なので、`download_blocking`・`download_async` とも `InvalidArgument`
 
 ## 配達の点
 

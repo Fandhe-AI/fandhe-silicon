@@ -11745,19 +11745,38 @@ mod in_flight_uses_tests {
     }
 
     /// device が要る呼び出し側が判定の部品を通すことを、ソースの字句で守る。
+    ///
+    /// 探すのは各ファイルの `mod tests` より前だけなので、関数の名前が変わると、この試験の中の文字列には当たらず落ちる。
     #[test]
     fn the_device_callers_consult_the_decisions() {
-        let source = include_str!("backend_vulkan.rs");
-        for (start, call) in [
+        let backend = include_str!("backend_vulkan.rs");
+        let readback = include_str!("backend_vulkan/readback.rs");
+        for (source, start, calls) in [
             (
+                backend,
                 "fn reclaim_submitted(",
-                "|| self.loss_seen.load(Ordering::Acquire) || self.lost.is_lost()",
+                &["|| self.loss_seen.load(Ordering::Acquire) || self.lost.is_lost()"][..],
             ),
-            ("fn download_blocking(", "blocking_read_refusal("),
+            (
+                backend,
+                "fn download_blocking(",
+                &[
+                    "if start != end && entry.uses.newest().is_some() {",
+                    "blocking_read_refusal(",
+                ][..],
+            ),
+            (
+                readback,
+                "fn start_readback(",
+                &["waits_of(&state.submissions, &uses)"][..],
+            ),
         ] {
-            let (_, rest) = source.split_once(start).expect(start);
+            let (product, _) = source.split_once("\nmod tests {").expect("mod tests");
+            let (_, rest) = product.split_once(start).expect(start);
             let (body, _) = rest.split_once("\n    }\n").expect(start);
-            assert!(body.contains(call), "{start}");
+            for call in calls {
+                assert!(body.contains(call), "{start}: {call}");
+            }
         }
     }
 
