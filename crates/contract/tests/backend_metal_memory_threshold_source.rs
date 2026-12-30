@@ -1,5 +1,6 @@
 //! Metal のメモリの予算の閾値の照らしが、資源を作る Metal の呼び出しより前にあることを、ソースの字句で照らす
-//! （TASK-1397 のポインタ）。device は開かないので、どの OS でも流れる。
+//! （TASK-1397 のポインタ）。
+//! 使用量の上限の長さを押さえるのが、下位の確保より前であることも照らす。device は開かないので、どの OS でも流れる。
 
 const SOURCE: &str = include_str!("../src/backend_metal.rs");
 const TRANSIENT: &str = include_str!("../src/backend_metal/imp/transient_heap.rs");
@@ -58,6 +59,21 @@ fn every_resource_creation_is_checked_before_metal_is_called() {
     let calls = "self.check_creation_threshold(";
     assert_eq!(SOURCE.matches(calls).count(), 5);
     assert_eq!(TRANSIENT.matches(calls).count(), 1);
+}
+
+#[test]
+fn the_limit_is_reserved_before_the_lower_allocation() {
+    for (source, start, lower) in [
+        (SOURCE, "fn issue_buffer(", ".newBufferWithLength_options("),
+        (
+            TRANSIENT,
+            "fn allocate_transient_buffer(",
+            "new_region(&self.device)",
+        ),
+    ] {
+        checked_before(source, start, "Reservation::hold(", lower);
+        checked_before(source, start, lower, "reservation.settle()");
+    }
 }
 
 #[test]

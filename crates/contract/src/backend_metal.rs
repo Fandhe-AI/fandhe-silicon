@@ -23329,7 +23329,7 @@ mod imp {
     use super::{shared_slot, upgrade_unless_lost};
     use crate::map_ledger::MapLedger;
     use crate::object_label::label_for_native;
-    use crate::resource_ledger::{BlockLedger, ResourceCounts};
+    use crate::resource_ledger::{BlockLedger, Reservation, ResourceCounts};
     use crate::transient_region::{TransientRange, TransientRegions};
     use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
     use fandhe_silicon_core::capability_requirement::Requirement;
@@ -25671,6 +25671,13 @@ mod imp {
         blocks: BlockLedger,
         /// 一時資源を置く領域の一覧。空きに戻るのは、使った投入が終わって 0 で埋め終えた場所だけ。
         regions: TransientRegions<transient_heap::Heap>,
+    }
+
+    impl Buffers {
+        /// `Reservation` に渡す、台帳の欄の取り出し。
+        fn ledger(&mut self) -> &mut BlockLedger {
+            &mut self.blocks
+        }
     }
 
     /// compute のパイプラインの表の項目。パイプライン状態と、作成時の `BindingLayout` の写しと、
@@ -34977,7 +34984,8 @@ mod imp {
         /// 置き場の有無によらない、使用量の上限（`set_memory_limit`）の照らし。`allocate` と `allocate_placed` が、
         /// 保留の回収・再利用の一覧・Metal の確保の前に呼ぶ。超えるときは `AllocationFailed`。
         ///
-        /// この後の回収は、持っている量も、この大きさと種類で増える量も増やさないので、照らすのは 1 回でよい。
+        /// 別のスレッドの確保が後から入り得るので、下位に確保を求める前に、同じ錠の中でもう一度照らして長さを押さえる
+        /// （`issue_buffer`）。
         fn check_allocation_limit(
             &self,
             byte_len: u64,
@@ -35044,8 +35052,14 @@ mod imp {
             let (slot, buffer) = match buffers.pool.take(PoolKey { byte_len, class }) {
                 Some(pooled) => pooled,
                 None => {
-                    // 錠を放してから確保し、取り直す。
-                    drop(buffers);
+                    let reservation = Reservation::hold(
+                        buffers,
+                        &self.buffers,
+                        Buffers::ledger,
+                        byte_len,
+                        byte_len,
+                    )?;
+                    // 錠は `hold` が放した。確保してから取り直す。
                     #[cfg(test)]
                     self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
                     let buffer = self
@@ -35055,7 +35069,7 @@ mod imp {
                     if class.is_gpu_only() {
                         self.fill_zero_on_gpu(&buffer, length)?;
                     }
-                    buffers = self.lock_buffers();
+                    buffers = reservation.settle();
                     let slot = buffers.next_slot;
                     buffers.next_slot = slot.checked_add(1).ok_or_else(failed)?;
                     buffers

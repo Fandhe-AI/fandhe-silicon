@@ -123,9 +123,11 @@ CUDA の再利用の空きは、ゼロ化の完了を確かめたバッファと
 
 ### Metal の上限と手放し
 
-`allocate` は、長さの検査、使用量の上限の照らし、保留の回収、再利用の一覧、Metal の確保の順に進む。上限で断るときは、解放の保留・再利用の一覧・確保の API の呼び出しの回数・数えた量のどれも変えない。置き場を指定した確保（`allocate_placed`。[memory-placement](memory-placement.md)）も、記述子の照らしの後は同じ順で同じ上限を照らす。
+`allocate` は、長さの検査、使用量の上限の照らし、保留の回収、再利用の一覧、Metal の確保の順に進む。この照らしで断るときは、解放の保留・再利用の一覧・確保の API の呼び出しの回数・数えた量のどれも変えない。置き場を指定した確保（`allocate_placed`。[memory-placement](memory-placement.md)）も、記述子の照らしの後は同じ順で同じ上限を照らす。
 
 増える量は、同じ長さ・同じ確保の種類のバッファが再利用の一覧にあれば 0、無ければ確保の長さ。一覧にあっても、上限をいまの量より下げた後は断る。
+
+下位に確保を求めるとき（一時資源の領域を足すときを含む）は、表の錠の中でもう一度照らして長さを押さえ、確保の後に記録する。別のスレッドの確保は押さえた分を引いた残りで照らされるので、同時の確保でも和は上限を超えない。このとき断られる確保は、保留の回収を済ませていることがある。失敗で抜けると長さは戻り、押さえた長さは `memory_report` の量に入らない。
 
 `release_cached_memory` は、再利用の一覧のバッファと、一時資源の空の領域を全部 Metal へ返し、その長さの和を返す。領域は全長（16 MiB）で数える。投入が使っていて保留にあるバッファと、空でない領域は返さず、回収もしない。再利用の回数・保留の件数・最大は変わらない。常駐の集合に入れた一時資源は、領域が空になる前に集合から外れているので、集合の中身と合計も変わらない。
 
@@ -155,7 +157,7 @@ device の要る試験は、共通の本体 `crates/contract/src/resource_report
 
 Metal の手放しの試験は `releasing_the_cache_returns_only_pooled_buffers`・`releasing_the_cache_leaves_deferred_releases`（feature `fault-injection` と `native-blocking-wait`）、device に触らない単体は `pool_drain_returns_every_entry_and_keeps_the_reuse_count`。一時資源の空の領域は、device の要る `an_empty_region_is_cached_and_released`・`a_region_used_by_a_submission_is_not_released` と、device に触らない `cached_memory_is_the_pool_and_the_empty_regions` が照らす。
 
-Metal の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`a_refused_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。device に触らない単体は `the_limit_is_checked_against_requested_lengths`（台帳）と `pool_contains_only_listed_lengths_and_changes_nothing`。
+Metal の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`a_refused_allocation_does_not_reclaim`（feature `fault-injection` と `native-blocking-wait`）。device に触らない単体は `the_limit_is_checked_against_requested_lengths`（台帳）と `pool_contains_only_listed_lengths_and_changes_nothing`。同時の確保と失敗は `resource_ledger` の `concurrent_reservations_never_exceed_the_limit`・`an_abandoned_reservation_gives_its_length_back`、押さえる順は `backend_metal_memory_threshold_source.rs`（ソースの字句）。
 
 CUDA の上限の試験は `the_memory_limit_refuses_only_what_exceeds_it`・`the_memory_limit_counts_a_transient_region_whole`・`a_failed_allocation_gives_its_length_back_to_the_limit` と、feature `fault-injection` と `native-blocking-wait` の `a_refused_allocation_does_not_reclaim`・`an_allocation_inside_a_callback_is_refused_at_its_own_entrance`・`a_panicking_callback_gives_the_hold_back`。device に触らない単体は `a_reserved_length_counts_only_toward_the_limit`（台帳）、`pool_contains_only_ready_buffers_of_the_same_key`・`a_held_buffer_is_left_for_its_allocation`・`an_interleaved_allocation_is_refused_at_its_own_entrance`・`no_order_of_steps_exceeds_the_limit`・`a_hold_is_given_back_once_unless_it_was_handed_over`・`a_held_place_is_kept_from_other_allocations_and_releases`・`an_unused_place_is_cancelled_or_placed_again`・`placing_again_returns_the_region_it_leaves_surplus`。
 
