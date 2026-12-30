@@ -8,6 +8,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 - 実装: `crates/core/src/graphics/multisample.rs`
 - 公開のパス: `fandhe_silicon_core::graphics::{MultisampleState, check_multisample_state, check_multisample_count_match}`（feature `graphics` の裏。`graphics` モジュールは [graphics-types.md](graphics-types.md)）
+- CPU の参照: [parity-multisample-reference.md](parity-multisample-reference.md)
 
 ## 型
 
