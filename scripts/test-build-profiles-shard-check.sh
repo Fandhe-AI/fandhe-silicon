@@ -34,7 +34,22 @@ if in_shard 2; then cargo test -p bb; fi
 BP
   chmod +x "${t}/scripts/build-profiles.sh"
   printf 'build-profiles:\n\t@scripts/build-profiles.sh\nbuild-profiles-shard-1:\n\t@scripts/build-profiles.sh --shard 1\nbuild-profiles-shard-2:\n\t@scripts/build-profiles.sh --shard 2\n' >"${t}/Makefile"
-  printf 'jobs:\n  a:\n    steps:\n      # run: make build-profiles-shard-9\n      - run: x\n        run: make build-profiles-shard-1\n        run: make build-profiles-shard-2\n' >"${t}/.github/workflows/ci.yml"
+  cat >"${t}/.github/workflows/ci.yml" <<'CI'
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      # run: make build-profiles-shard-9
+      - run: x
+        run: make build-profiles-shard-1
+        run: make build-profiles-shard-2
+  mac:
+    runs-on: macos-latest
+    steps:
+      - name: y
+        run: make build-profiles-shard-1
+        run: make build-profiles-shard-2
+CI
 }
 
 # expect <name> <rc> <pattern> <root>
@@ -84,11 +99,38 @@ expect "S2: an empty shard" 1 "S2 shard 2" "${work}/empty"
 mutate wrongarg Makefile 's/--shard 2$/--shard 1/'
 expect "S3: a make target calls the wrong shard" 1 "S3" "${work}/wrongarg"
 
-mutate nocall .github/workflows/ci.yml '/^        run: make build-profiles-shard-2$/d'
-expect "S4: ci.yml does not run a shard" 1 "S4" "${work}/nocall"
+# S4 は runner ごとに見る。`/^  mac:$/` の前後で ubuntu と macOS の呼び出しを別々に崩す。
+mutate nocall .github/workflows/ci.yml '1,/^  mac:$/{/^        run: make build-profiles-shard-2$/d;}'
+expect "S4: ubuntu does not run a shard" 1 "S4" "${work}/nocall"
 
-mutate twocall .github/workflows/ci.yml 's/^        run: make build-profiles-shard-2$/        run: make build-profiles-shard-1/'
-expect "S4: ci.yml runs a shard twice" 1 "S4" "${work}/twocall"
+mutate twocall .github/workflows/ci.yml '1,/^  mac:$/s/^        run: make build-profiles-shard-2$/        run: make build-profiles-shard-1/'
+expect "S4: ubuntu runs a shard twice" 1 "S4" "${work}/twocall"
+
+# shellcheck disable=SC2016 # sed の式をそのまま渡す
+mutate macnocall .github/workflows/ci.yml '/^  mac:$/,${/^        run: make build-profiles-shard-2$/d;}'
+expect "S4: macOS does not run a shard" 1 "S4" "${work}/macnocall"
+
+# shellcheck disable=SC2016 # sed の式をそのまま渡す
+mutate mactwocall .github/workflows/ci.yml '/^  mac:$/,$s/^        run: make build-profiles-shard-2$/        run: make build-profiles-shard-1/'
+expect "S4: macOS runs a shard twice" 1 "S4" "${work}/mactwocall"
+
+# shellcheck disable=SC2016 # sed の式をそのまま渡す
+mutate nomac .github/workflows/ci.yml '/^  mac:$/,$d'
+expect "S4: no macOS job" 1 "S4" "${work}/nomac"
+
+# 全体の呼び出し回数は各 2 回のままで、runner ごとの内訳だけが崩れる形（ubuntu が分担 1 を 2 回、macOS が分担 2 を 2 回）。
+# shellcheck disable=SC2016 # sed の式をそのまま渡す
+mutate skew .github/workflows/ci.yml '1,/^  mac:$/s/shard-2$/shard-1/;/^  mac:$/,$s/shard-1$/shard-2/'
+expect "S4: totals match but each runner is incomplete" 1 "S4" "${work}/skew"
+
+# shellcheck disable=SC2016 # sed の式をそのまま渡す
+mutate otherrunner .github/workflows/ci.yml 's/runs-on: macos-latest$/runs-on: ${{ matrix.os }}/'
+expect "S4: unreadable runner" 1 "S4" "${work}/otherrunner"
+
+# ubuntu と macOS の呼び出しがそろったまま、3 つ目の runner が分担を呼ぶ形。
+make_tree "${work}/extrarunner"
+printf '  extra:\n    runs-on: ubuntu-24.04-arm\n    steps:\n      - name: z\n        run: make build-profiles-shard-1\n' >>"${work}/extrarunner/.github/workflows/ci.yml"
+expect "S4: a third runner calls a shard" 1 "S4" "${work}/extrarunner"
 
 mutate nocount scripts/build-profiles.sh '/^readonly SHARD_COUNT=/d'
 expect "misuse: no shard count" 2 "SHARD_COUNT" "${work}/nocount"

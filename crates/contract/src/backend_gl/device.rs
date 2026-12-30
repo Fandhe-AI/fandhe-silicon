@@ -1,6 +1,6 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
 //! 束縛の組は子の `bind_groups`、テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets`、
-//! 組ごとに共有するプログラムは子の `programs`、
+//! 組ごとに共有するプログラムは子の `programs`、計算のパイプラインは子の `compute_pipelines`、
 //! 投入は子の `submission`、CPU 側のメモリは子の `readback` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
@@ -24,6 +24,7 @@
 )]
 
 mod bind_groups;
+mod compute_pipelines;
 mod compute_shaders;
 mod map_copy;
 mod map_ops;
@@ -83,6 +84,7 @@ use super::texture::Support;
 use super::version::ContextVersion;
 use crate::map_ledger::MapLedger;
 use crate::resource_ledger::{BlockLedger, ResourceCounts};
+use compute_pipelines::ComputePipelines;
 use map_copy::HostCopy;
 use map_ops::MapWait;
 use programs::Programs;
@@ -403,6 +405,8 @@ pub(super) struct GlDevice {
     samplers: Mutex<Samplers>,
     /// 組ごとに共有するプログラムの表。
     programs: Mutex<Programs>,
+    /// 計算のパイプラインの表。
+    compute_pipelines: Mutex<ComputePipelines>,
     query_sets: Mutex<QuerySets>,
     submissions: Mutex<Submissions>,
     /// `on_complete` で預かった通知先。
@@ -478,6 +482,7 @@ impl GlDevice {
             textures: Mutex::default(),
             samplers: Mutex::default(),
             programs: Mutex::default(),
+            compute_pipelines: Mutex::default(),
             query_sets: Mutex::default(),
             submissions: Mutex::default(),
             callbacks: Mutex::default(),

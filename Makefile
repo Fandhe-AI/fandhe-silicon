@@ -35,13 +35,13 @@ verify: ## cargo fmt --check + clippy（-D warnings）+ test（ソースは変�
 build-profiles: ## feature の組ごとの build / clippy / test（exec・upper を含む）と wasm32 の check・wasm-abi の 2 版の release ビルド（ソースは変更しない）。直接: scripts/build-profiles.sh
 	@scripts/build-profiles.sh
 
-build-profiles-shard-1: ## build-profiles の分担 1（NATIVE_SETS の偶数番目と core。CI の build-profiles-1 ジョブ）。直接: scripts/build-profiles.sh --shard 1
+build-profiles-shard-1: ## build-profiles の分担 1（NATIVE_SETS の偶数番目と core。CI の build-profiles-1・test-hooks-macos ジョブ）。直接: scripts/build-profiles.sh --shard 1
 	@scripts/build-profiles.sh --shard 1
 
-build-profiles-shard-2: ## build-profiles の分担 2（残りの NATIVE_SETS と既定の組・全 feature・exec・upper・wasm32。CI の build-profiles-2 ジョブ）。直接: scripts/build-profiles.sh --shard 2
+build-profiles-shard-2: ## build-profiles の分担 2（残りの NATIVE_SETS と既定の組・全 feature・exec・upper・wasm32。CI の build-profiles-2・verify-macos ジョブ）。直接: scripts/build-profiles.sh --shard 2
 	@scripts/build-profiles.sh --shard 2
 
-build-profiles-shard-check: ## build-profiles の分担に漏れ・重複・空が無く ci.yml が全部を呼ぶことの検査（偽の cargo。何もビルドしない。CI の verify ジョブ）。直接: scripts/build-profiles-shard-check.sh
+build-profiles-shard-check: ## build-profiles の分担に漏れ・重複・空が無く ci.yml が ubuntu と macOS の両方で全部を呼ぶことの検査（偽の cargo。何もビルドしない。CI の verify ジョブ）。直接: scripts/build-profiles-shard-check.sh
 	@scripts/build-profiles-shard-check.sh
 
 test-build-profiles-shard-check: ## build-profiles-shard-check の回帰テスト（合成の木と偽の cargo。ネットワーク不要。CI の verify ジョブ）。直接: scripts/test-build-profiles-shard-check.sh
