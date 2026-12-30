@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# gl-windows-clippy.sh の回帰テスト（TASK-2584 のポインタ）。
+# gl-windows-clippy.sh の回帰テスト（TASK-2584・TASK-2129 のポインタ）。
 #
 # PATH の先頭に置く偽の cargo・rustup で引数・終了コード・前提の不足を確かめ、次に一時 workspace（本体と lib.sh と
-# `crates/` の写し）で実物の cargo を通し、Windows でだけコンパイルされる子に lint の違反を足す陽性対照を通す。
+# `crates/` の写し）で実物の cargo を通し、Windows でだけコンパイルされる子と欄に違反を足す陽性対照を通す。
 # 呼び出し元: `make test-gl-windows-clippy`（直接実行も可）、CI の `verify` ジョブ。
 # 要るもの: bash・cargo・rustup と x86_64-pc-windows-msvc の target（未導入は失敗にし、skip しない。target は導入しない）。
 #   ネットワーク不要（実物の cargo は CARGO_NET_OFFLINE=true で流す）・リポジトリのファイルは変更しない。
@@ -29,11 +29,14 @@ failed=0
 rc=0
 
 mkdir "${work}/bin"
-# 偽の cargo。引数と作業ディレクトリを記録し、FAKE_CARGO_RC で終わる。
+# 偽の cargo。引数と作業ディレクトリを記録し、FAKE_CARGO_RC で終わる。FAKE_CARGO_FAIL_ON を引数に含む呼び出しは 101。
 cat >"${work}/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "ARGS: $*" >>"${FAKE_LOG}"
 echo "PWD: ${PWD}" >>"${FAKE_LOG}"
+if [ -n "${FAKE_CARGO_FAIL_ON:-}" ]; then
+  case "$*" in *"${FAKE_CARGO_FAIL_ON}"*) exit 101 ;; esac
+fi
 exit "${FAKE_CARGO_RC:-0}"
 EOF
 # 偽の rustup。FAKE_TARGETS（空白区切り）を導入済みの target として 1 行ずつ出す。
@@ -50,7 +53,7 @@ run_fake() {
   shift 2
   : >"${LOG_F}"
   rc=0
-  PATH="${work}/bin:${PATH}" FAKE_LOG="${LOG_F}" FAKE_TARGETS="${targets}" FAKE_CARGO_RC="${cargo_rc}" \
+  PATH="${work}/bin:${PATH}" FAKE_CARGO_FAIL_ON="${FAKE_CARGO_FAIL_ON:-}" FAKE_LOG="${LOG_F}" FAKE_TARGETS="${targets}" FAKE_CARGO_RC="${cargo_rc}" \
     "${TOOL}" "$@" >"${OUT_F}" 2>"${ERR_F}" || rc=$?
 }
 
@@ -102,13 +105,18 @@ expect_log() {
 
 WINDOWS="x86_64-pc-windows-msvc"
 ARGS="ARGS: clippy -p fandhe-silicon-contract --target ${WINDOWS} --all-targets --no-default-features --features backend-gl -- -D warnings"
+CORE_ARGS="ARGS: clippy -p fandhe-silicon-core --target ${WINDOWS} --all-targets --no-default-features --features ext-interop -- -D warnings"
 
 # 1. 偽の cargo・rustup: 合格・失敗・前提の不足・誤用。
 run_fake "x86_64-unknown-linux-gnu ${WINDOWS}" 0
 expect "good" 0 "gl-windows-clippy: passed"
-expect_log "good-args" "${ARGS}" "PWD: ${ROOT_DIR}"
+expect_log "good-args" "${ARGS}" "PWD: ${ROOT_DIR}" "${CORE_ARGS}" "PWD: ${ROOT_DIR}"
 run_fake "${WINDOWS}" 101
 expect "clippy-fails" 1 "!gl-windows-clippy: passed"
+# 2 組目だけの失敗も、終了コード 1 にする。
+FAKE_CARGO_FAIL_ON="fandhe-silicon-core" run_fake "${WINDOWS}" 0
+expect "core-clippy-fails" 1 "!gl-windows-clippy: passed"
+expect_log "core-clippy-fails-args" "${ARGS}" "PWD: ${ROOT_DIR}" "${CORE_ARGS}" "PWD: ${ROOT_DIR}"
 run_fake "x86_64-unknown-linux-gnu" 0
 expect "no-target" 2 "rustup target not installed: ${WINDOWS}" "!gl-windows-clippy: passed"
 expect_log "no-target-no-cargo"
@@ -145,6 +153,12 @@ cat "${ROOT_DIR}/${WGL_SRC}" >"${S}/${WGL_SRC}"
 printf '\npub fn gl_windows_clippy_probe(v: &Vec<u8>) -> bool {\n    v.len() == 0\n}\n' >>"${S}/${WGL_SRC}"
 run_real
 expect "real-clippy-lint" 1 "len_zero" "!gl-windows-clippy: passed"
+# 2 組目の陽性対照: 共通の crate の `#[cfg(windows)]` の欄に、無い型を足すと失敗する（1 組目は通る形に戻してから）。
+cat "${ROOT_DIR}/${WGL_SRC}" >"${S}/${WGL_SRC}"
+CORE_SRC="crates/core/src/interop.rs"
+sed 's/OwnedHandle)>,$/OwnedHandle, GlWindowsClippyProbe)>,/' "${ROOT_DIR}/${CORE_SRC}" >"${S}/${CORE_SRC}"
+run_real
+expect "real-core-windows-field" 1 "GlWindowsClippyProbe" "!gl-windows-clippy: passed"
 
 echo "test-gl-windows-clippy: ${passed} passed, ${failed} failed"
 if [ "${failed}" -ne 0 ]; then

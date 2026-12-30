@@ -4,11 +4,24 @@
 //! 読めた材料から `DeviceType` を決める関数もここが持つ。
 //! 背後実装の種類と段階から対応の有無を答える関数もここが持つ。
 //! adapter が無いときの失敗を作る関数と、消費済みの印（`AdapterConsumption`・`ConsumptionAttempt`）もここが持つ。
+//! adapter の LUID の型（`AdapterLuid`）もここが持つ。
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::capability::BackendKind;
 use crate::error::{ContractError, UnsupportedReason};
+
+/// adapter の LUID（8 バイト）。2 つの値が等しいかの比較にだけ使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AdapterLuid([u8; 8]);
+
+impl AdapterLuid {
+    /// 背後実装が値を作る。safe なので誰でも呼べる。この crate は値を検査しない。
+    #[doc(hidden)]
+    pub fn __backend_new(bytes: [u8; 8]) -> Self {
+        Self(bytes)
+    }
+}
 
 /// 電力の好み。`None` は好みなし。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
