@@ -65,7 +65,7 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_cuda/host_memory.rs",
         source: include_str!("../src/backend_cuda/host_memory.rs"),
         expected: UnsafeCounts {
-            block: 2,
+            block: 3,
             ..UnsafeCounts::ZERO
         },
     },

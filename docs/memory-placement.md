@@ -78,7 +78,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 背後実装 | `allocate_placed`・`is_write_combined` | ほかの 4 つ |
 | -------- | --------------------------------------- | ----------- |
 | Metal | `CpuVisible`・`GpuOnly` と、統合メモリの device の `Unified`。`TileOnly` は `Unsupported` | `Unsupported` |
-| CUDA | `GpuOnly` と、managed のメモリがある device の `Unified` と、ホストのメモリを写せる device の `CpuVisible`。ほかは `Unsupported`。`is_write_combined` は `CpuVisible`・`Unified` が `false`、`GpuOnly` が `InvalidArgument` | `prefetch_buffer`・`advise_buffer` は `Unified` のバッファで扱う。捨てる 2 つは `Unsupported` |
+| CUDA | `GpuOnly` と、managed のメモリがある device の `Unified` と、ホストのメモリを写せる device の `CpuVisible`。ほかは `Unsupported`。`is_write_combined` は `CpuVisible` が確保のときの指定、`Unified` が `false`、`GpuOnly` が `InvalidArgument` | `prefetch_buffer`・`advise_buffer` は `Unified` のバッファで扱う。捨てる 2 つは `Unsupported` |
 | Vulkan・GL | `Unsupported` | `Unsupported` |
 
 包む型（`ScopedDevice`・`ValidationLayer`）は中の device の値を返す。`StubDevice` は `CpuVisible` だけを扱う。
@@ -115,7 +115,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 再利用の一覧に入れない。`free` と破棄は待たない。使った投入の完了の後で stream に印を積み、その完了を後の呼び出し（`poll`・`submit`・`allocate`・`release_cached_memory` ほか）が確かめてから解放する。それまでは `pending_release_count` と使用量の上限に数える。印を確かめられないときは同期を確かめてから解放し、確かめられなければ解放せずに手放す
 - `Unified` は、managed のメモリが無い device では `Unsupported`、あるかを読めなかった device では `BackendFailure`
 - `CpuVisible` は、属性 `CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY` が 0 の device では `Unsupported`、読めなかったか 0・1 のどちらでもない device では `BackendFailure`
-- write-combined の指定との組は、どちらも `Unsupported`
+- write-combined の指定との組は、`Unified` では `Unsupported`、`CpuVisible` では確保に `CU_MEMHOSTALLOC_WRITECOMBINED` を足す。指定が無ければ足さない
 - `CpuVisible` の確保には `CU_MEMHOSTALLOC_DEVICEMAP` を付け、カーネルと転送には `cuMemHostGetDevicePointer_v2` で取った番地を渡す
 - `CpuVisible` の確保も使用量の上限に数える。`memory_report` の heap には足さない
 
@@ -169,7 +169,8 @@ CPU の演算と GPU の処理が同じバッファを順に使うときは、�
 | CUDA の `resource_report_device_tests.rs` の `a_unified_buffer_is_copied_cleared_and_destroyed` | `Unified` のバッファの `Unified` どうしと `allocate` の device のメモリとの間のコピー・クリアの値と、破棄で再利用の一覧に入らずに手放すこと（device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `a_kernel_reads_and_writes_unified_buffers_with_a_free_right_after_the_submit` | カーネルが `Unified` のバッファを読み書きした値と、投入の直後に `free` しても出力の値が変わらないこと。投入がまだ未完了に見えたときは、手放していないことも照らす（未完了の間に `free` できたかは決まらない。device が要るので `#[ignore]`） |
 | CUDA の `resource_report_device_tests.rs` の `prefetch_and_advise_keep_the_contents_and_discard_stays_unsupported` | 移す・助言するの前後で中身が変わらないことと、長さ 0 の返しと、拒否（device が要るので `#[ignore]`） |
-| CUDA の `host_memory_device_tests.rs` の `a_cpu_visible_allocation_is_zeroed_readable_and_never_pooled`・`a_failed_cpu_visible_allocation_leaves_nothing`・`a_cpu_visible_allocation_counts_against_the_memory_limit` | `CpuVisible` の 0・書いて読み戻す値・再利用の一覧に入らないこと、失敗した確保が何も残さないこと、使用量の上限と予算の指定の扱い。最初の 1 本は、写せるかの属性と、device の番地がホストの番地と同じかを出力する（feature `native-blocking-wait`。device が要るので `#[ignore]`） |
+| CUDA の `host_memory_device_tests.rs` の `a_cpu_visible_allocation_is_zeroed_readable_and_never_pooled`・`a_failed_cpu_visible_allocation_leaves_nothing`・`a_cpu_visible_allocation_counts_against_the_memory_limit` | `CpuVisible` の 0・書いて読み戻す値・再利用の一覧に入らないこと、失敗した確保が何も残さないこと、使用量の上限と予算の指定の扱い（feature `native-blocking-wait`。device が要るので `#[ignore]`） |
+| CUDA の `host_memory_device_tests.rs` の `the_driver_reports_the_flags_each_allocation_was_given` | write-combined の指定が `cuMemHostGetFlags` の旗と `is_write_combined` の両方に出ること。写せるかの属性と、device の番地がホストの番地と同じかは出力だけする（feature `native-blocking-wait`。device が要るので `#[ignore]`） |
 | CUDA の `host_memory_device_tests.rs` の `a_cpu_visible_buffer_is_copied_cleared_and_destroyed`・`a_cpu_visible_buffer_is_copied_to_and_from_a_unified_one`・`a_cpu_visible_buffer_is_mapped_in_both_directions`・`a_timestamp_is_resolved_into_a_cpu_visible_buffer` | `CpuVisible` どうし・device のメモリ・`Unified` との間のコピー、クリア、登録した読み戻し、対応付け、問合せの解決の値と、破棄で再利用の一覧に入らずに手放すこと（feature `native-blocking-wait`。device が要るので `#[ignore]`） |
 | CUDA の `host_memory_device_tests.rs` の `a_kernel_reads_and_writes_cpu_visible_buffers`・`a_kernel_launched_with_attributes_uses_cpu_visible_buffers` | カーネルが `CpuVisible` のバッファを読み書きした値（ふつうの起動と、cluster の大きさを付けた起動。受けない device では後者は値を見ない）（feature `native-blocking-wait`。device が要るので `#[ignore]`） |
 | CUDA の `host_memory_device_tests.rs` の `a_free_while_a_kernel_is_unfinished_keeps_the_memory`・`a_free_waits_for_its_stream_mark` | 門で止めたカーネルが使うバッファと、使った投入の無いバッファの `free` が、門を開けるまで手放さず、カーネルの出力の値も変わらないこと（feature `fault-injection`・`native-blocking-wait`。device が要るので `#[ignore]`） |

@@ -24,8 +24,16 @@ fn descriptor(byte_len: u64, usage: BufferUsage) -> AllocationDescriptor {
     AllocationDescriptor::new(byte_len, usage, MemoryPlacement::CpuVisible)
 }
 
-fn allocate(d: &CudaDevice, byte_len: u64, usage: BufferUsage) -> BufferHandle {
-    d.allocate_placed(&descriptor(byte_len, usage))
+/// write-combined の指定の両方の値。
+const WRITE_COMBINED: [bool; 2] = [false, true];
+
+fn allocate(
+    d: &CudaDevice,
+    byte_len: u64,
+    usage: BufferUsage,
+    write_combined: bool,
+) -> BufferHandle {
+    d.allocate_placed(&descriptor(byte_len, usage).with_write_combined(write_combined))
         .expect("CPU-visible")
 }
 
@@ -48,37 +56,67 @@ fn with_memory<R>(d: &CudaDevice, h: &BufferHandle, f: impl FnOnce(&HostMemory) 
     }
 }
 
+/// 確保のときの指定が下位の API に届き、`is_write_combined` が同じ値を返す。device の番地とホストの番地が同じかは
+/// 決まりとせず、出力だけにする。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_driver_reports_the_flags_each_allocation_was_given() {
+    use cudarc::driver::sys::{self, CUdevice_attribute as Attr};
+    let d = open();
+    let read = |attr| d.stream.context().attribute(attr).expect("attribute");
+    let seen = WRITE_COMBINED.map(|write_combined| {
+        let buffer = allocate(&d, 4096, usage(), write_combined);
+        let (flags, same_address) = with_memory(&d, &buffer, |memory| {
+            (memory.driver_flags(), memory.shares_the_host_address())
+        });
+        let answer = d.is_write_combined(&buffer);
+        d.free(buffer);
+        (flags, same_address, answer)
+    });
+    println!(
+        "can_map_host_memory={} unified_addressing={} [plain, write-combined](flags, same address, query)={seen:?}",
+        read(Attr::CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY),
+        read(Attr::CU_DEVICE_ATTRIBUTE_UNIFIED_ADDRESSING),
+    );
+    for (write_combined, (flags, same_address, answer)) in WRITE_COMBINED.into_iter().zip(seen) {
+        assert_eq!(answer, Ok(write_combined));
+        assert!(same_address.is_ok());
+        let flags = flags.expect("cuMemHostGetFlags");
+        assert_ne!(flags & sys::CU_MEMHOSTALLOC_DEVICEMAP, 0);
+        let bit = flags & sys::CU_MEMHOSTALLOC_WRITECOMBINED;
+        assert_eq!(bit != 0, write_combined);
+    }
+    settle(&d);
+}
+
 /// 確保は 0 で始まり、`upload` と読み戻しが往復し、`free` で再利用の一覧に入らない。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn a_cpu_visible_allocation_is_zeroed_readable_and_never_pooled() {
-    use cudarc::driver::sys::CUdevice_attribute as Attr;
     let d = open();
-    let buffer = allocate(&d, 4096, usage());
-    assert_eq!(d.is_write_combined(&buffer), Ok(false));
-    assert_eq!(d.download_blocking(&buffer, 0, 4096), Ok(vec![0; 4096]));
-    d.upload(&buffer, 4, &[7, 8, 9, 10]).expect("upload");
-    assert_eq!(
-        d.download_blocking(&buffer, 0, 12),
-        Ok(vec![0, 0, 0, 0, 7, 8, 9, 10, 0, 0, 0, 0])
-    );
-    let shared = with_memory(&d, &buffer, HostMemory::shares_the_host_address);
-    let read = |attr| d.stream.context().attribute(attr).expect("attribute");
-    println!(
-        "can_map_host_memory={} unified_addressing={} device_address_is_host_address={}",
-        read(Attr::CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY),
-        read(Attr::CU_DEVICE_ATTRIBUTE_UNIFIED_ADDRESSING),
-        shared.expect("host address"),
-    );
-    let pooled = d.lock().pool.entries;
-    d.free(buffer);
-    assert_eq!(d.lock().pool.entries, pooled);
-    settle(&d);
+    for write_combined in WRITE_COMBINED {
+        let buffer = allocate(&d, 4096, usage(), write_combined);
+        assert_eq!(d.download_blocking(&buffer, 0, 4096), Ok(vec![0; 4096]));
+        d.upload(&buffer, 4, &[7, 8, 9, 10]).expect("upload");
+        assert_eq!(
+            d.download_blocking(&buffer, 0, 12),
+            Ok(vec![0, 0, 0, 0, 7, 8, 9, 10, 0, 0, 0, 0])
+        );
+        let pooled = d.lock().pool.entries;
+        d.free(buffer);
+        assert_eq!(d.lock().pool.entries, pooled);
+        settle(&d);
+    }
 }
 
 /// `src` から `peer`・`other` を通って `dst` へ写した値と、クリアの値と、破棄で手放すこと。`src` だけ `Unified` でもよい。
-fn copies_clears_and_destroys(d: &CudaDevice, src: BufferHandle, other: BufferHandle) {
-    let [peer, dst] = [(); 2].map(|()| allocate(d, 64, usage()));
+fn copies_clears_and_destroys(
+    d: &CudaDevice,
+    src: BufferHandle,
+    other: BufferHandle,
+    write_combined: bool,
+) {
+    let [peer, dst] = [(); 2].map(|()| allocate(d, 64, usage(), write_combined));
     d.upload(&src, 0, &[5; 64]).expect("upload");
     let mut e = d.create_encoder();
     for (from, to) in [(&src, &peer), (&peer, &other), (&other, &dst)] {
@@ -122,9 +160,11 @@ fn copies_clears_and_destroys(d: &CudaDevice, src: BufferHandle, other: BufferHa
 #[ignore = "requires a CUDA device"]
 fn a_cpu_visible_buffer_is_copied_cleared_and_destroyed() {
     let d = open();
-    let src = allocate(&d, 64, usage());
-    let device_only = d.allocate(64, usage()).expect("allocate");
-    copies_clears_and_destroys(&d, src, device_only);
+    for write_combined in WRITE_COMBINED {
+        let src = allocate(&d, 64, usage(), write_combined);
+        let device_only = d.allocate(64, usage()).expect("allocate");
+        copies_clears_and_destroys(&d, src, device_only, write_combined);
+    }
 }
 
 /// `CpuVisible` のバッファと `Unified` のバッファの間を、両方の向きに写す。
@@ -133,20 +173,22 @@ fn a_cpu_visible_buffer_is_copied_cleared_and_destroyed() {
 fn a_cpu_visible_buffer_is_copied_to_and_from_a_unified_one() {
     let d = open();
     let desc = AllocationDescriptor::new(64, usage(), MemoryPlacement::Unified);
-    let src = d.allocate_placed(&desc).expect("unified");
-    let device_only = d.allocate(64, usage()).expect("allocate");
-    copies_clears_and_destroys(&d, src, device_only);
-    let [host, unified] =
-        [descriptor(64, usage()), desc].map(|desc| d.allocate_placed(&desc).expect("allocate"));
-    d.upload(&host, 0, &[9; 64]).expect("upload");
-    let mut e = d.create_encoder();
-    let copied = d.copy_buffer_to_buffer(&mut e, &host, 0, &unified, 0, 64);
-    assert_eq!(copied, Ok(()));
-    d.submit(e, &[]).expect("submit");
-    assert_eq!(d.download_blocking(&unified, 0, 64), Ok(vec![9; 64]));
-    d.free(host);
-    d.free(unified);
-    settle(&d);
+    for write_combined in WRITE_COMBINED {
+        let src = d.allocate_placed(&desc).expect("unified");
+        let device_only = d.allocate(64, usage()).expect("allocate");
+        copies_clears_and_destroys(&d, src, device_only, write_combined);
+        let host = allocate(&d, 64, usage(), write_combined);
+        let unified = d.allocate_placed(&desc).expect("unified");
+        d.upload(&host, 0, &[9; 64]).expect("upload");
+        let mut e = d.create_encoder();
+        let copied = d.copy_buffer_to_buffer(&mut e, &host, 0, &unified, 0, 64);
+        assert_eq!(copied, Ok(()));
+        d.submit(e, &[]).expect("submit");
+        assert_eq!(d.download_blocking(&unified, 0, 64), Ok(vec![9; 64]));
+        d.free(host);
+        d.free(unified);
+        settle(&d);
+    }
 }
 
 /// 対応付けの両方の向き。
@@ -165,25 +207,27 @@ fn a_cpu_visible_buffer_is_mapped_in_both_directions() {
         );
         assert_eq!(receiver.try_recv(), Ok(Ok(())));
     };
-    let mut written = allocate(&d, 64, usage() | BufferUsage::MAP_WRITE);
-    map(&written, MapMode::Write);
-    d.mapped_range_mut(&mut written, 0, 64)
-        .expect("write view")
-        .copy_from_slice(&[6; 64])
-        .expect("copy");
-    assert_eq!(d.unmap(&mut written), Ok(()));
-    assert_eq!(d.download_blocking(&written, 0, 64), Ok(vec![6; 64]));
-    let mut read = allocate(&d, 64, usage() | BufferUsage::MAP_READ);
-    d.upload(&read, 0, &[3; 64]).expect("upload");
-    map(&read, MapMode::Read);
-    assert_eq!(
-        &d.mapped_range(&read, 0, 64).expect("read view")[..],
-        [3; 64]
-    );
-    assert_eq!(d.unmap(&mut read), Ok(()));
-    d.free(written);
-    d.free(read);
-    settle(&d);
+    for write_combined in WRITE_COMBINED {
+        let mut written = allocate(&d, 64, usage() | BufferUsage::MAP_WRITE, write_combined);
+        map(&written, MapMode::Write);
+        d.mapped_range_mut(&mut written, 0, 64)
+            .expect("write view")
+            .copy_from_slice(&[6; 64])
+            .expect("copy");
+        assert_eq!(d.unmap(&mut written), Ok(()));
+        assert_eq!(d.download_blocking(&written, 0, 64), Ok(vec![6; 64]));
+        let mut read = allocate(&d, 64, usage() | BufferUsage::MAP_READ, write_combined);
+        d.upload(&read, 0, &[3; 64]).expect("upload");
+        map(&read, MapMode::Read);
+        assert_eq!(
+            &d.mapped_range(&read, 0, 64).expect("read view")[..],
+            [3; 64]
+        );
+        assert_eq!(d.unmap(&mut read), Ok(()));
+        d.free(written);
+        d.free(read);
+        settle(&d);
+    }
 }
 
 /// 問合せの解決（device の stream とは別の stream に積む書き込み）が、device のメモリへの解決と同じ値を書く。
@@ -196,22 +240,24 @@ fn a_timestamp_is_resolved_into_a_cpu_visible_buffer() {
         .create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 1))
         .expect("query set");
     let usage = usage() | BufferUsage::QUERY_RESOLVE;
-    let host = allocate(&d, 8, usage);
-    let plain = d.allocate(8, usage).expect("allocate");
-    // 解決が書かなければ、下の 2 つの値は違う。
-    d.upload(&host, 0, &[1; 8]).expect("upload");
-    let mut e = d.create_encoder();
-    assert_eq!(d.write_timestamp(&mut e, &set, 0), Ok(()));
-    for dst in [&host, &plain] {
-        assert_eq!(d.resolve_query_set(&mut e, &set, 0, 1, dst, 0), Ok(()));
+    for write_combined in WRITE_COMBINED {
+        let host = allocate(&d, 8, usage, write_combined);
+        let plain = d.allocate(8, usage).expect("allocate");
+        // 解決が書かなければ、下の 2 つの値は違う。
+        d.upload(&host, 0, &[1; 8]).expect("upload");
+        let mut e = d.create_encoder();
+        assert_eq!(d.write_timestamp(&mut e, &set, 0), Ok(()));
+        for dst in [&host, &plain] {
+            assert_eq!(d.resolve_query_set(&mut e, &set, 0, 1, dst, 0), Ok(()));
+        }
+        let token = d.submit(e, &[]).expect("submit");
+        assert_eq!(d.wait_blocking(token, None), Ok(()));
+        let read = |buffer| d.download_blocking(buffer, 0, 8).expect("download");
+        assert_eq!(read(&host), read(&plain));
+        d.free(host);
+        d.free(plain);
+        settle(&d);
     }
-    let token = d.submit(e, &[]).expect("submit");
-    assert_eq!(d.wait_blocking(token, None), Ok(()));
-    let read = |buffer| d.download_blocking(buffer, 0, 8).expect("download");
-    assert_eq!(read(&host), read(&plain));
-    d.free(host);
-    d.free(plain);
-    settle(&d);
 }
 
 /// 要素の数。
@@ -243,8 +289,8 @@ fn scale(
 }
 
 /// 入力の値を書いたバッファと、その値。
-fn ramp(d: &CudaDevice) -> (BufferHandle, Vec<f32>) {
-    let buffer = allocate(d, u64::from(LEN) * 4, usage());
+fn ramp(d: &CudaDevice, write_combined: bool) -> (BufferHandle, Vec<f32>) {
+    let buffer = allocate(d, u64::from(LEN) * 4, usage(), write_combined);
     let values: Vec<f32> = (0..LEN).map(|i| i as f32).collect();
     let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
     d.upload(&buffer, 0, &bytes).expect("upload");
@@ -258,16 +304,18 @@ fn scaled(values: &[f32]) -> Vec<f32> {
 /// カーネルが `CpuVisible` のバッファを読み書きした値を CPU の参照と照らす。
 fn a_kernel_scales(d: &CudaDevice, attributes: &LaunchAttributes) {
     let p = pipeline(d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
-    let (inp, values) = ramp(d);
-    let out = allocate(d, u64::from(LEN) * 4, usage());
-    let mut e = d.create_encoder();
-    scale(d, &mut e, &p, [&inp, &out], attributes);
-    let token = d.submit(e, &[]).expect("submit");
-    d.wait_blocking(token, None).expect("wait");
-    assert_eq!(read_floats(d, &out), scaled(&values));
-    d.free(inp);
-    d.free(out);
-    settle(d);
+    for write_combined in WRITE_COMBINED {
+        let (inp, values) = ramp(d, write_combined);
+        let out = allocate(d, u64::from(LEN) * 4, usage(), write_combined);
+        let mut e = d.create_encoder();
+        scale(d, &mut e, &p, [&inp, &out], attributes);
+        let token = d.submit(e, &[]).expect("submit");
+        d.wait_blocking(token, None).expect("wait");
+        assert_eq!(read_floats(d, &out), scaled(&values));
+        d.free(inp);
+        d.free(out);
+        settle(d);
+    }
 }
 
 #[test]
@@ -300,8 +348,9 @@ fn a_free_while_a_kernel_is_unfinished_keeps_the_memory() {
     within(|| {
         let d = open();
         let p = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
-        let (inp, values) = ramp(&d);
-        let [mid, out] = [(); 2].map(|()| allocate(&d, u64::from(LEN) * 4, usage()));
+        // 読むだけの入力は write-combined、カーネルが書く 2 本は指定なしにする。
+        let (inp, values) = ramp(&d, true);
+        let [mid, out] = [(); 2].map(|()| allocate(&d, u64::from(LEN) * 4, usage(), false));
         let before = returned(&d);
         let mut e = d.create_encoder();
         let none = LaunchAttributes::new();
@@ -336,7 +385,7 @@ fn a_free_while_a_kernel_is_unfinished_keeps_the_memory() {
 fn a_free_waits_for_its_stream_mark() {
     let d = open();
     let other = d.allocate(64, usage()).expect("allocate");
-    let unused = allocate(&d, 4096, usage());
+    let unused = allocate(&d, 4096, usage(), true);
     let before = returned(&d);
     let mut e = d.create_encoder();
     assert_eq!(d.clear_buffer(&mut e, &other, 0, 64), Ok(()));

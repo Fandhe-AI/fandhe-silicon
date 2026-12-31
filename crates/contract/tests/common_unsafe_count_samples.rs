@@ -438,7 +438,7 @@ const CUDA_EXTRA: [ExpectedFile; 28] = [
         path: "src/backend_cuda/host_memory.rs",
         source: include_str!("../src/backend_cuda/host_memory.rs"),
         expected: UnsafeCounts {
-            block: 2,
+            block: 3,
             ..UnsafeCounts::ZERO
         },
     },

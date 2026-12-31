@@ -77,15 +77,35 @@ fn a_host_block_is_kept_behind_a_type_without_a_host_accessor() {
         assert!(!HOST.contains(name), "{name}");
     }
     assert_eq!(HOST.matches(".as_mut_ptr()").count(), 1);
-    let (_, after_test_gate) = HOST
-        .split_once("#[cfg(all(test, feature = \"native-blocking-wait\"))]\n    pub(super) fn shares_the_host_address(")
-        .expect("test-only accessor");
-    assert_eq!(HOST.matches(".as_ptr()").count(), 1);
-    assert!(after_test_gate.contains(".as_ptr()"));
+    const GATE: &str = "#[cfg(all(test, feature = \"native-blocking-wait\"))]";
+    for (reader, name) in [
+        ("self.pinned.as_ptr()?.addr()", "shares_the_host_address"),
+        ("self.pinned.as_ptr()?.cast_mut().cast()", "driver_flags"),
+    ] {
+        let (_, body) = HOST
+            .split_once(&format!("{GATE}\n    pub(super) fn {name}("))
+            .unwrap_or_else(|| panic!("{name} is test-only"));
+        let end = body.find("\n    }\n").expect("end of the function");
+        assert!(body[..end].contains(reader), "{name}");
+    }
+    assert_eq!(HOST.matches(".as_ptr()").count(), 2);
     assert!(
         !BUFFER.contains("PinnedHostSlice"),
         "the raw slice stays in its module"
     );
+}
+
+#[test]
+fn the_write_combined_query_returns_the_flag_given_at_the_allocation() {
+    let body = body_of(
+        "fn is_write_combined(&self, buffer: &BufferHandle)",
+        "fn prefetch_buffer(",
+    );
+    assert!(body.contains("BufferMemory::Host(memory) => Ok(memory.is_write_combined())"));
+    assert!(HOST.contains("::<u8>(len, allocation_flags(write_combined))"));
+    // 下位の API に旗を読みに行くのは試験だけ。
+    assert_eq!(HOST.matches("cuMemHostGetFlags(").count(), 1);
+    assert!(!SOURCE.contains("cuMemHostGetFlags("));
 }
 
 #[test]

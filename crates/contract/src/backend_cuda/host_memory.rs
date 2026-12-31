@@ -24,6 +24,8 @@ pub(super) struct HostMemory {
     /// 転送の後に記録し、別の stream の次の転送が先に待つ印。context が stream を足して使っていない間は、cudarc は記録しない。
     event: CudaEvent,
     stream: Arc<CudaStream>,
+    /// 確保のときに渡した write-combined の指定。
+    write_combined: bool,
 }
 
 /// 確保の中の範囲を読む view。作るのは [`HostMemory::try_slice`] だけ。
@@ -46,6 +48,11 @@ impl HostMemory {
     /// 長さ（バイト）。
     pub(super) fn len(&self) -> usize {
         self.pinned.len()
+    }
+
+    /// 確保のときに渡した write-combined の指定。
+    pub(super) fn is_write_combined(&self) -> bool {
+        self.write_combined
     }
 
     /// `range` を読む view。確保の外なら `None`。
@@ -74,6 +81,17 @@ impl HostMemory {
         Ok(self.pinned.as_ptr()?.addr() as u64 == self.device_ptr)
     }
 
+    /// 確保の旗を下位の API から読む。
+    #[cfg(all(test, feature = "native-blocking-wait"))]
+    pub(super) fn driver_flags(&self) -> Result<u32, DriverError> {
+        let host = self.pinned.as_ptr()?.cast_mut().cast();
+        let mut flags = 0;
+        // SAFETY: `host` は生きている確保 `pinned` の先頭で、呼び出しの間は `self` の借用が確保を生かす。`flags` は
+        // この関数の局所の初期化済みの値。context は `as_ptr` がこのスレッドに結び付けている。
+        let code = unsafe { sys::cuMemHostGetFlags(&mut flags, host) };
+        code.result().map(|()| flags)
+    }
+
     /// `stream` に、記録済みの転送を待たせる。落とすとこの後の転送を記録する値を返す。
     fn synced<'a>(&'a self, stream: &'a CudaStream) -> SyncOnDrop<'a> {
         stream.context().record_err(stream.wait(&self.event));
@@ -100,9 +118,13 @@ fn span_of(base: CUdeviceptr, len: usize, range: Range<usize>) -> Option<(CUdevi
     Some((base.checked_add(u64::try_from(range.start).ok()?)?, size))
 }
 
-/// 確保に渡す旗。device の番地を取るので `DEVICEMAP` を必ず付ける。
-fn allocation_flags() -> u32 {
-    sys::CU_MEMHOSTALLOC_DEVICEMAP
+/// 確保に渡す旗。device の番地を取るので `DEVICEMAP` を必ず付け、`WRITECOMBINED` は指定があるときだけ付ける。
+fn allocation_flags(write_combined: bool) -> u32 {
+    if write_combined {
+        sys::CU_MEMHOSTALLOC_DEVICEMAP | sys::CU_MEMHOSTALLOC_WRITECOMBINED
+    } else {
+        sys::CU_MEMHOSTALLOC_DEVICEMAP
+    }
 }
 
 /// `len` バイトのページロックしたホストのメモリを、`stream` の context で確保し、device の番地を取る。中身は決まらない。
@@ -111,13 +133,15 @@ fn allocation_flags() -> u32 {
 pub(super) fn allocate_uninit(
     stream: &Arc<CudaStream>,
     len: usize,
+    write_combined: bool,
 ) -> Result<HostMemory, DriverError> {
     let context = stream.context();
     let event = context.new_event(None)?;
     // SAFETY: cudarc が書く条件は「確保した領域の中身が決まらない」だけ。`u8` はどのビットの並びも有効な値で、
     // `HostMemory` はホストの側の読み書きの口を出さない。中身は、呼ぶ側が全バイトを 0 にする仕事の終わりを
     // 確かめるまで、バッファとして渡らない。旗は cudarc の定数で、cudarc は旗の組み合わせに制限を置いていない。
-    let mut pinned = unsafe { context.alloc_pinned_with_flags::<u8>(len, allocation_flags()) }?;
+    let mut pinned =
+        unsafe { context.alloc_pinned_with_flags::<u8>(len, allocation_flags(write_combined)) }?;
     // 何も記録していない event の同期の後に返る番地で、参照は作らない。
     let host = pinned.as_mut_ptr()?.cast();
     let mut device_ptr: CUdeviceptr = 0;
@@ -135,6 +159,7 @@ pub(super) fn allocate_uninit(
         device_ptr,
         event,
         stream: Arc::clone(stream),
+        write_combined,
     })
 }
 
@@ -195,7 +220,9 @@ mod tests {
 
     // TASK-1816 のポインタ。
     #[test]
-    fn an_allocation_is_always_mapped_for_the_device() {
-        assert_eq!(allocation_flags(), sys::CU_MEMHOSTALLOC_DEVICEMAP);
+    fn an_allocation_is_always_mapped_and_write_combined_only_on_request() {
+        // `DEVICEMAP` は 2、`WRITECOMBINED` は 4。ほかの旗は付けない。
+        assert_eq!(allocation_flags(false), 2);
+        assert_eq!(allocation_flags(true), 2 | 4);
     }
 }

@@ -5554,8 +5554,8 @@ enum PlacedMemoryKind {
 enum UnpooledKind {
     /// managed のメモリ。
     Managed,
-    /// ページロックしたホストのメモリ。
-    Host,
+    /// ページロックしたホストのメモリ。`write_combined` は確保に渡す指定。
+    Host { write_combined: bool },
 }
 
 /// 置き場つきの確保が使う下位の確保を決める。扱わない指定は `Unsupported`、扱えるかを読めていなければ `BackendFailure`。
@@ -5574,7 +5574,8 @@ fn placed_memory_kind(
     let (usable, kind, unread) = match desc.placement() {
         MemoryPlacement::GpuOnly => return Ok(PlacedMemoryKind::Device),
         MemoryPlacement::TileOnly => return Err(unsupported()),
-        _ if desc.write_combined() => return Err(unsupported()),
+        // managed の確保には、write-combined に当たる指定が無い。
+        MemoryPlacement::Unified if desc.write_combined() => return Err(unsupported()),
         MemoryPlacement::Unified => (
             managed_memory,
             UnpooledKind::Managed,
@@ -5582,7 +5583,9 @@ fn placed_memory_kind(
         ),
         MemoryPlacement::CpuVisible => (
             can_map_host_memory,
-            UnpooledKind::Host,
+            UnpooledKind::Host {
+                write_combined: desc.write_combined(),
+            },
             "whether the device can map host memory could not be read",
         ),
     };
@@ -8302,7 +8305,7 @@ impl CudaDevice {
         self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
         let op = match kind {
             UnpooledKind::Managed => "alloc_unified",
-            UnpooledKind::Host => "alloc_host_memory",
+            UnpooledKind::Host { .. } => "alloc_host_memory",
         };
         let mut memory = guard_memory_panic(op, || {
             let allocated = match kind {
@@ -8310,8 +8313,9 @@ impl CudaDevice {
                     managed_memory::allocate_uninit(self.stream.context(), len)
                         .map(BufferMemory::Managed)
                 }
-                UnpooledKind::Host => {
-                    host_memory::allocate_uninit(&self.stream, len).map(BufferMemory::Host)
+                UnpooledKind::Host { write_combined } => {
+                    host_memory::allocate_uninit(&self.stream, len, write_combined)
+                        .map(BufferMemory::Host)
                 }
             };
             self.driver_result(op, allocated, |e| allocation_failure(op, byte_len, e))
@@ -10561,7 +10565,7 @@ impl MemoryOps for CudaDevice {
     }
 
     /// `GpuOnly`（device のメモリ）・`Unified`（managed のメモリ）・`CpuVisible`（ページロックしたホストのメモリ）を扱う。
-    /// `TileOnly` と write-combined の指定は `Unsupported` で、別の置き場に替えない。managed のメモリが無い device の
+    /// `TileOnly` と、`Unified` と write-combined の指定の組は `Unsupported` で、別の置き場に替えない。managed のメモリが無い device の
     /// `Unified` と、ホストのメモリを写せない device の `CpuVisible` も `Unsupported`、どちらかを読めなければ `BackendFailure`。
     ///
     /// 照らす順は、ロスト、大きさ、組の誤り、置き場、使用量の上限、予算。拒否では何も回収も確保もしない。
@@ -10589,12 +10593,13 @@ impl MemoryOps for CudaDevice {
         }
     }
 
-    /// `CpuVisible`・`Unified` のバッファは `false`（write-combined の指定は受けない）。ほかは `InvalidArgument`。
+    /// `CpuVisible` のバッファは確保のときに渡した指定、`Unified` は `false`（指定を受けない）。ほかは `InvalidArgument`。
     fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
         match &*self.entry_of(&self.lock().map, buffer)?.slice {
-            BufferMemory::Managed(_) | BufferMemory::Host(_) => Ok(false),
+            BufferMemory::Managed(_) => Ok(false),
+            BufferMemory::Host(memory) => Ok(memory.is_write_combined()),
             _ => Err(ContractError::InvalidArgument(
                 "buffer was not allocated with a CPU-visible or unified placement".into(),
             )),
@@ -18463,19 +18468,26 @@ mod teardown_tests {
                 let device = of(MemoryPlacement::GpuOnly, false);
                 assert_eq!(device, Ok(PlacedMemoryKind::Device));
                 assert_eq!(of(MemoryPlacement::TileOnly, false), refused());
+                assert_eq!(of(MemoryPlacement::Unified, true), refused());
+                let host = |write_combined| UnpooledKind::Host { write_combined };
                 // `Unified` は managed の値だけ、`CpuVisible` は写せるかの値だけで決まる。
-                for (placement, usable, kind) in [
-                    (MemoryPlacement::Unified, managed, UnpooledKind::Managed),
-                    (MemoryPlacement::CpuVisible, mappable, UnpooledKind::Host),
+                for (placement, write_combined, usable, kind) in [
+                    (
+                        MemoryPlacement::Unified,
+                        false,
+                        managed,
+                        UnpooledKind::Managed,
+                    ),
+                    (MemoryPlacement::CpuVisible, false, mappable, host(false)),
+                    (MemoryPlacement::CpuVisible, true, mappable, host(true)),
                 ] {
-                    assert_eq!(of(placement, true), refused());
-                    let got = of(placement, false);
+                    let got = of(placement, write_combined);
                     match usable {
                         Some(true) => assert_eq!(got, Ok(PlacedMemoryKind::Unpooled(kind))),
                         Some(false) => assert_eq!(got, refused()),
                         None => assert!(
                             matches!(got, Err(ContractError::BackendFailure { .. })),
-                            "{placement:?}"
+                            "{placement:?} {write_combined}"
                         ),
                     }
                 }
