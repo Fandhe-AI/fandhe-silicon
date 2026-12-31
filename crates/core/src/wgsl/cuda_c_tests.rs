@@ -540,6 +540,30 @@ fn unreached_binding_arrays_do_not_change_the_output() {
     }
 }
 
+/// 使わない `binding_array` の型の宣言と、属性の引数の 16 ビットの式は、出力を 1 バイトも変えない。
+#[test]
+fn unused_types_and_attribute_expressions_do_not_change_the_output() {
+    let source = |size: &str, group: &str, stride: &str, extra: &str| {
+        format!(
+            "enable wgpu_binding_array;\nenable f16;\nenable wgpu_int16;\n\
+            struct S {{ @size({stride}) v: vec4f, w: vec4f }}\n\
+            @group({group}) @binding(0) var<storage, read_write> kept: array<S>;\n\
+            @compute @workgroup_size({size}) fn e() {{ kept[0].v = kept[1].w; }}\n{extra}"
+        )
+    };
+    let plain = all_dialects(&validated(&source("4", "0", "32", ""), "e", &[]));
+    assert!(plain.iter().all(Result::is_ok), "{plain:?}");
+    let extra =
+        "alias A = binding_array<S, 4>;\nalias B = binding_array<binding_array<sampler>, 2>;";
+    for with in [
+        source("4", "0", "32", extra),
+        source("u32(4h)", "u32(0h)", "u32(32h)", ""),
+        source("u32(u16(4))", "u32(i16(0))", "u32(u16(32))", extra),
+    ] {
+        assert_eq!(all_dialects(&validated(&with, "e", &[])), plain, "{with}");
+    }
+}
+
 /// 組の集合を渡す口で届かせた束縛の配列は、どの言語への変換も断る。
 #[test]
 fn reached_binding_arrays_are_rejected() {

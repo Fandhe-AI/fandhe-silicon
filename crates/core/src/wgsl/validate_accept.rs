@@ -6,12 +6,14 @@
 //! panic せず、新しい再帰を持たない。
 
 use super::acceptance::{AddressSpace, EnabledExtensions, Rule, rule_violation};
-use super::ast::{Accessor, CallExpression, Declaration, Expression, ExpressionKind, Literal};
+use super::ast::{
+    Accessor, Attribute, CallExpression, Declaration, Expression, ExpressionKind, Literal,
+};
 use super::ast::{TemplateList, TranslationUnit, TypeSpecifier};
 use super::builtin_function::{
     check_atomic_type, check_cooperative_matrix_type, check_ray_struct_type,
 };
-use super::resolve::{Binding, Resolution, SemanticError};
+use super::resolve::{Binding, Resolution, SemanticError, attribute_takes_expressions};
 use super::span::Span;
 use super::type_rules::{
     check_address_space, check_opaque_type, check_scalar_type, check_storage_texture_type,
@@ -597,6 +599,60 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
         Ok(())
     }
 
+    /// 宣言・仮引数・戻り値・メンバーの属性の引数の式を、リテラルと呼び出しの規則へ渡す。
+    ///
+    /// 呼ぶのは規則だけを照らす段（`validate`）で、能力を渡した段からは呼ばない。
+    /// 名前を引数に取る属性（`@builtin` など）は見ない。
+    pub(super) fn attributes(
+        &self,
+        checker: &Checker<'_>,
+        unit: &TranslationUnit,
+        stages: &[ShaderStageSet],
+    ) -> Result<(), RuleFailure> {
+        let context = Context {
+            stages,
+            constant: false,
+        };
+        let check = |attributes: &[Attribute]| {
+            for attribute in attributes {
+                let (Some(name), Some(arguments)) =
+                    (attribute.name.text(self.source), &attribute.arguments)
+                else {
+                    continue;
+                };
+                if attribute_takes_expressions(name) {
+                    let locals = LocalTypes::default();
+                    for argument in arguments {
+                        self.expressions(checker, &locals, vec![argument], None, context)?;
+                    }
+                }
+            }
+            Ok::<(), RuleFailure>(())
+        };
+        for declaration in &unit.declarations {
+            match declaration {
+                Declaration::Variable(d) => check(&d.attributes)?,
+                Declaration::Override(d) => check(&d.attributes)?,
+                Declaration::Struct(d) => {
+                    for member in &d.members {
+                        check(&member.attributes)?;
+                    }
+                }
+                Declaration::Function(d) => {
+                    check(&d.attributes)?;
+                    for parameter in &d.parameters {
+                        check(&parameter.attributes)?;
+                    }
+                    if let Some(ret) = &d.return_type {
+                        check(&ret.attributes)?;
+                    }
+                }
+                Declaration::Const(_) | Declaration::Alias(_) | Declaration::ConstAssert(_) => {}
+            }
+        }
+        Ok(())
+    }
+
     /// 本体の通知 1 件を照らす。
     pub(super) fn seen(
         &self,
@@ -888,6 +944,82 @@ mod tests {
             rejects(source);
         }
         accepts("enable f16;\nalias A = array<u32, u32(1h)>;");
+    }
+
+    // TASK-1639: 属性の引数の式の 16 ビットの値も、`enable` が無ければ最初の語の位置で拒否する。
+    #[test]
+    fn attribute_expressions_need_the_enable() {
+        // `#` を式へ置き換える。式は 4 か 8 で、どの属性でも値の範囲に入る。
+        for owner in [
+            "struct S { @size(#) a: u32 }",
+            "struct S { @align(#) a: u32 }",
+            "struct S { a: u32, @location(#) b: f32 }",
+            "@group(#) @binding(0) var<uniform> u: u32;",
+            "@group(0) @binding(#) var<uniform> u: u32;",
+            "@id(#) override o: u32 = 1;",
+            "@compute @workgroup_size(#) fn e() {}",
+            "@compute @workgroup_size(1, #) fn e() {}",
+            "@compute @workgroup_size(1, 1, #) fn e() {}",
+            "@fragment fn e(@location(#) a: f32) {}",
+            "@fragment fn e() -> @location(#) vec4f { return vec4f(); }",
+        ] {
+            let start = owner.find('#').unwrap();
+            for (expression, word, enable) in [
+                ("u32(4h)", "4h", "f16"),
+                ("u32(4.0h)", "4.0h", "f16"),
+                ("u32(f16(4))", "f16(", "f16"),
+                ("u32(vec2h(4).x)", "vec2h(", "f16"),
+                ("u32(vec2<f16>(4).x)", "vec2<", "f16"),
+                ("u32(max(4.0, 2.0h))", "max(", "f16"),
+                ("u32(i16(4))", "i16(", "wgpu_int16"),
+                ("u32(u16(4))", "u16(", "wgpu_int16"),
+                ("u32(vec2<u16>(4).y)", "vec2<", "wgpu_int16"),
+            ] {
+                let source = owner.replace('#', expression);
+                let scalar = match (enable, expression.contains("i16")) {
+                    ("f16", _) => "f16",
+                    (_, true) => "i16",
+                    _ => "u16",
+                };
+                let column = start + expression.find(word).unwrap() + 1;
+                assert_eq!(
+                    reason(&source),
+                    Some(format!(
+                        "1:{column}: language rule not satisfied: {scalar}: enable {enable}"
+                    )),
+                    "{source}"
+                );
+                accepts(&format!("enable {enable};\n{source}"));
+            }
+            for expression in [
+                "4",
+                "4u",
+                "(2 + 2)",
+                "u32(4.0)",
+                "u32(u64(4))",
+                "u32(pow(2.0, 2.0))",
+                "max(2, 4)",
+                "K",
+                "vec2u(4).x",
+                "u32(select(8, 4, true))",
+            ] {
+                accepts(&format!("{}\nconst K = 4;", owner.replace('#', expression)));
+            }
+        }
+        let blend = |index: &str| {
+            format!(
+                "struct S {{ @location(0) @blend_src({index}) a: vec4f, @location(0) @blend_src(1) b: vec4f }}"
+            )
+        };
+        assert_eq!(
+            reason(&blend("u32(0h)")),
+            Some("1:40: language rule not satisfied: f16: enable f16".to_string())
+        );
+        accepts(&blend("0"));
+        accepts(&format!("enable f16;\n{}", blend("u32(0h)")));
+        // 名前を取る属性の引数は、式として見ない。
+        accepts("@fragment fn e(@builtin(position) @invariant a: vec4f) {}");
+        accepts("@fragment fn e(@location(0) @interpolate(flat, either) a: u32) {}");
     }
 
     // TASK-1639: 束縛の配列の要素は、`var` に使わない型・入れ子・メンバー・ポインタの先でも型ごとに照らす。

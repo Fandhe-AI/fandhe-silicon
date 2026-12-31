@@ -271,6 +271,11 @@ fn attribute_args(name: &str) -> AttributeArgs {
     }
 }
 
+/// 引数を式として読む属性の名前か。
+pub(super) fn attribute_takes_expressions(name: &str) -> bool {
+    matches!(attribute_args(name), AttributeArgs::Expression)
+}
+
 struct Resolver<'a> {
     source: &'a str,
     unit: &'a TranslationUnit,
