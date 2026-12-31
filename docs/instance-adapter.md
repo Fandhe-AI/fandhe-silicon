@@ -191,6 +191,8 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `GraphicsOps::write_timestamp` | `feature:TIMESTAMP_QUERY_INSIDE_PASSES` |
 | `pipeline_compile_info` | `cap:PIPELINE_COMPILE_INFO` |
 | `pipeline_occupancy` | `cap:PIPELINE_OCCUPANCY` |
+| `pipeline_max_threads` | `cap:PIPELINE_MAX_THREADS` |
+| `CommandQueue::dispatch_threads_ex` | `cap:DISPATCH_THREADS` |
 | `ComputeOps::create_pipeline_with_group_memory` | `cap:DYNAMIC_SHARED_MEMORY_OPT_IN` |
 | `Enabled` を渡した `ComputeOps::create_pipeline_with_validation`・`create_pipeline_checked_with_validation`（feature `shader-validation`） | `cap:PIPELINE_SHADER_VALIDATION` |
 | cluster の大きさを指定した `CommandQueue::dispatch_with_attributes` | `cap:WORKGROUP_CLUSTER` |

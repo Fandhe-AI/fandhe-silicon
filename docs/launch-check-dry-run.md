@@ -85,14 +85,17 @@
 
 | 実装 | `dispatch_threads_ex` | `pipeline_max_threads` |
 | ---- | --------------------- | ---------------------- |
-| Metal・Vulkan・CUDA | 上書きしない | ロストの後は `DeviceLost`、それ以外は引数を読まずに `Unsupported` |
+| Metal・Vulkan | 上書きしない | ロストの後は `DeviceLost`、それ以外は引数を読まずに `Unsupported` |
+| CUDA | 上書きしない | ロストの後は `DeviceLost`、別の device は `DeviceMismatch`、表に無ければ `InvalidArgument`、ほかは作成の時に保持した値 |
 | GL | 上書きしない | `Device::compute()` が `None` |
 | `StubDevice` | 上書きしない | `Unsupported` |
-| `ScopedDevice` | 中へそのまま渡し、失敗を範囲へ 1 回写す | 同じ。中の口が無くなれば `Unsupported` |
+| `ScopedDevice` | 旗 `STRICT_WEBGPU_COMPLIANCE` があれば中を呼ばずに `Unsupported`、ほかは中へ渡す。失敗は範囲へ 1 回写す | 同じ。中の口が無くなれば `Unsupported` |
 | `ValidationLayer` | 束縛の各バッファの用途（`STORAGE`）を照らしてから中へ渡す | 中の `ComputeOps` をそのまま返す |
 | `CallProbe`（`crates/contract` の試験用） | 中へ渡し、1 件控える | 中の `ComputeOps` をそのまま返す |
 
-記録の行の欄は、`queue.dispatch_threads_ex` が `queue.dispatch_ex` と同じ（`x`・`y`・`z` はスレッドの総数）、`compute.pipeline_max_threads` が `pipeline`。旗 `STRICT_WEBGPU_COMPLIANCE` は、どちらも拒まない。
+記録の行の欄は、`queue.dispatch_threads_ex` が `queue.dispatch_ex` と同じ（`x`・`y`・`z` はスレッドの総数）、`compute.pipeline_max_threads` が `pipeline`。旗 `STRICT_WEBGPU_COMPLIANCE` を持たせた `ScopedDevice` は、機能 ID `cap:DISPATCH_THREADS`・`cap:PIPELINE_MAX_THREADS`（`thread_dispatch_key`）で照らし、どちらも拒む。
+
+CUDA の `record_dispatch` は `check_threads_per_group` で `threads_per_threadgroup` の 3 軸の積を `pipeline_max_threads` の値と比べ、大きければ `InvalidArgument` を返す。拒否は記録先を変えない。能力の問合せは、`cap:PIPELINE_MAX_THREADS` を提供、`cap:DISPATCH_THREADS` を非対応で返す。
 
 ## 外の crate からの試験
 
@@ -138,6 +141,10 @@
 | `a_thread_grid_passes_through_the_layer_unchanged` | `crates/core/tests/validation_layer_forward.rs` | 同じ（検証の層） |
 | `a_thread_grid_and_the_maximum_are_written_under_their_own_names` | `crates/core/tests/device_trace_ops.rs` | 記録の行の全文 |
 | `metal_refuses_both_operations`・`vulkan_refuses_both_operations`・`cuda_refuses_both_operations` | `crates/contract/tests/compute_threads_without_support.rs` | 背後実装の返し。device が要るので `#[ignore]` |
+| `the_keys_have_fixed_names_and_order`・`the_keys_do_not_appear_in_the_other_lists` | `crates/core/tests/thread_dispatch_keys.rs` | 2 つの機能 ID の名前と順。ほかの一覧に無い |
+| `strict_rejects_only_the_listed_operations_before_the_inner_device` | `crates/core/tests/scoped_device_strict.rs` | 旗を持たせた device が、2 つの操作を中を呼ばずに拒む |
+| `the_thread_dispatch_keys_answer_the_same_for_every_capture_and_probe` | `crates/contract/src/backend_cuda.rs` | CUDA の 2 つの鍵の答え |
+| `a_threadgroup_must_stay_within_the_pipeline_thread_maximum` | `crates/contract/src/backend_cuda/compute_extension.rs` | ちょうど・超過・積のあふれ・0 を含む組 |
 
 指定を受ける操作の試験:
 

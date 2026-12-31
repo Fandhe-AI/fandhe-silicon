@@ -3,14 +3,16 @@
 //! 操作ごとに機能 ID を 1 つ引き、拒むかは問合せの絞りと同じ `strict_gate` の判定だけで決める。操作の側に別の表は持たない。
 //! 呼び出し元は包みの各操作で、中の device を呼ぶ前に照らす。旗が無ければ何も拒まない。
 //!
+//! `dispatch_threads_ex` と `pipeline_max_threads` は、`thread_dispatch_key` の機能 ID で照らす（TASK-2070 のポインタ）。
+//!
 //! 常駐の操作は、集合・合計の上限・優先度の 3 つの機能 ID で照らす。集合を付ける投入は、集合の列が空でないときだけ照らす（TASK-1826 のポインタ）。
 //!
 //! 置き場を指定した確保と、それに続く操作（`MemoryOps` の 6 つ）は、WebGPU に無いので、置き場の機能 ID の 1 つで照らす。
 //! どの背後実装も実行しない操作も同じ機能 ID で照らす（`Unified` のバッファは、置き場を指定した確保からしか作れない）（TASK-1814 のポインタ）。
 //! 明示のヒープと大きさの問合せの操作（`Result` を返す 6 つ）はヒープの機能 ID で照らし、`create_heap` と `place_buffer` は用途も照らす（TASK-1817 のポインタ）。
 //!
-//! ここで照らさないもの: mesh の描画 4 つ・`begin_pipeline_statistics_query`・`PipelineStatistics` の query set の作成は、中の device へそのまま渡す（`crates/contract` の背後実装は `Unsupported` を返す）。`dispatch_threads_ex`・`pipeline_max_threads` も中の device へそのまま渡す（`crates/contract` の背後実装はどちらも断る）。作成の指定・dispatch の指定の値も中の device へそのまま渡す（どの操作も既定の本体は断る）。`BindingOps` の 3 操作も、記述子の値を中の device へそのまま渡す。描画パイプラインの記述子は、成果物の種類のほかの欄（`cache`・`multiview_mask` など）を中の device へそのまま渡す。`NativeKernelOps::run` が要る機能は、中の device が走らせる前に自分の `query_ex` で照らす。
-//! mesh の描画・統計の問合せ・この 2 つの操作・指定を受ける操作のどれかを実行できる背後実装を足すときは、ここに照らしを足す。
+//! ここで照らさないもの: mesh の描画 4 つ・`begin_pipeline_statistics_query`・`PipelineStatistics` の query set の作成は、中の device へそのまま渡す（`crates/contract` の背後実装は `Unsupported` を返す）。作成の指定・dispatch の指定の値も中の device へそのまま渡す（どの操作も既定の本体は断る）。`BindingOps` の 3 操作も、記述子の値を中の device へそのまま渡す。描画パイプラインの記述子は、成果物の種類のほかの欄（`cache`・`multiview_mask` など）を中の device へそのまま渡す。`NativeKernelOps::run` が要る機能は、中の device が走らせる前に自分の `query_ex` で照らす。
+//! mesh の描画・統計の問合せ・指定を受ける操作のどれかを実行できる背後実装を足すときは、ここに照らしを足す。
 //!
 //! 列の追加: `create_queue` は鍵 `cap:MULTI_QUEUE` に照らし、旗の下では `Unsupported`。旗の無い device の追加の列の操作は、既定の列と同じ照らしを通る（TASK-326 のポインタ）。
 
