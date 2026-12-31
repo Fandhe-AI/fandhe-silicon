@@ -82,6 +82,38 @@ impl QuerySet {
     ///     s.destroy(ops);
     /// }
     /// ```
+    ///
+    /// 破棄した後は、読み出しにも記録にも使えない。
+    ///
+    /// ```compile_fail,E0382
+    /// use fandhe_silicon_core::query_set::QuerySetOps;
+    /// use fandhe_silicon_upper::QuerySet;
+    ///
+    /// fn probe(ops: &dyn QuerySetOps, s: QuerySet) {
+    ///     s.destroy(ops);
+    ///     let _ = s.count();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0382
+    /// use fandhe_silicon_core::query_set::QuerySetOps;
+    /// use fandhe_silicon_upper::{CommandEncoder, QuerySet};
+    ///
+    /// fn probe(ops: &dyn QuerySetOps, s: QuerySet, encoder: &mut CommandEncoder<'_>) {
+    ///     s.destroy(ops);
+    ///     let _ = encoder.write_timestamp(ops, &s, 0);
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0382
+    /// use fandhe_silicon_core::query_set::QuerySetOps;
+    /// use fandhe_silicon_upper::{Buffer, CommandEncoder, QuerySet};
+    ///
+    /// fn probe(ops: &dyn QuerySetOps, s: QuerySet, encoder: &mut CommandEncoder<'_>, dst: &Buffer) {
+    ///     s.destroy(ops);
+    ///     let _ = encoder.resolve_query_set(ops, &s, 0, 1, dst, 0);
+    /// }
+    /// ```
     pub fn destroy(self, query_sets: &dyn QuerySetOps) {
         query_sets.destroy(self.handle);
     }
