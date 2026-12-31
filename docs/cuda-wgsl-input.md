@@ -88,7 +88,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 投入の照らしと、渡さない束縛
 
-`dispatch_ex`・`dispatch_with_attributes`・`dispatch_indirect_ex` が通る `record_dispatch` は、パイプラインの `wgsl` を `check_dispatch_record` に渡す。
+`dispatch_ex`・`dispatch_with_attributes`・`dispatch_indirect_ex`・`dispatch_threads_ex` が通る `record_dispatch` は、パイプラインの `wgsl` を `check_dispatch_record` に渡す。
 `check_dispatch_record` は、`wgsl` の番号（下の `wgsl_buffer_slots`）で記録を組み立て、最後に `check_wgsl_dispatch` で照らす（[大きさ・整列・スレッド数の照らし](./wgsl-cuda-c.md)）。
 
 - 束縛と定数の slot の照らしは、配置の `slots` の全部に対して行う
