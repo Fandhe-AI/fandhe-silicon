@@ -8,7 +8,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ---- |
 | ファイル | `crates/core/src/wgsl/` の `program.rs`（検証から変換へ渡す材料）・`cuda_c.rs`（型の宣言・関数・入口・モジュールの `var`・名前・文・上限）・`cuda_c_expr.rs`（値と場所・演算・定数・呼び出し・組み込み関数・型の構築と変換・代入・バッファ・組み込み値）・`dialect.rs`（組み立てから分けた字句。添字と長さの整数の型と繰り返しの回数・小数と `i32` のリテラル・型の変換・まとまりの初期化・数学の関数・バッファの読み書き・実行時の添字で選ぶ左辺・ポインタと参照の型・関数の宣言の頭・組み込み値の綴り）。試験は `cuda_c_tests.rs` |
 | 共用 | 文と式の組み立ては [MSL への変換](./wgsl-msl.md)・[GLSL への変換](./wgsl-glsl.md) と同じ |
-| 公開 | 背後実装だけが使う `__backend_translate_cuda_c`（`#[doc(hidden)]`）。feature `wgsl` の裏 |
+| 公開 | 背後実装だけが使う `__backend_translate_cuda_c` と、下の「総数の外のスレッドが戻る形」の `__backend_translate_cuda_c_with_thread_bounds`（どちらも `#[doc(hidden)]`）。feature `wgsl` の裏 |
 | 呼び出し元 | CUDA の背後実装の `translate_to_cuda_c` と試験 |
 | 入力と出力 | `ValidatedCompute` を受け、CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句で、入力の綴りと位置を持たない |
 
@@ -19,6 +19,24 @@ private spec 側の記録に従う（ポインタのみ）。
 - 利用者の関数は `static __device__ <返り値の型> f<宣言の添字>(...)`。仮引数は、その関数と呼ぶ先が使うバッファのポインタ、長さ、`var<private>` の参照（`T& p<宣言の添字>`）、値の引数（`const T v<番号>`）の順
 - 入口の名前は、`[A-Za-z][A-Za-z0-9_]*` の形で、`__` を含まず、`T` か `f` の後が数字だけの綴りではなく、予約の一覧に無ければそのまま。ほかは `wgsl_entry`
 - 入力の綴りのうち出力に入るのは、この入口の名前だけ。型は `T<番号>`、ベクトルの成分・行列の列・構造体のメンバーは `m<位置>`、配列は `e`、局所の値は `v<番号>`、一時の変数は `t<番号>`
+
+## 総数の外のスレッドが戻る形（TASK-2070）
+
+`__backend_translate_cuda_c_with_thread_bounds` の出力。バッファの無い空の `add_one` は次になる。
+
+```text
+extern "C" __global__ void add_one(unsigned long long g0, unsigned long long g1, unsigned long long g2) {
+  if ((unsigned long long)blockIdx.x * blockDim.x + threadIdx.x >= g0 || (unsigned long long)blockIdx.y * blockDim.y + threadIdx.y >= g1 || (unsigned long long)blockIdx.z * blockDim.z + threadIdx.z >= g2) return;
+}
+```
+
+| 試験（`cuda_c_tests.rs`） | 照らすこと |
+| ---- | ---------- |
+| `threads_outside_the_totals_return_first` | 上の全文と、バッファ 2 つと `var<private>` のある入口の全文 |
+| `only_the_totals_and_the_return_are_added` | `g0`〜`g2` と `if` の行を消すと `__backend_translate_cuda_c` の出力になる |
+| `kernels_that_depend_on_other_threads_are_not_marked` | 「受けるもの」に無い語を、2 つの口が同じ句で断る |
+
+返り値の `__BackendThreadBoundedCudaC` は、ソース・入口の名前と、`if` の行を書いたかの `skips_threads_outside` を持つ。
 
 ## CUDA の背後実装とのつなぎ
 

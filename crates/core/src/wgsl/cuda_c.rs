@@ -1,4 +1,5 @@
-//! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。背後実装へは `__backend_translate_cuda_c` だけを渡す。
+//! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。背後実装へは `__backend_translate_cuda_c` と
+//! `__backend_translate_cuda_c_with_thread_bounds` だけを渡す。
 //! 組み立ては MSL の出力（`msl`）・GLSL の出力（`glsl`）と共通で、組み立てから分けた字句は `dialect` から引く。
 //!
 //! 出力は型の宣言、利用者の関数（参照先が先）、入口の順に並ぶ。
@@ -233,6 +234,10 @@ pub(super) struct Translator<'t, 'c> {
     pub(super) out: Output,
     /// 真なら添字の比較を `if` の条件に出し、偽なら最後の位置で頭打ちにした添字を出す。
     pub(super) bounds_checks: bool,
+    /// 真なら、CUDA C の入口に総数の仮引数と、総数の外のスレッドが戻る文を足す。
+    thread_bounds: bool,
+    /// 総数の外のスレッドが戻る文を書いた。書いた所だけが真にする。
+    skips_threads_outside: bool,
     /// 次の一時の変数の番号。
     pub(super) temporaries: u32,
     jump: Jump,
@@ -295,6 +300,31 @@ pub fn __backend_translate_cuda_c(
     translate(validated, bounds_checks).map(|c| (c.source, c.entry_point))
 }
 
+/// `__backend_translate_cuda_c_with_thread_bounds` の返り値。背後実装だけが使う。
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct __BackendThreadBoundedCudaC {
+    /// CUDA C のソース。
+    pub source: String,
+    /// `source` に書いた入口の名前。
+    pub entry_point: String,
+    /// 真なら、番号が総数の外のスレッドは、入口の最初の文で戻る。
+    pub skips_threads_outside: bool,
+}
+
+/// 背後実装だけが使う。走らせるスレッドの数を `g0`（x）・`g1`（y）・`g2`（z）で受ける入口を持つ CUDA C にする。
+///
+/// 呼び出し側は `n<番号>` に続けて `g0`・`g1`・`g2` を渡す。`g0` が 5 なら、x の番号が 5 から先のスレッドは何も書かずに終わる。
+/// `__backend_translate_cuda_c` の出力とは、この 3 つと `if (…) return;` の 1 行だけが違い、断るときの句は同じ。
+#[doc(hidden)]
+pub fn __backend_translate_cuda_c_with_thread_bounds(
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+    let limits = (MAX_STEPS, MAX_SOURCE_BYTES);
+    translate_parts(Dialect::CudaC, &[], validated, bounds_checks, true, limits)
+}
+
 /// 検証を通した入口点を、既定の上限で CUDA C にする。
 pub(super) fn translate(
     validated: &ValidatedCompute,
@@ -343,6 +373,22 @@ pub(super) fn translate_limited(
     steps: u64,
     bytes: usize,
 ) -> Result<(String, String), &'static str> {
+    let limits = (steps, bytes);
+    translate_parts(dialect, header, validated, bounds_checks, false, limits)
+        .map(|c| (c.source, c.entry_point))
+}
+
+/// 組み立ての本体。`thread_bounds` は、CUDA C の入口に総数の仮引数と、総数の外のスレッドが戻る文を足すか。
+/// `limits` は手数の上限と、出力の大きさの上限。
+fn translate_parts(
+    dialect: Dialect,
+    header: &[String],
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+    thread_bounds: bool,
+    limits: (u64, usize),
+) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+    let (steps, bytes) = limits;
     let program = validated.program();
     let (unit, source, resolution) = program.module.parts();
     let evaluator = ConstEvaluator::new(unit, source, resolution).with_override_values();
@@ -374,6 +420,8 @@ pub(super) fn translate_limited(
         },
         temporaries: 0,
         bounds_checks,
+        thread_bounds,
+        skips_threads_outside: false,
         jump: Jump::default(),
         hoisted: BTreeSet::new(),
         pointers: HashMap::new(),
@@ -400,7 +448,11 @@ pub(super) fn translate_limited(
     translator.entry(program.entry, name, validated, &program.variables)?;
     let mut source = translator.out.types;
     source.push_str(&translator.out.text);
-    Ok((source, name.to_string()))
+    Ok(__BackendThreadBoundedCudaC {
+        source,
+        entry_point: name.to_string(),
+        skips_threads_outside: translator.skips_threads_outside,
+    })
 }
 
 impl<'t> Translator<'t, '_> {
@@ -768,7 +820,7 @@ impl<'t> Translator<'t, '_> {
         self.out.line("}")
     }
 
-    /// 入口の関数。`var<private>` は宣言の順に先頭で初期値を入れる。
+    /// 入口の関数。`var<private>` は宣言の順に先頭で初期値を入れる。総数の外のスレッドが戻る文は、その前に置く。
     fn entry(
         &mut self,
         number: u32,
@@ -784,11 +836,26 @@ impl<'t> Translator<'t, '_> {
         self.pointers.clear();
         self.inputs(function)?;
         self.signature(name, validated)?;
+        self.return_outside_threads()?;
         for &variable in variables {
             self.private(variable)?;
         }
         self.statements(&function.body.statements)?;
         self.out.line("}")
+    }
+
+    /// `thread_bounds` のとき、番号が総数の外のスレッドが戻る文を書く。積と和は 64 ビットで計算する。
+    fn return_outside_threads(&mut self) -> Result<(), &'static str> {
+        if !self.thread_bounds {
+            return Ok(());
+        }
+        let wide = self.dialect.wide();
+        let outside = [('x', 0), ('y', 1), ('z', 2)]
+            .map(|(a, g)| format!("({wide})blockIdx.{a} * blockDim.{a} + threadIdx.{a} >= g{g}"));
+        self.out
+            .line(&format!("  if ({}) return;", outside.join(" || ")))?;
+        self.skips_threads_outside = true;
+        Ok(())
     }
 
     fn private(&mut self, number: u32) -> Result<(), &'static str> {
@@ -830,7 +897,7 @@ impl<'t> Translator<'t, '_> {
         Input::named(name).ok_or(UNSUPPORTED_INPUT)
     }
 
-    /// 入口の宣言の行。CUDA C の仮引数はポインタ `b<番号>` の列と長さ `n<番号>` の列。
+    /// 入口の宣言の行。CUDA C の仮引数はポインタ `b<番号>` の列と長さ `n<番号>` の列。`thread_bounds` なら軸ごとの総数 `g<軸>` が続く。
     fn signature(&mut self, name: &str, validated: &ValidatedCompute) -> Result<(), &'static str> {
         match self.dialect {
             Dialect::CudaC => {}
@@ -846,7 +913,9 @@ impl<'t> Translator<'t, '_> {
         let lengths = buffers
             .iter()
             .map(|b| format!("{} n{}", self.dialect.wide(), b.binding.binding));
-        let parameters: Vec<String> = pointers.chain(lengths).collect();
+        let axes = if self.thread_bounds { 0..3 } else { 0..0 };
+        let totals = axes.map(|g| format!("{} g{g}", self.dialect.wide()));
+        let parameters: Vec<String> = pointers.chain(lengths).chain(totals).collect();
         self.out.line(&format!(
             "extern \"C\" __global__ void {name}({}) {{",
             parameters.join(", ")
