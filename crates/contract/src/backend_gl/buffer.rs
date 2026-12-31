@@ -33,10 +33,6 @@ pub(super) enum Target {
     /// `GL_DRAW_INDIRECT_BUFFER`。用途の遷移の barrier の間だけ束縛する。
     DrawIndirect = 0x8F3F,
     /// `GL_DISPATCH_INDIRECT_BUFFER`。用途からは選ばない。間接の dispatch が数を読む間だけ束縛する。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "indirect dispatch has no caller in product code")
-    )]
     DispatchIndirect = 0x90EE,
     /// `GL_PIXEL_PACK_BUFFER`。扱いは `DrawIndirect` と同じ。
     PixelPack = 0x88EB,
