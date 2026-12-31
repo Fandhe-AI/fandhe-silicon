@@ -24,7 +24,7 @@ const BAD_TYPE: &str = "workgroup_size argument must be an i32 or u32 integer";
 const NOT_CONSTANT: &str = "workgroup_size argument must be a constant or override expression";
 const OUT_OF_RANGE: &str = "workgroup_size argument is out of range";
 const OUT_OF_RANGE_RESOLVED: &str = "workgroup_size argument with override values is out of range";
-const FOREIGN_ENTRY: &str = "entry point does not belong to this module";
+pub(super) const FOREIGN_ENTRY: &str = "entry point does not belong to this module";
 
 /// 大きさを持つ段の関数なら `@workgroup_size` の引数。
 fn workgroup_arguments<'f>(function: &'f FunctionDecl, source: &str) -> Option<&'f [Expression]> {

@@ -20,6 +20,7 @@
 //! [`validate_compute`] は compute の入口点 1 つ分を検証し、通ったときだけ [`ValidatedCompute`] を返す。
 //! [`ValidatedCompute::storage_buffers`] は届く storage のバッファごとの最小の大きさと整列（[`WgslBufferLayout`]）を返す。
 //! [`resolve_render_entry`] は段（[`RenderStage`]）ごとに描画の入口点を 1 つ選び、[`RenderEntry`] を返す。
+//! [`check_stage_interface`] は選んだ前段の出力とフラグメントの入力を `@location` の番号ごとに突き合わせる。
 //! [`compile_diagnostics`] は compute の入口点 1 つ分を検証し、拒否の診断の一覧を返す（通れば空）。
 //! `cuda_c`・`cuda_c_expr` は検証を通した compute の入口点を CUDA C の文字列にする（背後実装へは `__backend_translate_cuda_c` だけを渡す。受けない文・式・型は断る）。
 //! `msl` は同じ組み立てで MSL の文字列にする（背後実装へは `__backend_translate_msl` と `__BACKEND_MSL_TRANSLATOR_VERSION` だけを渡す）。`dialect` は、出力のうち組み立てから分けた字句を持つ。
@@ -63,6 +64,7 @@ mod reachable;
 mod render_entry;
 mod resolve;
 pub mod span;
+mod stage_interface;
 mod stage_io;
 mod type_rules;
 mod typecheck;
@@ -115,6 +117,7 @@ pub use msl::{__BACKEND_MSL_TRANSLATOR_VERSION, __backend_translate_msl};
 pub use override_expressions::{OverrideEvaluation, resolve_override_expressions};
 pub use override_values::{OverrideValue, resolve_overrides};
 pub use render_entry::{RenderEntry, RenderStage, resolve_render_entry};
+pub use stage_interface::check_stage_interface;
 pub use stage_io::{
     BuiltinValueUse, Interpolation, InterpolationSampling, InterpolationUse, PlainType,
     StageIoDirection, StageIoType, check_builtin_value, check_interpolation,

@@ -86,13 +86,18 @@ fn fail(message: &'static str, span: Span) -> RuleFailure {
     RuleFailure::Semantic(SemanticError::new(message, span))
 }
 
-fn find<'x>(attributes: &'x [Attribute], source: &str, name: &str) -> Option<&'x Attribute> {
+pub(super) fn find<'x>(
+    attributes: &'x [Attribute],
+    source: &str,
+    name: &str,
+) -> Option<&'x Attribute> {
     attributes
         .iter()
         .find(|a| a.name.text(source) == Some(name))
 }
 
-fn plain_of(ty: &Type) -> Option<PlainType> {
+/// 具体の成分のスカラー・ベクトル・行列なら、その型。
+pub(super) fn plain_of(ty: &Type) -> Option<PlainType> {
     let vector = |size: VectorSize| match size {
         VectorSize::Two => 2,
         VectorSize::Three => 3,
