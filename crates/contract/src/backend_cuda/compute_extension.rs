@@ -246,7 +246,7 @@ pub(super) enum DynamicMemoryLimit {
 /// パイプラインの動的な共有メモリの上限を決める。
 ///
 /// `static_bytes` は関数が静的に使う量の読み取りの結果で、1 ブロックの上限からその分を引く。1 バイト以上の宣言は宣言つきの上限に
-/// 照らし、残りを超えれば `InvalidArgument`。宣言が無いときと 0 バイトの宣言は、関数の属性を設定しないので既定の上限に照らし、
+/// 照らし、残りを超えるときと、宣言つきの上限が無いときは `InvalidArgument`。宣言が無いときと 0 バイトの宣言は、関数の属性を設定しないので既定の上限に照らし、
 /// 静的な量だけで超えても作成は失敗させず、記録の時点に断る値を返す。
 ///
 /// 静的な量の読み取りの失敗は、宣言があればそのまま返す。宣言が無ければ、`DeviceLost` のほかは記録の時点に照らす値にする。
@@ -273,9 +273,12 @@ pub(super) fn dynamic_memory_limit(
             },
         });
     };
-    let max = limits
-        .opt_in_bytes
-        .map_or(0, |bytes| bytes.saturating_sub(static_bytes));
+    let Some(opt_in_bytes) = limits.opt_in_bytes else {
+        return Err(ContractError::InvalidArgument(format!(
+            "create_pipeline_with_group_memory: {declared} bytes of dynamic group memory cannot be declared because the device has no usable opt-in limit"
+        )));
+    };
+    let max = opt_in_bytes.saturating_sub(static_bytes);
     if declared > max {
         return Err(ContractError::InvalidArgument(format!(
             "create_pipeline_with_group_memory: {declared} bytes of dynamic group memory exceed the limit of {max}"
@@ -533,7 +536,17 @@ mod tests {
         // 宣言つきの上限を読めていない device では、1 バイト以上の宣言を受けない。宣言なしは変わらない。
         let default_only = |declared| dynamic_memory_limit(declared, Ok(0), DEFAULT_ONLY);
         assert_eq!(default_only(None), Ok(Bytes(48 * KIB)));
-        assert!(is_invalid(default_only(Some(1))));
+        // 静的な量を引いた残りが 0 のときとは違う文で断る。
+        let refused = |text: &str| {
+            Err(ContractError::InvalidArgument(format!(
+                "create_pipeline_with_group_memory: 1 bytes of dynamic group memory {text}"
+            )))
+        };
+        assert_eq!(
+            default_only(Some(1)),
+            refused("cannot be declared because the device has no usable opt-in limit")
+        );
+        assert_eq!(limit(Some(1), 227 * K), refused("exceed the limit of 0"));
         // 静的な量を読めないとき、宣言なしの作成は通り、宣言つきの作成は読み取りの失敗を返す。
         let failure = backend_failure("cuFuncGetAttribute", "x");
         let unread = |declared| dynamic_memory_limit(declared, Err(failure.clone()), LIMITS);

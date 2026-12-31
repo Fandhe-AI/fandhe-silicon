@@ -125,9 +125,54 @@ fn static_memory_source(bytes: u64) -> String {
     )
 }
 
+/// driver がモジュールの読み込みか関数の取得で、カーネルを原因として断った失敗か。
+fn driver_rejected_the_kernel(error: &ContractError) -> bool {
+    let ContractError::ArtifactRejected { kind, reason } = error else {
+        return false;
+    };
+    [
+        ("module", "cuModuleLoadData: "),
+        ("function", "cuModuleGetFunction: "),
+    ]
+    .iter()
+    .any(|(k, call)| kind == k && reason.starts_with(call))
+}
+
+/// 自前の照らし・能力の不足・ロスト・ほかの失敗は、driver がカーネルを断った失敗に数えない。device に触らない。
+#[test]
+fn only_a_kernel_rejection_by_the_driver_counts_as_one() {
+    let artifact = |kind, call| artifact_failure(kind, call, true, "x");
+    assert!(driver_rejected_the_kernel(&artifact(
+        "module",
+        "cuModuleLoadData"
+    )));
+    assert!(driver_rejected_the_kernel(&artifact(
+        "function",
+        "cuModuleGetFunction"
+    )));
+    for error in [
+        ContractError::InvalidArgument("cuModuleLoadData: x".into()),
+        ContractError::DeviceLost { generation: 1 },
+        ContractError::CapabilityInsufficient {
+            feature: DYNAMIC_SHARED_MEMORY_OPT_IN,
+            required: CapabilityLevel::S1,
+            actual: CapabilityLevel::S0,
+        },
+        artifact_failure("module", "cuModuleLoadData", false, "x"),
+        artifact("cuda-c", "nvrtcCompileProgram"),
+        // 入口が無いことを、driver を呼ぶ前に確かめた断り。
+        ContractError::ArtifactRejected {
+            kind: "function",
+            reason: "x".into(),
+        },
+    ] {
+        assert!(!driver_rejected_the_kernel(&error), "{error:?}");
+    }
+}
+
 // TASK-2064
 /// 静的な量が既定の上限ちょうどのカーネルは走り、4 バイト超えるカーネルは、宣言が無くても 0 バイトの宣言でも記録の前に断られる。
-/// 超えるカーネルの作成を driver が断る device では、記録まで進まないことを出力の 1 行に出す。
+/// 超えるカーネルの作成を driver が断る device では、記録まで進まないことを出力の 1 行に出す。ほかの失敗は受けない。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn static_memory_over_the_default_limit_is_rejected_before_recording() {
@@ -172,6 +217,7 @@ fn static_memory_over_the_default_limit_is_rejected_before_recording() {
                 println!("static memory over the limit ({declared:?}): rejected when recording");
             }
             Err(e) => {
+                assert!(driver_rejected_the_kernel(&e), "{declared:?} {e:?}");
                 println!(
                     "static memory over the limit ({declared:?}): rejected at creation: {e:?}"
                 );
