@@ -2,7 +2,7 @@
 //!
 //! `tests/wgsl_extension_acceptance.rs` と `tests/backend_metal_wgsl_extensions.rs` が
 //! `mod wgsl_extension_sources;` で取り込む。
-//! どのソースも compute の入口点 [`ENTRY`] を持ち、束縛は入口点から届かない。
+//! どのソースも compute の入口点 [`ENTRY`] を持つ。束縛が入口点から届くのは [`REACHED_BINDING_ARRAY_SOURCES`] だけ。
 
 use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery, FeatureId};
 use fandhe_silicon_core::error::UnsupportedReason;
@@ -170,6 +170,36 @@ pub const BINDING_ARRAY_SOURCES: [(BindingArrayElement, &str); 5] = [
         "enable wgpu_binding_array;\nenable wgpu_ray_query;\n\
         @group(0) @binding(0) var t: binding_array<acceleration_structure, 4>;\n\
         @compute @workgroup_size(1) fn k() {}",
+    ),
+];
+
+/// 入口点から届く `binding_array` の変数 `t` 1 つを、種類ごとに持つソース。
+///
+/// 加速構造の行は持たない。
+pub const REACHED_BINDING_ARRAY_SOURCES: [(BindingArrayElement, &str); 4] = [
+    (
+        BindingArrayElement::SampledTexture,
+        "enable wgpu_binding_array;\n\
+        @group(0) @binding(0) var t: binding_array<texture_2d<f32>, 4>;\n\
+        @compute @workgroup_size(1) fn k() { _ = textureLoad(t[0], vec2u(0), 0); }",
+    ),
+    (
+        BindingArrayElement::StorageTexture,
+        "enable wgpu_binding_array;\n\
+        @group(0) @binding(0) var t: binding_array<texture_storage_2d<rgba8unorm, write>, 4>;\n\
+        @compute @workgroup_size(1) fn k() { textureStore(t[0], vec2u(0), vec4f()); }",
+    ),
+    (
+        BindingArrayElement::UniformBuffer,
+        "enable wgpu_binding_array;\n\
+        @group(0) @binding(0) var<uniform> t: binding_array<texture_2d<f32>, 4>;\n\
+        @compute @workgroup_size(1) fn k() { _ = textureLoad(t[0], vec2u(0), 0); }",
+    ),
+    (
+        BindingArrayElement::StorageBuffer,
+        "enable wgpu_binding_array;\n\
+        @group(0) @binding(0) var<storage, read> t: binding_array<texture_2d<f32>, 4>;\n\
+        @compute @workgroup_size(1) fn k() { _ = textureLoad(t[0], vec2u(0), 0); }",
     ),
 ];
 
