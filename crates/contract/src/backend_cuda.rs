@@ -259,8 +259,8 @@ use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout, CacheKey,
     CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, CudaCOptions, CudaDefine,
     FunctionConstantValue, GpuTiming, ImportedSemaphoreHandle, OperandSpec, PipelineHandle,
-    PipelineInput, QUERY_SIZE, SubmitToken, ThreadgroupMemory, required_bytes,
-    validate_constant_alignment, validate_declared_operands,
+    PipelineInput, QUERY_SIZE, SubmitToken, ThreadgroupLimits, ThreadgroupMemory, required_bytes,
+    validate_constant_alignment, validate_declared_operands, validate_threadgroup,
 };
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
@@ -4189,6 +4189,27 @@ fn check_dispatch_dims(
         ));
     }
     Ok(())
+}
+
+/// dispatch の 1 グループの大きさを、device の上限に照らす。device に触らない（TASK-2064）。
+///
+/// 照らしは共通の `validate_threadgroup` で、順は 0、軸ごとの上限、積のあふれと上限。`InvalidArgument` の文に
+/// `dispatch_ex: ` を前置する。共有メモリはここでは照らさないので、空の列と、上限なしに当たる値を渡す。
+fn check_threadgroup_size(
+    threads_per_threadgroup: [u32; 3],
+    limits: &WorkgroupLimits,
+) -> Result<(), ContractError> {
+    let limits = ThreadgroupLimits {
+        max_threads: limits.size,
+        max_total_threads: u64::from(limits.invocations),
+        max_memory_bytes: u64::MAX,
+    };
+    validate_threadgroup(threads_per_threadgroup, &[], 0, &limits).map_err(|e| match e {
+        ContractError::InvalidArgument(msg) => {
+            ContractError::InvalidArgument(format!("dispatch_ex: {msg}"))
+        }
+        other => other,
+    })
 }
 
 /// `dispatch_ex` の定数の長さが、1 件ずつ 4 の倍数かを照らす。device に触らない。
@@ -11160,6 +11181,7 @@ impl CudaDevice {
     /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリの合計と、
     /// `Wgsl` から作ったパイプラインだけスレッド数・共有メモリ・束縛の整列と大きさ（`check_dispatch_record`・`check_wgsl_dispatch`）、
     /// 1 グループのスレッド数の積とパイプラインの最大（`check_threads_per_group`）、
+    /// 1 グループの大きさの 0 と device の上限（`check_threadgroup_size`）、
     /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`）、最後にパイプラインの印が持つ能力の要求の当て直し
     /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
     /// `size` がバッファを指すときは、その存在（device・世代・表・大きさ）を束縛の存在の後に、用途（`INDIRECT`）を束縛の用途の後に照らし、
@@ -11267,6 +11289,7 @@ impl CudaDevice {
             &memory,
         )?;
         compute_extension::check_threads_per_group(threads_per_threadgroup, max_threads)?;
+        check_threadgroup_size(threads_per_threadgroup, &self.workgroup_limits)?;
         compute_extension::check_dynamic_memory(record.shared_mem_bytes, dynamic_memory_limit)?;
         check_requirements(self, pipeline.__backend_requirements())?;
         if let DispatchSize::Direct { dims, attributes } = size
@@ -27093,6 +27116,86 @@ mod dispatch_check_tests {
                 "dispatch_dims exceeds the limit",
             );
         }
+    }
+
+    /// 1 グループの大きさの上限。軸ごとの値も、積の上限との関係も、どれも違う値にする。
+    const GROUP: WorkgroupLimits = WorkgroupLimits {
+        invocations: 1000,
+        size: [900, 800, 64],
+    };
+
+    // TASK-2064
+    /// 軸ごとの上限と積の上限のちょうどまでは通る。
+    #[test]
+    fn a_threadgroup_passes_up_to_every_device_limit() {
+        for threads in [
+            [1, 1, 1],
+            [900, 1, 1],
+            [1, 800, 1],
+            [1, 1, 64],
+            [10, 10, 10],
+            [500, 2, 1],
+        ] {
+            assert_eq!(
+                check_threadgroup_size(threads, &GROUP),
+                Ok(()),
+                "{threads:?}"
+            );
+        }
+        let widest = WorkgroupLimits {
+            invocations: u32::MAX,
+            size: [u32::MAX; 3],
+        };
+        assert_eq!(check_threadgroup_size([1, u32::MAX, 1], &widest), Ok(()));
+    }
+
+    // TASK-2064
+    /// 0、軸ごとの上限、積の上限、積のあふれの順に照らし、最初に当たった文を返す。
+    #[test]
+    fn a_threadgroup_outside_a_device_limit_is_rejected_in_order() {
+        let zero =
+            |t: [u32; 3]| format!("dispatch_ex: threads_per_threadgroup {t:?} contains zero");
+        for threads in [
+            [0, 1, 1],
+            [1, 0, 1],
+            [1, 1, 0],
+            [0; 3],
+            [0, 801, 65],
+            [901, 1, 0],
+            [u32::MAX, u32::MAX, 0],
+        ] {
+            assert_invalid(check_threadgroup_size(threads, &GROUP), &zero(threads));
+        }
+        for threads in [
+            [901, 1, 1],
+            [1, 801, 1],
+            [1, 1, 65],
+            [900, 800, 65],
+            [u32::MAX; 3],
+        ] {
+            let expected = format!(
+                "dispatch_ex: threads_per_threadgroup {threads:?} exceeds the limit [900, 800, 64]"
+            );
+            assert_invalid(check_threadgroup_size(threads, &GROUP), &expected);
+        }
+        for (threads, total) in [
+            ([143, 7, 1], 1001),
+            ([501, 2, 1], 1002),
+            ([900, 800, 64], 46_080_000),
+        ] {
+            let expected = format!(
+                "dispatch_ex: threads_per_threadgroup {threads:?} has {total} threads, over the limit 1000"
+            );
+            assert_invalid(check_threadgroup_size(threads, &GROUP), &expected);
+        }
+        let widest = WorkgroupLimits {
+            invocations: u32::MAX,
+            size: [u32::MAX; 3],
+        };
+        assert_invalid(
+            check_threadgroup_size([u32::MAX; 3], &widest),
+            "dispatch_ex: threads_per_threadgroup [4294967295, 4294967295, 4294967295] overflows the total thread count",
+        );
     }
 }
 

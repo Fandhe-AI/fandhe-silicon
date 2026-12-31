@@ -22,7 +22,9 @@
 
 - 照らす順は、各関数の rustdoc の `# Errors` 節にある。
 - 上限と宣言の値は呼び手が渡す。能力は問い合わせず、成果物から値を読むこともしない。
-- `validate_constant_alignment` は、CUDA と Metal の背後実装の `dispatch_ex` が呼ぶ。ほかの関数は、背後実装の `dispatch_ex`・`CommandQueue::dispatch_checked` からは呼ばれていない。
+- `validate_constant_alignment` は、CUDA と Metal の背後実装の `dispatch_ex` が呼ぶ。
+- `validate_threadgroup` は、CUDA の `record_dispatch` が `check_threadgroup_size` を通して呼ぶ。渡すのは大きさと device の上限で、共有メモリは空の列を渡すので照らさない。
+- ほかの関数は、背後実装の `dispatch_ex`・`CommandQueue::dispatch_checked` からは呼ばれていない。
 
 ## dry run の入口
 
@@ -95,7 +97,9 @@
 
 記録の行の欄は、`queue.dispatch_threads_ex` が `queue.dispatch_ex` と同じ（`x`・`y`・`z` はスレッドの総数）、`compute.pipeline_max_threads` が `pipeline`。旗 `STRICT_WEBGPU_COMPLIANCE` を持たせた `ScopedDevice` は、機能 ID `cap:DISPATCH_THREADS`・`cap:PIPELINE_MAX_THREADS`（`thread_dispatch_key`）で照らし、どちらも拒む。
 
-CUDA の `record_dispatch` は `check_threads_per_group` で `threads_per_threadgroup` の 3 軸の積を `pipeline_max_threads` の値と比べ、大きければ `InvalidArgument` を返す。拒否は記録先を変えない。能力の問合せは、`cap:PIPELINE_MAX_THREADS`・`cap:DISPATCH_THREADS` を提供、`cap:DISPATCH_THREADS_NON_MULTIPLE` を非対応で返す。
+CUDA の `record_dispatch` は `check_threads_per_group` で `threads_per_threadgroup` の 3 軸の積を `pipeline_max_threads` の値と比べ、大きければ `InvalidArgument` を返す。続けて `check_threadgroup_size` が、0 を含むこと、device の軸ごとの上限、積の上限の順に照らし、外れれば `InvalidArgument` を返す。`dispatch_ex`・`dispatch_threads_ex`・`dispatch_indirect_ex`・`dispatch_with_attributes` は、どれもここを通る。拒否は記録先を変えない。
+
+能力の問合せは、`cap:PIPELINE_MAX_THREADS`・`cap:DISPATCH_THREADS` を提供、`cap:DISPATCH_THREADS_NON_MULTIPLE` を非対応で返す。
 
 CUDA の `dispatch_threads_ex` は、次の順で照らす。拒否は記録先を変えない。
 
@@ -162,6 +166,9 @@ CUDA の `dispatch_threads_ex` は、次の順で照らす。拒否は記録先�
 | `the_compute_extension_keys_answer_on_a_device` | `crates/contract/tests/backend_cuda_dispatch_threads.rs` | 行の無い拡張の鍵と 3 つの機能 ID の答え。device が要るので `#[ignore]` |
 | `a_threadgroup_of_exactly_the_maximum_runs_and_one_more_is_rejected` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 最大ちょうどの投入の結果と、1 つ超えた拒否。device が要るので `#[ignore]` |
 | `a_thread_grid_runs_each_cuda_c_thread_once`・`a_thread_grid_runs_each_wgsl_thread_once` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 倍数の総数の投入で、各スレッドが 1 回ずつ書く。device が要るので `#[ignore]` |
+| `a_threadgroup_passes_up_to_every_device_limit`・`a_threadgroup_outside_a_device_limit_is_rejected_in_order` | `crates/contract/src/backend_cuda.rs` | CUDA の 1 グループの大きさの、上限ちょうど・0・軸ごとの超過・積の超過・積のあふれと、返す文の順。device に触らない |
+| `every_dispatch_goes_through_the_one_record_function`・`the_threadgroup_size_is_checked_once_with_the_device_limits` | `crates/contract/tests/backend_cuda_threadgroup_limits_source.rs` | 4 つの操作が `record_dispatch` を通ることと、照らしの回数・位置・渡す上限（ソースの字句。device に触らない） |
+| `a_threadgroup_outside_the_device_limits_is_rejected_on_every_path` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 3 つの操作で、0 と上限の外の大きさが断られて記録が増えない。軸の上限ちょうどは記録される。device が要るので `#[ignore]` |
 | `the_counting_wgsl_sources_are_translated` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 上の WGSL のソースが変換を通る。device に触らない |
 
 dispatch を走らせる試験が単体試験の側にあるのは、`DISPATCH_EXECUTION_ENABLED` が単体試験のビルドだけで開くため。

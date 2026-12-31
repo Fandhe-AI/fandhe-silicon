@@ -1,6 +1,6 @@
 //! compute の起動の前に、定数の長さ・スレッドグループの大きさ・共有メモリ・間接の引数を照らす純粋関数。
 //!
-//! どれも状態を持たず、入力を変えない。背後実装の記録の口が呼ぶのは `validate_constant_alignment` だけ。
+//! どれも状態を持たず、入力を変えない。背後実装の記録の口が呼ぶのは `validate_constant_alignment` と `validate_threadgroup`。
 //! 対応づけ: TASK-2040（ポインタのみ）。
 
 use super::{ConstantBinding, ThreadgroupMemory};

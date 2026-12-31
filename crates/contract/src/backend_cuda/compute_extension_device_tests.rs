@@ -690,6 +690,88 @@ fn a_threadgroup_of_exactly_the_maximum_runs_and_one_more_is_rejected() {
     });
 }
 
+// TASK-2064
+/// 0 を含む大きさ、軸ごとの上限か積の上限を超える大きさは、3 つの操作とも `InvalidArgument` で断り、記録が増えない。
+/// 軸ごとの上限ちょうどの大きさは、3 つとも記録される。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_threadgroup_outside_the_device_limits_is_rejected_on_every_path() {
+    within(|| {
+        let d = device();
+        let pipeline = count_threads_pipeline(&d);
+        let WorkgroupLimits {
+            invocations,
+            size: [x, y, z],
+        } = d.workgroup_limits;
+        let over = |n: u32| n.checked_add(1).expect("limit plus one");
+        let buffer = counters(&d, 1);
+        let groups = d
+            .allocate(12, BufferUsage::INDIRECT | BufferUsage::UPLOAD)
+            .expect("indirect buffer");
+        let bytes = grid_bytes([1, 1, 1]);
+        let mut encoder = d.create_encoder();
+        let id = encoder.__backend_id();
+        let count = || d.open.lock()[&id].len();
+        let mut record = |threads: [u32; 3]| {
+            let bindings = [Binding::new(0, &buffer, 0)];
+            let consts = [ConstantBinding::new(1, &bytes)];
+            [
+                d.dispatch_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &bindings,
+                    &consts,
+                    [1, 1, 1],
+                    threads,
+                    &[],
+                ),
+                d.dispatch_with_attributes(
+                    &mut encoder,
+                    &pipeline,
+                    &bindings,
+                    &consts,
+                    [1, 1, 1],
+                    threads,
+                    &[],
+                    &LaunchAttributes::new(),
+                ),
+                d.dispatch_indirect_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &bindings,
+                    &consts,
+                    &groups,
+                    0,
+                    threads,
+                    &[],
+                ),
+            ]
+        };
+        for threads in [
+            [0, 1, 1],
+            [1, 0, 1],
+            [1, 1, 0],
+            [0; 3],
+            [over(x), 1, 1],
+            [1, over(y), 1],
+            [1, 1, over(z)],
+            [over(invocations.div_ceil(2)), 2, 1],
+        ] {
+            for got in record(threads) {
+                let Err(ContractError::InvalidArgument(message)) = got else {
+                    panic!("{threads:?} {got:?}");
+                };
+                assert!(message.contains(&format!("{threads:?}")), "{message}");
+            }
+            assert_eq!(count(), 0, "{threads:?}");
+        }
+        for got in record([1, 1, z]) {
+            assert_eq!(got, Ok(()));
+        }
+        assert_eq!(count(), 3);
+    });
+}
+
 /// 倍数の総数を渡す dispatch は、CUDA C の全スレッドがちょうど 1 回ずつ走る。
 #[test]
 #[ignore = "requires a CUDA device"]
