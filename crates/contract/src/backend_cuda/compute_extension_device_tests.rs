@@ -6,7 +6,7 @@ use super::wgsl_input_tests::LimitCaps;
 use super::*;
 use fandhe_silicon_core::compute_extension::{
     ASYNC_MEMORY_BARRIER, ASYNC_MEMORY_CLUSTER_STORE, ASYNC_MEMORY_COPY,
-    DYNAMIC_SHARED_MEMORY_OPT_IN, LaunchAttributeKind,
+    DYNAMIC_SHARED_MEMORY_OPT_IN, LaunchAttributeKind, SUBGROUP_SIZE_CONTROL,
 };
 
 /// 渡された動的な共有メモリの末尾の 1 語に書き、読み戻して出力に置く。
@@ -100,6 +100,53 @@ fn a_declaration_above_the_device_limit_is_rejected_before_compiling() {
     );
     assert!(matches!(made, Err(ContractError::InvalidArgument(_))));
     assert_eq!(d.nvrtc_calls.load(Ordering::SeqCst), before);
+}
+
+/// subgroup の幅の指定は、幅の値にも通らない入力にも依らず、問合せの段階を載せた `CapabilityInsufficient` で、NVRTC と
+/// driver の呼び出しの回数も、パイプラインの表も変えない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_subgroup_size_compiles_nothing_and_leaves_the_table_unchanged() {
+    let d = device();
+    let state = || {
+        let pipelines = d
+            .pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            d.nvrtc_calls.load(Ordering::SeqCst),
+            d.pipeline_driver_calls.load(Ordering::SeqCst),
+            pipelines.map.len(),
+            pipelines.next_id,
+        )
+    };
+    d.create_pipeline(input(), &BindingLayout::new(vec![0, 1]))
+        .expect("no subgroup size");
+    let before = state();
+    assert_eq!(before.2, 1);
+    let bad = || PipelineInput::Ptx {
+        source: "",
+        entry_point: "",
+    };
+    for (input, slots) in [
+        (input as fn() -> PipelineInput<'static>, vec![0, 1]),
+        (bad, vec![0, 0]),
+    ] {
+        for size in [0, 1, 32, u32::MAX] {
+            let layout = BindingLayout::new(slots.clone());
+            let made = d.create_pipeline_with_subgroup_size(input(), &layout, &[], size);
+            assert_eq!(
+                made.err(),
+                Some(ContractError::CapabilityInsufficient {
+                    feature: SUBGROUP_SIZE_CONTROL,
+                    required: CapabilityLevel::S1,
+                    actual: d.query(SUBGROUP_SIZE_CONTROL),
+                }),
+                "{size}"
+            );
+            assert_eq!(state(), before, "{size}");
+        }
+    }
 }
 
 /// 指定した属性の種類は、宣言の順に見て、device の値の集合に無い最初の 1 件の鍵を載せた `CapabilityInsufficient` で、ほかの

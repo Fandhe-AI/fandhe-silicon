@@ -10830,6 +10830,25 @@ impl ComputeOps for CudaDevice {
         )
     }
 
+    /// subgroup の幅の指定は使えない。ロストの照らしの後、ほかの引数を読まずに `CapabilityInsufficient` を返す。
+    fn create_pipeline_with_subgroup_size(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _requirements: &[Requirement],
+        _subgroup_size: u32,
+    ) -> Result<PipelineHandle, ContractError> {
+        {
+            let _deliver = self.lost_delivery();
+            self.check_not_lost()?;
+        }
+        fandhe_silicon_core::launch_attributes::check_subgroup_size_control(self)?;
+        Err(ContractError::Unsupported {
+            op: "create_pipeline_with_subgroup_size",
+            backend: BACKEND,
+        })
+    }
+
     /// `CudaC`・`CudaCWithOptions`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値を
     /// `cuda_cache_key` に渡す。パイプラインは作らない。
     /// NVRTC の版を保持していない device の `CudaC`・`CudaCWithOptions` は `None` で、同じ device の `CudaC` の `create_pipeline` も失敗を返す。
@@ -29077,6 +29096,11 @@ mod lost_pipeline_device_tests {
                     lost()
                 );
                 assert_eq!(
+                    d.create_pipeline_with_subgroup_size(count(), &layout, &[], 0)
+                        .map(|_| ()),
+                    lost()
+                );
+                assert_eq!(
                     d.create_pipeline_checked(count(), &layout, &declared)
                         .map(|_| ()),
                     lost()
@@ -33808,6 +33832,31 @@ mod capability_list_tests {
                     "{key:?} {snapshot:?}"
                 );
             }
+        }
+    }
+
+    // TASK-2070 のポインタ。
+    /// subgroup の幅の指定の照らしは、どの捕捉でも `CapabilityInsufficient` で、`actual` は問合せの答えと同じ。
+    #[test]
+    fn the_subgroup_size_request_is_short_for_every_capture() {
+        use fandhe_silicon_core::compute_extension::SUBGROUP_SIZE_CONTROL;
+
+        for snapshot in snapshots() {
+            let caps = TableCaps(snapshot);
+            assert_eq!(
+                fandhe_silicon_core::launch_attributes::check_subgroup_size_control(&caps),
+                Err(ContractError::CapabilityInsufficient {
+                    feature: SUBGROUP_SIZE_CONTROL,
+                    required: CapabilityLevel::S1,
+                    actual: CapabilityLevel::Unsupported,
+                }),
+                "{snapshot:?}"
+            );
+            assert_eq!(
+                caps.query_ex(SUBGROUP_SIZE_CONTROL).level,
+                CapabilityLevel::Unsupported,
+                "{snapshot:?}"
+            );
         }
     }
 }

@@ -42,6 +42,13 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 - 失敗の配達の層は、幅を変えずに中へ渡し、失敗を 1 回だけ写す。`STRICT_WEBGPU_COMPLIANCE` の device では、中を呼ばずに `Unsupported`
 - 検査の層は、中の `ComputeOps` をそのまま返す
 - 記録の行の欄は `slots`・`requirements`・`subgroup_size`
+- Metal・Vulkan・CUDA は、ロストの照らしの後、入力・束縛の配置・要求・幅の値を読まずに `CapabilityInsufficient`（鍵は `cap:SUBGROUP_SIZE_CONTROL`、`required` は `S1`、`actual` は `Unsupported`）を返す。コンパイルもせず、パイプラインの表も変えない
+
+| 試験 | device | 照らすこと |
+| ---- | ------ | ---------- |
+| `the_subgroup_size_request_is_short_for_every_capture`（3 つの背後実装に 1 本ずつ） | 触らない | 能力のどの捕捉でも `CapabilityInsufficient` で、`actual` が問合せの段階と同じ |
+| `the_loss_and_the_capability_are_checked_before_anything_else`（`crates/contract/tests/subgroup_size_refusal_order.rs`） | 触らない | 3 つの本体が、ロスト、能力の順に照らし、ほかの文を挟まない |
+| `a_subgroup_size_compiles_nothing`（Metal）・`a_subgroup_size_leaves_the_table_unchanged`（Vulkan）・`a_subgroup_size_compiles_nothing_and_leaves_the_table_unchanged`（CUDA） | 要る | 幅の 4 つの値と、通る入力・通らない入力のどれでも同じ返しで、表とコンパイルの回数（Vulkan は表だけ）が変わらない |
 
 ## 包む型
 
@@ -127,6 +134,10 @@ cargo test -p fandhe-silicon-core --doc -- launch_attributes::
 cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward --test scoped_device_strict --test validation_layer_forward
 cargo test -p fandhe-silicon-contract --features backend-metal --test launch_attributes_without_support -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test launch_attributes_without_support -- --ignored
+cargo test -p fandhe-silicon-contract --test subgroup_size_refusal_order
+cargo test -p fandhe-silicon-contract --features backend-metal,backend-vulkan,backend-cuda --lib the_subgroup_size_request_is_short_for_every_capture
+cargo test -p fandhe-silicon-contract --features backend-metal --lib a_subgroup_size_compiles_nothing -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib a_subgroup_size_leaves_the_table_unchanged -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension
 cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda::capability_list_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension_device_tests -- --ignored
