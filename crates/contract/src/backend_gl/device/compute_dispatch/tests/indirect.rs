@@ -382,6 +382,50 @@ fn a_gl_error_on_the_way_skips_the_dispatch_and_deletes_the_copy() {
     }
 }
 
+/// 照らしのプログラムの錠とバッファの表の錠を持つ間は、読んだエラーを控えず、ロストへも移さない。
+/// 錠を持つ所の最後の呼び出し（`glUseProgram 0`）の時点の状態と、戻った後の状態を比べる。
+#[test]
+fn an_error_of_the_check_is_handled_after_its_locks_are_released() {
+    const USE: Call = Call::Gl(GlCall::UseProgram);
+    for (code, lost) in [(INVALID_VALUE, false), (OUT_OF_MEMORY, true)] {
+        let fixture = Fixture::new();
+        let buffers = fixture.buffers();
+        let indirect = args(&fixture);
+        let _recorded = recorded_at(&fixture, &buffers, &indirect, 0);
+        let device = &fixture.device;
+        let seen = Arc::new(Mutex::new(None));
+        let (source, part) = (Arc::clone(&fixture.source), Arc::clone(&device.part));
+        let slot = Arc::clone(&seen);
+        fixture.source.simulation.before_next(USE, move || {
+            // 次のエラーの読みは、照らしの束縛の後。
+            source.simulation.answer_next(GET_ERROR, code);
+            source.simulation.before_next(USE, move || {
+                let context = &part.context;
+                let state = (context.take_kept_errors(), context.is_out_of_memory());
+                *slot.lock().unwrap() = Some(state);
+            });
+        });
+        let gl = device.part.context.enter().unwrap();
+        let (result, logged) = fixture
+            .source
+            .simulation
+            .during(|| device.prepare_indirect(&gl, indirect.__backend_id(), 0));
+        assert!(result.is_err(), "{code:#06X}");
+        let all = calls(&logged);
+        assert_eq!(count(&all, "glUseProgram"), 2, "{all:?}");
+        assert_eq!(count(&all, "glDispatchCompute"), 0, "{all:?}");
+        let held = seen.lock().unwrap().take();
+        assert_eq!(held, Some((vec![], false)), "{code:#06X}");
+        assert_eq!(device.check_not_lost().is_err(), lost, "{code:#06X}");
+        let kept = if lost {
+            vec![]
+        } else {
+            vec![u32::try_from(code).unwrap()]
+        };
+        assert_eq!(device.part.context.take_kept_errors(), kept);
+    }
+}
+
 #[test]
 fn a_copy_that_cannot_be_created_loses_the_device_without_a_dispatch() {
     let fixture = Fixture::new();

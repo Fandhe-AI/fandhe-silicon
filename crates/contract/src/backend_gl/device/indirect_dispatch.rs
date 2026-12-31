@@ -267,14 +267,19 @@ impl GlDevice {
         };
         match self.check_counts(gl, &scratch, buffer, offset) {
             Ok(()) => Ok(scratch),
-            Err(op) => {
+            Err(errors) => {
+                // `check_counts` の錠は、ここではもう放してある。
+                self.note_dispatch_errors(&errors);
                 gl.delete_buffer(scratch);
-                Err(op)
+                Err(RUN_OP)
             }
         }
     }
 
     /// `scratch` を 0 で作り、照らしのシェーダーを 1 回走らせる。
+    ///
+    /// `Err` は読んだ GL のエラーで、ここでは控えず、ロストにもしない（照らしのプログラムとバッファの表の錠を持つため）。
+    /// 呼び手が `note_dispatch_errors` に渡す。照らしに外れたときと、GL の関数が無いときは空。
     #[allow(unsafe_code)]
     fn check_counts(
         &self,
@@ -282,26 +287,22 @@ impl GlDevice {
         scratch: &Buffer,
         buffer: u64,
         offset: u64,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Vec<u32>> {
         gl.fill_buffer(scratch, &NO_GROUPS);
         // 確保の失敗は、ここで読むまで分からない。
-        let errors = read_errors(gl);
-        if !errors.is_empty() {
-            self.note_dispatch_errors(&errors);
-            return Err(RUN_OP);
-        }
+        check_errors(gl)?;
         let check = self.lock_indirect_check();
-        let check = check.as_ref().ok_or(RUN_OP)?;
+        let check = check.as_ref().ok_or_else(Vec::new)?;
         // プログラムの名前は、この context の中だけで意味を持つ。違う印ではプログラムを使わない。
         if gl.context_id() != check.context {
-            return Err(RUN_OP);
+            return Err(Vec::new());
         }
         // 範囲の照らしから束縛の終わりまで、表の錠を放さない。
         let buffers = self.lock_buffers();
-        let args = buffers.find(buffer).ok_or(RUN_OP)?;
-        let window = args_window(offset, args.byte_len).ok_or(RUN_OP)?;
-        let name = args.name.as_ref().ok_or(RUN_OP)?;
-        let size = isize::try_from(ARGS_BYTES).map_err(|_| RUN_OP)?;
+        let args = buffers.find(buffer).ok_or_else(Vec::new)?;
+        let window = args_window(offset, args.byte_len).ok_or_else(Vec::new)?;
+        let name = args.name.as_ref().ok_or_else(Vec::new)?;
+        let size = isize::try_from(ARGS_BYTES).map_err(|_| Vec::new())?;
         gl.use_program(Some(&check.program));
         gl.bind_storage_range(0, name, window.base, window.size);
         gl.bind_storage_range(1, scratch, 0, size);
@@ -324,10 +325,9 @@ impl GlDevice {
             // 6. エラーが無い: 呼び手が前の分を読み切り、最初の barrier のエラーは 0 で埋めた後の読みで拾い（在れば
             //    ここに来ない）、束縛と uniform の後に読んで 0 件。
             // 数は 1 つずつで、どの context の上限より小さい。
-            unsafe { gl.dispatch_compute([1, 1, 1]) }.map_err(|MissingFunction| RUN_OP)
+            unsafe { gl.dispatch_compute([1, 1, 1]) }.map_err(|MissingFunction| Vec::new())
         } else {
-            self.note_dispatch_errors(&errors);
-            Err(RUN_OP)
+            Err(errors)
         };
         // 基盤のバッファを、利用者のプログラムが使いうる番号に残さない。
         gl.bind_storage_range(1, name, window.base, window.size);

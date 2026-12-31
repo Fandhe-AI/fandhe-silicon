@@ -685,6 +685,15 @@ enum Status {
     Link = 0x8B82,
 }
 
+/// ドライバーの記録の問い合わせ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InfoLog {
+    /// シェーダーのコンパイルの記録。
+    Shader,
+    /// プログラムのリンクの記録。
+    Program,
+}
+
 /// 番号を 16 進の 4 桁で書く。
 impl std::fmt::Display for IntegerName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -921,6 +930,14 @@ impl FunctionPointers {
         match status {
             Status::Compile => self.get_shaderiv,
             Status::Link => self.get_programiv,
+        }
+    }
+
+    /// `log` を答える関数。
+    fn info_log(&self, log: InfoLog) -> GetInfoLog {
+        match log {
+            InfoLog::Shader => self.get_shader_info_log,
+            InfoLog::Program => self.get_program_info_log,
         }
     }
 }
@@ -1710,39 +1727,7 @@ impl<'c> Current<'c> {
 
     /// `shader` のコンパイルの記録を返す。長くても `MESSAGE_BODY_LIMIT` バイトで、記録が無いか書かれなければ空。
     pub(super) fn shader_info_log(&self, shader: &Shader) -> String {
-        // 終端の NUL の分を 1 バイト足す。
-        let mut buffer = [0_u8; MESSAGE_BODY_LIMIT + 1];
-        let mut reported = 0_i32;
-        match &self.calls {
-            Calls::Driver(functions) => {
-                let Ok(capacity) = i32::try_from(buffer.len()) else {
-                    return String::new();
-                };
-                // SAFETY: context は current（`Current::new` の条件）。`reported` は書ける `i32` を 1 つ、第 4 引数は
-                // `capacity` バイトを書ける配列の先頭を指し、どちらも呼び出しの間生きている。GL は終端を含めて `capacity`
-                // バイトより多くは書かず、ポインタを残さない。書かれない分は 0 のままで、未初期化の読みは無い。
-                unsafe {
-                    (functions.0.get_shader_info_log)(
-                        shader.0.get(),
-                        capacity,
-                        &raw mut reported,
-                        buffer.as_mut_ptr().cast::<c_char>(),
-                    );
-                }
-            }
-            #[cfg(test)]
-            Calls::Simulated { simulation, .. } => {
-                reported = simulation
-                    .answer(Call::Gl(GlCall::GetShaderInfoLog), shader.0.to_string())
-                    .map_or(0, |value| {
-                        u32::try_from(value)
-                            .expect("a length fits in u32")
-                            .cast_signed()
-                    });
-                simulation.copy_info_log(&mut buffer);
-            }
-        }
-        bounded_log(&buffer, reported)
+        self.info_log(InfoLog::Shader, shader.0)
     }
 
     /// シェーダーを消す。プログラムに付いている間は、プログラムが消えるまで残る。
@@ -1788,39 +1773,7 @@ impl<'c> Current<'c> {
 
     /// `program` のリンクの記録を返す。上限と、記録が無いときの扱いは `shader_info_log` と同じ。
     pub(super) fn program_info_log(&self, program: &Program) -> String {
-        // 終端の NUL の分を 1 バイト足す。
-        let mut buffer = [0_u8; MESSAGE_BODY_LIMIT + 1];
-        let mut reported = 0_i32;
-        match &self.calls {
-            Calls::Driver(functions) => {
-                let Ok(capacity) = i32::try_from(buffer.len()) else {
-                    return String::new();
-                };
-                // SAFETY: context は current（`Current::new` の条件）。`reported` は書ける `i32` を 1 つ、第 4 引数は
-                // `capacity` バイトを書ける配列の先頭を指し、どちらも呼び出しの間生きている。GL は終端を含めて `capacity`
-                // バイトより多くは書かず、ポインタを残さない。書かれない分は 0 のままで、未初期化の読みは無い。
-                unsafe {
-                    (functions.0.get_program_info_log)(
-                        program.0.get(),
-                        capacity,
-                        &raw mut reported,
-                        buffer.as_mut_ptr().cast::<c_char>(),
-                    );
-                }
-            }
-            #[cfg(test)]
-            Calls::Simulated { simulation, .. } => {
-                reported = simulation
-                    .answer(Call::Gl(GlCall::GetProgramInfoLog), program.0.to_string())
-                    .map_or(0, |value| {
-                        u32::try_from(value)
-                            .expect("a length fits in u32")
-                            .cast_signed()
-                    });
-                simulation.copy_info_log(&mut buffer);
-            }
-        }
-        bounded_log(&buffer, reported)
+        self.info_log(InfoLog::Program, program.0)
     }
 
     /// リンクした `program` の uniform `name` の位置を返す。GL が -1 を返せば `None`。
@@ -1839,7 +1792,7 @@ impl<'c> Current<'c> {
                 let args = format!("{} {}", program.0, name.to_string_lossy());
                 simulation
                     .answer(Call::Gl(GlCall::GetUniformLocation), args)
-                    .map_or(-1, |value| simulated_u32(value).cast_signed())
+                    .map_or(-1, simulated_location)
             }
         };
         (location != -1).then_some(location)
@@ -1880,7 +1833,7 @@ impl<'c> Current<'c> {
                 );
                 simulation
                     .answer(Call::Gl(GlCall::GetProgramResourceIndex), args)
-                    .map_or(0, simulated_u32)
+                    .map_or(GL_INVALID_INDEX, simulated_u32)
             }
         };
         Ok((index != GL_INVALID_INDEX).then_some(index))
@@ -2934,6 +2887,49 @@ impl<'c> Current<'c> {
         value != 0
     }
 
+    /// `name` の `log` を返す。上限と、記録が無いときの扱いは `shader_info_log` にある。
+    fn info_log(&self, log: InfoLog, name: NonZeroU32) -> String {
+        // 終端の NUL の分を 1 バイト足す。
+        let mut buffer = [0_u8; MESSAGE_BODY_LIMIT + 1];
+        let mut reported = 0_i32;
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let Ok(capacity) = i32::try_from(buffer.len()) else {
+                    return String::new();
+                };
+                // SAFETY: context は current（`Current::new` の条件）。`InfoLog` が選ぶのは `glGetShaderInfoLog` と
+                // `glGetProgramInfoLog` だけで、引数の並びも書く範囲の決まりも同じ。在る物でない名前はエラーになるだけ。
+                // `reported` は書ける `i32` を 1 つ、第 4 引数は `capacity` バイトを書ける配列の先頭を指し、どちらも
+                // 呼び出しの間生きている。GL は終端を含めて `capacity` バイトより多くは書かず、ポインタを残さない。
+                // 書かれない分は 0 のままで、未初期化の読みは無い。
+                unsafe {
+                    functions.0.info_log(log)(
+                        name.get(),
+                        capacity,
+                        &raw mut reported,
+                        buffer.as_mut_ptr().cast::<c_char>(),
+                    );
+                }
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let call = match log {
+                    InfoLog::Shader => GlCall::GetShaderInfoLog,
+                    InfoLog::Program => GlCall::GetProgramInfoLog,
+                };
+                reported = simulation
+                    .answer(Call::Gl(call), name.to_string())
+                    .map_or(0, |value| {
+                        u32::try_from(value)
+                            .expect("a length fits in u32")
+                            .cast_signed()
+                    });
+                simulation.copy_info_log(&mut buffer);
+            }
+        }
+        bounded_log(&buffer, reported)
+    }
+
     /// `kind` の物の名前を 1 つ作る。ドライバーが名前を書かないか 0 を書けば `None`。
     fn create(&self, kind: ObjectKind) -> Option<NonZeroU32> {
         let name = match &self.calls {
@@ -3077,6 +3073,15 @@ fn simulated_binding(simulation: &Simulation, target: Target) -> i32 {
 #[cfg(test)]
 fn simulated_u32(value: u64) -> u32 {
     u32::try_from(value).expect("a simulated name or code fits in u32")
+}
+
+/// 模擬が返した値を uniform の位置にする。0 以上の `i32` か、「無い」を表す 32 bit の -1（`0xFFFF_FFFF`）だけを受ける。
+#[cfg(test)]
+fn simulated_location(value: u64) -> i32 {
+    if value == u64::from(u32::MAX) {
+        return -1;
+    }
+    i32::try_from(value).expect("a simulated location is -1 or fits in a non-negative i32")
 }
 
 /// 模擬が返した値を sync の名前にする。先を読み書きできるポインタではない。
@@ -3471,8 +3476,7 @@ mod tests {
         receive(format!("info log {K} {name} {capacity}"));
         let (text, reported) = INFO_LOG.get();
         let written = text.len().min(usize::try_from(capacity).unwrap());
-        // SAFETY: `Current::shader_info_log`・`program_info_log` だけが呼び、生きている `i32` 1 つと `capacity`
-        // バイトの配列を渡す。
+        // SAFETY: `Current::info_log` だけが呼び、生きている `i32` 1 つと `capacity` バイトの配列を渡す。
         // 書くのは `capacity` 以下で、写し元は別の領域。
         unsafe {
             std::ptr::copy_nonoverlapping(text.as_ptr(), log.cast::<u8>(), written);
@@ -4645,6 +4649,47 @@ mod tests {
             let log = simulation.log();
             assert_eq!(log.len(), 2 + usize::from(index) + usize::from(binding));
         }
+    }
+
+    #[test]
+    fn a_failed_simulated_query_finds_no_uniform_and_no_block() {
+        let location = Call::Gl(GlCall::GetUniformLocation);
+        let block = Call::Gl(GlCall::GetProgramResourceIndex);
+        let mut values = SAMPLE.gl;
+        values.version = Some("4.3 (Core Profile)");
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateProgram), &[23])
+            .failing(location, When::Always, 0x0501)
+            .failing(block, When::Always, 0x0501);
+        let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+        let program = gl.create_program().unwrap();
+        assert_eq!(gl.uniform_location(&program, c"n0"), None);
+        assert_eq!(gl.storage_block_index(&program, c"B0"), Ok(None));
+        assert_eq!(simulation.unused_failures(), []);
+    }
+
+    /// 模擬の `glGetUniformLocation` に `value` を返させて、位置を引く。
+    fn simulated_uniform(value: u64) -> Option<i32> {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateProgram), &[23])
+            .answering(Call::Gl(GlCall::GetUniformLocation), &[value]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let program = gl.create_program().unwrap();
+        gl.uniform_location(&program, c"n0")
+    }
+
+    #[test]
+    fn a_simulated_location_is_not_negative() {
+        let max = u64::from(i32::MAX.cast_unsigned());
+        assert_eq!(simulated_uniform(0), Some(0));
+        assert_eq!(simulated_uniform(max), Some(i32::MAX));
+        assert_eq!(simulated_uniform(u64::from(u32::MAX)), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "a simulated location is -1 or fits in a non-negative i32")]
+    fn a_simulated_location_past_the_range_is_rejected() {
+        let _ = simulated_uniform(0x8000_0000);
     }
 
     #[test]

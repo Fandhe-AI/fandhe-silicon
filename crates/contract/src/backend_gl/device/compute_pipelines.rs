@@ -99,25 +99,6 @@ fn buffer_names(
         .collect()
 }
 
-/// リンクした `program` の storage block に番号を設定する。使われていない block は飛ばす。
-///
-/// デスクトップの context だけで呼ぶ。関数が無いときと GL のエラーがあるときは、読んだ値を返す。
-fn set_block_numbers(
-    gl: &Current<'_>,
-    program: &Program,
-    names: &[BufferNames],
-) -> Result<(), Vec<u32>> {
-    let missing = |MissingFunction| vec![GL_INVALID_OPERATION];
-    for buffer in names {
-        let index = gl.storage_block_index(program, &buffer.block);
-        if let Some(index) = index.map_err(missing)? {
-            gl.storage_block_binding(program, index, buffer.number)
-                .map_err(missing)?;
-        }
-    }
-    check_errors(gl)
-}
-
 /// パイプラインの表。
 #[derive(Default)]
 pub(super) struct ComputePipelines {
@@ -185,9 +166,9 @@ impl GlDevice {
         self.in_compile_turn(OP, |gl| {
             let program = self.acquire_program(OP, gl, key, || {
                 let program = self.link_compute_program(gl, &translated.source)?;
-                if sets_numbers && let Err(errors) = set_block_numbers(gl, &program, &names) {
+                if sets_numbers && let Err(error) = self.set_block_numbers(gl, &program, &names) {
                     gl.delete_program(program);
-                    return Err(self.allocation_failure(OP, &errors));
+                    return Err(error);
                 }
                 Ok(program)
             })?;
@@ -274,6 +255,34 @@ impl GlDevice {
             kind: "compute-pipeline",
             reason: format!("translated from WGSL: the compute program failed to link: {log}"),
         })
+    }
+
+    /// リンクした `program` の storage block に番号を設定する。使われていない block は飛ばす。`program` は消さない。
+    ///
+    /// - 前提: デスクトップの context で、`gl` は、この device の `in_compile_turn` が渡した印。
+    /// - GL の関数が無ければ、その名前を `detail` に載せた `BackendFailure`。device はロストにしない。
+    /// - GL のエラーは、全部の block の後にまとめて読み、`allocation_failure` の値にする。
+    fn set_block_numbers(
+        &self,
+        gl: &Current<'_>,
+        program: &Program,
+        names: &[BufferNames],
+    ) -> Result<(), ContractError> {
+        let missing = |function: &str| ContractError::BackendFailure {
+            op: OP,
+            backend: BACKEND,
+            detail: format!("{function} is not available"),
+        };
+        for buffer in names {
+            let index = gl
+                .storage_block_index(program, &buffer.block)
+                .map_err(|MissingFunction| missing("glGetProgramResourceIndex"))?;
+            if let Some(index) = index {
+                gl.storage_block_binding(program, index, buffer.number)
+                    .map_err(|MissingFunction| missing("glShaderStorageBlockBinding"))?;
+            }
+        }
+        check_errors(gl).map_err(|errors| self.allocation_failure(OP, &errors))
     }
 
     /// `handle` のパイプラインを引く。GL は呼ばない。
@@ -1084,20 +1093,38 @@ mod tests {
 
     #[test]
     fn a_context_without_the_block_functions_fails_and_keeps_no_program() {
-        let old = (
-            ContextVersion::Desktop((3, 3), ContextProfile::Core),
-            "3.3 (Core Profile)",
-        );
-        let fixture = Fixture::with_context(simulation(&[71], &[81], &[1]), &[0; 3], SHORT, old);
-        let device = fixture.open();
-        let (result, calls) = fixture.during(|| create_desktop(&device, SPEC));
-        assert!(
-            matches!(result, Err(ContractError::BackendFailure { .. })),
-            "{result:?}"
-        );
-        assert_eq!(count(&calls, "glDeleteProgram"), 1);
-        assert_eq!(device.compute_pipeline_count(), 0);
-        fixture.assert_all_answers_used();
+        let desktop = |version| ContextVersion::Desktop(version, ContextProfile::Core);
+        // 模擬は `GL_VERSION` で関数の有無を決める。GLES 3.1 の版は、番号を引く関数だけを持つ。
+        let cases: [(_, &[u64], _); 2] = [
+            (
+                (desktop((3, 3)), "3.3 (Core Profile)"),
+                &[],
+                "glGetProgramResourceIndex is not available",
+            ),
+            (
+                (desktop((4, 3)), "OpenGL ES 3.1"),
+                &[0],
+                "glShaderStorageBlockBinding is not available",
+            ),
+        ];
+        for (context, blocks, expected) in cases {
+            let simulation = simulation(&[71], &[81], &[1]).answering(BLOCK_INDEX, blocks);
+            let fixture = Fixture::with_context(simulation, &[0; 3], SHORT, context);
+            let device = fixture.open();
+            let (result, calls) = fixture.during(|| create_desktop(&device, SPEC));
+            assert_eq!(
+                result.unwrap_err(),
+                ContractError::BackendFailure {
+                    op: OP,
+                    backend: BACKEND,
+                    detail: expected.to_owned(),
+                }
+            );
+            assert_eq!(count(&calls, "glDeleteProgram"), 1, "{expected}");
+            assert_eq!(device.compute_pipeline_count(), 0);
+            assert_eq!(device.check_not_lost(), Ok(()));
+            fixture.assert_all_answers_used();
+        }
     }
 
     #[test]
