@@ -96,6 +96,28 @@ fn a_host_block_is_kept_behind_a_type_without_a_host_accessor() {
 }
 
 #[test]
+fn a_dropped_host_block_waits_even_if_an_earlier_failure_is_recorded() {
+    let (_, rest) = HOST
+        .split_once("impl Drop for HostMemory {")
+        .expect("the drop");
+    let end = rest.find("\n}\n").expect("end of the drop");
+    let body = &rest[..end];
+    // 記録を取り出してから 1 回だけ同期し、取り出した記録、同期の失敗の順に戻す。
+    let steps = [
+        "let earlier = context.check_err();",
+        "let synced = self.event.synchronize();",
+        "context.record_err(earlier);",
+        "context.record_err(synced);",
+    ];
+    let positions: Vec<usize> = steps
+        .iter()
+        .map(|step| body.find(step).unwrap_or_else(|| panic!("missing {step}")))
+        .collect();
+    assert!(positions.is_sorted(), "{positions:?}");
+    assert_eq!(body.matches(".synchronize()").count(), 1);
+}
+
+#[test]
 fn the_write_combined_query_returns_the_flag_given_at_the_allocation() {
     let body = body_of(
         "fn is_write_combined(&self, buffer: &BufferHandle)",

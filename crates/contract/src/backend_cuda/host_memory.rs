@@ -12,7 +12,10 @@ use cudarc::driver::{
     SyncOnDrop,
 };
 
-/// ページロックしたホストの確保 1 つ。落とすと、`event` に記録した仕事を待ってから解放する。
+/// ページロックしたホストの確保 1 つ。落とすと、`event` の同期を 1 回試してから解放する。
+///
+/// 同期が失敗しても解放は行い、失敗は context の記録に残す。前の失敗の記録が context に残っていても同期は飛ばさず、
+/// その記録は同期の後に戻す。
 ///
 /// `event` が知るのは、この module の view を通した転送だけで、番地を渡したカーネルの終わりは知らない。落とすのは、stream に
 /// 積んだ印の完了か同期を確かめた後に限る（`CudaDevice::settle_retiring`・`release_native`）。
@@ -103,7 +106,13 @@ impl Drop for HostMemory {
     fn drop(&mut self) {
         // `pinned` の `Drop` が待つのは自分の event だけなので、転送を記録した `event` はここで待つ。
         let context = self.event.context();
-        context.record_err(self.event.synchronize());
+        // 前の失敗の記録が残っていると、cudarc の同期は context をこのスレッドに結ばず、待たずに失敗を返す。先に取り出す。
+        let earlier = context.check_err();
+        let synced = self.event.synchronize();
+        // 取り出した記録を戻す。同期も失敗したら、cudarc の記録と同じく新しい方を残す。この後の `pinned` の `Drop` は、
+        // 上の同期が結んだ context で解放する。
+        context.record_err(earlier);
+        context.record_err(synced);
     }
 }
 

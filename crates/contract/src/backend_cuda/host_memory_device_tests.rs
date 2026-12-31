@@ -37,11 +37,23 @@ fn allocate(
         .expect("CPU-visible")
 }
 
-/// 解放は印の完了の後なので、同期してから回収の点を通す。
+/// 解放は印の完了の後なので、同期してから回収の点を通す。下位の解放の失敗は context の記録にだけ残るので、それも照らす。
 fn settle(d: &CudaDevice) {
     d.stream.synchronize().expect("synchronize");
     d.release_cached_memory().expect("release");
     assert_eq!(d.pending_release_count(), Some(0));
+    assert_no_record(d);
+}
+
+/// context に失敗の記録が無い。
+fn assert_no_record(d: &CudaDevice) {
+    assert_eq!(d.stream.context().check_err(), Ok(()));
+}
+
+/// `free` と、その中で済んだ解放の失敗の照らし。次の解放が記録を取り出す前に見る。
+fn free(d: &CudaDevice, buffer: BufferHandle) {
+    d.free(buffer);
+    assert_no_record(d);
 }
 
 fn returned(d: &CudaDevice) -> u64 {
@@ -70,7 +82,7 @@ fn the_driver_reports_the_flags_each_allocation_was_given() {
             (memory.driver_flags(), memory.shares_the_host_address())
         });
         let answer = d.is_write_combined(&buffer);
-        d.free(buffer);
+        free(&d, buffer);
         (flags, same_address, answer)
     });
     println!(
@@ -103,10 +115,67 @@ fn a_cpu_visible_allocation_is_zeroed_readable_and_never_pooled() {
             Ok(vec![0, 0, 0, 0, 7, 8, 9, 10, 0, 0, 0, 0])
         );
         let pooled = d.lock().pool.entries;
-        d.free(buffer);
+        free(&d, buffer);
         assert_eq!(d.lock().pool.entries, pooled);
         settle(&d);
     }
+}
+
+/// 1 ページを超え、ページの境で終わらない長さ。ページが 4 KiB の環境でも 64 KiB の環境でも成り立つ。
+const PAST_A_PAGE: usize = 3 * 65_536 + 20;
+
+/// 1 ページを超え、ページの境で終わらない長さの確保を、最後のバイトまで書いて読む。device の stream のコピーでも端まで写る。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn an_allocation_past_a_page_is_used_to_its_last_byte() {
+    let d = open();
+    let len = u64::try_from(PAST_A_PAGE).expect("length");
+    // ページや語の周期と合わない並びにして、ずれた読み書きが同じ値にならないようにする。
+    let bytes: Vec<u8> = (0..PAST_A_PAGE)
+        .map(|i| u8::try_from(i % 251).expect("byte") + 1)
+        .collect();
+    for write_combined in WRITE_COMBINED {
+        let [src, dst] = [(); 2].map(|()| allocate(&d, len, usage(), write_combined));
+        // 比べた中身を全部出力しないよう、真偽だけを照らす。
+        let same = |buffer: &BufferHandle, expected: &[u8]| {
+            d.download_blocking(buffer, 0, len).expect("download") == expected
+        };
+        assert!(same(&src, &vec![0; PAST_A_PAGE]));
+        d.upload(&src, 0, &bytes).expect("upload");
+        assert!(same(&src, &bytes));
+        assert_eq!(
+            d.download_blocking(&src, len - 4, 4).expect("tail"),
+            bytes[PAST_A_PAGE - 4..]
+        );
+        let mut e = d.create_encoder();
+        assert_eq!(
+            d.copy_buffer_to_buffer(&mut e, &src, 0, &dst, 0, len),
+            Ok(())
+        );
+        d.submit(e, &[]).expect("submit");
+        assert!(same(&dst, &bytes));
+        free(&d, src);
+        free(&d, dst);
+        settle(&d);
+    }
+}
+
+/// context に前の失敗の記録が残り、context を結んでいないスレッドで落としても、解放は通り、前の記録も残る。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_drop_after_an_earlier_failure_frees_the_memory_and_keeps_the_record() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_NOT_FOUND;
+    let d = open();
+    let memory = host_memory::allocate_uninit(&d.stream, 4096, false).expect("allocate");
+    let context = d.stream.context();
+    let earlier = DriverError(CUDA_ERROR_NOT_FOUND);
+    context.record_err::<()>(Err(earlier));
+    std::thread::scope(|scope| {
+        scope.spawn(move || drop(memory)).join().expect("drop");
+    });
+    // 解放が失敗していれば、記録はその失敗に替わっている。
+    assert_eq!(context.check_err(), Err(earlier));
+    settle(&d);
 }
 
 /// `src` から `peer`・`other` を通って `dst` へ写した値と、クリアの値と、破棄で手放すこと。`src` だけ `Unified` でもよい。
@@ -145,10 +214,12 @@ fn copies_clears_and_destroys(
     assert_eq!(d.download_blocking(&peer, 0, 64), Ok(cleared));
 
     d.destroy(other);
+    assert_no_record(d);
     settle(d);
     let (before, pooled) = (returned(d), d.lock().pool.entries);
     for buffer in [src, peer, dst] {
         d.destroy(buffer);
+        assert_no_record(d);
     }
     assert_eq!(d.lock().pool.entries, pooled);
     settle(d);
@@ -185,8 +256,8 @@ fn a_cpu_visible_buffer_is_copied_to_and_from_a_unified_one() {
         assert_eq!(copied, Ok(()));
         d.submit(e, &[]).expect("submit");
         assert_eq!(d.download_blocking(&unified, 0, 64), Ok(vec![9; 64]));
-        d.free(host);
-        d.free(unified);
+        free(&d, host);
+        free(&d, unified);
         settle(&d);
     }
 }
@@ -224,8 +295,8 @@ fn a_cpu_visible_buffer_is_mapped_in_both_directions() {
             [3; 64]
         );
         assert_eq!(d.unmap(&mut read), Ok(()));
-        d.free(written);
-        d.free(read);
+        free(&d, written);
+        free(&d, read);
         settle(&d);
     }
 }
@@ -254,8 +325,8 @@ fn a_timestamp_is_resolved_into_a_cpu_visible_buffer() {
         assert_eq!(d.wait_blocking(token, None), Ok(()));
         let read = |buffer| d.download_blocking(buffer, 0, 8).expect("download");
         assert_eq!(read(&host), read(&plain));
-        d.free(host);
-        d.free(plain);
+        free(&d, host);
+        free(&d, plain);
         settle(&d);
     }
 }
@@ -263,18 +334,22 @@ fn a_timestamp_is_resolved_into_a_cpu_visible_buffer() {
 /// 要素の数。
 const LEN: u32 = 1024;
 
-/// `to[i] = from[i] * 2 + 1` を全部の要素に当てる記録。
+/// 束縛の先頭からのずれ（バイト）。0 と、要素の大きさの倍数で 0 でない値。
+const OFFSETS: [u64; 2] = [0, 64];
+
+/// `to[i] = from[i] * 2 + 1` を全部の要素に当てる記録。2 本とも `offset` から後ろを束縛する。
 fn scale(
     d: &CudaDevice,
     e: &mut CommandEncoder,
     p: &PipelineHandle,
     [from, to]: [&BufferHandle; 2],
+    offset: u64,
     attributes: &LaunchAttributes,
 ) {
     d.dispatch_with_attributes(
         e,
         p,
-        &[Binding::new(0, to, 0), Binding::new(1, from, 0)],
+        &[Binding::new(0, to, offset), Binding::new(1, from, offset)],
         &[
             ConstantBinding::new(2, &2.0_f32.to_ne_bytes()),
             ConstantBinding::new(3, &1.0_f32.to_ne_bytes()),
@@ -288,12 +363,12 @@ fn scale(
     .expect("dispatch");
 }
 
-/// 入力の値を書いたバッファと、その値。
-fn ramp(d: &CudaDevice, write_combined: bool) -> (BufferHandle, Vec<f32>) {
-    let buffer = allocate(d, u64::from(LEN) * 4, usage(), write_combined);
+/// `offset` から後ろに入力の値を書いたバッファと、その値。
+fn ramp(d: &CudaDevice, offset: u64, write_combined: bool) -> (BufferHandle, Vec<f32>) {
+    let buffer = allocate(d, offset + u64::from(LEN) * 4, usage(), write_combined);
     let values: Vec<f32> = (0..LEN).map(|i| i as f32).collect();
     let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
-    d.upload(&buffer, 0, &bytes).expect("upload");
+    d.upload(&buffer, offset, &bytes).expect("upload");
     (buffer, values)
 }
 
@@ -301,19 +376,24 @@ fn scaled(values: &[f32]) -> Vec<f32> {
     values.iter().map(|v| v * 2.0 + 1.0).collect()
 }
 
-/// カーネルが `CpuVisible` のバッファを読み書きした値を CPU の参照と照らす。
+/// カーネルが `CpuVisible` のバッファを読み書きした値を CPU の参照と照らす。束縛のずれより前は 0 のまま。
 fn a_kernel_scales(d: &CudaDevice, attributes: &LaunchAttributes) {
     let p = pipeline(d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
-    for write_combined in WRITE_COMBINED {
-        let (inp, values) = ramp(d, write_combined);
-        let out = allocate(d, u64::from(LEN) * 4, usage(), write_combined);
+    for (write_combined, offset) in WRITE_COMBINED
+        .into_iter()
+        .flat_map(|write_combined| OFFSETS.map(|offset| (write_combined, offset)))
+    {
+        let (inp, values) = ramp(d, offset, write_combined);
+        let out = allocate(d, offset + u64::from(LEN) * 4, usage(), write_combined);
         let mut e = d.create_encoder();
-        scale(d, &mut e, &p, [&inp, &out], attributes);
+        scale(d, &mut e, &p, [&inp, &out], offset, attributes);
         let token = d.submit(e, &[]).expect("submit");
         d.wait_blocking(token, None).expect("wait");
-        assert_eq!(read_floats(d, &out), scaled(&values));
-        d.free(inp);
-        d.free(out);
+        let mut expected = vec![0.0; usize::try_from(offset / 4).expect("offset")];
+        expected.extend(scaled(&values));
+        assert_eq!(read_floats(d, &out), expected);
+        free(d, inp);
+        free(d, out);
         settle(d);
     }
 }
@@ -324,7 +404,10 @@ fn a_kernel_reads_and_writes_cpu_visible_buffers() {
     within(|| a_kernel_scales(&open(), &LaunchAttributes::new()));
 }
 
-/// 起動の属性を付けた起動の道でも同じ値になる。cluster の大きさを受けない device では、受けないことだけを出力する。
+/// 起動の属性を付けた起動の道でも同じ値になる。
+///
+/// 操作の引数で渡せる属性のうち、CUDA の背後実装が受けうるのは cluster の大きさだけである。受けない device では、属性を付けた記録が
+/// 断られることを照らし、値を照らしていないことを出力の 1 行に出す。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn a_kernel_launched_with_attributes_uses_cpu_visible_buffers() {
@@ -332,11 +415,32 @@ fn a_kernel_launched_with_attributes_uses_cpu_visible_buffers() {
     within(|| {
         let d = open();
         let kinds = d.compute_extension_values().launch_attribute_kinds();
-        let accepted = kinds.contains(LaunchAttributeKind::ClusterSize);
-        println!("cluster_size_accepted={accepted}");
-        if accepted {
-            a_kernel_scales(&d, &LaunchAttributes::new().with_cluster_size([2, 1, 1]));
+        let attributes = LaunchAttributes::new().with_cluster_size([2, 1, 1]);
+        if kinds.contains(LaunchAttributeKind::ClusterSize) {
+            a_kernel_scales(&d, &attributes);
+            println!("attribute launch: values checked with cluster size [2, 1, 1]");
+            return;
         }
+        let p = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
+        let (buffer, _) = ramp(&d, 0, false);
+        let mut e = d.create_encoder();
+        let refused = d.dispatch_with_attributes(
+            &mut e,
+            &p,
+            &[Binding::new(0, &buffer, 0)],
+            &[],
+            [2, 1, 1],
+            [32, 1, 1],
+            &[],
+            &attributes,
+        );
+        assert!(
+            matches!(refused, Err(ContractError::CapabilityInsufficient { .. })),
+            "{refused:?}"
+        );
+        free(&d, buffer);
+        settle(&d);
+        println!("attribute launch: values NOT CHECKED, this device accepts no launch attribute");
     });
 }
 
@@ -349,19 +453,19 @@ fn a_free_while_a_kernel_is_unfinished_keeps_the_memory() {
         let d = open();
         let p = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
         // 読むだけの入力は write-combined、カーネルが書く 2 本は指定なしにする。
-        let (inp, values) = ramp(&d, true);
+        let (inp, values) = ramp(&d, 0, true);
         let [mid, out] = [(); 2].map(|()| allocate(&d, u64::from(LEN) * 4, usage(), false));
         let before = returned(&d);
         let mut e = d.create_encoder();
         let none = LaunchAttributes::new();
-        scale(&d, &mut e, &p, [&inp, &mid], &none);
-        scale(&d, &mut e, &p, [&mid, &out], &none);
+        scale(&d, &mut e, &p, [&inp, &mid], 0, &none);
+        scale(&d, &mut e, &p, [&mid, &out], 0, &none);
         let started = std::time::Instant::now();
         // 門はカーネルより前に積まれるので、門を開けるまでカーネルは始まらない。
         assert_eq!(d.arm_gate(), Ok(()));
         let token = d.submit(e, &[]).expect("submit");
-        d.free(inp);
-        d.free(mid);
+        free(&d, inp);
+        free(&d, mid);
         assert_eq!(d.release_cached_memory(), Ok(0));
         let (gone, held) = (returned(&d) - before, d.pending_release_count());
         // 状態と時間は最後に読む。門の期限が切れていたら、上の値は未完了の間に読んだ値ではない。
@@ -372,7 +476,7 @@ fn a_free_while_a_kernel_is_unfinished_keeps_the_memory() {
         d.wait_blocking(token, None).expect("wait");
         assert_eq!(read_floats(&d, &out), scaled(&scaled(&values)));
         println!("freed while pending: returned={gone} held={held:?}");
-        d.free(out);
+        free(&d, out);
         settle(&d);
         assert_eq!(returned(&d) - before, 3);
     });
@@ -392,7 +496,7 @@ fn a_free_waits_for_its_stream_mark() {
     let started = std::time::Instant::now();
     assert_eq!(d.arm_gate(), Ok(()));
     let token = d.submit(e, &[]).expect("submit");
-    d.free(unused);
+    free(&d, unused);
     assert_eq!(d.release_cached_memory(), Ok(0));
     let (gone, held) = (returned(&d) - before, d.pending_release_count());
     let in_use = d.memory_report().held().in_use_bytes();
@@ -403,7 +507,7 @@ fn a_free_waits_for_its_stream_mark() {
     settle(&d);
     assert_eq!(returned(&d) - before, 1);
     assert_eq!(d.memory_report().held().in_use_bytes(), 64);
-    d.free(other);
+    free(&d, other);
 }
 
 /// 使用量の上限に数え、heap の報告は変えない。予算の指定がある確保は、何も変えずに断る。
@@ -426,7 +530,7 @@ fn a_cpu_visible_allocation_counts_against_the_memory_limit() {
     let over = d.allocate_placed(&descriptor(4, usage())).map(drop);
     let expected = ContractError::AllocationFailed { requested_bytes: 4 };
     assert_eq!(over, Err(expected));
-    d.free(buffer);
+    free(&d, buffer);
     settle(&d);
     assert_eq!(d.memory_report().held().in_use_bytes(), 0);
 }
@@ -449,8 +553,10 @@ fn a_failed_cpu_visible_allocation_leaves_nothing() {
             "{op}"
         );
         assert_eq!(d.memory_report().held().in_use_bytes(), 0, "{op}");
+        assert_no_record(&d);
     }
     assert_eq!(d.leaked_buffers.load(Ordering::SeqCst), 0);
     let buffer = d.allocate_placed(&desc).expect("exactly the limit");
-    d.free(buffer);
+    free(&d, buffer);
+    settle(&d);
 }
