@@ -249,7 +249,8 @@ impl GlDevice {
 
     /// `buffer` の `offset` バイト目からの数を照らして写した、基盤のバッファを作る。
     ///
-    /// - 前提: `gl` は、この device の context の印で、溜まったエラーは読み切ってある。
+    /// - 前提: `gl` は、この device の context の印で、溜まったエラーは読み切ってある。ただし、その後に `run_groups` が
+    ///   送る最初の barrier のエラーは残っていてよく、基盤のバッファを 0 で埋めた後の読みで拾って dispatch しない。
     /// - 戻り値: 呼び手が、同じ順番の中で 1 回だけ消す。中身は 0 か、上限以下の 3 つの数。
     /// - `Err` は、作ったバッファを残さない。読んだエラーは context に渡す。照らしの dispatch と後の束縛のエラーは
     ///   読まないので、呼び手は利用者の dispatch の前に読む。
@@ -320,7 +321,8 @@ impl GlDevice {
             //    12 バイトを確保したバッファ。
             // 4. 長さの uniform は持たない。`first_word` は、番号 0 の範囲と同じ `args_window` の値。
             // 5. 対応付け: この crate の `glMapBufferRange` は、同じ順番の中で外してから戻る。
-            // 6. エラーが無い: 呼び手が前の分を読み切り、束縛と uniform の後に読んで 0 件。
+            // 6. エラーが無い: 呼び手が前の分を読み切り、最初の barrier のエラーは 0 で埋めた後の読みで拾い（在れば
+            //    ここに来ない）、束縛と uniform の後に読んで 0 件。
             // 数は 1 つずつで、どの context の上限より小さい。
             unsafe { gl.dispatch_compute([1, 1, 1]) }.map_err(|MissingFunction| RUN_OP)
         } else {

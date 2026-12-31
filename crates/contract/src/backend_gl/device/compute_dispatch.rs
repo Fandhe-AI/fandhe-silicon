@@ -338,7 +338,9 @@ impl GlDevice {
     /// 利用者のプログラムと範囲を束縛して、`checked` の数で走らせる。
     ///
     /// 前提（呼び手は `run_groups` だけ）は、`gl` がパイプラインを作った context の印であることを照らし、前から溜まって
-    /// いたエラーを読み切ってあること。`Checked::Indirect` は、この投入で `prepare_indirect` が返した物。
+    /// いたエラーを読み切ってあること。読み切った後の分（直接では最初の barrier、間接では照らしの dispatch と後の束縛の
+    /// エラー）は残っていてよく、束縛の後の最初の読みで拾って dispatch しない。`Checked::Indirect` は、この投入で
+    /// `prepare_indirect` が返した物。
     #[allow(unsafe_code)]
     fn bind_and_dispatch(
         &self,
@@ -375,6 +377,7 @@ impl GlDevice {
                     //    `check_storage_ranges` だけで、`length` は束縛した範囲のバイト数と同じ。
                     // 5. 対応付け: この crate の `glMapBufferRange` は、同じ順番の中で外してから戻る。
                     // 6. エラーが無い: 前から溜まっていた分は `run_groups` が読み切り、束縛と uniform の後に読んで 0 件。
+                    //    最初の barrier のエラーも、この読みに入る。
                     unsafe { gl.dispatch_compute(*groups) }.map_err(|MissingFunction| RUN_OP)
                 }
                 Checked::Indirect(scratch) => {
@@ -405,6 +408,7 @@ impl GlDevice {
                         //    この呼び出しの storage への代入は、照らしが引数のバッファを読んでいる間には実行されない。
                         // 9. エラーが無い: 前から溜まっていた分は `run_groups` が読み切り、利用者の束縛と uniform の後と、
                         //    この束縛と barrier の後に読んで 0 件。照らしの dispatch のエラーは、前者の読みに入る。
+                        //    最初の barrier のエラーは `prepare_indirect` の読みに入り、在ればここに来ない。
                         unsafe { gl.dispatch_compute_indirect(0) }.map_err(|MissingFunction| RUN_OP)
                     } else {
                         self.note_dispatch_errors(&errors);
