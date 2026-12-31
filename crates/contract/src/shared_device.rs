@@ -528,6 +528,7 @@ mod tests {
     }
 
     // TASK-153 のポインタ
+    #[cfg(feature = "test-support")]
     #[test]
     fn the_language_features_port_is_answered_by_the_inner_device() {
         use fandhe_silicon_core::capability::{
