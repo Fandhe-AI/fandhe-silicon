@@ -723,6 +723,10 @@ name = "wgsl_extensions"
 required-features = ["wgsl", "test-support"]
 
 [[test]]
+name = "wgsl_language_features"
+required-features = ["test-support"]
+
+[[test]]
 name = "texture_extension_key_rows"
 required-features = ["test-support"]
 

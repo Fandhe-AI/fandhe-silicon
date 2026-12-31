@@ -37,6 +37,29 @@ cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::extensions
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 ```
 
+## device に尋ねる口（TASK-153）
+
+`Device::wgsl_language_features(&self) -> &'static [&'static str]`（`crates/core/src/device.rs`。feature の条件なし）。
+
+| device の `accepted_pipeline_inputs()` | 返す値 |
+| ---- | ---- |
+| `Wgsl` を含む | `REQUIRES_NAMES` の 3 つの名前（この順） |
+| 含まない（空、`WgslWithOptions` だけ、ネイティブの種類だけ） | 空 |
+
+- 失敗しない。受け付けない名前の一覧は返さない
+- 名前の表の定義は `crates/core/src/device.rs` の 1 か所で、`fandhe_silicon_core::wgsl::REQUIRES_NAMES` はその再公開
+- ほかの device を包む型は、中の device の値を返す
+
+| 試験 | 確かめること |
+| ---- | ---- |
+| `crates/core/tests/wgsl_language_features.rs`（feature `test-support`。一部は `wgsl`・`api-validation`） | 種類の集合ごとの答え、試験用の device、包んだ device、返る名前の `requires` が `check_language_extensions` を通り、ほかの名前は断られる |
+| `crates/contract/src/shared_device.rs` の `wgsl_language_features_come_from_the_inner_device` | 分け合う device が中の値を返す |
+| `crates/contract/tests/backend_metal_wgsl_extensions.rs` の `the_language_features_match_create_pipeline`（`#[ignore]`） | 同じ Metal の device の答えと `create_pipeline` の受理と拒否が一致する。投入しない |
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support,wgsl,api-validation --test wgsl_language_features
+```
+
 ## `binding_array` の変数の分類
 
 所在は同じ `extensions.rs`。公開の名前は `BindingArrayElement`・`BindingArrayVariable`・`binding_array_variables(unit: &TranslationUnit, source: &str) -> Vec<BindingArrayVariable>`。

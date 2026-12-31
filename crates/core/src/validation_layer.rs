@@ -258,6 +258,10 @@ impl Device for ValidationLayer {
         self.inner.accepted_pipeline_inputs()
     }
 
+    fn wgsl_language_features(&self) -> &'static [&'static str] {
+        self.inner.wgsl_language_features()
+    }
+
     fn memory(&self) -> &dyn MemoryOps {
         self
     }

@@ -27,12 +27,7 @@ use crate::feature_key::{
     FEATURE_SUBGROUP, FEATURE_TEXTURE_BINDING_ARRAY, FEATURE_UNIFORM_BUFFER_BINDING_ARRAYS,
 };
 
-/// 受け付ける `requires` の名前（3 件）。
-pub const REQUIRES_NAMES: [&str; 3] = [
-    "readonly_and_readwrite_storage_textures",
-    "packed_4x8_integer_dot_product",
-    "pointer_composite_access",
-];
+pub use crate::device::language_features::REQUIRES_NAMES;
 
 /// `enable` の名前と機能の鍵の表（唯一の定義）。並びの添字は受理表のビット位置を兼ねる。
 pub(super) const ENABLE_TABLE: [(&str, &[FeatureId]); 14] = [

@@ -176,6 +176,10 @@ impl<D: Device> Device for SharedDevice<D> {
         self.inner.accepted_pipeline_inputs()
     }
 
+    fn wgsl_language_features(&self) -> &'static [&'static str] {
+        self.inner.wgsl_language_features()
+    }
+
     fn memory(&self) -> &dyn MemoryOps {
         self.inner.memory()
     }
@@ -474,6 +478,9 @@ mod tests {
         fn errors(&self) -> &ErrorRouter {
             &self.errors
         }
+        fn wgsl_language_features(&self) -> &'static [&'static str] {
+            &["counted"]
+        }
         fn internal_counters(&self) -> InternalCounters {
             unreachable!()
         }
@@ -518,6 +525,15 @@ mod tests {
             shared
         });
         (devices, dropped, destroyed)
+    }
+
+    // TASK-153 のポインタ
+    #[test]
+    fn wgsl_language_features_come_from_the_inner_device() {
+        let (devices, _, _) = three();
+        for device in &devices {
+            assert_eq!(device.wgsl_language_features(), ["counted"]);
+        }
     }
 
     // TASK-1417 のポインタ
