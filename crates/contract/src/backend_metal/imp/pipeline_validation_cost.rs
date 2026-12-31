@@ -10,9 +10,9 @@ use super::super::validation_child::{
 };
 use super::super::validation_cost::{
     Arm, COST_MARK, CREATIONS, Cell, CostLine, FIXED_SALT, GROUP_THREADS, Kernel, Request,
-    Submission, fresh_salt, gpu_ns, is_debug_build, is_plain_name,
+    Submission, fresh_salt, gpu_ns, has_gpu_time, is_debug_build, is_plain_name,
 };
-use super::pipeline_validation_kinds::{ONE_AT_A_TIME, WAIT_LIMIT, buffer, must, open_device};
+use super::pipeline_validation_kinds::{ONE_AT_A_TIME, buffer, must, open_device};
 use super::*;
 use fandhe_silicon_core::execution::{Binding, PipelineShaderValidation};
 use fandhe_silicon_core::hash::sha256_bytes;
@@ -67,6 +67,9 @@ fn create(device: &MetalDevice, cell: Cell, salt: u32) -> (PipelineHandle, Durat
 }
 
 /// 1 回投入して終わりを待つ。時間は、記録を終えた後の投入の直前から、待ちの戻りまで。
+///
+/// 期限つきの `wait_blocking` は、完了を 1 ms 間隔で確かめるので区間がその刻みになり、`gpu_timing` の時刻も
+/// 残さない。期限なしで待ち、終わらない投入は子の期限（`watch_parent`）と親の期限（`run`）が止める。
 fn submit(
     device: &MetalDevice,
     pipeline: &PipelineHandle,
@@ -88,7 +91,7 @@ fn submit(
     );
     let started = Instant::now();
     let token = must("submit", device.submit(encoder, &[]));
-    let waited = device.wait_blocking(token, Some(WAIT_LIMIT));
+    let waited = device.wait_blocking(token, None);
     let submit_complete = ns(started.elapsed());
     must("wait", waited);
     // 古い時刻から捨てられるので、次の投入の前に読む。
@@ -148,6 +151,10 @@ fn measure(
         .map(|_| submit(&device, &pipeline, [&src, &dst], groups))
         .collect();
     let ended = since_epoch();
+    assert!(
+        has_gpu_time(&submissions),
+        "no submission returned a GPU time"
+    );
 
     print_step("compare");
     let output = must(

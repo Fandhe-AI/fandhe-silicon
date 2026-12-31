@@ -28,7 +28,7 @@ mod shaders;
 const KIND: &str = "FS_TEST_VALIDATION_KIND_CHILD";
 
 /// 1 つの投入を待つ上限。
-pub(super) const WAIT_LIMIT: Duration = Duration::from_secs(10);
+const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 /// 既知の読みと、書き先を持つバッファの長さ。
 const SOURCE_BYTES: u64 = 64;

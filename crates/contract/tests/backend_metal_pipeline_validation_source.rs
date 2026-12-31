@@ -4,6 +4,8 @@
 const SOURCE: &str = include_str!("../src/backend_metal.rs");
 const VALIDATION: &str = include_str!("../src/backend_metal/imp/pipeline_validation.rs");
 
+const COST: &str = include_str!("../src/backend_metal/imp/pipeline_validation_cost.rs");
+
 /// 空白と改行を除いた文字列。
 fn squeeze(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
@@ -156,4 +158,30 @@ fn the_device_value_comes_from_one_probe_at_creation() {
     );
     assert!(body(SOURCE, "fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {\n            if let Some(q) = super::metal_workgroup_limit_of(")
         .contains("returnsuper::metal_pipeline_validation_device_query("));
+}
+
+/// 時間を測る投入は期限なしで待つ。期限つきの待ちは 1 ms 間隔の確かめで、GPU の時刻も残さない（TASK-1571 のポインタ）。
+#[test]
+fn the_measured_submission_is_waited_for_without_a_timeout() {
+    assert_order(
+        &body(COST, "fn submit("),
+        &[
+            "Instant::now();",
+            "device.submit(encoder,&[])",
+            "device.wait_blocking(token,None);",
+            "started.elapsed()",
+            "device.gpu_timing(token)",
+        ],
+    );
+    // ほかの待ちを足して、時間の区間に刻みを入れない。
+    let cost = code(COST);
+    assert_eq!(cost.matches("wait_blocking(").count(), 1);
+    for word in ["poll(", "poll_ex(", "sleep(", "wait_device("] {
+        assert!(!cost.contains(word), "{word}");
+    }
+    // GPU の時間が 1 つも無い子は、結果を作る前に落ちる。
+    assert_order(
+        &body(COST, "fn measure("),
+        &["assert!(has_gpu_time(&submissions),", "CostLine{"],
+    );
 }
