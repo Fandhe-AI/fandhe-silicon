@@ -44,10 +44,11 @@ private spec 側の記録に従う（ポインタのみ）。
 | `the_compile_info_names_the_wgsl_entry_point` | 要る | 入口が `main` のパイプラインの `pipeline_compile_info` が `main` を返す |
 | `the_sources_for_the_device_are_translated` | 触らない | 下の 5 つのソースが変換を通り、番号の昇順のバッファを持つ |
 | `entry_points_that_do_not_fit_are_rejected_before_the_translation` | 触らない | 無い入口点は `ArtifactRejected { kind: "wgsl" }`、`@vertex`・`@fragment` の入口点は `Unsupported` で、変換を呼ばない。同じソースの compute の入口点は通る |
+| `a_refused_render_entry_point_is_explained_by_the_capability_query` | 触らない | `@vertex`・`@fragment` の入口点を `Unsupported` で断った後、描画先の鍵 `TEXTURE_RENDER_ATTACHMENT` の問合せの理由が `ProvidedBySameGpu { backend: Vulkan }` |
 
 計算の WGSL・入力・CPU の参照との照らしは `crates/contract/src/wgsl_compute_cases.rs` にあり、Metal の試験（[wgsl-msl](./wgsl-msl.md)）と同じ物を使う。
 ポインタで読み書きする `THROUGH_POINTERS` は変換だけを照らし、CUDA の device の試験では投入しない。
-device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_compute_device_tests` の 8 本（全部 `ignore`。feature `native-blocking-wait` と `test-support`）。下の表の最後の 2 本のほかは、どの WGSL も、添字が束縛した範囲の中。
+device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_compute_device_tests` の 9 本（全部 `ignore`。feature `native-blocking-wait` と `test-support`）。下の表の最後の 2 本のほかは、どの WGSL も、添字が束縛した範囲の中。
 
 | 試験 | 照らすこと |
 | ---- | ---------- |
@@ -57,6 +58,7 @@ device の要る試験は `crates/contract/src/backend_cuda.rs` の `wgsl_comput
 | `each_dispatch_uses_the_lengths_of_its_own_buffers` | 1 つの記録先に長さの違うバッファで 2 回記録し、どちらの出力も合う |
 | `the_builtin_values_describe_the_dispatch` | 組み込み値の 5 つが投入の形と合う |
 | `entry_points_that_do_not_fit_change_nothing` | 無い入口点と頂点・フラグメントの入口点を断り、NVRTC と driver の呼び出しの回数と表が変わらない |
+| `a_refused_render_entry_point_is_explained_on_a_device` | 頂点・フラグメントの入口点を断った後、同じ device の `TEXTURE_RENDER_ATTACHMENT` の問合せの理由が `ProvidedBySameGpu { backend: Vulkan }` |
 | `accesses_outside_the_bound_ranges_read_zero_and_write_nothing` | 束縛した範囲の外の添字のソース（[wgsl-msl](./wgsl-msl.md) の「束縛した範囲の外の添字」）で、読みが 0、書きが捨てられ、束縛の前と、束縛しないバッファが変わらない |
 | `accesses_without_checks_stay_inside_the_bound_ranges` | 同じソースを、範囲の検査なしの選択の `WgslWithOptions` で渡し、束縛の前と、束縛しないバッファが変わらず、読めた値に印が無い。範囲の中の値は照らさない。寄せた添字の書きが重ならないように、1 回の投入は 1 スレッド |
 

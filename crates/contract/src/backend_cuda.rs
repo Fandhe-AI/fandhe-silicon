@@ -37212,6 +37212,7 @@ mod wgsl_input_tests {
     use fandhe_silicon_core::execution::DType;
     use fandhe_silicon_core::pipeline_input_kind::accepted_pipeline_inputs;
     use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
+    use fandhe_silicon_core::texture::TEXTURE_RENDER_ATTACHMENT;
     use fandhe_silicon_core::value_key::{
         LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
         LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Y, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
@@ -37562,6 +37563,33 @@ mod wgsl_input_tests {
         assert_eq!(calls(), 0);
         assert!(run(STAGES.entry_point).is_ok());
         assert_eq!(calls(), 1);
+    }
+
+    /// 描画の段の入口点を断った後、描画先の鍵の問合せで、同じ GPU の Vulkan の背後実装が受け持つことを読める。捕捉した値に依らない。
+    #[test]
+    fn a_refused_render_entry_point_is_explained_by_the_capability_query() {
+        let [_, stages @ ..] = REJECTED_STAGES;
+        for (entry_point, _) in stages {
+            let refused = run(Some(translate), STAGES.source, entry_point, &[], Some(1024));
+            assert_eq!(refused.err(), Some(unsupported()), "{entry_point}");
+            for compute_capability in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+                for can_map_host_memory in [None, Some(false), Some(true)] {
+                    let snapshot = CapabilitySnapshot {
+                        compute_capability,
+                        can_map_host_memory,
+                    };
+                    let answer = cuda_capability_of(&snapshot, TEXTURE_RENDER_ATTACHMENT);
+                    assert_eq!(answer.level, CapabilityLevel::Unsupported);
+                    assert_eq!(
+                        answer.unsupported_reason,
+                        Some(UnsupportedReason::ProvidedBySameGpu {
+                            backend: BackendKind::Vulkan,
+                        }),
+                        "{entry_point} {snapshot:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -38860,6 +38888,7 @@ mod wgsl_compute_device_tests {
     };
     use fandhe_silicon_core::execution::DType;
     use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
+    use fandhe_silicon_core::texture::TEXTURE_RENDER_ATTACHMENT;
 
     fn device() -> CudaDevice {
         let mut d = dispatch_device();
@@ -39161,6 +39190,42 @@ mod wgsl_compute_device_tests {
             }
             assert_eq!(state_of(&d), before);
             assert_eq!(create(STAGES.entry_point), Ok(()));
+        });
+    }
+
+    /// 描画の段の入口点を断られた後、同じ device の描画先の鍵の問合せで、同じ GPU の Vulkan の背後実装が受け持つことを読める。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_refused_render_entry_point_is_explained_on_a_device() {
+        within(|| {
+            let d = device();
+            let [_, stages @ ..] = REJECTED_STAGES;
+            for (entry_point, _) in stages {
+                let input = PipelineInput::Wgsl {
+                    source: STAGES.source,
+                    entry_point,
+                };
+                assert_eq!(
+                    d.create_pipeline(input, &BindingLayout::new(vec![]))
+                        .map(drop),
+                    Err(ContractError::Unsupported {
+                        op: "create_pipeline",
+                        backend: BACKEND,
+                    }),
+                    "{entry_point}"
+                );
+                assert_eq!(
+                    d.query(TEXTURE_RENDER_ATTACHMENT),
+                    CapabilityLevel::Unsupported
+                );
+                assert_eq!(
+                    d.query_ex(TEXTURE_RENDER_ATTACHMENT).unsupported_reason,
+                    Some(UnsupportedReason::ProvidedBySameGpu {
+                        backend: BackendKind::Vulkan,
+                    }),
+                    "{entry_point}"
+                );
+            }
         });
     }
 }
