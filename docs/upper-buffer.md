@@ -67,7 +67,7 @@ git grep -n 'mapped_range\|MapMode::Read' -- crates/upper | wc -l
 
 | 試験 | 確かめる事 |
 | ---- | ---------- |
-| `read_async_passes_the_range_and_contents` | 渡した範囲の内容がコールバックに届き、記録は `memory.download_async` の 1 行だけ |
+| `read_async_passes_the_range_and_contents` | 渡した範囲の内容がコールバックに届き、記録に `memory.download_async` が 1 行あり、`memory.download_blocking` は無い |
 | `read_async_returns_the_contract_error_as_is` | 範囲の超過の `InvalidArgument` が、直に呼んだ値と等しい |
 
 ### `crates/upper/tests/upper_buffer_read_blocking.rs`
@@ -76,7 +76,7 @@ git grep -n 'mapped_range\|MapMode::Read' -- crates/upper | wc -l
 
 | 試験 | 確かめる事 |
 | ---- | ---------- |
-| `read_blocking_passes_the_range_and_contents` | 渡した範囲の内容が返り、記録は `memory.download_blocking` の 1 行だけ |
+| `read_blocking_passes_the_range_and_contents` | 渡した範囲の内容が返り、記録に `memory.download_blocking` が 1 行あり、`memory.download_async` は無い |
 | `read_blocking_returns_the_contract_error_as_is` | 範囲の超過の `InvalidArgument` が、直に呼んだ値と等しい |
 
 ### `crates/upper/tests/upper_buffer_write.rs`
