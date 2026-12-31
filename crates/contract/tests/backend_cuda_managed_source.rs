@@ -1,8 +1,10 @@
-//! CUDA の managed の確保の、0 埋め・解放の同期・CPU から触れないことを、ソースの字句で照らす（TASK-1816 のポインタ）。
+//! CUDA の managed とホストの確保の、0 埋め・解放の同期・CPU から触れないことを、ソースの字句で照らす（TASK-1816 のポインタ）。
 //! device は開かないので、どの OS でも流れる。
 
 const SOURCE: &str = include_str!("../src/backend_cuda.rs");
 const CALLS: &str = include_str!("../src/backend_cuda/managed_memory.rs");
+const HOST: &str = include_str!("../src/backend_cuda/host_memory.rs");
+const BUFFER: &str = include_str!("../src/backend_cuda/buffer_memory.rs");
 
 fn body_of<'a>(from: &str, to: &str) -> &'a str {
     SOURCE
@@ -14,10 +16,11 @@ fn body_of<'a>(from: &str, to: &str) -> &'a str {
 
 #[test]
 fn a_new_block_is_zeroed_and_waited_for_before_it_is_recorded() {
-    let body = body_of("fn new_managed_block(", "fn release_managed_block(");
+    let body = body_of("fn new_unpooled_block(", "fn release_unpooled_block(");
     let steps = [
         "managed_memory::allocate_uninit(",
-        "self.stream.memset_zeros(&mut all)",
+        "host_memory::allocate_uninit(",
+        ".write(0..len, |all| self.stream.memset_zeros(all))",
         "self.stream.synchronize()",
         ".record_new(",
     ];
@@ -30,9 +33,9 @@ fn a_new_block_is_zeroed_and_waited_for_before_it_is_recorded() {
 
 #[test]
 fn a_free_leaves_the_release_until_a_stream_mark_has_completed() {
-    let body = body_of("fn release_managed_block(", "fn settle_retiring(");
+    let body = body_of("fn release_unpooled_block(", "fn settle_retiring(");
     assert!(body.contains("self.stream.record_event(None)"));
-    let body = body_of("fn settle_retiring(", "fn release_managed_now(");
+    let body = body_of("fn settle_retiring(", "fn release_unpooled_now(");
     let done = body.find("Ok(true) => finished.push(item)").expect("done");
     let drop = body
         .find("self.release_native(item.memory, true)")
@@ -45,11 +48,13 @@ fn a_free_leaves_the_release_until_a_stream_mark_has_completed() {
         .expect("take");
     assert!(judged < taken);
     // 印を確かめていない道は、同期を確かめてから落とす。
-    let now = body_of("fn release_managed_now(", "fn check_allocation_budget(");
+    let now = body_of("fn release_unpooled_now(", "fn check_allocation_budget(");
     assert!(now.contains("self.release_native(memory, false)"));
-    // managed の確保を手放す道は、この関数を通る。
-    let routed = SOURCE.matches("self.release_managed_block(").count();
+    // managed とホストの確保を手放す道は、この関数を通る。
+    let routed = SOURCE.matches("self.release_unpooled_block(").count();
     assert_eq!(routed, 2, "free and destroy");
+    let both = "Some(memory @ (BufferMemory::Managed(_) | BufferMemory::Host(_)))";
+    assert_eq!(SOURCE.matches(both).count(), 2, "free and destroy");
 }
 
 #[test]
@@ -60,6 +65,25 @@ fn the_slice_is_kept_behind_a_type_without_a_host_accessor() {
     }
     assert!(
         !SOURCE.contains("UnifiedSlice"),
+        "the raw slice stays in its module"
+    );
+}
+
+#[test]
+fn a_host_block_is_kept_behind_a_type_without_a_host_accessor() {
+    assert!(HOST.contains("    pinned: PinnedHostSlice<u8>,"));
+    // ホストの側の参照を作らない。番地は device の番地を取るときだけ使う（後ろは試験の中）。
+    for name in ["as_slice(", "as_mut_slice(", "from_raw_parts"] {
+        assert!(!HOST.contains(name), "{name}");
+    }
+    assert_eq!(HOST.matches(".as_mut_ptr()").count(), 1);
+    let (_, after_test_gate) = HOST
+        .split_once("#[cfg(all(test, feature = \"native-blocking-wait\"))]\n    pub(super) fn shares_the_host_address(")
+        .expect("test-only accessor");
+    assert_eq!(HOST.matches(".as_ptr()").count(), 1);
+    assert!(after_test_gate.contains(".as_ptr()"));
+    assert!(
+        !BUFFER.contains("PinnedHostSlice"),
         "the raw slice stays in its module"
     );
 }

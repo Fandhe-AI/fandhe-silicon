@@ -30,8 +30,8 @@
 //! `allocate_transient` は、16 MiB の領域の中の場所を渡す（`transient_memory`）。手放した場所は、使った投入の完了と 0 で埋める仕事の
 //! 完了を確かめた後にだけ次の一時資源へ渡り、確かめられなければ二度と渡らない（TASK-352）。
 //!
-//! 表と一覧から外した device のメモリのバッファを GPU に返すのは `CudaDevice::release_slice` だけ（device の破棄は別。managed の確保は、
-//! stream に積んだ印の完了か同期を確かめてから落とす）。memory pool を持つ device では
+//! 表と一覧から外した device のメモリのバッファを GPU に返すのは `CudaDevice::release_slice` だけ（device の破棄は別。managed とホストの
+//! 確保は、stream に積んだ印の完了か同期を確かめてから落とす）。memory pool を持つ device では
 //! 同じ stream に解放を積む。持たない device では stream の同期の成功を確かめてから解放し、確かめられなければ解放せずに手放す
 //! （TASK-340・TASK-346）。
 //!
@@ -180,6 +180,7 @@ mod buffer_map_ops;
 mod buffer_memory;
 mod complex_ops;
 mod compute_extension;
+mod host_memory;
 mod managed_memory;
 mod nvrtc_diagnostics;
 // 共有メモリの上限の宣言を確かめる device の要る試験（TASK-2066 のポインタ）。
@@ -195,6 +196,9 @@ mod cudac_defines_device_tests;
 // 記録を終えた記録先を後で別のスレッドから投入する試験と、投入の直後に対応付けを求める試験（TASK-628 のポインタ）。
 #[cfg(all(test, feature = "native-blocking-wait"))]
 mod encoder_handoff_device_tests;
+// `CpuVisible` の置き場の確保を device で照らす試験（TASK-1816 のポインタ）。
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod host_memory_device_tests;
 mod nvrtc_options;
 #[cfg(feature = "hot-reload")]
 mod pipeline_replace;
@@ -5537,30 +5541,59 @@ fn range_within(offset: u64, size: u64, len: u64) -> Result<Range<usize>, Contra
     Ok(start..end)
 }
 
-/// 置き場つきの確保が managed のメモリを使うか。扱わない置き場は `Unsupported`、managed のメモリがあるかを読めていなければ
-/// `BackendFailure`。`managed_memory` は device を作るときに読んだ値。
-fn managed_placement(
+/// 置き場つきの確保が使う下位の確保の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacedMemoryKind {
+    /// device のメモリ。`allocate` と同じ。
+    Device,
+    Unpooled(UnpooledKind),
+}
+
+/// 再利用の一覧を使わない下位の確保の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnpooledKind {
+    /// managed のメモリ。
+    Managed,
+    /// ページロックしたホストのメモリ。
+    Host,
+}
+
+/// 置き場つきの確保が使う下位の確保を決める。扱わない指定は `Unsupported`、扱えるかを読めていなければ `BackendFailure`。
+///
+/// `managed_memory` は「managed のメモリを確保できるか」、`can_map_host_memory` は「ホストのメモリを device の番地に
+/// 写せるか」で、どちらも device を作るときに読んだ値。
+fn placed_memory_kind(
     desc: &AllocationDescriptor,
     managed_memory: Option<bool>,
-) -> Result<bool, ContractError> {
+    can_map_host_memory: Option<bool>,
+) -> Result<PlacedMemoryKind, ContractError> {
     let unsupported = || ContractError::Unsupported {
         op: "allocate_placed",
         backend: BACKEND,
     };
-    match desc.placement() {
-        MemoryPlacement::GpuOnly => Ok(false),
-        // managed の確保には、write-combined に当たる指定が無い。
-        MemoryPlacement::Unified if desc.write_combined() => Err(unsupported()),
-        MemoryPlacement::Unified => match managed_memory {
-            Some(true) => Ok(true),
-            Some(false) => Err(unsupported()),
-            None => Err(ContractError::BackendFailure {
-                op: "allocate_placed",
-                backend: BACKEND,
-                detail: "whether the device has managed memory could not be read".into(),
-            }),
-        },
-        MemoryPlacement::CpuVisible | MemoryPlacement::TileOnly => Err(unsupported()),
+    let (usable, kind, unread) = match desc.placement() {
+        MemoryPlacement::GpuOnly => return Ok(PlacedMemoryKind::Device),
+        MemoryPlacement::TileOnly => return Err(unsupported()),
+        _ if desc.write_combined() => return Err(unsupported()),
+        MemoryPlacement::Unified => (
+            managed_memory,
+            UnpooledKind::Managed,
+            "whether the device has managed memory could not be read",
+        ),
+        MemoryPlacement::CpuVisible => (
+            can_map_host_memory,
+            UnpooledKind::Host,
+            "whether the device can map host memory could not be read",
+        ),
+    };
+    match usable {
+        Some(true) => Ok(PlacedMemoryKind::Unpooled(kind)),
+        Some(false) => Err(unsupported()),
+        None => Err(ContractError::BackendFailure {
+            op: "allocate_placed",
+            backend: BACKEND,
+            detail: unread.into(),
+        }),
     }
 }
 
@@ -5789,17 +5822,18 @@ struct Buffers {
     unconfirmed_resolve_transfer: bool,
     /// 一時資源の領域と、0 で埋めている場所（TASK-352 のポインタ）。
     transients: TransientPlaces<Region, CudaEvent>,
-    /// 手放した managed の確保のうち、stream の印の完了を待っている物。
-    retiring: Vec<RetiringManaged>,
+    /// 手放した managed とホストの確保のうち、stream の印の完了を待っている物。
+    retiring: Vec<RetiringBlock>,
 }
 
-/// 解放を待つ managed の確保 1 つ。
-struct RetiringManaged {
+/// 解放を待つ、再利用の一覧を使わない確保 1 つ。
+struct RetiringBlock {
     /// `BlockLedger` の鍵。
     slot: u64,
     /// 手放した時点の stream の印。完了すれば、先に積んだ命令はこの確保に触らない。
     done: CudaEvent,
-    memory: ManagedSlice,
+    /// `Managed` か `Host`。
+    memory: BufferMemory,
 }
 
 /// 手放しの行き先。
@@ -7801,10 +7835,11 @@ impl CudaDevice {
         // この投入が番号を持たずに終わるときは保留しないが、`free` の後のゼロ化は同じ stream に積み、表から外したバッファの解放は
         // `release_slice` が、同じ stream に積む（`free_async`）か、stream の同期の成功を確かめてから行い、確かめられなければ
         // 解放しない。device の `Drop` も同期の成功を確かめたときだけ解放する。だから積んだカーネルが走り終える前に解放は効かない。
-        // 束縛のポインタには managed の確保（`Unified` の置き場）の番地も入る。投入の間の保留と device の `Drop` の条件は上と同じ。その解放は stream の順に
-        // 積まれないので、`release_managed_block` が、表から外した後に同じ stream へ印を積み、`settle_retiring` が印の完了を確かめてから落とす。表の錠の中で
-        // 積んだカーネルは、番号を持たずに終わった投入の分も印より前に並ぶ。印を積めないか完了を確かめられないときは、`release_managed_now` が stream の同期の
-        // 成功を確かめてから落とし、確かめられなければ解放しない。カーネル・コピー・クリアと
+        // 束縛のポインタには managed の確保（`Unified` の置き場）の番地と、ページロックしたホストの確保（`CpuVisible` の置き場）の device の番地も入る。後者は
+        // `DEVICEMAP` を付けた確保から `cuMemHostGetDevicePointer_v2` で取った番地で、`HostMemory` が確保と一緒に持つ。どちらも投入の間の保留と device の `Drop` の
+        // 条件は上と同じ。その解放は stream の順に積まれないので、`release_unpooled_block` が、表から外した後に同じ stream へ印を積み、`settle_retiring` が印の完了を
+        // 確かめてから落とす。表の錠の中で積んだカーネルは、番号を持たずに終わった投入の分も印より前に並ぶ。印を積めないか完了を確かめられないときは、
+        // `release_unpooled_now` が stream の同期の成功を確かめてから落とし、確かめられなければ解放しない。カーネル・コピー・クリアと
         // `upload`・`download_blocking` の転送は、device を作るときに作った stream 1 本だけに積むので、互いの順は stream の順で決まる。
         // この device のバッファに触る命令を別の stream に積むのは、配達の読み戻し（`enqueue_transfer`）と問合せの解決の書き込み（`enqueue_resolve_chunk`）だけ。
         // どちらかがまだ終わらないバッファに触る投入は、`issue_event` の読み戻しの印の照らしと `check_submission_resolves` が起動の前に断る。
@@ -7871,7 +7906,7 @@ impl CudaDevice {
         };
         guard_memory_panic(OP, || {
             // SAFETY: 関数・モジュール・context・stream・`params`・束縛のポインタの条件は、`launch_kernel` の `unsafe` のブロックに書いた
-            // ものがそのまま成り立つ（束縛のポインタが managed の確保の番地のときも含む）。`params` はその `launch_kernel` が同じ `launch` から組み立てた列で、個数と大きさは同じ照らしを通っている。
+            // ものがそのまま成り立つ（束縛のポインタが managed かホストの確保の番地のときも含む）。`params` はその `launch_kernel` が同じ `launch` から組み立てた列で、個数と大きさは同じ照らしを通っている。
             // `config` と `attributes` はこの関数の局所の値で、呼び出しが戻るまで生きて動かない。`attrs` は `attributes` の先頭を、
             // `numAttrs` はその要素の数を指し、`attributes` は `config` を作った後に触らない。各要素の `value` は 64 バイト全部を初期化した値で、
             // `id` が読む欄（cluster の大きさは 3 つの符号なし整数、協調起動は 1 つの整数）は先頭に置いてある（`driver_attributes`）。
@@ -8014,7 +8049,7 @@ impl CudaDevice {
     /// 表から外したバッファを、ゼロ化を積んで再利用の一覧へ回す。一覧に入れられなければ解放する。錠を持たずに呼ぶ。
     ///
     /// ゼロ化は stream に積むだけで host は待たない。解放は `release_slice` が行い、panic も外へ出さない。
-    /// 一時資源は一覧に入れず、`retire_transient` が場所を戻す。managed の確保も一覧に入れず、`release_managed_block` に渡す。
+    /// 一時資源は一覧に入れず、`retire_transient` が場所を戻す。managed とホストの確保も一覧に入れず、`release_unpooled_block` に渡す。
     fn retire_entry(&self, entry: BufferEntry) {
         let Some(entry) = self.hold_for_transfers(entry) else {
             return;
@@ -8027,8 +8062,8 @@ impl CudaDevice {
             Some(BufferMemory::Own(slice)) => slice,
             Some(BufferMemory::Placed(place)) => return self.retire_transient(place),
             // 再利用の一覧には入れない。
-            Some(BufferMemory::Managed(slice)) => {
-                self.release_managed_block(slot, slice);
+            Some(memory @ (BufferMemory::Managed(_) | BufferMemory::Host(_))) => {
+                self.release_unpooled_block(slot, memory);
                 return;
             }
             None => return,
@@ -8143,8 +8178,8 @@ impl CudaDevice {
                 self.release_block(entry.slot, slice);
             }
             Some(BufferMemory::Placed(place)) => self.retire_transient(place),
-            Some(BufferMemory::Managed(slice)) => {
-                self.release_managed_block(entry.slot, slice);
+            Some(memory @ (BufferMemory::Managed(_) | BufferMemory::Host(_))) => {
+                self.release_unpooled_block(entry.slot, memory);
             }
             None => {}
         }
@@ -8219,9 +8254,10 @@ impl CudaDevice {
         Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
     }
 
-    /// managed の確保の本体。`allocate_placed` が呼ぶ。順は `allocate_device_memory` と同じで、再利用の一覧は使わない。
-    fn allocate_managed_memory(
+    /// managed とホストの確保の本体。`allocate_placed` が呼ぶ。順は `allocate_device_memory` と同じで、再利用の一覧は使わない。
+    fn allocate_unpooled_memory(
         &self,
+        kind: UnpooledKind,
         byte_len: u64,
         len: usize,
         usage: BufferUsage,
@@ -8248,33 +8284,44 @@ impl CudaDevice {
                     })?;
             buffers.next_id
         };
-        let (mut buffers, slice, slot) = self.new_managed_block(byte_len, len)?;
+        let (mut buffers, memory, slot) = self.new_unpooled_block(kind, byte_len, len)?;
         if let Some(hold) = admitted.hold.take() {
             buffers.give_back(hold);
         }
-        let memory = BufferMemory::Managed(slice);
         Ok(self.insert_buffer(buffers, id, memory, slot, usage, generation))
     }
 
-    /// 全バイトが 0 の managed の確保を 1 つ作って台帳に載せる。返し方は `new_block` と同じ。
-    fn new_managed_block(
+    /// 全バイトが 0 の managed かホストの確保を 1 つ作って台帳に載せる。返し方は `new_block` と同じ。
+    fn new_unpooled_block(
         &self,
+        kind: UnpooledKind,
         byte_len: u64,
         len: usize,
-    ) -> Result<(MutexGuard<'_, Buffers>, ManagedSlice, u64), ContractError> {
+    ) -> Result<(MutexGuard<'_, Buffers>, BufferMemory, u64), ContractError> {
         #[cfg(test)]
         self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
-        let mut slice = guard_memory_panic("alloc_unified", || {
-            self.driver_result(
-                "alloc_unified",
-                managed_memory::allocate_uninit(self.stream.context(), len),
-                |e| allocation_failure("alloc_unified", byte_len, e),
-            )
+        let op = match kind {
+            UnpooledKind::Managed => "alloc_unified",
+            UnpooledKind::Host => "alloc_host_memory",
+        };
+        let mut memory = guard_memory_panic(op, || {
+            let allocated = match kind {
+                UnpooledKind::Managed => {
+                    managed_memory::allocate_uninit(self.stream.context(), len)
+                        .map(BufferMemory::Managed)
+                }
+                UnpooledKind::Host => {
+                    host_memory::allocate_uninit(&self.stream, len).map(BufferMemory::Host)
+                }
+            };
+            self.driver_result(op, allocated, |e| allocation_failure(op, byte_len, e))
         })?;
         // 中身が決まらないまま返さない。0 埋めの失敗と panic では、積んだ命令がまだ触りうるので解放の経路に通す。
         let zeroed = guard_memory_panic("memset_zeros", || {
-            let mut all = slice.try_slice_mut(0..len).ok_or_else(out_of_buffer)?;
-            self.driver_result("memset_zeros", self.stream.memset_zeros(&mut all), |e| {
+            let zeroing = memory
+                .write(0..len, |all| self.stream.memset_zeros(all))
+                .ok_or_else(out_of_buffer)?;
+            self.driver_result("memset_zeros", zeroing, |e| {
                 allocation_failure("memset_zeros", byte_len, e)
             })
             .and_then(|()| {
@@ -8284,13 +8331,13 @@ impl CudaDevice {
             })
         });
         if let Err(e) = zeroed {
-            self.release_native(slice, false);
+            self.release_native(memory, false);
             return Err(e);
         }
         let mut table = self.lock();
         let Some(slot) = table.next_slot.checked_add(1) else {
             drop(table);
-            self.release_native(slice, false);
+            self.release_native(memory, false);
             return Err(ContractError::AllocationFailed {
                 requested_bytes: byte_len,
             });
@@ -8299,34 +8346,32 @@ impl CudaDevice {
         table
             .blocks
             .record_new(&self.counts, slot, byte_len, byte_len);
-        Ok((table, slice, slot))
+        Ok((table, memory, slot))
     }
 
-    /// 台帳にある managed の確保を手放す。ここでは待たない。錠を持たずに呼ぶ。
+    /// 台帳にある managed かホストの確保を手放す。ここでは待たない。錠を持たずに呼ぶ。
     ///
     /// device の stream に印を積み、完了を確かめてから `settle_retiring` が解放する。印を積めなければ、その場で同期する。
-    fn release_managed_block(&self, slot: u64, memory: ManagedSlice) {
+    fn release_unpooled_block(&self, slot: u64, memory: BufferMemory) {
         let recorded = catch_unwind(AssertUnwindSafe(|| {
             self.driver_result("record_event", self.stream.record_event(None), |e| {
                 backend_failure("record_event", e)
             })
         }));
         let Ok(Ok(done)) = recorded else {
-            self.release_managed_now(slot, memory);
+            self.release_unpooled_now(slot, memory);
             return;
         };
         {
             let mut buffers = self.lock();
-            buffers
-                .retiring
-                .push(RetiringManaged { slot, done, memory });
+            buffers.retiring.push(RetiringBlock { slot, done, memory });
             self.retiring
                 .store(buffers.retiring.len(), Ordering::Release);
         }
         self.settle_retiring();
     }
 
-    /// 印が完了した managed の確保を解放する。待たない。錠を持たずに呼ぶ。
+    /// 印が完了した managed とホストの確保を解放する。待たない。錠を持たずに呼ぶ。
     ///
     /// ここで手放すと決めた物を全部返せたことを確かめられれば `true`。
     fn settle_retiring(&self) -> bool {
@@ -8369,13 +8414,13 @@ impl CudaDevice {
             }
         }
         for item in failed {
-            all &= self.release_managed_now(item.slot, item.memory);
+            all &= self.release_unpooled_now(item.slot, item.memory);
         }
         all
     }
 
-    /// stream の同期を確かめてから managed の確保を解放し、解放したときだけ台帳から外す。返したかを返す。
-    fn release_managed_now(&self, slot: u64, memory: ManagedSlice) -> bool {
+    /// stream の同期を確かめてから managed かホストの確保を解放し、解放したときだけ台帳から外す。返したかを返す。
+    fn release_unpooled_now(&self, slot: u64, memory: BufferMemory) -> bool {
         let released = self.release_native(memory, false);
         if released {
             self.lock().blocks.record_returned(&self.counts, slot);
@@ -8537,7 +8582,7 @@ impl CudaDevice {
         self.release_native(slice, stream_ordered)
     }
 
-    /// `release_slice` と managed の確保の解放の共通の本体。`stream_ordered` でなければ、stream の同期を確かめてから落とす。
+    /// `release_slice` と、managed とホストの確保の解放の共通の本体。`stream_ordered` でなければ、stream の同期を確かめてから落とす。
     fn release_native<B>(&self, buffer: B, stream_ordered: bool) -> bool {
         let released = release_confirmed(
             stream_ordered,
@@ -8910,10 +8955,10 @@ impl CudaDevice {
     }
 
     /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_block` に渡す。続けて一時資源の場所を戻し、
-    /// 印が完了した managed の確保を手放す（`settle_retiring`。待たない）。
+    /// 印が完了した managed とホストの確保を手放す（`settle_retiring`。待たない）。
     /// `allocate`・`allocate_transient` の入口と `release_cached_memory` から呼ばれる。
     ///
-    /// ここで GPU に返すバッファ・領域・managed の確保を全部返せたことを確かめられれば `true`。失敗を返すのは `release_cached_memory` だけ。
+    /// ここで返すバッファ・領域・managed とホストの確保を全部返せたことを確かめられれば `true`。失敗を返すのは `release_cached_memory` だけ。
     fn settle_pool(&self) -> bool {
         let dropped = catch_unwind(AssertUnwindSafe(|| {
             self.lock().pool.settle(|event| self.zeroing_done(event))
@@ -10399,7 +10444,7 @@ impl MemoryOps for CudaDevice {
     /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`poll_device`・`wait_blocking`・`wait_device`（後ろの 2 つは
     /// feature `native-blocking-wait` の下）の中で、完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
     /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice`
-    /// （managed の確保は `release_managed_block`）が守る。
+    /// （managed とホストの確保は `release_unpooled_block`）が守る。
     ///
     /// そのバッファの `download_async` が配達を待っていれば、取り消して `free` の中で callback を `InvalidArgument` で 1 回呼ぶ
     /// （ロストの後は `DeviceLost`）。別 device・世代違い・表に無いハンドルは何も取り消さない（TASK-344）。
@@ -10504,7 +10549,7 @@ impl MemoryOps for CudaDevice {
 
     /// 解放を保留しているバッファの数を返す。
     ///
-    /// 数えるのは `free` と破棄が手放しを遅らせたバッファの合計（解放を待つ managed の確保と、ビューが戻るのを待つものを含む）で、再利用の一覧で
+    /// 数えるのは `free` と破棄が手放しを遅らせたバッファの合計（解放を待つ managed とホストの確保と、ビューが戻るのを待つものを含む）で、再利用の一覧で
     /// 0 にし終えるのを待つバッファは数えない。
     /// 読むだけで回収はしない（TASK-345）。
     fn pending_release_count(&self) -> Option<u64> {
@@ -10515,8 +10560,9 @@ impl MemoryOps for CudaDevice {
         Some(u64::try_from(held).unwrap_or(u64::MAX))
     }
 
-    /// `GpuOnly`（device のメモリ）と `Unified`（managed のメモリ）を扱う。ほかの置き場は `Unsupported` で、別の置き場に
-    /// 替えない。managed のメモリが無い device の `Unified` も `Unsupported`、あるかを読めなければ `BackendFailure`。
+    /// `GpuOnly`（device のメモリ）・`Unified`（managed のメモリ）・`CpuVisible`（ページロックしたホストのメモリ）を扱う。
+    /// `TileOnly` と write-combined の指定は `Unsupported` で、別の置き場に替えない。managed のメモリが無い device の
+    /// `Unified` と、ホストのメモリを写せない device の `CpuVisible` も `Unsupported`、どちらかを読めなければ `BackendFailure`。
     ///
     /// 照らす順は、ロスト、大きさ、組の誤り、置き場、使用量の上限、予算。拒否では何も回収も確保もしない。
     /// 予算の指定がある確保は、予算と使用量を読めない間は `BackendFailure` になる。
@@ -10526,21 +10572,29 @@ impl MemoryOps for CudaDevice {
         self.check_not_lost()?;
         let len = self.checked_allocation_len(desc.byte_len())?;
         validate_placement(desc)?;
-        let managed = managed_placement(desc, self.managed_memory)?;
-        let (byte_len, usage) = (desc.byte_len(), desc.usage());
-        if managed {
-            self.allocate_managed_memory(byte_len, len, usage, generation, desc.within_budget())
-        } else {
-            self.allocate_device_memory(byte_len, len, usage, generation, desc.within_budget())
+        let kind = placed_memory_kind(
+            desc,
+            self.managed_memory,
+            self.capabilities.can_map_host_memory,
+        )?;
+        let (byte_len, usage, within_budget) =
+            (desc.byte_len(), desc.usage(), desc.within_budget());
+        match kind {
+            PlacedMemoryKind::Device => {
+                self.allocate_device_memory(byte_len, len, usage, generation, within_budget)
+            }
+            PlacedMemoryKind::Unpooled(kind) => {
+                self.allocate_unpooled_memory(kind, byte_len, len, usage, generation, within_budget)
+            }
         }
     }
 
-    /// `Unified` のバッファは `false`（write-combined の指定は受けない）。ほかは `InvalidArgument`。
+    /// `CpuVisible`・`Unified` のバッファは `false`（write-combined の指定は受けない）。ほかは `InvalidArgument`。
     fn is_write_combined(&self, buffer: &BufferHandle) -> Result<bool, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
         match &*self.entry_of(&self.lock().map, buffer)?.slice {
-            BufferMemory::Managed(_) => Ok(false),
+            BufferMemory::Managed(_) | BufferMemory::Host(_) => Ok(false),
             _ => Err(ContractError::InvalidArgument(
                 "buffer was not allocated with a CPU-visible or unified placement".into(),
             )),
@@ -10693,8 +10747,8 @@ impl MemoryOps for CudaDevice {
 
     /// 0 で埋め終えたことをこの呼び出しの中でも確かめ、確かめたバッファと、一時資源の空の領域を 1 つずつ GPU に返す。
     ///
-    /// `free` と破棄が手放しを遅らせたバッファは回収しないが、解放を待つ managed の確保は、印の完了を確かめられた分を先の段
-    /// （`settle_pool`）で手放す。0 で埋めている間のバッファ、完了を確かめられずに外したバッファ、managed の確保は答えに入れない。
+    /// `free` と破棄が手放しを遅らせたバッファは回収しないが、解放を待つ managed とホストの確保は、印の完了を確かめられた分を先の段
+    /// （`settle_pool`）で手放す。0 で埋めている間のバッファ、完了を確かめられずに外したバッファ、managed とホストの確保は答えに入れない。
     /// 返せたことを確かめられなければ、そこで止めて失敗を返し、残りは一覧に置く。先に確かめる段（`settle_pool`）で
     /// 返せたことを確かめられないときは、一覧のバッファも空の領域も返さずに失敗を返す。
     fn release_cached_memory(&self) -> Result<u64, ContractError> {
@@ -18391,28 +18445,42 @@ mod teardown_tests {
 
     // TASK-1816 のポインタ。
     #[test]
-    fn a_placement_is_managed_refused_or_unknown() {
-        let of = |placement, write_combined, managed| {
-            let desc = AllocationDescriptor::new(64, BufferUsage::STORAGE, placement)
-                .with_write_combined(write_combined);
-            managed_placement(&desc, managed)
+    fn a_placement_picks_its_memory_or_is_refused_or_unknown() {
+        const READINGS: [Option<bool>; 3] = [Some(true), Some(false), None];
+        let refused = || {
+            Err(ContractError::Unsupported {
+                op: "allocate_placed",
+                backend: BACKEND,
+            })
         };
-        let refused = Err(ContractError::Unsupported {
-            op: "allocate_placed",
-            backend: BACKEND,
-        });
-        for managed in [Some(true), Some(false), None] {
-            assert_eq!(of(MemoryPlacement::GpuOnly, false, managed), Ok(false));
-            assert_eq!(of(MemoryPlacement::CpuVisible, false, managed), refused);
-            assert_eq!(of(MemoryPlacement::TileOnly, false, managed), refused);
-            assert_eq!(of(MemoryPlacement::Unified, true, managed), refused);
+        for managed in READINGS {
+            for mappable in READINGS {
+                let of = |placement, write_combined| {
+                    let desc = AllocationDescriptor::new(64, BufferUsage::STORAGE, placement)
+                        .with_write_combined(write_combined);
+                    placed_memory_kind(&desc, managed, mappable)
+                };
+                let device = of(MemoryPlacement::GpuOnly, false);
+                assert_eq!(device, Ok(PlacedMemoryKind::Device));
+                assert_eq!(of(MemoryPlacement::TileOnly, false), refused());
+                // `Unified` は managed の値だけ、`CpuVisible` は写せるかの値だけで決まる。
+                for (placement, usable, kind) in [
+                    (MemoryPlacement::Unified, managed, UnpooledKind::Managed),
+                    (MemoryPlacement::CpuVisible, mappable, UnpooledKind::Host),
+                ] {
+                    assert_eq!(of(placement, true), refused());
+                    let got = of(placement, false);
+                    match usable {
+                        Some(true) => assert_eq!(got, Ok(PlacedMemoryKind::Unpooled(kind))),
+                        Some(false) => assert_eq!(got, refused()),
+                        None => assert!(
+                            matches!(got, Err(ContractError::BackendFailure { .. })),
+                            "{placement:?}"
+                        ),
+                    }
+                }
+            }
         }
-        assert_eq!(of(MemoryPlacement::Unified, false, Some(true)), Ok(true));
-        assert_eq!(of(MemoryPlacement::Unified, false, Some(false)), refused);
-        assert!(matches!(
-            of(MemoryPlacement::Unified, false, None),
-            Err(ContractError::BackendFailure { .. })
-        ));
     }
 
     /// 解放が stream の順に積まれない device では、同期の成功を確かめたときだけバッファを落とす。

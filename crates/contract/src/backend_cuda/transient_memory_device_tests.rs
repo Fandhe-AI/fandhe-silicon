@@ -35,7 +35,7 @@ fn transient(device: &CudaDevice, byte_len: u64) -> BufferHandle {
 fn place_in(memory: &BufferMemory) -> Option<(Place, HeldPlace)> {
     match memory {
         BufferMemory::Placed(place) => Some(place.range().place()),
-        BufferMemory::Own(_) | BufferMemory::Managed(_) => None,
+        BufferMemory::Own(_) | BufferMemory::Managed(_) | BufferMemory::Host(_) => None,
     }
 }
 
