@@ -43,7 +43,7 @@
 //! 表を返す能力の問合せの型（`capability_entries` モジュール）も feature の条件なしで公開される。
 //! CUDA Tile の成果物の入口の種類と、入口の有無の問合せの行の型（`cuda_tile` モジュール）も feature の条件なしで公開される。
 //! 問合せの組の型・操作の集まりの trait・解決先の完了を確かめた状態の台帳（`query_set` モジュール）も feature の条件なしで公開される。
-//! BLAS を指す handle、加速構造の入力の頂点の形式の型、TLAS の値とインスタンスの型、BLAS の圧縮の準備の状態の型（`ray_tracing` モジュール）も feature の条件なしで公開される。
+//! BLAS を指す handle、加速構造の入力の頂点の形式の型、TLAS の値とインスタンスの型、BLAS の圧縮の準備の状態の型、加速構造のフラグと作成・構築の記述の型と検査、インスタンスの検査（`ray_tracing` モジュール）も feature の条件なしで公開される。
 //! 複素数の値の型と、ホストのバイト列との変換（`complex` モジュール）も feature の条件なしで公開される。
 //! SPIR-V のバイト列から語の列を作る型と関数（`spirv` モジュール）と、`const` の文脈で語の列を作るマクロ `spirv_words_const!`（crate の根）も feature の条件なしで公開される。
 //! コンパイルの診断の型と、行・列から offset を求める関数（`compile_diagnostic` モジュール）も feature の条件なしで公開される。診断の一覧を返す操作の口は `execution::ComputeOps::compile_diagnostics`。パイプラインのコンパイル結果の情報の値の型と問合せの鍵（`pipeline_compile_info` モジュール）も feature の条件なしで公開される。取得の口は `execution::ComputeOps::pipeline_compile_info`・`pipeline_occupancy`。

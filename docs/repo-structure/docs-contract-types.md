@@ -103,6 +103,7 @@
 ├── docs/shader-log-capability.md  # シェーダーの中から出したログを受け取れるかを問う能力の鍵と CUDA の値の所在・値・失敗のログの観察・試験・確かめ方（TASK-1569）
 ├── docs/query-set-types.md   # 問合せの組の型・操作の口・確かめた解決先の台帳の所在・型の動き・台帳・試験用の device の動き・試験（TASK-609）
 ├── docs/ray-tracing-types.md  # 加速構造の型の所在・型の動き・試験・確かめ方・完了の条件の確かめ（8/8）（TASK-684）
+├── docs/ray-tracing-descriptors.md # 加速構造の記述と検査の所在・型の動き・検査・試験・確かめ方・完了の条件の確かめ（6/6）（TASK-2085）
 ├── docs/ray-tracing-stub.md   # 加速構造の作成と非対応の返しを模擬するスタブの所在・動き・試験・確かめ方・完了の条件の確かめ（6/6）（TASK-685）
 ├── docs/native-kernel-port.md  # N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答えの所在・型の動き・試験・確かめ方・出力の見方（TASK-933）
 ├── docs/bundled-kernel-review.md  # 同梱のカーネルを足す・変えるときにレビューで照らす点（範囲・終わること・束縛・要る機能）・照らした結果の書き方・確かめ方（TASK-2968）
