@@ -5,13 +5,15 @@
 //! 位置は呼び手が付ける。失敗は規則の関数の句か固定の英語の句で、入力の断片を載せない。
 //! panic せず、新しい再帰を持たない。
 
-use super::acceptance::{AddressSpace, EnabledExtensions};
-use super::ast::{Accessor, CallExpression, Declaration, Expression, ExpressionKind, Literal};
+use super::acceptance::{AddressSpace, EnabledExtensions, Rule, rule_violation};
+use super::ast::{
+    Accessor, Attribute, CallExpression, Declaration, Expression, ExpressionKind, Literal,
+};
 use super::ast::{TemplateList, TranslationUnit, TypeSpecifier};
 use super::builtin_function::{
     check_atomic_type, check_cooperative_matrix_type, check_ray_struct_type,
 };
-use super::resolve::{Binding, Resolution, SemanticError};
+use super::resolve::{Binding, Resolution, SemanticError, attribute_takes_expressions};
 use super::span::Span;
 use super::type_rules::{
     check_address_space, check_opaque_type, check_scalar_type, check_storage_texture_type,
@@ -19,7 +21,7 @@ use super::type_rules::{
 };
 use super::typecheck::{Checker, LocalTypes, Typed};
 use super::typecheck_stmt::Seen;
-use super::types::{NamedType, Scalar, TextureClass, TextureDim, Type};
+use super::types::{ArrayCount, NamedType, Scalar, TextureClass, TextureDim, Type};
 use super::validate::{Budget, RulesOnly};
 use super::validate_builtin::check_call;
 use super::{CooperativeMatrixSize, WgslScalar};
@@ -76,6 +78,8 @@ impl From<SemanticError> for RuleFailure {
 struct Summary {
     scalars: Vec<WgslScalar>,
     atomics: Vec<WgslScalar>,
+    /// 個数が `override` の配列を含む。
+    override_sized: bool,
 }
 
 fn push_unique(list: &mut Vec<WgslScalar>, value: WgslScalar) {
@@ -238,9 +242,11 @@ impl<'c> Acceptor<'c, RulesOnly> {
                         ..
                     } => push_unique(&mut summary.scalars, *s),
                     Type::Atomic(s) => push_unique(&mut summary.atomics, *s),
-                    Type::Array { element, .. } | Type::BindingArray { element, .. } => {
+                    Type::Array { element, count } => {
+                        summary.override_sized |= matches!(count, ArrayCount::Override(_));
                         pending.push(element);
                     }
+                    Type::BindingArray { element, .. } => pending.push(element),
                     Type::Struct(n) => {
                         let inner = usize::try_from(*n)
                             .ok()
@@ -254,6 +260,7 @@ impl<'c> Acceptor<'c, RulesOnly> {
                             for &s in &inner.atomics {
                                 push_unique(&mut summary.atomics, s);
                             }
+                            summary.override_sized |= inner.override_sized;
                         }
                     }
                     _ => {}
@@ -387,6 +394,38 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
         }
     }
 
+    /// 構造体の要約。無ければ `None`。
+    fn summary(&self, declaration: u32) -> Option<&Summary> {
+        usize::try_from(declaration)
+            .ok()
+            .and_then(|i| self.summaries.get(i))
+            .and_then(Option::as_ref)
+    }
+
+    /// 型として書ける束縛の配列の要素か。空間によらない規則だけを見て、`var` に置けるかは決めない。
+    ///
+    /// 構造体（個数が `override` の配列を含まない物）と、データでない型（外部以外のテクスチャ・
+    /// サンプラー・加速構造・ポインタ・束縛の配列）を受ける。
+    fn array_element(&self, element: &Type) -> bool {
+        match element {
+            Type::Struct(n) => self.summary(*n).is_some_and(|s| !s.override_sized),
+            Type::Named(named) => match named {
+                NamedType::RayDesc
+                | NamedType::RayIntersection
+                | NamedType::Sampler { .. }
+                | NamedType::AccelerationStructure { .. } => true,
+                NamedType::Texture { class, .. } => !matches!(class, TextureClass::External),
+                NamedType::RayQuery { .. }
+                | NamedType::CooperativeMatrix { .. }
+                | NamedType::ModfResult { .. }
+                | NamedType::FrexpResult { .. }
+                | NamedType::AtomicCompareExchangeResult { .. } => false,
+            },
+            Type::Pointer { .. } | Type::BindingArray { .. } => true,
+            _ => false,
+        }
+    }
+
     /// 型の木をたどり、葉ごとに規則の関数へ渡す。`space` は変数の空間（無ければ `None`）。
     fn walk(
         &self,
@@ -409,7 +448,12 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
                     ..
                 } => self.scalar(*s, space, span)?,
                 Type::Scalar(_) | Type::Vector { .. } | Type::Matrix { .. } => {}
-                Type::Array { element, .. } | Type::BindingArray { element, .. } => {
+                Type::Array { element, .. } => pending.push((element, space)),
+                Type::BindingArray { element, .. } => {
+                    if !self.array_element(element) {
+                        let error = rule_violation("binding_array", Rule::Type, None);
+                        return Err(RuleFailure::Rule { error, span });
+                    }
                     pending.push((element, space));
                 }
                 Type::Atomic(s) => match space {
@@ -426,13 +470,7 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
                 Type::Reference { space: p, store } => pending.push((store, Some(*p))),
                 Type::Named(named) => self.named(named, stages, span)?,
                 Type::Struct(n) => {
-                    let (Some(sp), Some(summary)) = (
-                        space,
-                        usize::try_from(*n)
-                            .ok()
-                            .and_then(|i| self.summaries.get(i))
-                            .and_then(Option::as_ref),
-                    ) else {
+                    let (Some(sp), Some(summary)) = (space, self.summary(*n)) else {
                         continue;
                     };
                     for &s in &summary.scalars {
@@ -556,6 +594,61 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
                     }
                 }
                 Declaration::ConstAssert(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// 宣言・仮引数・戻り値・メンバーの属性の引数の式を、リテラルと呼び出しの規則へ渡す。
+    ///
+    /// 呼ぶのは規則だけを照らす段（`validate`）で、能力を渡した段からは呼ばない。
+    /// 式の値は変換の前に決まり、式の中の型は変換の出力に出ないので、device の能力を要しない。
+    /// 名前を引数に取る属性（`@builtin` など）は見ない。
+    pub(super) fn attributes(
+        &self,
+        checker: &Checker<'_>,
+        unit: &TranslationUnit,
+        stages: &[ShaderStageSet],
+    ) -> Result<(), RuleFailure> {
+        let context = Context {
+            stages,
+            constant: false,
+        };
+        let check = |attributes: &[Attribute]| {
+            for attribute in attributes {
+                let (Some(name), Some(arguments)) =
+                    (attribute.name.text(self.source), &attribute.arguments)
+                else {
+                    continue;
+                };
+                if attribute_takes_expressions(name) {
+                    let locals = LocalTypes::default();
+                    for argument in arguments {
+                        self.expressions(checker, &locals, vec![argument], None, context)?;
+                    }
+                }
+            }
+            Ok::<(), RuleFailure>(())
+        };
+        for declaration in &unit.declarations {
+            match declaration {
+                Declaration::Variable(d) => check(&d.attributes)?,
+                Declaration::Override(d) => check(&d.attributes)?,
+                Declaration::Struct(d) => {
+                    for member in &d.members {
+                        check(&member.attributes)?;
+                    }
+                }
+                Declaration::Function(d) => {
+                    check(&d.attributes)?;
+                    for parameter in &d.parameters {
+                        check(&parameter.attributes)?;
+                    }
+                    if let Some(ret) = &d.return_type {
+                        check(&ret.attributes)?;
+                    }
+                }
+                Declaration::Const(_) | Declaration::Alias(_) | Declaration::ConstAssert(_) => {}
             }
         }
         Ok(())
@@ -852,6 +945,144 @@ mod tests {
             rejects(source);
         }
         accepts("enable f16;\nalias A = array<u32, u32(1h)>;");
+    }
+
+    // TASK-1639: 属性の引数の式の 16 ビットの値も、`enable` が無ければ最初の語の位置で拒否する。
+    #[test]
+    fn attribute_expressions_need_the_enable() {
+        // `#` を式へ置き換える。式は 4 か 8 で、どの属性でも値の範囲に入る。
+        for owner in [
+            "struct S { @size(#) a: u32 }",
+            "struct S { @align(#) a: u32 }",
+            "struct S { a: u32, @location(#) b: f32 }",
+            "@group(#) @binding(0) var<uniform> u: u32;",
+            "@group(0) @binding(#) var<uniform> u: u32;",
+            "@id(#) override o: u32 = 1;",
+            "@compute @workgroup_size(#) fn e() {}",
+            "@compute @workgroup_size(1, #) fn e() {}",
+            "@compute @workgroup_size(1, 1, #) fn e() {}",
+            "@fragment fn e(@location(#) a: f32) {}",
+            "@fragment fn e() -> @location(#) vec4f { return vec4f(); }",
+        ] {
+            let start = owner.find('#').unwrap();
+            for (expression, word, enable) in [
+                ("u32(4h)", "4h", "f16"),
+                ("u32(4.0h)", "4.0h", "f16"),
+                ("u32(f16(4))", "f16(", "f16"),
+                ("u32(vec2h(4).x)", "vec2h(", "f16"),
+                ("u32(vec2<f16>(4).x)", "vec2<", "f16"),
+                ("u32(max(4.0, 2.0h))", "max(", "f16"),
+                ("u32(i16(4))", "i16(", "wgpu_int16"),
+                ("u32(u16(4))", "u16(", "wgpu_int16"),
+                ("u32(vec2<u16>(4).y)", "vec2<", "wgpu_int16"),
+            ] {
+                let source = owner.replace('#', expression);
+                let scalar = match (enable, expression.contains("i16")) {
+                    ("f16", _) => "f16",
+                    (_, true) => "i16",
+                    _ => "u16",
+                };
+                let column = start + expression.find(word).unwrap() + 1;
+                assert_eq!(
+                    reason(&source),
+                    Some(format!(
+                        "1:{column}: language rule not satisfied: {scalar}: enable {enable}"
+                    )),
+                    "{source}"
+                );
+                accepts(&format!("enable {enable};\n{source}"));
+            }
+            for expression in [
+                "4",
+                "4u",
+                "(2 + 2)",
+                "u32(4.0)",
+                "u32(u64(4))",
+                "u32(pow(2.0, 2.0))",
+                "max(2, 4)",
+                "K",
+                "vec2u(4).x",
+                "u32(select(8, 4, true))",
+            ] {
+                accepts(&format!("{}\nconst K = 4;", owner.replace('#', expression)));
+            }
+        }
+        let blend = |index: &str| {
+            format!(
+                "struct S {{ @location(0) @blend_src({index}) a: vec4f, @location(0) @blend_src(1) b: vec4f }}"
+            )
+        };
+        assert_eq!(
+            reason(&blend("u32(0h)")),
+            Some("1:40: language rule not satisfied: f16: enable f16".to_string())
+        );
+        accepts(&blend("0"));
+        accepts(&format!("enable f16;\n{}", blend("u32(0h)")));
+        // 名前を取る属性の引数は、式として見ない。
+        accepts("@fragment fn e(@builtin(position) @invariant a: vec4f) {}");
+        accepts("@fragment fn e(@location(0) @interpolate(flat, either) a: u32) {}");
+    }
+
+    // TASK-1639: 束縛の配列の要素は、`var` に使わない型・入れ子・メンバー・ポインタの先でも型ごとに照らす。
+    #[test]
+    fn binding_array_elements_in_types() {
+        let head = "enable wgpu_binding_array;\nenable wgpu_ray_query;\n\
+            enable wgpu_cooperative_matrix;\noverride n = 4;\n\
+            struct Plain { a: vec4f }\n\
+            struct Shared { a: atomic<u32>, b: bool, c: array<u32> }\n\
+            struct ByOverride { a: array<vec4f, n> }\n\
+            struct Outer { a: ByOverride }\n";
+        let line = head.lines().count() + 1;
+        for (element, accept) in [
+            ("Plain", true),
+            ("Shared", true),
+            ("RayDesc", true),
+            ("RayIntersection", true),
+            ("sampler", true),
+            ("sampler_comparison", true),
+            ("texture_2d<f32>", true),
+            ("texture_depth_2d", true),
+            ("texture_storage_2d<rgba8unorm, write>", true),
+            ("acceleration_structure", true),
+            ("ptr<function, u32>", true),
+            ("binding_array<Plain>", true),
+            ("binding_array<sampler, 2>", true),
+            ("ByOverride", false),
+            ("Outer", false),
+            ("texture_external", false),
+            ("ray_query", false),
+            ("coop_mat8x8<f32, A>", false),
+            ("u32", false),
+            ("bool", false),
+            ("vec4f", false),
+            ("mat4x4f", false),
+            ("atomic<u32>", false),
+            ("array<Plain, 4>", false),
+            ("array<u32>", false),
+            ("binding_array<u32>", false),
+            ("binding_array<array<Plain, 4>, 2>", false),
+        ] {
+            for count in ["", ", 4"] {
+                let ty = format!("binding_array<{element}{count}>");
+                let aliases = [
+                    (format!("alias T = {ty};"), 11),
+                    (format!("alias T = binding_array<{ty}, 2>;"), 11),
+                ];
+                let others = [
+                    (format!("struct M {{ a: u32, m: {ty} }}"), 23),
+                    (format!("fn f(p: ptr<function, {ty}>) {{}}"), 9),
+                ];
+                // メンバーとポインタの先は、要素を受けないときだけ照らす。
+                let others = others.into_iter().filter(|_| !accept);
+                for (declaration, column) in aliases.into_iter().chain(others) {
+                    let source = format!("{head}{declaration}");
+                    let expected = (!accept).then(|| {
+                        format!("{line}:{column}: language rule not satisfied: binding_array: type")
+                    });
+                    assert_eq!(reason(&source), expected, "{source}");
+                }
+            }
+        }
     }
 
     #[test]

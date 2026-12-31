@@ -123,12 +123,12 @@ fn type_props(
             .unwrap_or(Props::NONE),
         Type::Named(
             NamedType::RayDesc
-            | NamedType::RayIntersection
             | NamedType::ModfResult { .. }
             | NamedType::FrexpResult { .. }
             | NamedType::AtomicCompareExchangeResult { .. },
         ) => Props::ALL,
-        Type::Named(NamedType::CooperativeMatrix { .. }) => Props {
+        // `RayIntersection` は `bool` のメンバーを持つので、ホストと共有できない。
+        Type::Named(NamedType::RayIntersection | NamedType::CooperativeMatrix { .. }) => Props {
             host: false,
             ..Props::ALL
         },
@@ -175,10 +175,12 @@ fn is_resource(ty: &Type) -> bool {
     }
 }
 
-/// 空間を書く束縛の配列の要素に置ける構造体か。組み込みの構造体は `RayDesc` だけ
-/// （`RayIntersection` は `bool` を持ち、ホストと共有できない）。
+/// 束縛の配列の要素に置ける構造体か。空間が求める性質は見ない。
 fn is_array_struct(ty: &Type) -> bool {
-    matches!(ty, Type::Struct(_) | Type::Named(NamedType::RayDesc))
+    matches!(
+        ty,
+        Type::Struct(_) | Type::Named(NamedType::RayDesc | NamedType::RayIntersection)
+    )
 }
 
 fn find<'a>(attributes: &'a [Attribute], source: &str, names: &[&str]) -> Option<&'a Attribute> {
@@ -540,6 +542,50 @@ mod tests {
                 &format!("{ARRAY_HEAD}\nvar<function> t: binding_array<{element}, 4>;"),
                 super::FUNCTION_SPACE,
             );
+        }
+    }
+
+    // TASK-1639: `RayIntersection` は、そのまま・配列・構造体のメンバーのどれでも、ホストと共有する空間に置けない。
+    #[test]
+    fn ray_intersection_is_not_host_shareable() {
+        let head = "enable wgpu_ray_query;\nenable wgpu_binding_array;\n\
+            struct Member { a: vec4f, r: RayIntersection }\n\
+            struct Nested { m: array<Member, 2> }\n\
+            struct Tail { a: vec4f, r: array<RayIntersection> }\n\
+            struct Desc { a: vec4f, r: RayDesc }\n";
+        for (ty, sized) in [
+            ("RayIntersection", true),
+            ("array<RayIntersection, 2>", true),
+            ("array<RayIntersection>", false),
+            ("Member", true),
+            ("Nested", true),
+            ("array<Member>", false),
+            ("Tail", false),
+        ] {
+            for space in ["uniform", "storage", "storage, read_write"] {
+                for ty in [ty.to_string(), format!("binding_array<{ty}, 4>")] {
+                    rejected(
+                        &format!("{head}@group(0) @binding(0) var<{space}> t: {ty};"),
+                        super::TYPE_SPACE,
+                    );
+                }
+            }
+            rejected(&format!("{head}var<immediate> t: {ty};"), super::TYPE_SPACE);
+            if sized {
+                accepted(&format!("{head}var<private> t: {ty};"));
+                accepted(&format!("{head}var<workgroup> t: {ty};"));
+                accepted(&format!("{head}fn f() {{ var t: {ty}; }}"));
+            }
+        }
+        for ty in ["RayDesc", "array<RayDesc>", "Desc", "array<Desc>"] {
+            accepted(&format!(
+                "{head}@group(0) @binding(0) var<storage> t: {ty};"
+            ));
+        }
+        for ty in ["RayDesc", "Desc"] {
+            accepted(&format!(
+                "{head}@group(0) @binding(0) var<uniform> t: {ty};"
+            ));
         }
     }
 

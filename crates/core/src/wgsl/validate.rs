@@ -388,6 +388,9 @@ pub(super) fn validate_with<'m>(
     acceptor
         .declarations(&checker, unit, &stages)
         .map_err(rule_error)?;
+    acceptor
+        .attributes(&checker, unit, &stages)
+        .map_err(rule_error)?;
     let rule_slot: RefCell<Option<(ContractError, Span)>> = RefCell::new(None);
     let seen_cases: RefCell<HashMap<u32, HashMap<i128, Span>>> = RefCell::new(HashMap::new());
     let observer = |checker: &Checker<'_>, locals: &LocalTypes, seen: Seen<'_>| {

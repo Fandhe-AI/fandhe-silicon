@@ -45,12 +45,20 @@ private spec 側の記録に従う（ポインタのみ）。
 | `validate_index.rs` | 値が検証の時点で決まる添字の、基底の長さに対する範囲。判定は値と長さを受けるので、代入した後の長さでも呼べる |
 | `validate_types.rs` | モジュールの `var` の空間・型（`binding_array` の要素を含む）・束縛・初期値・メモリ属性、関数の引数と戻り型 |
 | `validate_layout.rs` | 構造体メンバーの `@align`・`@size`・実行時の長さの置き場・大きさの上限、`var` の空間ごとのレイアウト。個数が `override` の配列は個数を引く口で受ける |
-| `validate_accept.rs` | 宣言と本体に現れる型・リテラル・呼び出しの結果の型を、型・空間・テクスチャ・`atomic` の受理の規則へ渡す |
+| `validate_accept.rs` | 宣言と本体に現れる型・リテラル・呼び出しの結果の型を、型・空間・テクスチャ・`atomic` の受理の規則へ渡す。`@size`・`@location`・`@workgroup_size` など、引数が式の属性の中も照らす |
 | `validate_builtin.rs` | 組み込み関数の呼び出しを受理の規則へ渡す。一様な制御流を要する語は、一様性の解析が要件を照らす語だけ受理し、ほかは拒否 |
 | `validate_usage.rs` | 入口点から届く `var` の `@group`・`@binding` の重なり、`var<immediate>` の 2 つ以上の使用、fragment 以外から届く `discard` |
 | `validate_entry.rs` | 全部の段の入口点の入出力。`@location`・`@builtin` の束縛・型・重なり、`@blend_src`・`@per_primitive`、task・mesh の出力、レイの段の `@incoming_payload`。頂点の入口点に `@builtin(position)` の出力が無いことと、fragment 以外の入口点の `@early_depth_test` は拒否する |
 | `uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs` | 値の一様性、制御の流れの一様性、協調行列の呼び出しが制御の流れの途切れの中にないか |
 | `validate_uniformity.rs` | 一様性の解析を検証へつなぐ。一様性を要する語の受理はこの解析が必ず走る経路だけで開く |
+
+## 属性の引数の式の 16 ビットの値
+
+引数が式の属性（`@align`・`@binding`・`@blend_src`・`@group`・`@id`・`@location`・`@size`・`@workgroup_size`）の中の `f16`（`1h` を含む）・`i16`・`u16` にも、`enable f16`・`enable wgpu_int16` が要る。無ければ `language rule not satisfied: f16: enable f16` などの句で拒否する。位置は、その型の値になる最初のリテラルか呼び出しの頭（`validate_accept.rs` の `attribute_expressions_need_the_enable`）。
+
+## `RayIntersection` を置ける空間
+
+`RayIntersection` は `bool` のメンバーを持つので、ホストと共有できない。`uniform`・`storage`・`immediate` の `var` に置くと、そのまま・配列の要素・構造体のメンバーのどれでも `type is not allowed in this address space` で拒否する（`validate_types.rs` の `ray_intersection_is_not_host_shareable`）。`RayDesc` は置ける。
 
 ## `binding_array` の型
 
@@ -64,6 +72,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `uniform`・`storage` | 構造体と `RayDesc` |
 | ほか | 受けない |
 
+- `var` に使わない型（`alias`・構造体のメンバー・ポインタの先・`binding_array` の入れ子）の要素も、空間によらない規則で照らす。スカラー・ベクトル・行列・`atomic`・配列・`ray_query`・協調行列・`texture_external`・組み込み関数の結果の型（`modf`・`frexp`・`atomicCompareExchangeWeak`）と、個数が `override` の配列を含む構造体は、`language rule not satisfied: binding_array: type` で拒否する。位置はその宣言の型（`validate_accept.rs` の `binding_array_elements_in_types`）
 - `uniform`・`storage` の要素は、同じ空間に 1 つだけ置いた `var` と同じ性質とレイアウトの規則を満たす。末尾が実行時の長さの配列の構造体は `storage` だけで受ける
 - 入口点から届く `binding_array` の扱いは「束縛と上限」。届かない `var` は、変換の出力に出ない（`cuda_c_tests.rs` の `unreached_binding_arrays_do_not_change_the_output`）
 
