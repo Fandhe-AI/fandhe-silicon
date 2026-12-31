@@ -21,6 +21,7 @@
 ├── docs/upper-completion-errors.md  # 上の層の完了の受け渡しの口の所在・動き・確かめ方（TASK-2397）
 ├── docs/upper-instance.md  # 上の層の instance の窓口と操作の口の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2389）
 ├── docs/upper-buffer.md  # 上の層のバッファの操作の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2391）
+├── docs/upper-recording-ports.md  # 上の層の追加の記録の口の名前と試験の名前（TASK-2394）
 ├── docs/baseline-positive-control.md  # 比較基準への陽性対照の所在・出力の読み方・振る舞いと対応するテスト・確かめ方（TASK-12）
 ├── docs/sha256-hash.md       # SHA-256 の関数の所在・振る舞い・対応するテスト・確かめ方（TASK-471）
 ├── docs/decision-table.md    # 決定表の純関数と型の所在・公開名・対応するテスト・確かめ方（TASK-141・TASK-143）
