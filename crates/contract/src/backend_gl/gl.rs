@@ -7,7 +7,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "GL calls for textures, samplers, queries and labels have no caller in product code"
+        reason = "GL calls for textures, samplers, queries, labels and indirect dispatch have no caller in product code"
     )
 )]
 
@@ -39,6 +39,8 @@ type GetString = unsafe extern "system" fn(name: u32) -> *const u8;
 type GetStringi = unsafe extern "system" fn(name: u32, index: u32) -> *const u8;
 /// `glGetIntegerv`。
 type GetIntegerv = unsafe extern "system" fn(name: u32, data: *mut i32);
+/// `glGetIntegeri_v`。
+type GetIntegeriV = unsafe extern "system" fn(name: u32, index: u32, data: *mut i32);
 /// `glObjectLabel`。
 type ObjectLabel =
     unsafe extern "system" fn(identifier: u32, name: u32, length: i32, label: *const c_char);
@@ -119,6 +121,8 @@ type BindBufferRange =
 type Uniform1ui = unsafe extern "system" fn(location: i32, value: u32);
 /// `glDispatchCompute`。
 type DispatchCompute = unsafe extern "system" fn(x: u32, y: u32, z: u32);
+/// `glDispatchComputeIndirect`。
+type DispatchComputeIndirect = unsafe extern "system" fn(indirect: isize);
 /// `glAttachShader`。
 type AttachShader = unsafe extern "system" fn(program: u32, shader: u32);
 /// `glCompileShader`・`glLinkProgram`・`glDeleteShader`・`glDeleteProgram`・`glUseProgram`。
@@ -327,6 +331,18 @@ impl IntegerName {
     const QUERY_BUFFER_BINDING: Self = Self(0x9193);
     /// `GL_PIXEL_UNPACK_BUFFER_BINDING`。
     const PIXEL_UNPACK_BUFFER_BINDING: Self = Self(0x88EF);
+}
+
+/// `GL_MAX_COMPUTE_WORK_GROUP_COUNT`。次元の番号ごとに値を 1 つ持つ。compute を持つ context にだけ在る。
+const GL_MAX_COMPUTE_WORK_GROUP_COUNT: u32 = 0x91BE;
+
+/// workgroup の数の次元。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub(super) enum WorkGroupAxis {
+    X = 0,
+    Y = 1,
+    Z = 2,
 }
 
 /// 画素の行をそろえるバイト数の名前。
@@ -685,6 +701,8 @@ pub(super) struct FunctionPointers {
     pub(super) get_stringi: GetStringi,
     /// `glGetIntegerv`。
     pub(super) get_integerv: GetIntegerv,
+    /// `glGetIntegeri_v`。
+    pub(super) get_integeri_v: GetIntegeriV,
     /// `glGetError`。
     pub(super) get_error: GetError,
     /// `glPixelStorei`。
@@ -759,6 +777,8 @@ pub(super) struct FunctionPointers {
     pub(super) uniform_1ui: Uniform1ui,
     /// `glDispatchCompute`。GL 4.3・GLES 3.1 より前は `None`。
     pub(super) dispatch_compute: Option<DispatchCompute>,
+    /// `glDispatchComputeIndirect`。在る版は `glDispatchCompute` と同じ。
+    pub(super) dispatch_compute_indirect: Option<DispatchComputeIndirect>,
     /// `glFenceSync`。GL 3.2 または GLES 3.0 以上に在る。
     pub(super) fence_sync: FenceSync,
     /// `glGetSynciv`。在る版は `glFenceSync` と同じ。
@@ -1049,6 +1069,39 @@ impl<'c> Current<'c> {
                     }
                 })
                 .unwrap_or(0),
+        }
+    }
+
+    /// 1 回の dispatch で `axis` の向きに指定できる workgroup の数の上限（`GL_MAX_COMPUTE_WORK_GROUP_COUNT`）を読む。
+    /// ドライバーが値を書かなかったときは 0。
+    ///
+    /// compute を持たない context では GL のエラーになる。エラーは読まず、値も直さない。呼び手は、エラーを読み、
+    /// 0 以下の値を上限として使わないこと。
+    pub(super) fn max_compute_work_group_count(&self, axis: WorkGroupAxis) -> i32 {
+        let index = axis as u32;
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let mut value = 0;
+                // SAFETY: context は current（`Current::new` の条件）。渡す名前は固定で、番号ごとに値を 1 つだけ書く。
+                // 番号は型で 0・1・2 に限る。`value` は呼び出しの間だけ書かれる 1 つの `i32`。
+                unsafe {
+                    (functions.0.get_integeri_v)(
+                        GL_MAX_COMPUTE_WORK_GROUP_COUNT,
+                        index,
+                        &raw mut value,
+                    );
+                }
+                value
+            }
+            #[cfg(test)]
+            Calls::Simulated { simulation, .. } => {
+                let args = format!("{GL_MAX_COMPUTE_WORK_GROUP_COUNT:#06X} {index}");
+                simulation
+                    .answer(Call::Gl(GlCall::GetIntegeriV), args)
+                    .map_or(0, |value| {
+                        i32::try_from(value).expect("a simulated limit fits in i32")
+                    })
+            }
         }
     }
 
@@ -1981,6 +2034,56 @@ impl<'c> Current<'c> {
                 }
                 let args = format!("{x} {y} {z}");
                 simulated_call(simulation, GlCall::DispatchCompute, args);
+            }
+        }
+        Ok(())
+    }
+
+    /// 使っているプログラムの compute シェーダーを、`GL_DISPATCH_INDIRECT_BUFFER` に束縛したバッファの
+    /// `offset` バイト目からの 3 つの `u32` の数の workgroup で走らせる。関数が無ければ、GL を呼ばずに `Err` を返す。
+    ///
+    /// プログラムや束縛が無いとき、負か 4 の倍数でない `offset`、バッファを超える読みは、GL のエラーになる。
+    ///
+    /// # Safety
+    ///
+    /// `dispatch_compute` の条件の全部（束縛の後のエラーの読みは `GL_DISPATCH_INDIRECT_BUFFER` の束縛を含む）に加えて、
+    /// 呼び手は、呼び出しの時点で次を保つこと。
+    ///
+    /// - `GL_DISPATCH_INDIRECT_BUFFER` に生きているバッファが束縛されていて、`offset` は 0 以上の 4 の倍数で、そこから
+    ///   12 バイトがそのバッファに収まる。
+    /// - GL がそこから読む 3 つの数は、それぞれ `GL_MAX_COMPUTE_WORK_GROUP_COUNT` のその次元の値以下である（超えると
+    ///   結果は未定義で、GL のエラーになるとは限らない）。
+    /// - `dispatch_compute` の「対応付けの間ではない」の条件は、`GL_DISPATCH_INDIRECT_BUFFER` に束縛したバッファにも当たる。
+    ///   persistent でない対応付けの間に GL が数を読むと、エラーになるとは限らず、結果が未定義になりうる。
+    /// - GL が数を読み終わるまで、同期の無い書き込みでその値を変えない。
+    /// - その数をシェーダーが書いたときは、書いた命令より後、この呼び出しより前に、そのバッファを
+    ///   `GL_DISPATCH_INDIRECT_BUFFER` に束縛してから送った `GL_COMMAND_BARRIER_BIT` の barrier がある。
+    pub(super) unsafe fn dispatch_compute_indirect(
+        &self,
+        offset: isize,
+    ) -> Result<(), MissingFunction> {
+        match &self.calls {
+            Calls::Driver(functions) => {
+                let dispatch = functions
+                    .0
+                    .dispatch_compute_indirect
+                    .ok_or(MissingFunction)?;
+                // SAFETY: context は current（`Current::new` の条件）で、この関数を持つ（`Functions::new` の条件）。
+                // 渡すのはバッファの中の位置の整数だけで、ホストのメモリを指さない。読む数とシェーダーの読み書きの条件は、
+                // 呼び手の条件。
+                unsafe { dispatch(offset) };
+            }
+            #[cfg(test)]
+            Calls::Simulated {
+                simulation, values, ..
+            } => {
+                if !required_version(values.version.map(str::to_owned))
+                    .is_ok_and(ContextVersion::has_compute_shaders)
+                {
+                    return Err(MissingFunction);
+                }
+                let args = offset.to_string();
+                simulated_call(simulation, GlCall::DispatchComputeIndirect, args);
             }
         }
         Ok(())
@@ -3431,6 +3534,10 @@ mod tests {
         receive(format!("dispatch {x} {y} {z}"));
     }
 
+    extern "system" fn dispatch_indirect_of(offset: isize) {
+        receive(format!("dispatch indirect {offset}"));
+    }
+
     extern "system" fn fence_sync_of(condition: u32, flags: u32) -> *mut c_void {
         receive(format!("fence sync {condition:#06X} {flags}"));
         simulated_sync(NAME.get().into())
@@ -3720,6 +3827,19 @@ mod tests {
         }
     }
 
+    /// `glGetIntegeri_v` の模擬。受けた名前と番号を控え、`INTEGER` の値を `data` へ書く。
+    ///
+    /// # Safety
+    ///
+    /// `data` は、呼び出しの間は書き込み可能な、有効で適切にアラインされた `i32` を指すこと。
+    unsafe extern "system" fn integer_indexed_of(name: u32, index: u32, data: *mut i32) {
+        receive(format!("integer {name:#06X} {index}"));
+        if let Some(value) = INTEGER.get() {
+            // SAFETY: `Current::max_compute_work_group_count` だけが呼び、生きている `i32` 1 つを渡す。
+            unsafe { data.write(value) };
+        }
+    }
+
     fn functions() -> Functions {
         functions_with(Some(buffer_storage_of))
     }
@@ -3731,6 +3851,7 @@ mod tests {
                 get_string: string_of,
                 get_stringi: stringi_of,
                 get_integerv: integer_of,
+                get_integeri_v: integer_indexed_of,
                 get_error: error_of,
                 pixel_storei: pixel_store_of,
                 gen_vertex_arrays: generate_of::<1>,
@@ -3768,6 +3889,7 @@ mod tests {
                 bind_buffer_range: bind_range_of,
                 uniform_1ui: uniform_of,
                 dispatch_compute: Some(dispatch_of),
+                dispatch_compute_indirect: Some(dispatch_indirect_of),
                 fence_sync: fence_sync_of,
                 get_synciv: sync_status_of,
                 client_wait_sync: client_wait_sync_of,
@@ -4580,6 +4702,93 @@ mod tests {
             assert_eq!(dispatched.is_ok(), found, "{version}");
             assert_eq!(simulation.log().len(), usize::from(found), "{version}");
         }
+    }
+
+    #[test]
+    fn the_driver_indirect_dispatch_calls_pass_their_values() {
+        let functions = functions();
+        let gl = driver(&functions);
+        NAME.set(23);
+        let buffer = gl.create_buffer().unwrap();
+        RECEIVED.take();
+        gl.bind_buffer(Target::DispatchIndirect, Some(&buffer));
+        // SAFETY: 模擬の関数はシェーダーを走らせず、メモリを読み書きしない。
+        let dispatched = unsafe { gl.dispatch_compute_indirect(260) };
+        assert_eq!(dispatched, Ok(()));
+        gl.bind_buffer(Target::DispatchIndirect, None);
+        assert_eq!(
+            RECEIVED.take(),
+            [
+                "bind buffer 0x90EE 25",
+                "dispatch indirect 260",
+                "bind buffer 0x90EE 0",
+            ]
+        );
+    }
+
+    #[test]
+    fn each_axis_of_the_work_group_limit_is_read_by_its_own_index() {
+        let functions = functions();
+        let gl = driver(&functions);
+        RECEIVED.take();
+        for (axis, value) in [
+            (WorkGroupAxis::X, Some(65535)),
+            (WorkGroupAxis::Y, Some(-1)),
+            // 値を書かないドライバーは、0 になる。
+            (WorkGroupAxis::Z, None),
+        ] {
+            INTEGER.set(value);
+            let read = gl.max_compute_work_group_count(axis);
+            assert_eq!(read, value.unwrap_or(0), "{axis:?}");
+        }
+        assert_eq!(
+            RECEIVED.take(),
+            ["integer 0x91BE 0", "integer 0x91BE 1", "integer 0x91BE 2"]
+        );
+    }
+
+    #[test]
+    fn a_missing_indirect_dispatch_function_is_told_and_calls_no_gl_function() {
+        let mut functions = functions();
+        functions.0.dispatch_compute_indirect = None;
+        let gl = driver(&functions);
+        RECEIVED.take();
+        // SAFETY: 関数が無いので、GL を呼ばない。
+        let dispatched = unsafe { gl.dispatch_compute_indirect(0) };
+        assert_eq!(dispatched, Err(MissingFunction));
+        assert_eq!(RECEIVED.take(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_simulated_indirect_dispatch_follows_the_version_of_the_context() {
+        for (version, found) in [
+            ("4.2 (Core Profile)", false),
+            ("4.3 (Core Profile)", true),
+            ("OpenGL ES 3.0", false),
+            ("OpenGL ES 3.1", true),
+        ] {
+            let mut values = SAMPLE.gl;
+            values.version = Some(version);
+            let simulation = Simulation::new();
+            let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+            // SAFETY: 模擬はシェーダーを走らせず、メモリを読み書きしない。
+            let dispatched = unsafe { gl.dispatch_compute_indirect(8) };
+            assert_eq!(dispatched.is_ok(), found, "{version}");
+            let args: Vec<String> = simulation.log().into_iter().map(|one| one.args).collect();
+            assert_eq!(args, vec!["8"; usize::from(found)], "{version}");
+        }
+    }
+
+    #[test]
+    fn a_simulated_work_group_limit_takes_the_next_answer_or_stays_zero_on_a_failure() {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::GetIntegeriV), &[65535])
+            .failing(Call::Gl(GlCall::GetIntegeriV), When::Nth(2), 0x0500);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        assert_eq!(gl.max_compute_work_group_count(WorkGroupAxis::Y), 65535);
+        assert_eq!(gl.max_compute_work_group_count(WorkGroupAxis::Z), 0);
+        let args: Vec<String> = simulation.log().into_iter().map(|one| one.args).collect();
+        assert_eq!(args, ["0x91BE 1", "0x91BE 2"]);
     }
 
     // 返る長さは信じず、置き換え文字で伸びても上限のバイト数を超えない。

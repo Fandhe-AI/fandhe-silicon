@@ -54,7 +54,7 @@ shader-log: printed=true log_lines=<行の数> mark_in_log=<true または false
 | `crates/core/src/diagnostic_message.rs`（doctest） | 鍵の文字列 |
 | `crates/core/tests/shader_log_capability_key.rs` | ほかの鍵の一覧に入らないこと・旗を立てたときの値 |
 | `crates/contract/src/backend_cuda.rs` の `preset_query_tests` | compute capability・属性・probe の結果の 54 通りで値が上の表のとおり・共通の規則の検査（feature `test-support`）・表と重ならないこと・名前の近い ID に値が広がらないこと |
-| 同じファイルの `preset_query_device_tests` | 開いた device で値が上の表のとおり（`the_shader_log_key_over_the_device`。`#[ignore = "requires a CUDA device"]`） |
+| 同じファイルの `preset_query_device_tests` | 開いた device で値が上の表のとおりで、`Device::dropped_logs` が `None`（`the_shader_log_key_over_the_device`。`#[ignore = "requires a CUDA device"]`） |
 | `crates/contract/src/cuda_shader_log_device_tests.rs` の `pure_tests` | 結果の決め方・前提が欠けた回・子の役の照合・PTX のテキストの中身 |
 | 同じファイルの `device` | 失敗のログの観察（`printf_text_and_the_driver_error_log`。`#[ignore = "requires a CUDA device"]`） |
 
