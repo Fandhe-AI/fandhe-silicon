@@ -46766,14 +46766,19 @@ mod imp {
         mod color_formats {
             use super::target_copies::copied;
             use super::*;
-            use fandhe_silicon_core::binding::{BindingOps, PipelineLayoutDescriptor};
+            use fandhe_silicon_core::binding::{
+                BindingOps, PipelineLayout, PipelineLayoutDescriptor,
+            };
+            use fandhe_silicon_core::capability::BackendKind;
             use fandhe_silicon_core::graphics::{
-                ColorTargetState, FragmentState, RenderPipelineDescriptor, ShaderModuleSource,
+                BlendState, ColorTargetState, ColorWrites, DepthBiasState, DepthStencilState,
+                FragmentState, RenderPipelineDescriptor, ShaderModuleSource, StencilState,
                 VertexState,
             };
             use fandhe_silicon_core::parity::pixel::{PixelView, T3, compare_pixels};
             use fandhe_silicon_core::parity::tolerance::{T1, compare_f32};
             use fandhe_silicon_core::texture_format::TextureFormat;
+            use fandhe_silicon_core::texture_format_key::TEXFORMAT_R8_SNORM;
 
             const SIZES: [(u32, u32); 2] = [(64, 64), (1280, 720)];
             /// R・G・B・A の順。4 つの値が違うので、並びの取り違えが分かる。
@@ -46824,6 +46829,30 @@ mod imp {
                 )
             }
 
+            fn empty_layout(device: &MetalDevice) -> PipelineLayout {
+                device
+                    .create_pipeline_layout(&PipelineLayoutDescriptor::new(&[], 0))
+                    .expect("pipeline layout")
+            }
+
+            /// 束縛の組を持たない配置と `targets` の、受け付けられる形の記述子。
+            fn descriptor<'a>(
+                source: &'a str,
+                layout: &'a PipelineLayout,
+                targets: &'a [Option<ColorTargetState>],
+            ) -> RenderPipelineDescriptor<'a> {
+                let module = ShaderModuleSource::Msl { source };
+                let mut vertex = VertexState::new(module.clone());
+                vertex.entry_point = Some("point_vertex");
+                let mut fragment = FragmentState::new(module);
+                fragment.entry_point = Some("color_fragment");
+                fragment.targets = targets;
+                let mut desc = RenderPipelineDescriptor::new(vertex);
+                desc.fragment = Some(fragment);
+                desc.layout = Some(layout);
+                desc
+            }
+
             /// 色の形式が `format` の、束縛の組を持たない配置のパイプライン。
             fn format_pipeline(
                 device: &MetalDevice,
@@ -46831,22 +46860,51 @@ mod imp {
                 color: [f32; 4],
             ) -> PipelineHandle {
                 let source = shaders(color);
-                let module = ShaderModuleSource::Msl { source: &source };
-                let layout = device
-                    .create_pipeline_layout(&PipelineLayoutDescriptor::new(&[], 0))
-                    .expect("pipeline layout");
+                let layout = empty_layout(device);
                 let targets = [Some(ColorTargetState::new(format))];
-                let mut vertex = VertexState::new(module.clone());
-                vertex.entry_point = Some("point_vertex");
-                let mut fragment = FragmentState::new(module);
-                fragment.entry_point = Some("color_fragment");
-                fragment.targets = &targets;
-                let mut desc = RenderPipelineDescriptor::new(vertex);
-                desc.fragment = Some(fragment);
-                desc.layout = Some(&layout);
                 device
-                    .create_render_pipeline_with_descriptor(&desc)
+                    .create_render_pipeline_with_descriptor(&descriptor(&source, &layout, &targets))
                     .expect("render pipeline")
+            }
+
+            /// 描画の表の件数・compute の表の件数・次に払い出す番号。
+            fn tables(device: &MetalDevice) -> (usize, usize, u64) {
+                let pipelines = device.lock_pipelines();
+                (
+                    pipelines.render.len(),
+                    pipelines.map.len(),
+                    pipelines.next_id.load(Ordering::SeqCst),
+                )
+            }
+
+            /// 記述子の作成が拒まれ、パイプラインの表が変わらないことを照らして、エラーを返す。
+            fn refused(device: &MetalDevice, desc: &RenderPipelineDescriptor<'_>) -> ContractError {
+                let before = tables(device);
+                let result = device.create_render_pipeline_with_descriptor(desc);
+                assert_eq!(tables(device), before);
+                match result {
+                    Ok(_) => panic!("expected a refusal"),
+                    Err(error) => error,
+                }
+            }
+
+            /// `result` が両方の形式の名前を持つ拒否で、記録先に何も残っていないことを照らす。
+            fn assert_refused_draw(
+                device: &MetalDevice,
+                encoder: &RenderEncoder,
+                prefix: &str,
+                recording: &str,
+                result: Result<(), ContractError>,
+            ) {
+                match result {
+                    Err(ContractError::InvalidArgument(message)) => {
+                        assert!(message.starts_with(prefix), "{message}");
+                        assert!(message.contains("pipeline Rgba8Unorm"), "{message}");
+                        assert!(message.contains(recording), "{message}");
+                    }
+                    other => panic!("{prefix}{other:?}"),
+                }
+                assert_eq!(device.recorded_draws(encoder), Some(Vec::new()));
             }
 
             /// 全部の画素が B・G・R・A の順の `COLOR` であることを照らす。
@@ -46993,6 +47051,165 @@ mod imp {
                 assert_cleared(PixelFormat::Rgba32Float, 16, WIDE_COLOR, |bytes, w, h| {
                     assert_rgba32(bytes, w, h, WIDE_COLOR)
                 });
+            }
+
+            // TASK-849
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn an_rgba8_pipeline_is_refused_on_other_color_formats() {
+                let device = graphics_device();
+                let rgba8 = pipeline(&device);
+                let buffer = vertex_buffer(&device);
+                for format in [PixelFormat::Bgra8Unorm, PixelFormat::Rgba32Float] {
+                    let target = device
+                        .create_offscreen_target(64, 64, format)
+                        .expect("color target");
+                    let mut encoder = color_encoder(&device, &target);
+                    let recording = format!("recording {format:?}");
+                    let result = device.draw(&mut encoder, &rgba8, &buffer, 3);
+                    assert_refused_draw(&device, &encoder, "draw: ", &recording, result);
+                    let result = device.draw_ex(&mut encoder, &rgba8, &buffer, 3, &[]);
+                    assert_refused_draw(&device, &encoder, "draw_ex: ", &recording, result);
+
+                    let matching =
+                        format_pipeline(&device, TextureFormat::from(format), color_f32());
+                    draw(&device, &mut encoder, &matching, &buffer);
+                    let recorded = device.recorded_draws(&encoder).map(|draws| draws.len());
+                    assert_eq!(recorded, Some(1));
+                }
+            }
+
+            // TASK-849
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn unaccepted_descriptor_values_are_unsupported() {
+                let device = graphics_device();
+                let source = shaders(color_f32());
+                let layout = empty_layout(&device);
+                let accepted = Some(ColorTargetState::new(TextureFormat::Rgba8Unorm));
+                let unsupported = ContractError::Unsupported {
+                    op: "create_render_pipeline_with_descriptor",
+                    backend: BackendKind::Metal,
+                };
+
+                let mut masked = ColorTargetState::new(TextureFormat::Rgba8Unorm);
+                masked.write_mask = ColorWrites::RED;
+                let target_cases = [
+                    vec![Some(ColorTargetState::new(TextureFormat::R8Unorm))],
+                    vec![Some(ColorTargetState::new(TextureFormat::Rgba16Float))],
+                    vec![],
+                    vec![accepted.clone(), accepted.clone()],
+                    vec![Some(masked)],
+                ];
+                for targets in &target_cases {
+                    let desc = descriptor(&source, &layout, targets);
+                    assert_eq!(refused(&device, &desc), unsupported, "{targets:?}");
+                }
+
+                let targets = [accepted];
+                let changes: [&dyn Fn(&mut RenderPipelineDescriptor<'_>); 4] = [
+                    &|d| d.vertex.buffers = &[None],
+                    &|d| {
+                        d.depth_stencil = Some(DepthStencilState {
+                            format: TextureFormat::Depth32Float,
+                            depth_write_enabled: Some(true),
+                            depth_compare: Some(CompareFunction::Less),
+                            stencil: StencilState::default(),
+                            bias: DepthBiasState::default(),
+                        });
+                    },
+                    &|d| d.multisample.count = 4,
+                    &|d| d.primitive.unclipped_depth = true,
+                ];
+                for (index, change) in changes.iter().enumerate() {
+                    let mut desc = descriptor(&source, &layout, &targets);
+                    change(&mut desc);
+                    assert_eq!(refused(&device, &desc), unsupported, "change {index}");
+                }
+
+                // 変えていない記述子は作れる。
+                let before = tables(&device).0;
+                device
+                    .create_render_pipeline_with_descriptor(&descriptor(&source, &layout, &targets))
+                    .expect("render pipeline");
+                assert_eq!(tables(&device).0, before + 1);
+            }
+
+            // TASK-849
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn invalid_color_targets_are_invalid_arguments() {
+                let device = graphics_device();
+                let source = shaders(color_f32());
+                let layout = empty_layout(&device);
+                let mut blended = ColorTargetState::new(TextureFormat::Rgba8Uint);
+                blended.blend = Some(BlendState::REPLACE);
+                let depth = ColorTargetState::new(TextureFormat::Depth32Float);
+                for target in [depth, blended] {
+                    let targets = [Some(target)];
+                    let error = refused(&device, &descriptor(&source, &layout, &targets));
+                    assert!(
+                        matches!(error, ContractError::InvalidArgument(_)),
+                        "{targets:?}: {error:?}"
+                    );
+                }
+            }
+
+            // TASK-849
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_layout_of_another_device_is_a_device_mismatch() {
+                let device = graphics_device();
+                let other = graphics_device();
+                let source = shaders(color_f32());
+                let layout = empty_layout(&other);
+                let targets = [Some(ColorTargetState::new(TextureFormat::Rgba8Unorm))];
+                let error = refused(&device, &descriptor(&source, &layout, &targets));
+                assert_eq!(error, ContractError::DeviceMismatch);
+            }
+
+            // TASK-849
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_format_that_cannot_be_an_attachment_reports_its_key() {
+                let device = graphics_device();
+                let source = shaders(color_f32());
+                let layout = empty_layout(&device);
+                let targets = [Some(ColorTargetState::new(TextureFormat::R8Snorm))];
+                let error = refused(&device, &descriptor(&source, &layout, &targets));
+                assert!(
+                    matches!(
+                        error,
+                        ContractError::CapabilityInsufficient { feature, .. }
+                            if feature == TEXFORMAT_R8_SNORM
+                    ),
+                    "{error:?}"
+                );
+            }
+
+            // TASK-849
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn incomplete_descriptors_are_errors() {
+                let device = graphics_device();
+                let source = shaders(color_f32());
+                let layout = empty_layout(&device);
+                let targets = [Some(ColorTargetState::new(TextureFormat::Rgba8Unorm))];
+                let changes: [&dyn Fn(&mut RenderPipelineDescriptor<'_>); 3] = [
+                    &|d| d.layout = None,
+                    &|d| d.vertex.entry_point = None,
+                    &|d| d.fragment.as_mut().expect("fragment").entry_point = None,
+                ];
+                for change in changes {
+                    let mut desc = descriptor(&source, &layout, &targets);
+                    change(&mut desc);
+                    refused(&device, &desc);
+                }
+
+                let mut blended = ColorTargetState::new(TextureFormat::Rgba8Unorm);
+                blended.blend = Some(BlendState::REPLACE);
+                let targets = [Some(blended)];
+                refused(&device, &descriptor(&source, &layout, &targets));
             }
         }
 
