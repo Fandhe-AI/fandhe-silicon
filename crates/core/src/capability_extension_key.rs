@@ -334,7 +334,7 @@ pub const SUBGROUP_SET_KEYS: &[FeatureId] = &[
     FEATURE_SUBGROUP_QUAD_FRAGMENT_COMPUTE,
 ];
 
-/// `cap:` の拡張の能力の鍵の一覧（長さ 94・宣言の順）。
+/// `cap:` の拡張の能力の鍵の一覧（長さ 95・宣言の順）。
 ///
 /// ```
 /// use fandhe_silicon_core::capability_extension_key::{
