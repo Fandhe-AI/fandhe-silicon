@@ -292,8 +292,8 @@ use fandhe_silicon_core::memory::{
     AllocationDescriptor, BufferHandle, BufferUsage, HeapKinds, HeapReport, MapMode, MappedRange,
     MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryPlacement,
     MemoryReport, MemoryValue, ResidencyPriority, ResidencySetHandle, UsageRole,
-    check_memory_budget, validate_allocation_size, validate_buffer_range, validate_map_alignment,
-    validate_placement, validate_usage_for_role,
+    check_memory_budget, validate_allocation_size, validate_buffer_range, validate_copy_alignment,
+    validate_map_alignment, validate_placement, validate_usage_for_role,
 };
 use fandhe_silicon_core::pipeline_compile_info::{
     CompileStatistic, CompileStatisticValue, PipelineCompileInfo, PipelineExecutableInfo,
@@ -5512,6 +5512,8 @@ fn held_by_reader(slice: &Arc<BufferMemory>) -> bool {
 /// 記録した用途が操作の役割を満たすかを範囲より先に照らし、通れば `[start, end)` を返す純粋関数。
 ///
 /// 用途の拒否は `op` を前置した `InvalidArgument`。範囲は `validate_buffer_range` と `usize` への変換で照らす。
+/// 対応付けのほかは、範囲の次に offset と長さが 4 の倍数かを照らす（長さ 0 でも offset を照らす）。
+/// 対応付けの整列は値が違うので、`begin_read` が `validate_map_alignment` で照らす。
 fn access_range(
     op: &'static str,
     role: UsageRole,
@@ -5528,6 +5530,9 @@ fn access_range(
         Err(other) => return Err(other),
     }
     validate_buffer_range(offset, len, entry_len)?;
+    if !is_mapping(role) {
+        validate_copy_alignment(offset, len)?;
+    }
     let start = usize::try_from(offset)
         .map_err(|_| ContractError::InvalidArgument("offset exceeds usize".into()))?;
     let len = usize::try_from(len)
@@ -8640,7 +8645,7 @@ impl CudaDevice {
         released && transients_released && managed_released
     }
 
-    /// ハンドルの所属・表に記録した用途・範囲を順に検査して `[start, end)` を返す。`cudarc` の境界の panic に届く前に拒む。
+    /// ハンドルの所属・表に記録した用途・範囲・整列を順に検査して `[start, end)` を返す。`cudarc` の境界の panic に届く前に拒む。
     ///
     /// 用途は表の項目の記録で判定し、ハンドルの申告は使わない。
     fn range(
@@ -8695,7 +8700,7 @@ impl CudaDevice {
 
     /// 読み戻しの検査と結果の領域の確保。呼ぶ側がバッファの表の錠を持つ。
     ///
-    /// 順は、範囲（別 device・世代・表・用途・範囲）、対応付け、解決の待ち、結果の領域の確保（確保できなければ `AllocationFailed`）。
+    /// 順は、範囲（別 device・世代・表・用途・範囲・整列）、対応付け、解決の待ち、結果の領域の確保（確保できなければ `AllocationFailed`）。
     /// 範囲が空でなければ、転送に使う領域の写しを返す。
     fn begin_read(
         &self,
@@ -12115,6 +12120,76 @@ mod tests {
                     Err(ContractError::InvalidArgument(_))
                 ));
             }
+        }
+    }
+
+    /// 整列の拒否であること（倍数の文を含み、用途の拒否の前置きが無い）を確かめる。
+    fn assert_alignment_rejection(result: Result<(usize, usize), ContractError>, what: &str) {
+        match result {
+            Err(ContractError::InvalidArgument(msg)) => {
+                assert!(msg.starts_with(what), "{msg}");
+                assert!(msg.contains("is not a multiple of 4"), "{msg}");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    // MEM-113
+    /// 書き込みと読み戻しは、offset か長さが 4 の倍数でなければ拒む。長さ 0 でも offset を見る。
+    #[test]
+    fn access_range_rejects_offsets_and_lengths_that_are_not_multiples_of_four() {
+        for (op, role, required, _) in ACCESS_OPS {
+            for (offset, len, what) in [
+                (2, 4, "copy offset"),
+                (4, 6, "copy length"),
+                (1, 3, "copy offset"),
+                (1, 0, "copy offset"),
+                (0, 15, "copy length"),
+            ] {
+                assert_alignment_rejection(access_range(op, role, required, 16, offset, len), what);
+            }
+            for (offset, len, expected) in [(4, 8, (4, 12)), (16, 0, (16, 16)), (0, 0, (0, 0))] {
+                assert_eq!(
+                    access_range(op, role, required, 16, offset, len),
+                    Ok(expected),
+                    "{op} {offset} {len}"
+                );
+            }
+            // 大きさが 4 の倍数でない確保は、4 の倍数の分まで届く。
+            assert_eq!(access_range(op, role, required, 17, 0, 16), Ok((0, 16)));
+            assert_alignment_rejection(access_range(op, role, required, 17, 16, 1), "copy length");
+        }
+    }
+
+    // MEM-113
+    /// 用途の不足とバッファを超える範囲は、整列より先に返る。
+    #[test]
+    fn access_range_reports_the_usage_and_the_range_before_the_alignment() {
+        for (op, role, required, name) in ACCESS_OPS {
+            assert_usage_rejection(
+                access_range(op, role, BufferUsage::STORAGE, 16, 2, 5),
+                op,
+                name,
+            );
+            for (offset, len) in [(2, 15), (17, 0), (u64::MAX, 1)] {
+                let expected = validate_buffer_range(offset, len, 16).expect_err("past the end");
+                assert_eq!(
+                    access_range(op, role, required, 16, offset, len),
+                    Err(expected),
+                    "{op} {offset} {len}"
+                );
+            }
+        }
+    }
+
+    /// 対応付けの役割には、書き込みと読み戻しの整列を当てない。
+    #[test]
+    fn access_range_leaves_the_alignment_of_a_mapping_to_the_caller() {
+        for (role, usage) in [
+            (UsageRole::MapRead, BufferUsage::MAP_READ),
+            (UsageRole::MapWrite, BufferUsage::MAP_WRITE),
+        ] {
+            assert_eq!(access_range("map_async", role, usage, 16, 2, 5), Ok((2, 7)));
         }
     }
 
@@ -16456,6 +16531,72 @@ mod transfer_device_tests {
             ));
         }
         assert_eq!(d.download_blocking(&h, 0, 16).expect("download"), src);
+        d.free(h);
+    }
+
+    /// 4 の倍数でない offset・長さは、書き込みと 2 つの読み戻しが拒み、内容は変わらない（MEM-113）。
+    /// `download_async` の callback は呼び出しの中で 1 回だけで、その後の正しい読みは通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn misaligned_ranges_are_rejected_and_leave_the_contents_unchanged() {
+        let d = device();
+        let h = d.allocate(64, rw()).expect("allocate");
+        let src = pattern(64);
+        d.upload(&h, 0, &src).expect("upload");
+        let misaligned = |r: Result<(), ContractError>| match r {
+            Err(ContractError::InvalidArgument(m)) => m.contains("is not a multiple of 4"),
+            _ => false,
+        };
+        let fetch = |offset, len| {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&seen);
+            d.download_async(
+                &h,
+                offset,
+                len,
+                Box::new(move |r| sink.lock().unwrap().push(r)),
+            );
+            let mut seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            seen.remove(0)
+        };
+        for (offset, len) in [(2u64, 4u64), (4, 6), (1, 3), (1, 0)] {
+            let data = vec![0u8; usize::try_from(len).expect("len")];
+            assert!(misaligned(d.upload(&h, offset, &data)), "{offset} {len}");
+            let read = d.download_blocking(&h, offset, len).map(drop);
+            assert!(misaligned(read), "{offset} {len}");
+            assert!(misaligned(fetch(offset, len).map(drop)), "{offset} {len}");
+            assert_eq!(d.download_blocking(&h, 0, 64), Ok(src.clone()));
+        }
+        assert_eq!(fetch(4, 8), Ok(src[4..12].to_vec()));
+        d.free(h);
+    }
+
+    /// 大きさが 4 の倍数でない確保は、4 の倍数の分だけ読み書きでき、残りの 1 バイトは断られて変わらない（MEM-113）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_buffer_of_an_unaligned_size_transfers_up_to_the_last_multiple_of_four() {
+        let d = device();
+        let whole = WholeBuffer::new(&d);
+        let h = d.allocate(4097, rw()).expect("allocate");
+        whole.write(&d, &h, &[0xA5; 4097]);
+        let mut expected = pattern(4096);
+        d.upload(&h, 0, &expected).expect("upload");
+        assert_eq!(d.download_blocking(&h, 0, 4096), Ok(expected.clone()));
+        assert!(matches!(
+            d.upload(&h, 4096, &[0]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            d.download_blocking(&h, 4096, 1),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            d.download_blocking(&h, 0, 4097),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        expected.push(0xA5);
+        assert_eq!(whole.read(&d, &h), expected);
         d.free(h);
     }
 

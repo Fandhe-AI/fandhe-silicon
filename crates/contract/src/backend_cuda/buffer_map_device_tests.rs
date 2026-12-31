@@ -279,6 +279,9 @@ fn map_async_checks_its_arguments() {
     };
     assert!(invalid(&now(&plain, MapMode::Read, 0, LEN)));
     assert!(invalid(&now(&src, MapMode::Write, 0, LEN)));
+    let write_only = buffer(&device, writable());
+    assert!(invalid(&now(&write_only, MapMode::Read, 0, LEN)));
+    assert!(invalid(&now(&plain, MapMode::Write, 0, LEN)));
     assert!(invalid(&now(&src, MapMode::Read, 0, LEN + 4)));
     assert!(invalid(&now(&src, MapMode::Read, 4, 8)));
     assert!(invalid(&now(&src, MapMode::Read, 0, 2)));

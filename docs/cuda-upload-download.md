@@ -35,11 +35,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 2 | 払い出しの世代 | `InvalidArgument` |
 | 3 | 表にあるか | `InvalidArgument` |
 | 4 | 表に記録した用途が役割を満たすか（`access_range`） | `InvalidArgument` |
-| 5 | 範囲（`validate_buffer_range`）と `usize` への変換 | `InvalidArgument` |
+| 5 | 範囲（`validate_buffer_range`） | `InvalidArgument` |
+| 6 | offset と長さが 4 の倍数か（`validate_copy_alignment`） | `InvalidArgument` |
 
 - 用途の拒否は、範囲を見る前に返り、下位の API（`memcpy_htod`・`memcpy_dtoh`）を呼ばない。
 - 文字列は `<操作の名前>: ` の後に共通の型の文字列が続く形。
-- 長さ 0 の `upload` と読み戻しも、用途が足りなければ拒む。
+- 長さ 0 の `upload` と読み戻しも、用途が足りなければ拒む。offset が 4 の倍数でなければ、長さ 0 でも拒む。
+- 4 の倍数でない範囲は切り上げずに拒み、バッファの中身を変えない。`download_async` は、呼び出しの中で callback を 1 回だけ呼ぶ。
+- `allocate` の大きさは 4 の倍数に限らない。4 の倍数でない大きさのバッファの残りの 1〜3 バイトは、`upload` と読み戻しでは届かない。
+- 対応付け（`map_async`）の整列は、この検査ではなく `validate_map_alignment` で照らす（[buffer-map-ports.md](./buffer-map-ports.md)）。
 - 判定に使うのは表に記録した用途で、ハンドルの `usage()` は使わない。
 - device の要る既存の試験は、確保の用途を読み書きに足りる値へ替えた。`pool_device_tests` は `STORAGE | UPLOAD | DOWNLOAD`（`a_different_usage_is_not_reused` の 2 本目は `UPLOAD | DOWNLOAD`）、`teardown_device_tests::prepared()` は `STORAGE | UPLOAD`。
 
@@ -59,6 +63,9 @@ device に触らない試験:
 | `access_range_range_boundaries_with_a_sufficient_usage` | 用途が足りるとき、終端ちょうど・長さ 0 の終端・終端の 1 つ先・`u64` があふれる入力の通る・拒むが 2 つの役割で同じになること |
 | `access_range_reports_the_usage_rejection_before_the_range` | 用途が足りず範囲も外れる入力が、2 つの役割とも操作の名前で始まる用途の拒否になること |
 | `access_range_decides_by_the_recorded_usage_only` | ほかの引数を変えず記録した用途だけを替えると、結果が拒否と通るで替わること |
+| `access_range_rejects_offsets_and_lengths_that_are_not_multiples_of_four` | offset か長さが 4 の倍数でない入力が整列の拒否になること（長さ 0 を含む）、4 の倍数の入力が通ること、確保長 17 で先頭の 16 バイトまで届くこと |
+| `access_range_reports_the_usage_and_the_range_before_the_alignment` | 用途の不足と終端を越える範囲が、4 の倍数でない入力でも、整列より先に返ること |
+| `access_range_leaves_the_alignment_of_a_mapping_to_the_caller` | 対応付けの 2 つの役割には、4 の倍数の検査を当てないこと |
 
 確かめ方:
 
@@ -77,6 +84,8 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 | `upload_past_the_end_or_overflowing_is_rejected_and_leaves_the_contents_unchanged` | 終端ちょうどの upload は通り、終端を越える・`u64` があふれる 6 入力は `InvalidArgument` で、内容が変わらないこと |
 | `download_blocking_past_the_end_is_rejected_and_in_range_windows_match` | 終端を越える 6 入力は `InvalidArgument`、範囲内の 4 つの窓（長さ 0 を含む）は書いた内容と一致すること |
 | `overflowing_offset_plus_len_is_rejected_by_upload_and_download_blocking` | あふれる入力が upload で 2 つ、download_blocking で 3 つ `InvalidArgument` になり、内容が変わらないこと |
+| `misaligned_ranges_are_rejected_and_leave_the_contents_unchanged` | 4 の倍数でない 4 組（offset だけ・長さだけ・両方・長さ 0）を `upload`・`download_blocking`・`download_async` が整列の `InvalidArgument` で拒み、毎回、内容が変わらないこと。`download_async` の callback が 1 回で、その後の正しい読みが通ること |
+| `a_buffer_of_an_unaligned_size_transfers_up_to_the_last_multiple_of_four` | 4097 バイトを確保でき、先頭の 4096 バイトは読み書きでき、最後の 1 バイトを含む転送は `InvalidArgument` で、その 1 バイトが変わらないこと |
 | `missing_usage_is_rejected_and_leaves_the_contents_unchanged` | 読み出しだけ・書き込みだけ・空の用途の確保で、足りない側の操作（長さ 0 を含む）が `InvalidArgument` になり、内容が変わらないこと |
 | `the_recorded_usage_decides_even_if_the_handle_claims_more` | 表に記録した用途が `STORAGE` だけなら、読み書きを申告したハンドルの写しでも元のハンドルでも `InvalidArgument` になること |
 | `download_async_without_download_usage_calls_back_once_with_invalid_argument` | `DOWNLOAD` の無い確保への `download_async` が、コールバックを 1 回だけ `InvalidArgument` で呼ぶこと |
