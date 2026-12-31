@@ -126,6 +126,22 @@ device を使わない試験は `crates/contract/src/backend_cuda.rs` の `capab
 | `requiring_an_extension_key_without_support_is_insufficient` | `S2` の要求の返し |
 | `the_compute_extension_keys_answer_on_a_device`（`crates/contract/tests/backend_cuda_dispatch_threads.rs`） | 開いた device の問合せの答え。device が要るので `#[ignore]` |
 
+### カーネルの本文と鍵
+
+CUDA C・PTX の作成は、本文から能力の要求を作らない。能力に照らすのは、作る操作の引数で渡した要求と宣言だけ。WGSL は、検証と変換が受け付ける範囲で決まる。
+
+| 書き方・渡し方 | CUDA での返し | 試験 |
+| -------------- | ------------- | ---- |
+| WGSL の compute の入口点で導関数（`dpdx` など 9 つ）を呼ぶ | `ArtifactRejected`（`wgsl`） | `derivatives_and_clock_calls_are_rejected_before_the_translation` |
+| WGSL で、宣言していない `clock`・`clock64` を呼ぶ | 同上 | 同上 |
+| WGSL の入口点が `var<workgroup>` を使う | `ArtifactRejected`（`wgsl-translate`） | `a_used_workgroup_variable_is_rejected_by_the_translation` |
+| WGSL から作ったパイプラインの dispatch に `threadgroup_memory` を渡す | `InvalidArgument` | `a_wgsl_dispatch_needs_the_declared_workgroup_size` |
+| CUDA C・PTX の本文で時刻のカウンター（`clock64()`・`%clock64`）を読む | コンパイルの前の照らし（入力の種類・`slots`・要求）では断らず、要求も付かない | `native_sources_that_read_the_clock_are_accepted_without_a_requirement`。コンパイルと読み込みは `native_kernels_that_read_the_clock_are_created`（device が要る） |
+| CUDA C の `extern __shared__` の配列の大きさを dispatch で決める | `threadgroup_memory` の合計がパイプラインの上限までなら通る | `a_declared_pipeline_uses_the_opt_in_memory_and_others_stop_at_the_default`（device が要る） |
+| MSL・SPIR-V・DXIL を渡す | `ArtifactRejected`（`unsupported-input`） | `unsupported_inputs_name_the_variant_and_the_accepted_inputs` |
+
+試験はどれも `crates/contract/src/backend_cuda.rs` と `backend_cuda/compute_extension_device_tests.rs` にある。
+
 ## 確かめ方
 
 ```sh
@@ -140,6 +156,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib a_subgroup_
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib a_subgroup_size_leaves_the_table_unchanged -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension
 cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda::capability_list_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::wgsl_input_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension_device_tests -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --test backend_cuda_dispatch_threads -- --ignored
 ```

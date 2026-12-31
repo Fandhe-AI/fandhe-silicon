@@ -24419,7 +24419,7 @@ mod entry_precheck_device_tests {
 
     /// 空のカーネルを device の NVRTC の PTX にし、`.version ` の行と `.target ` の行を 1 つずつ返す。
     /// device の NVRTC の呼び出し口を通らない。
-    fn own_header(d: &CudaDevice) -> (String, String) {
+    pub(super) fn own_header(d: &CudaDevice) -> (String, String) {
         let mut options = compile_options(d.compute_capability).expect("options");
         options.options.push("--frandom-seed=0x5eed".to_string());
         let text = cudarc::nvrtc::compile_ptx_with_opts(
@@ -33449,7 +33449,7 @@ mod capability_list_tests {
     ];
 
     /// 試験の中だけの能力の問合せ。`query`・`query_ex` は CUDA の表から引き、一覧と形式単位は既定の実装のまま。
-    struct TableCaps(CapabilitySnapshot);
+    pub(super) struct TableCaps(pub(super) CapabilitySnapshot);
 
     impl Capabilities for TableCaps {
         fn query(&self, feature: FeatureId) -> CapabilityLevel {
@@ -37813,10 +37813,12 @@ mod workgroup_limit_tests {
 /// WGSL の入力の入口の、device に触らない試験。
 #[cfg(test)]
 mod wgsl_input_tests {
+    use super::capability_list_tests::TableCaps;
     use super::*;
     use crate::wgsl_compute_cases::{
         BUILTIN_VALUES, ELEMENTWISE, MATRIX_PRODUCT, REJECTED_STAGES, SPELLINGS, STAGES, TOP_K,
     };
+    use fandhe_silicon_core::compute_extension::{SHADER_CLOCK_DEVICE, SHADER_CLOCK_SUBGROUP};
     use fandhe_silicon_core::execution::DType;
     use fandhe_silicon_core::pipeline_input_kind::accepted_pipeline_inputs;
     use fandhe_silicon_core::shader_runtime_checks::ShaderRuntimeChecks;
@@ -37879,6 +37881,19 @@ mod wgsl_input_tests {
 
     /// `DISPATCH_WGSL` と同じ計算の CUDA C。仮引数は番号 2・3 のバッファのポインタと、同じ順の長さ。長さの外の要素には触らない。
     pub(super) const DISPATCH_CUDA_C: &str = "extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes) { unsigned long long i = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x; if (i < a_bytes / 4ull && i < b_bytes / 4ull) { a[i] = b[i] * 3u + 7u; } }";
+
+    /// 時刻のカウンターを読んで出力に置く CUDA C。
+    pub(super) const CLOCK_CUDA_C: PipelineInput<'static> = PipelineInput::CudaC {
+        source: "extern \"C\" __global__ void k(long long* out) { out[0] = clock64(); }",
+        entry_point: "k",
+    };
+
+    /// 頭の 2 行と、64 ビットの値の出どころ `value` を渡して作る PTX。値を出力に置く。`%clock64` なら `CLOCK_CUDA_C` と同じことをする。
+    pub(super) fn value_ptx(version_line: &str, target_line: &str, value: &str) -> String {
+        format!(
+            "{version_line}\n{target_line}\n.address_size 64\n.visible .entry k(.param .u64 p)\n{{\n\t.reg .b64 %rd<4>;\n\tld.param.u64 %rd1, [p];\n\tcvta.to.global.u64 %rd2, %rd1;\n\tmov.u64 %rd3, {value};\n\tst.global.u64 [%rd2], %rd3;\n\tret;\n}}\n"
+        )
+    }
 
     /// 番号 2・3 の前に、WGSL に無い番号 0 がある配置。
     pub(super) const DISPATCH_SLOTS: [u32; 3] = [3, 0, 2];
@@ -38210,6 +38225,104 @@ mod wgsl_input_tests {
         };
         assert_eq!(kind, "wgsl-translate");
         assert!(!reason.contains("secret"), "{reason}");
+    }
+
+    /// `body` を本体に持つ入口点 1 つの WGSL。`head` は宣言の前に置く。
+    fn kernel_wgsl(head: &str, body: &str) -> String {
+        format!(
+            "{head}@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n\
+            @compute @workgroup_size(4) fn k() {{ {body} }}"
+        )
+    }
+
+    // TASK-2070 のポインタ。
+    /// compute の入口点の導関数と、時刻を読む名前の呼び出しは、検証が断り、変換を呼ばない。
+    #[test]
+    fn derivatives_and_clock_calls_are_rejected_before_the_translation() {
+        reset_calls();
+        for call in [
+            "dpdx(1.0)",
+            "dpdxCoarse(1.0)",
+            "dpdxFine(1.0)",
+            "dpdy(1.0)",
+            "dpdyCoarse(1.0)",
+            "dpdyFine(1.0)",
+            "fwidth(1.0)",
+            "fwidthCoarse(1.0)",
+            "fwidthFine(1.0)",
+            "clock()",
+            "clock64()",
+        ] {
+            let source = kernel_wgsl("", &format!("out[0] = 1u; _ = {call};"));
+            let result = run(Some(translate), &source, "k", &[0], Some(1024));
+            assert!(
+                matches!(
+                    result,
+                    Err(ContractError::ArtifactRejected { kind: "wgsl", .. })
+                ),
+                "{call}: {result:?}"
+            );
+        }
+        assert_eq!(calls(), 0);
+        let without = kernel_wgsl("", "out[0] = 1u;");
+        assert!(run(Some(translate), &without, "k", &[0], Some(1024)).is_ok());
+        assert_eq!(calls(), 1);
+    }
+
+    // TASK-2070 のポインタ。
+    /// workgroup の変数を使う入口点は、型によらず変換が断る。使わない入口点は、宣言があっても通る。
+    #[test]
+    fn a_used_workgroup_variable_is_rejected_by_the_translation() {
+        for (ty, value) in [
+            ("u32", "shared_value"),
+            ("array<u32, 4>", "shared_value[0]"),
+            ("vec4<u32>", "shared_value.x"),
+        ] {
+            let head = format!("var<workgroup> shared_value: {ty};\n");
+            let run = |body: &str| {
+                let source = kernel_wgsl(&head, body);
+                run(Some(translate_to_cuda_c), &source, "k", &[0], Some(1024))
+            };
+            let used = run(&format!("out[0] = {value};"));
+            assert!(
+                matches!(
+                    used,
+                    Err(ContractError::ArtifactRejected {
+                        kind: "wgsl-translate",
+                        ..
+                    })
+                ),
+                "{ty}: {used:?}"
+            );
+            assert!(run("out[0] = 1u;").is_ok(), "{ty}");
+        }
+    }
+
+    // TASK-2070 のポインタ。
+    /// CUDA C と PTX の受け付けは、時刻を読む本文からも要求を作らず、時刻の鍵が使えない能力でも通す。ソースはコンパイルしない。
+    #[test]
+    fn native_sources_that_read_the_clock_are_accepted_without_a_requirement() {
+        let snapshot = CapabilitySnapshot {
+            compute_capability: (9, 0),
+            can_map_host_memory: Some(true),
+        };
+        let caps = TableCaps(snapshot);
+        for key in [SHADER_CLOCK_SUBGROUP, SHADER_CLOCK_DEVICE] {
+            assert_eq!(caps.query(key), CapabilityLevel::Unsupported);
+        }
+        let ptx = value_ptx(".version 8.0", ".target sm_90", "%clock64");
+        let ptx = PipelineInput::Ptx {
+            source: &ptx,
+            entry_point: "k",
+        };
+        for input in [CLOCK_CUDA_C, ptx] {
+            let accepted =
+                accept_pipeline_request(&caps, &input, &BindingLayout::new(vec![0]), &[]);
+            assert!(
+                matches!(&accepted, Ok((_, merged)) if merged.is_empty()),
+                "{accepted:?}"
+            );
+        }
     }
 
     /// device の要る投入の試験の入力は、検証を通り、番号 0 を仮引数にしない。

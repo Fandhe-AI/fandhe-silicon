@@ -1,12 +1,14 @@
 //! 共有メモリの上限の宣言・起動の属性・非同期の命令・スレッドの総数の dispatch の、device の要る試験
 //! （TASK-2066・TASK-2067・TASK-2070 のポインタ）。
 
+use super::entry_precheck_device_tests::own_header;
 use super::wgsl_dispatch_device_tests::{read_words, within, words};
-use super::wgsl_input_tests::LimitCaps;
+use super::wgsl_input_tests::{CLOCK_CUDA_C, LimitCaps, value_ptx};
 use super::*;
 use fandhe_silicon_core::compute_extension::{
     ASYNC_MEMORY_BARRIER, ASYNC_MEMORY_CLUSTER_STORE, ASYNC_MEMORY_COPY,
-    DYNAMIC_SHARED_MEMORY_OPT_IN, LaunchAttributeKind, SUBGROUP_SIZE_CONTROL,
+    DYNAMIC_SHARED_MEMORY_OPT_IN, LaunchAttributeKind, SHADER_CLOCK_DEVICE, SHADER_CLOCK_SUBGROUP,
+    SUBGROUP_SIZE_CONTROL,
 };
 
 /// 渡された動的な共有メモリの末尾の 1 語に書き、読み戻して出力に置く。
@@ -146,6 +148,31 @@ fn a_subgroup_size_compiles_nothing_and_leaves_the_table_unchanged() {
             );
             assert_eq!(state(), before, "{size}");
         }
+    }
+}
+
+/// 時刻の鍵が使えない device でも、時刻のカウンターを読む CUDA C と PTX からパイプラインを作れる。
+/// 読まない PTX は、頭の行が device に合うことの対照。起動はしない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn native_kernels_that_read_the_clock_are_created() {
+    let d = device();
+    for key in [SHADER_CLOCK_SUBGROUP, SHADER_CLOCK_DEVICE] {
+        assert_eq!(d.query(key), CapabilityLevel::Unsupported, "{key:?}");
+    }
+    let (version, target) = own_header(&d);
+    let create = |input: PipelineInput<'_>| {
+        let shown = format!("{input:?}");
+        let created = d.create_pipeline(input, &BindingLayout::new(vec![0]));
+        assert!(created.is_ok(), "{shown}: {:?}", created.err());
+    };
+    create(CLOCK_CUDA_C);
+    for value in ["0", "%clock64"] {
+        let source = value_ptx(&version, &target, value);
+        create(PipelineInput::Ptx {
+            source: &source,
+            entry_point: "k",
+        });
     }
 }
 
