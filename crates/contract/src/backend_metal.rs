@@ -46761,7 +46761,8 @@ mod imp {
             }
         }
 
-        /// 記述子で色の形式を指定した描画先へ描いて読み戻し、CPU の参照と照らす試験（TASK-849 のポインタ）。
+        /// 記述子で色の形式を指定した描画先へ描いて読み戻して CPU の参照と照らす試験と、
+        /// 形式の食い違う描画や受けない記述子の拒否を確かめる試験（TASK-849 のポインタ）。
         #[cfg(feature = "test-support")]
         mod color_formats {
             use super::target_copies::copied;
@@ -47190,7 +47191,7 @@ mod imp {
             // TASK-849
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
-            fn incomplete_descriptors_are_errors() {
+            fn incomplete_or_blended_descriptors_are_errors() {
                 let device = graphics_device();
                 let source = shaders(color_f32());
                 let layout = empty_layout(&device);
