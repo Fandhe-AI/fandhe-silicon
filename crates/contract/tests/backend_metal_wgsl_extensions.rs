@@ -18,8 +18,8 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{BindingLayout, ComputeOps, PipelineInput};
 use fandhe_silicon_core::wgsl::{BindingArrayElement, REQUIRES_NAMES, enable_features};
 use wgsl_extension_sources::{
-    BINDING_ARRAY_SOURCES, ENABLE_SOURCES, ENTRY, REQUIRES_ACCEPTED, REQUIRES_REFUSED,
-    binding_array_position, insufficient_reason, requires_source,
+    BINDING_ARRAY_SOURCES, ENABLE_SOURCES, ENTRY, REACHED_BINDING_ARRAY_SOURCES, REQUIRES_ACCEPTED,
+    REQUIRES_REFUSED, binding_array_position, insufficient_reason, requires_source,
 };
 
 /// 指示を持たず、storage のバッファ 1 つを使うソース。
@@ -226,6 +226,45 @@ fn enable_usages_follow_the_device_query() {
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
+// TASK-1639: 届く `binding_array` は、要素の機能が足りなければ機能名つきの拒否、足りれば `Unsupported`。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn reached_binding_arrays_follow_the_device_query() {
+    let device = new_device();
+    let device = device.as_ref();
+    let compute = compute_ops(device);
+    let mut mismatches = Vec::new();
+    for (element, source) in REACHED_BINDING_ARRAY_SOURCES {
+        let result = create(compute, source, vec![]);
+        println!(
+            "element={element:?} query={} result={}",
+            describe_queries(device, element.required_features()),
+            describe_result(&result)
+        );
+        let short = element.required_features().iter().find_map(|&key| {
+            let query = device.query_ex(key);
+            (!is_enough(query.level)).then(|| {
+                insufficient_reason(
+                    binding_array_position(source),
+                    "wgpu_binding_array",
+                    &[(key, query)],
+                )
+            })
+        });
+        let expected = short.map_or(
+            Err(ContractError::Unsupported {
+                op: "create_pipeline",
+                backend: BackendKind::Metal,
+            }),
+            wgsl_rejected,
+        );
+        if result != expected {
+            mismatches.push(format!("{element:?}: expected {expected:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
 // TASK-1639: `requires` の名前は、集合にあるものだけを受理する。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -262,6 +301,7 @@ fn the_same_input_returns_the_same_result() {
         .flat_map(|entry| [entry.declaration(), entry.usage()])
         .collect();
     sources.extend(BINDING_ARRAY_SOURCES.map(|(_, source)| source.to_string()));
+    sources.extend(REACHED_BINDING_ARRAY_SOURCES.map(|(_, source)| source.to_string()));
     sources.extend(
         REQUIRES_ACCEPTED
             .iter()

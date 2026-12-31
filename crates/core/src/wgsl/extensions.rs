@@ -535,19 +535,34 @@ pub fn check_language_extensions<C: Capabilities + ?Sized>(
                 source,
             ));
         };
-        for &feature in element.required_features() {
-            let query = caps.query_ex(feature);
-            if !satisfies(query.level, CapabilityLevel::S2) {
-                return Err(reject(
-                    format!(
-                        "enable extension not supported by device: wgpu_binding_array: {}={}",
-                        feature_name(feature),
-                        level_text(&query)
-                    ),
-                    variable.name,
-                    source,
-                ));
-            }
+        check_element_features(element, variable.name, source, caps)?;
+    }
+    Ok(())
+}
+
+/// `binding_array` の変数 1 つの要素の種類が要る機能を、固定の順に能力に照らす。
+///
+/// 満たさない最初の 1 機能を、変数の名前 `name` の位置の拒否にする。
+/// [`check_language_extensions`] の変数の段と、compute の検証の束縛の段
+/// （`validate_compute::check_bindings`）から呼ぶ。
+pub(super) fn check_element_features<C: Capabilities + ?Sized>(
+    element: BindingArrayElement,
+    name: Span,
+    source: &str,
+    caps: &C,
+) -> Result<(), ContractError> {
+    for &feature in element.required_features() {
+        let query = caps.query_ex(feature);
+        if !satisfies(query.level, CapabilityLevel::S2) {
+            return Err(reject(
+                format!(
+                    "enable extension not supported by device: wgpu_binding_array: {}={}",
+                    feature_name(feature),
+                    level_text(&query)
+                ),
+                name,
+                source,
+            ));
         }
     }
     Ok(())
