@@ -33,12 +33,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 2 | `DOWNLOAD` の無い用途 | `InvalidArgument` | 呼び出しの中 | `download_async_without_download_usage_calls_back_once_with_invalid_argument` |
 | 3 | 範囲が確保長を超える・`u64` であふれる | `InvalidArgument` | 呼び出しの中 | `download_async_beyond_the_length_calls_back_inside_the_call_with_invalid_argument`・`download_async_beyond_the_length_gives_invalid_argument_without_native_blocking_wait` |
 | 4 | 範囲が空 | `Ok(空の Vec)`。待つ投入の有無によらず登録も転送もしない | 呼び出しの中 | `download_async_with_an_empty_range_calls_back_once_with_empty_bytes`・`download_async_of_zero_length_calls_back_with_an_empty_vec`・`only_a_mapping_watches_uses_for_an_empty_range` |
-| 5 | 待つ投入が無い（このバッファを使う投入が全部、呼んだ時点で終わっていて、最後に使った投入が成功している。呼ぶ前に終わって失敗した投入は、後の投入が使っていれば見ない。最後に使った投入が失敗していても、その後に確保の全体を書く `upload` が成功していれば、ここに当たる） | 書いた値の `Ok(Vec)`。device の stream の転送と同期まで呼び出しの中で終える | 呼び出しの中 | `download_async_calls_back_once_with_the_same_bytes`・`download_async_calls_back_once_with_the_written_bytes`・`download_async_calls_back_once_without_native_blocking_wait`・`read_waits_skips_finished_uses_and_keeps_wait_failures` |
+| 5 | 待つ投入が無い（このバッファを使う投入が全部、呼んだ時点で終わっていて、最後に使った投入が成功している。呼ぶ前に終わって失敗した投入は、後の投入が使っていれば見ない。最後に使った投入が失敗していても、その後に確保の全体を書く `upload` が成功していれば、ここに当たる。`wait_blocking` の待ちが失敗した投入は除く） | 書いた値の `Ok(Vec)`。device の stream の転送と同期まで呼び出しの中で終える | 呼び出しの中 | `download_async_calls_back_once_with_the_same_bytes`・`download_async_calls_back_once_with_the_written_bytes`・`download_async_calls_back_once_without_native_blocking_wait`・`read_waits_skips_finished_uses_and_keeps_wait_failures` |
 | 6 | このバッファを使う投入に未完了のものがある | 登録して戻る。callback は呼ばない | 駆動の点（次の節） | `download_async_returns_before_a_gated_writer_finishes_and_delivers_after_the_gate_opens`・`a_read_back_waits_for_every_use_not_only_the_newest` |
 
 - このバッファを使う投入に未完了のものが無くても、次のどれかに当たれば、呼び出しの中で `BackendFailure`（長さ 0 の読み出しを除く）。
   最後に使った投入が失敗して終わっている（`a_failed_last_use_fails_a_read_started_after_it_finished`）。
-  `wait_blocking` の待ちが失敗した投入を使う（`read_waits_skips_finished_uses_and_keeps_wait_failures`）。回収がほかの
+  `wait_blocking` の待ちが失敗した投入を使う（`read_waits_skips_finished_uses_and_keeps_wait_failures`）。この失敗は、
+  確保の全体を書く `upload` が成功した後も残る（`a_whole_upload_does_not_hide_a_wait_failure`）。回収がほかの
   未完了の投入で止まって表に残った、このバッファの投入が、全部終わっていて失敗を含む
   （`a_failed_use_behind_another_buffers_pending_one_is_judged_at_once`）。
 - 行 2・3 の値は、`download_blocking` の検査と同じ順・同じ値で、GPU へ何も積まない。
@@ -109,6 +110,7 @@ module `readback_wait_tests`（`#[cfg(test)]`）。
 | `a_failed_last_use_fails_a_read_started_after_it_finished` | 最後に使った投入の失敗は、回収済みでも `Failed` |
 | `only_a_whole_upload_over_a_known_failed_last_use_marks_it` | 打ち消すのは、失敗の分かった最後の使いの後に全体を書く `upload` だけ（一部・長さ 0 は打ち消さない） |
 | `a_marked_failure_is_not_seen_until_a_later_use_fails` | 打ち消した失敗は読み出しが見ず、使用中の判定は変わらず、後の投入の失敗は見る |
+| `a_whole_upload_does_not_hide_a_wait_failure` | 待ちの失敗だけがある番号には打ち消しの印が付かず、失敗の集合にも入って印が付いても、読み出しと対応付けは `Failed` |
 | `a_later_use_hides_an_earlier_finished_failure` | 後の投入が使うと、前の失敗は見ない |
 | `a_failed_use_behind_a_pending_one_is_still_watched` | 回収が止まった後ろの失敗した投入も見て `Failed` |
 | `only_a_mapping_watches_uses_for_an_empty_range` | 範囲が空の読み出しは投入を見ず、対応付けは見る |

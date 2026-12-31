@@ -35970,6 +35970,34 @@ mod readback_wait_tests {
         assert_eq!(t.read_waits(&uses, false, 4), [3]);
     }
 
+    /// 待ちの失敗だけがある番号には、全体の `upload` の印が付かない。失敗の集合にも入って印が付いても、読み出しと
+    /// 対応付けはその番号を見て `Failed` になる。
+    #[test]
+    fn a_whole_upload_does_not_hide_a_wait_failure() {
+        let (mut t, mut uses) = used_by(&[GroupState::Completed]);
+        t.reclaim(|g| *g);
+        t.mark_wait_failure(1, failed_wait_error());
+        assert!(t.pending.is_empty() && t.failed.is_empty());
+        let seen_as_failed = |t: &Submissions<GroupState>, uses: &InFlightUses| {
+            for (mapping, len) in [(false, 4), (true, 0)] {
+                let waits = t.read_waits(uses, mapping, len);
+                assert_eq!(waits, [1]);
+                assert_eq!(
+                    judge_waits(&waits, |sequence| t.state_of(sequence, |g| *g)),
+                    Some(ReadbackJudgement::Failed)
+                );
+            }
+        };
+        let mark = |t: &Submissions<GroupState>, uses: &InFlightUses| {
+            uses.overwrite_mark(0, 16, 16, |sequence| t.failed.contains(&sequence))
+        };
+        assert_eq!(mark(&t, &uses), None);
+        seen_as_failed(&t, &uses);
+        t.failed.insert(1);
+        uses.overwritten = mark(&t, &uses).expect("a known failure");
+        seen_as_failed(&t, &uses);
+    }
+
     // MEM-6
     /// 失敗の後に別の投入がバッファを使うと、前の失敗は見ない。未完了の間はその投入だけを待ち、終われば待つものが無い。
     #[test]
