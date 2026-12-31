@@ -79,7 +79,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | ビューの位置 | バッファの先頭から数える。部分範囲の対応付けでも同じ |
 | 読み取り用のビュー | 対応付けた範囲の写しを貸す。写しは対応付け 1 回につき 1 つで、同じ対応付けのビューが共有し、device を落とすときに解放する |
 | 書き込み用のビュー | 0 で埋めた新しい置き場を貸す。書いた値はバッファの中身に入らない。置き場は取得ごとに、その長さだけプロセスの終わりまで残る |
-| 書き込み用のビューを貸したことがあるバッファ | `download_*` と読み出しの向きの `map_async` が `Unsupported`。範囲と状態の照らしが先。`upload` で上書きしても変わらず、`free`・`destroy` まで続く。長さ 0 のビューも同じ |
+| 書き込み用のビューを貸したことがあるバッファ | `download_*` と読み出しの向きの `map_async` が `Unsupported`。範囲・4 の倍数・状態の照らしが先。`upload` で上書きしても変わらず、`free`・`destroy` まで続く。長さ 0 のビューも同じ |
 | 対応付け中 | `upload`・`download_*`・`map_async` と、そのバッファを問合せの解決先に使う投入が `InvalidArgument` |
 | 確かめていない解決先 | `map_async` が `InvalidArgument`（`upload` と同じ） |
 | 貸し出し中の `free`・`destroy` | 受けて、表から外す。後から落としたビューは何も変えない。`pending_release_count` は `None` のまま |

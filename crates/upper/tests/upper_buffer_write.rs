@@ -191,15 +191,15 @@ fn unmap_returns_the_contract_error_as_is() {
 #[test]
 fn write_buffer_passes_the_offset_and_bytes_through() {
     let (dev, path) = traced("write");
-    let buffer = create(&*dev, 8, BufferUsage::STORAGE);
-    let mut expected = contents(&*dev, &buffer, 8);
+    let buffer = create(&*dev, 12, BufferUsage::STORAGE);
+    let mut expected = contents(&*dev, &buffer, 12);
 
-    write(&*dev, &buffer, 2, &[21, 22, 23, 24]).unwrap();
+    write(&*dev, &buffer, 4, &[21, 22, 23, 24]).unwrap();
 
-    expected[2..6].copy_from_slice(&[21, 22, 23, 24]);
-    assert_eq!(contents(&*dev, &buffer, 8), expected);
+    expected[4..8].copy_from_slice(&[21, 22, 23, 24]);
+    assert_eq!(contents(&*dev, &buffer, 12), expected);
 
-    assert_one_call(&path, "memory.upload", "ok", &["offset=2", "bytes=4"]);
+    assert_one_call(&path, "memory.upload", "ok", &["offset=4", "bytes=4"]);
     // 別の領域を確保せず、投入もしない。
     assert_eq!(lines(&path, "memory.allocate").len(), 1);
     assert!(lines(&path, "queue.submit").is_empty());
@@ -207,13 +207,17 @@ fn write_buffer_passes_the_offset_and_bytes_through() {
 
 #[test]
 fn write_buffer_returns_the_contract_error_as_is() {
-    // 2 つ目は終端が `u64` であふれる範囲。
-    for (name, offset) in [("write-err-end", 6), ("write-err-overflow", u64::MAX)] {
+    // 2 つ目は終端が `u64` であふれる範囲。3 つ目は範囲の内で、位置が 4 の倍数でない。
+    for (name, offset) in [
+        ("write-err-end", 8),
+        ("write-err-overflow", u64::MAX - 3),
+        ("write-err-align", 2),
+    ] {
         let (dev, path) = traced(name);
         let buffer = create(&*dev, 8, BufferUsage::STORAGE);
         let before = contents(&*dev, &buffer, 8);
 
-        let upper = write(&*dev, &buffer, offset, &[1; 4]).expect_err("out of range");
+        let upper = write(&*dev, &buffer, offset, &[1; 4]).expect_err("rejected");
 
         // 直の呼び出しも記録に載るので、その前に行を数える。
         assert_one_call(
@@ -226,7 +230,7 @@ fn write_buffer_returns_the_contract_error_as_is() {
         let direct = dev
             .memory()
             .upload(buffer.handle(), offset, &[1; 4])
-            .expect_err("out of range");
+            .expect_err("rejected");
         assert_eq!(upper, direct);
         assert!(
             matches!(upper, ContractError::InvalidArgument(_)),

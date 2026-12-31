@@ -387,13 +387,14 @@ fn a_buffer_that_lent_a_write_view_cannot_be_read_again() {
             // 上書きしても、読めるようにはならない。
             assert_eq!(memory.upload(&buffer, 0, &contents()), Ok(()));
         }
-        // 範囲と対応付けの状態は、`Unsupported` より先に照らす。
+        // 範囲・4 の倍数・対応付けの状態は、`Unsupported` より先に照らす。
         let mut outside = Vec::new();
         for (offset, len) in [(4, 4), (0, 64)] {
             outside.push(map(&d, &buffer, MapMode::Read, offset, len));
         }
         assert!(outside.into_iter().all(is_invalid));
-        assert!(is_invalid(read_len(&d, &buffer, SIZE + 1)));
+        assert!(is_invalid(read_len(&d, &buffer, SIZE + 4)));
+        assert!(is_invalid(read_len(&d, &buffer, SIZE - 1)));
         assert_eq!(map(&d, &buffer, MapMode::Write, 0, 8), Ok(()));
         assert!(is_invalid(map(&d, &buffer, MapMode::Read, 0, 8)));
         assert!(is_invalid(read(&d, &buffer)));

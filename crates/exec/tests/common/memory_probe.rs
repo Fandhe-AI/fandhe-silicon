@@ -71,18 +71,19 @@ impl MemoryProbe {
     }
 
     /// `bytes` を入れた buffer を作る。用途の照らしを通さずに中身を入れる（記録しない）。
+    /// 大きさが 4 の倍数でなければ、終わりの 1〜3 バイトには `upload` が届かず、0 のまま残る。
     pub fn buffer(&self, usage: BufferUsage, bytes: &[u8]) -> BufferHandle {
         let mem = self.inner.memory();
         let h = mem.allocate(bytes.len() as u64, usage).unwrap();
-        mem.upload(&h, 0, bytes).unwrap();
+        mem.upload(&h, 0, &bytes[..bytes.len() / 4 * 4]).unwrap();
         h
     }
 
-    /// 用途の照らしを通さずに buffer の全バイトを読む（記録しない）。
+    /// 用途の照らしを通さずに、読み出しが届くバイト（4 の倍数の分）を全部読む（記録しない）。
     pub fn contents(&self, h: &BufferHandle) -> Vec<u8> {
         self.inner
             .memory()
-            .download_blocking(h, 0, h.size())
+            .download_blocking(h, 0, h.size() / 4 * 4)
             .unwrap()
     }
 

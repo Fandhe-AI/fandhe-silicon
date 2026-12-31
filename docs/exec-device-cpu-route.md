@@ -41,7 +41,7 @@ host の列の CPU の経路は [exec-cpu-route.md](exec-cpu-route.md)、層を�
 - host の列を確保するのは、その buffer の読み出しが範囲の検査を通った後
 - 下-2 はハンドルの `size()`・`usage()` を読まない。持ち主・用途・範囲と、使用中の buffer を受けるかは下-1 が決める
 - `n` 要素より大きい buffer の残りのバイトは、読まず書かない
-- `n` が奇数だと、`n` × 2 バイトは 4 の倍数にならない。CUDA の `download_blocking` と `upload` は 4 の倍数でない長さを断るので、CUDA の device では最初の読み出しの `InvalidArgument` がそのまま返る（[cuda-upload-download.md](./cuda-upload-download.md)）。host の列を渡す形は、下-1 の転送を使わないので変わらない
+- `n` が奇数だと、`n` × 2 バイトは 4 の倍数にならない。CUDA の背後実装と試験用の device の `download_blocking` と `upload` は 4 の倍数でない長さを断るので、どちらでも最初の読み出しの `InvalidArgument` がそのまま返る（[cuda-upload-download.md](./cuda-upload-download.md)・[stub-device.md](./stub-device.md)）。host の列を渡す形は、下-1 の転送を使わないので変わらない
 - 4 つの欄は排他の借用で、同じ buffer を 2 欄に渡すコードはコンパイルできない（`F16FmaOperands::Device` の `compile_fail` の doctest）。借用は入口が戻るまで続く
 
 ### 試験
@@ -51,8 +51,9 @@ host の列の CPU の経路は [exec-cpu-route.md](exec-cpu-route.md)、層を�
 
 | 試験 | 入力 | 期待 |
 | ---- | ---- | ---- |
-| `output_matches_the_host_form` | core の入力の組の S と、`FALLBACK_LENGTHS` の長さの R。印は `Exec::new` と呼び出しごとの上書き | 出力のバイト列が host の形の出力のリトルエンディアンと同じ。入力は不変。報告は `query_route` と等しい。呼び出しの列は `a`・`b`・`c` の読み出しと `out` の書き込みの 4 つで、`queue` は 0 回 |
-| `elements_are_little_endian_and_start_at_the_first_byte` | 手で書いたバイト列の 2 要素と、3 要素ぶんの buffer | 手で書いた出力のバイト列と同じで、3 要素目は不変 |
+| `output_matches_the_host_form` | core の入力の組の S と、`FALLBACK_LENGTHS` の長さの R。要素数が奇数の組は、先頭の要素を末尾に足して偶数にする。印は `Exec::new` と呼び出しごとの上書き | 出力のバイト列が host の形の出力のリトルエンディアンと同じ。入力は不変。報告は `query_route` と等しい。呼び出しの列は `a`・`b`・`c` の読み出しと `out` の書き込みの 4 つで、`queue` は 0 回 |
+| `an_odd_length_is_rejected_by_the_lower_layer` | S と、`FALLBACK_LENGTHS` の奇数の長さ。buffer はちょうどと、1 要素ぶん大きいもの | 下-1 を直に呼んだときと同じ 4 の倍数の `InvalidArgument` で、最初の読み出しで止まり、4 つの buffer が不変 |
+| `elements_are_little_endian_and_start_at_the_first_byte` | 手で書いたバイト列の 2 要素と、4 要素ぶんの buffer | 手で書いた出力のバイト列と同じで、3・4 要素目は不変 |
 | `every_failure_is_returned_as_is_and_leaves_the_output` | 4 つの呼び出しのそれぞれに、`InvalidArgument`・`DeviceMismatch`・`DeviceLost`・`AllocationFailed`・`BackendFailure` を差し込む | 同じ値が返り、失敗した呼び出しで止まり、4 つの buffer が不変（差し込みは写しの前に返る。写しの途中の失敗は照らさない） |
 | `short_buffer_is_rejected_by_the_lower_layer` | 4 つの buffer のどれか 1 つが 1 バイト足りない | 下-1 を直に呼んだときと同じ `InvalidArgument` で、4 つの buffer が不変 |
 | `missing_usage_is_rejected_by_the_lower_layer` | 入力に `DOWNLOAD` が無い、または `out` に `UPLOAD` が無い | 足りない用途の名前が載った `InvalidArgument` で、4 つの buffer が不変 |
