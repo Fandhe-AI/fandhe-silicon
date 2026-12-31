@@ -95,7 +95,7 @@
 
 記録の行の欄は、`queue.dispatch_threads_ex` が `queue.dispatch_ex` と同じ（`x`・`y`・`z` はスレッドの総数）、`compute.pipeline_max_threads` が `pipeline`。旗 `STRICT_WEBGPU_COMPLIANCE` を持たせた `ScopedDevice` は、機能 ID `cap:DISPATCH_THREADS`・`cap:PIPELINE_MAX_THREADS`（`thread_dispatch_key`）で照らし、どちらも拒む。
 
-CUDA の `dispatch_ex` などの記録は、`threads_per_threadgroup` の 3 成分の積がパイプラインの最大のスレッド数を超えると `InvalidArgument` で、何も記録しない。能力の問合せは、`cap:PIPELINE_MAX_THREADS` を提供、`cap:DISPATCH_THREADS` を非対応で返す。
+CUDA の `record_dispatch` は `check_threads_per_group` で `threads_per_threadgroup` の 3 軸の積を `pipeline_max_threads` の値と比べ、大きければ `InvalidArgument` を返す。拒否は記録先を変えない。能力の問合せは、`cap:PIPELINE_MAX_THREADS` を提供、`cap:DISPATCH_THREADS` を非対応で返す。
 
 ## 外の crate からの試験
 

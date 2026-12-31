@@ -264,5 +264,5 @@ make deny (cargo-deny): success
 
 | 項目 | 今の値 | 照らす試験 |
 | ---- | ------ | ---------- |
-| 1 グループの最大のスレッド数 | パイプラインの表に入れる前に関数の属性を読み、device の総数の上限との小さい方を表に持つ。`pipeline_max_threads` はこの値を返す | `the_pipeline_thread_maximum_is_the_smaller_of_the_two_values`。`the_thread_maximum_query_checks_loss_first`（device の要る試験） |
-| 属性の読みの失敗・負の値・結果が 0 | パイプラインを作らず `BackendFailure`（sticky error は `DeviceLost`） | 上の 1 件目。`a_failed_thread_maximum_read_fails_the_creation`（device の要る試験） |
+| `PipelineEntry::max_threads` | `build_pipeline` が `max_threads_per_block` を読み、`max_threads_from_attribute` で `workgroup_limits.invocations` を上限に切り詰めて入れる。`pipeline_max_threads` の戻り値 | `the_pipeline_thread_maximum_is_the_smaller_of_the_two_values`。`the_thread_maximum_query_checks_loss_first`（device の要る試験） |
+| `max_threads` を決められない読み（失敗・負・0） | `create_pipeline` は `BackendFailure` を返し、表は増えない | 上の 1 件目。`a_failed_thread_maximum_read_fails_the_creation`（device の要る試験） |

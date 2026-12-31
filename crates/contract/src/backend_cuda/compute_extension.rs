@@ -253,9 +253,9 @@ pub(super) fn check_dynamic_memory(bytes: u32, limit: Option<u64>) -> Result<(),
     }
 }
 
-/// 関数の最大スレッド数の属性と device の総数の上限の、小さい方を返す。
+/// `value`（`max_threads_per_block` の読み値）を `device_limit` で頭打ちにして返す。
 ///
-/// 属性が負、または結果が 0 なら `BackendFailure`。
+/// `value` が `u32` にならないときと、返す値が 0 になるときは `BackendFailure`。
 pub(super) fn max_threads_from_attribute(
     value: i32,
     device_limit: u32,
