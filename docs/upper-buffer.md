@@ -37,11 +37,10 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 ## 無い関数
 
-`crates/upper` には、`write_buffer_with` という関数、対応付けた範囲のビューを返す関数、読み取りの方向の対応付けの関数は無い。次の 2 つのコマンドはどちらも 0 を出す。
+`crates/upper` には、`write_buffer_with` という関数は無い。次のコマンドは 0 を出す。
 
 ```text
 git grep -n 'write_buffer_with' -- crates | wc -l
-git grep -n 'mapped_range\|MapMode::Read' -- crates/upper | wc -l
 ```
 
 ## feature
