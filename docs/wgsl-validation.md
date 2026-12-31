@@ -61,6 +61,7 @@ private spec 側の記録に従う（ポインタのみ）。
 `validate_accept.rs` が、使わない宣言を含む全部の型で照らす。
 
 - 構造体のメンバーに、テクスチャ・サンプラー・加速構造・ポインタ・`binding_array` は置けない。`language rule not satisfied: struct: type` で、メンバーの型の位置で拒否する（`struct_members_are_storable`）
+- ポインタの先にも、テクスチャ・サンプラー・加速構造・`binding_array` は置けない。実行時に大きさの決まる配列と、それを末尾に持つ構造体は、`storage` のポインタだけで指せる。`language rule not satisfied: ptr: type` で、宣言の型の位置で拒否する（`pointer_targets_are_storable`）
 
 ## `RayIntersection` を置ける空間
 
