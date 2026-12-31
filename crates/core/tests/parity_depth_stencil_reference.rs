@@ -2,13 +2,14 @@
 //!
 //! 期待は手で書いた表で持つ。
 
+use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::graphics::{
     CompareFunction, DepthBiasState, DepthStencilState, StencilFaceState, StencilOperation,
     StencilState,
 };
 use fandhe_silicon_core::parity::depth_stencil_reference::{
-    DepthStencilSample, reference_depth_compare, reference_depth_stencil_update,
-    reference_stencil_compare, reference_stencil_operation,
+    DepthStencilSample, reference_depth_bias, reference_depth_compare,
+    reference_depth_stencil_update, reference_stencil_compare, reference_stencil_operation,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 
@@ -215,5 +216,130 @@ fn update_keeps_the_stencil_when_ignored_or_disabled() {
                 "front {front:?} face {face:?} mask {mask:#x} depth {depth}"
             );
         }
+    }
+}
+
+/// バイアスの設定を作る。
+fn bias(constant: i32, slope_scale: f32, clamp: f32) -> DepthBiasState {
+    DepthBiasState {
+        constant,
+        slope_scale,
+        clamp,
+    }
+}
+
+#[test]
+fn bias_constant_keeps_its_sign_and_scales_with_the_largest_depth() {
+    // 傾きは `slope_scale` が 0 なので効かない。
+    for (constant, depths, expected) in [
+        (5, [0.5, 0.25, 0.75], 5.0 / 16_777_216.0),
+        (-5, [0.75, 0.25, 0.5], -5.0 / 16_777_216.0),
+        (-7, [0.125, 1.0, 0.5], -7.0 / 8_388_608.0),
+        (0, [0.125, 1.0, 0.5], 0.0),
+    ] {
+        let actual = reference_depth_bias(&bias(constant, 0.0, 0.0), depths, 5.0, 12.0).unwrap();
+        assert_eq!(
+            (actual.min, actual.max),
+            (expected, expected),
+            "constant {constant} depths {depths:?}"
+        );
+    }
+}
+
+#[test]
+fn bias_constant_unit_changes_at_powers_of_two() {
+    let below = |v: f32| f32::from_bits(v.to_bits() - 1);
+    let above = |v: f32| f32::from_bits(v.to_bits() + 1);
+    for (depth, expected) in [
+        (below(0.5), 3.0 / 33_554_432.0),
+        (0.5, 3.0 / 16_777_216.0),
+        (above(0.5), 3.0 / 16_777_216.0),
+        (below(1.0), 3.0 / 16_777_216.0),
+        (1.0, 3.0 / 8_388_608.0),
+        (above(1.0), 3.0 / 8_388_608.0),
+    ] {
+        let actual =
+            reference_depth_bias(&bias(3, 0.0, 0.0), [0.0, depth, 0.25], 0.0, 0.0).unwrap();
+        assert_eq!(
+            (actual.min, actual.max),
+            (expected, expected),
+            "depth {depth:?}"
+        );
+    }
+}
+
+#[test]
+fn bias_slope_spans_both_formulas_and_meets_on_one_axis() {
+    // (`slope_scale`, `dzdx`, `dzdy`, 下限, 上限)
+    for (slope_scale, dzdx, dzdy, min, max) in [
+        (0.5, 5.0, 12.0, 6.0, 6.5),
+        (0.5, -12.0, 5.0, 6.0, 6.5),
+        (-0.5, 5.0, -12.0, -6.5, -6.0),
+        (3.0, 0.25, 0.0, 0.75, 0.75),
+        (3.0, 0.0, -0.25, 0.75, 0.75),
+        (-3.0, -0.25, 0.0, -0.75, -0.75),
+        (3.0, 0.0, 0.0, 0.0, 0.0),
+    ] {
+        let actual =
+            reference_depth_bias(&bias(0, slope_scale, 0.0), [0.5; 3], dzdx, dzdy).unwrap();
+        assert_eq!(
+            (actual.min, actual.max),
+            (min, max),
+            "slope_scale {slope_scale} dzdx {dzdx} dzdy {dzdy}"
+        );
+    }
+}
+
+#[test]
+fn bias_clamp_limits_the_sum_by_its_sign() {
+    // 最大の深度が 1.0 なので、一定の項は `UNIT` で 1.0。傾きの項の大きさは 6.0〜6.5。
+    const UNIT: i32 = 8_388_608;
+    // (`constant`, `slope_scale`, `clamp`, 下限, 上限)
+    for (constant, slope_scale, clamp, min, max) in [
+        (UNIT, 0.5, 0.0, 7.0, 7.5),
+        (UNIT, 0.5, 8.0, 7.0, 7.5),
+        (UNIT, 0.5, 7.25, 7.0, 7.25),
+        (UNIT, 0.5, 5.0, 5.0, 5.0),
+        (UNIT, 0.5, -7.25, 7.0, 7.5),
+        (-UNIT, -0.5, 0.0, -7.5, -7.0),
+        (-UNIT, -0.5, -8.0, -7.5, -7.0),
+        (-UNIT, -0.5, -7.25, -7.25, -7.0),
+        (-UNIT, -0.5, -5.0, -5.0, -5.0),
+        (-UNIT, -0.5, 7.25, -7.5, -7.0),
+    ] {
+        let setting = bias(constant, slope_scale, clamp);
+        let actual = reference_depth_bias(&setting, [0.0, 1.0, 0.5], 5.0, 12.0).unwrap();
+        assert_eq!((actual.min, actual.max), (min, max), "{setting:?}");
+    }
+}
+
+#[test]
+fn bias_rejects_bad_inputs_even_when_unused() {
+    // 頂点の深度 3 つ、`dzdx`、`dzdy`、`slope_scale`、`clamp`。
+    const VALID: [f32; 7] = [0.25, 0.5, 0.75, 0.0, 0.0, 0.0, 0.0];
+    let run = |[d0, d1, d2, dzdx, dzdy, slope_scale, clamp]: [f32; 7]| {
+        reference_depth_bias(&bias(0, slope_scale, clamp), [d0, d1, d2], dzdx, dzdy)
+    };
+    assert!(run(VALID).is_ok());
+
+    let replaced = |index: usize, value: f32| {
+        let mut inputs = VALID;
+        inputs[index] = value;
+        inputs
+    };
+    let mut cases = vec![[0.0; 7]];
+    for index in 0..VALID.len() {
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            cases.push(replaced(index, value));
+        }
+    }
+    for index in 0..3 {
+        cases.push(replaced(index, -0.25));
+    }
+    for inputs in cases {
+        assert!(
+            matches!(run(inputs), Err(ContractError::InvalidArgument(_))),
+            "{inputs:?}"
+        );
     }
 }
