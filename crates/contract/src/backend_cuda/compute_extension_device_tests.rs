@@ -476,3 +476,84 @@ fn the_thread_maximum_query_checks_loss_first() {
         assert_eq!(d.pipeline_max_threads(&handle), lost);
     }
 }
+
+/// 総数を渡す dispatch は、拒む入力で記録先を変えず、倍数の総数は同じ商の `dispatch_ex` と同じグループの数を記録する。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_thread_grid_is_recorded_only_for_multiples_of_the_group() {
+    let d = device();
+    let other = device();
+    let layout = BindingLayout::new(vec![0, 1]);
+    let pipeline = d.create_pipeline(input(), &layout).expect("pipeline");
+    let foreign = other.create_pipeline(input(), &layout).expect("pipeline");
+    let usage = BufferUsage::STORAGE | BufferUsage::DOWNLOAD;
+    let out = d.allocate(8, usage).expect("buffer");
+    let words = 0_u32.to_le_bytes();
+    let record = |encoder: &mut CommandEncoder, pipeline: &PipelineHandle, grid, group| {
+        d.dispatch_threads_ex(
+            encoder,
+            pipeline,
+            &[Binding::new(0, &out, 0)],
+            &[ConstantBinding::new(1, &words)],
+            grid,
+            group,
+            &[],
+        )
+    };
+    let mut encoder = d.create_encoder();
+    let id = encoder.__backend_id();
+    let count = || d.open.lock()[&id].len();
+
+    let mut other_encoder = other.create_encoder();
+    assert_eq!(
+        record(&mut other_encoder, &foreign, [8, 1, 1], [4, 1, 1]),
+        Err(ContractError::InvalidArgument(
+            "encoder is not open on this device".into()
+        ))
+    );
+    assert_eq!(
+        record(&mut encoder, &foreign, [0; 3], [1; 3]),
+        Err(ContractError::DeviceMismatch)
+    );
+    assert!(matches!(
+        record(&mut encoder, &pipeline, [0, 1, 1], [4, 1, 1]),
+        Err(ContractError::InvalidArgument(_))
+    ));
+    assert_eq!(
+        record(&mut encoder, &pipeline, [7, 1, 1], [4, 1, 1]),
+        Err(ContractError::Unsupported {
+            op: "dispatch_threads_ex",
+            backend: BACKEND,
+        })
+    );
+    let over = d
+        .pipeline_max_threads(&pipeline)
+        .expect("maximum")
+        .checked_add(1)
+        .expect("maximum plus one");
+    assert!(matches!(
+        record(&mut encoder, &pipeline, [over, 1, 1], [over, 1, 1]),
+        Err(ContractError::InvalidArgument(_))
+    ));
+    assert_eq!(count(), 0);
+
+    record(&mut encoder, &pipeline, [8, 1, 1], [4, 1, 1]).expect("record");
+    d.dispatch_ex(
+        &mut encoder,
+        &pipeline,
+        &[Binding::new(0, &out, 0)],
+        &[ConstantBinding::new(1, &words)],
+        [2, 1, 1],
+        [4, 1, 1],
+        &[],
+    )
+    .expect("record");
+    let grids: Vec<_> = d.open.lock()[&id]
+        .iter()
+        .map(|record| match record {
+            TransferRecord::Dispatch(r) => r.grid,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(grids, [indirect_dispatch::LaunchGrid::Direct([2, 1, 1]); 2]);
+}

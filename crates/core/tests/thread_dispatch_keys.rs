@@ -17,16 +17,24 @@ use fandhe_silicon_core::pipeline_cache::PIPELINE_CACHE_CAPABILITY_KEYS;
 use fandhe_silicon_core::pipeline_compile_info::PIPELINE_COMPILE_INFO_KEYS;
 use fandhe_silicon_core::texture_extension_key::{SAMPLER_EXTENSION_KEYS, TEXTURE_EXTENSION_KEYS};
 use fandhe_silicon_core::thread_dispatch_key::{
-    DISPATCH_THREADS, PIPELINE_MAX_THREADS, THREAD_DISPATCH_KEYS,
+    DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE, PIPELINE_MAX_THREADS, THREAD_DISPATCH_KEYS,
 };
 
 #[test]
 fn the_keys_have_fixed_names_and_order() {
-    let named = [DISPATCH_THREADS, PIPELINE_MAX_THREADS];
+    let named = [
+        DISPATCH_THREADS,
+        PIPELINE_MAX_THREADS,
+        DISPATCH_THREADS_NON_MULTIPLE,
+    ];
     assert_eq!(THREAD_DISPATCH_KEYS, named);
     assert_eq!(
         named.map(|key| key.0),
-        ["cap:DISPATCH_THREADS", "cap:PIPELINE_MAX_THREADS"]
+        [
+            "cap:DISPATCH_THREADS",
+            "cap:PIPELINE_MAX_THREADS",
+            "cap:DISPATCH_THREADS_NON_MULTIPLE"
+        ]
     );
 }
 

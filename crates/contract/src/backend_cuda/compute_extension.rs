@@ -19,7 +19,7 @@ use fandhe_silicon_core::launch_attributes::{
     LaunchAttributes, check_cluster_size, check_cooperative_groups,
 };
 
-use super::{MIN_COMPUTE_CAPABILITY, backend_failure, runtime_decided};
+use super::{BACKEND, MIN_COMPUTE_CAPABILITY, backend_failure, runtime_decided};
 
 /// 1 ブロックの共有メモリの上限（バイト）。静的な分と動的な分の合計に当たる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +285,34 @@ pub(super) fn check_threads_per_group(threads: [u32; 3], max: u32) -> Result<(),
     }
 }
 
+/// スレッドの総数を、軸ごとに 1 グループの大きさで割ってグループの数にする。
+///
+/// どれかの値が 0 なら `InvalidArgument`。0 が無く、倍数でない軸があれば `Unsupported`。端数は丸めない。
+pub(super) fn groups_from_threads(
+    threads_per_grid: [u32; 3],
+    threads_per_threadgroup: [u32; 3],
+) -> Result<[u32; 3], ContractError> {
+    if threads_per_grid.contains(&0) || threads_per_threadgroup.contains(&0) {
+        return Err(ContractError::InvalidArgument(format!(
+            "dispatch_threads_ex: threads_per_grid {threads_per_grid:?} and threads_per_threadgroup {threads_per_threadgroup:?} must not contain zero"
+        )));
+    }
+    let mut groups = [0; 3];
+    let axes = threads_per_grid.iter().zip(&threads_per_threadgroup);
+    for (group, (&threads, &size)) in groups.iter_mut().zip(axes) {
+        match (threads.checked_div(size), threads.checked_rem(size)) {
+            (Some(quotient), Some(0)) => *group = quotient,
+            _ => {
+                return Err(ContractError::Unsupported {
+                    op: "dispatch_threads_ex",
+                    backend: BACKEND,
+                });
+            }
+        }
+    }
+    Ok(groups)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,6 +478,60 @@ mod tests {
                     })
                 ),
                 "{value} {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_thread_grid_of_multiples_becomes_the_group_counts() {
+        const MAX: u32 = u32::MAX;
+        for (grid, group, expected) in [
+            ([8, 6, 4], [4, 3, 2], [2, 2, 2]),
+            ([4, 3, 2], [4, 3, 2], [1, 1, 1]),
+            ([MAX; 3], [1; 3], [MAX; 3]),
+            ([MAX; 3], [MAX; 3], [1; 3]),
+        ] {
+            assert_eq!(groups_from_threads(grid, group), Ok(expected), "{grid:?}");
+        }
+    }
+
+    #[test]
+    fn a_thread_grid_with_a_remainder_is_unsupported() {
+        for (grid, group) in [
+            ([9, 6, 4], [4, 3, 2]),
+            ([8, 7, 4], [4, 3, 2]),
+            ([8, 6, 5], [4, 3, 2]),
+            ([3, 6, 4], [4, 3, 2]),
+            ([u32::MAX, 1, 1], [2, 1, 1]),
+        ] {
+            assert_eq!(
+                groups_from_threads(grid, group),
+                Err(ContractError::Unsupported {
+                    op: "dispatch_threads_ex",
+                    backend: BACKEND,
+                }),
+                "{grid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_is_rejected_before_the_remainder() {
+        for (grid, group) in [
+            ([0, 3, 2], [4, 3, 2]),
+            ([4, 0, 2], [4, 3, 2]),
+            ([4, 3, 0], [4, 3, 2]),
+            ([4, 3, 2], [0, 3, 2]),
+            ([4, 3, 2], [4, 0, 2]),
+            ([4, 3, 2], [4, 3, 0]),
+            ([0, 7, 2], [4, 3, 2]),
+            ([7, 0, 2], [4, 3, 2]),
+        ] {
+            assert_eq!(
+                groups_from_threads(grid, group),
+                Err(ContractError::InvalidArgument(format!(
+                    "dispatch_threads_ex: threads_per_grid {grid:?} and threads_per_threadgroup {group:?} must not contain zero"
+                ))),
             );
         }
     }
