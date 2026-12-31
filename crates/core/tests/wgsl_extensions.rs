@@ -81,7 +81,7 @@ fn check_single(name: &str, key: FeatureId, feature: &str) {
             "{name} {level:?}"
         );
     }
-    let refused: [(CapabilityLevel, Option<UnsupportedReason>, &str); 8] = [
+    let refused: [(CapabilityLevel, Option<UnsupportedReason>, &str); 9] = [
         (CapabilityLevel::S0, None, "S0"),
         (CapabilityLevel::S1, None, "S1"),
         (
@@ -119,6 +119,11 @@ fn check_single(name: &str, key: FeatureId, feature: &str) {
                 feature: FeatureId("cap:ALTERNATIVE"),
             }),
             "Unsupported(ProvidedByAlternative)",
+        ),
+        (
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::Undocumented),
+            "Unsupported(Undocumented)",
         ),
     ];
     for (level, reason, text) in refused {

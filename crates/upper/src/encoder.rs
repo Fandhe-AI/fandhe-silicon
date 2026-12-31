@@ -7,9 +7,9 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use fandhe_silicon_core::execution::{CommandEncoder as ContractEncoder, SubmitToken};
-use fandhe_silicon_core::{device::Device, error::ContractError};
+use fandhe_silicon_core::{device::Device, error::ContractError, query_set::QuerySetOps};
 
-use crate::{buffer::Buffer, pass::ComputePass};
+use crate::{buffer::Buffer, pass::ComputePass, query_set::QuerySet};
 
 /// 契約の記録先と、それを作った device の借用の組。`CommandEncoder` と `pass.rs` のパスの型の間で値のまま移す。
 ///
@@ -135,6 +135,30 @@ impl<'d> CommandEncoder<'d> {
             buffer.handle(),
             offset,
             size,
+        )
+    }
+
+    /// 契約の `resolve_query_set` を 1 回呼び、結果を値のまま返す。
+    ///
+    /// # Errors
+    ///
+    /// 契約の操作が返した値。
+    pub fn resolve_query_set(
+        &mut self,
+        query_sets: &dyn QuerySetOps,
+        set: &QuerySet,
+        first: u32,
+        count: u32,
+        dst: &Buffer,
+        dst_offset: u64,
+    ) -> Result<(), ContractError> {
+        query_sets.resolve_query_set(
+            &mut self.recording.inner,
+            set.handle(),
+            first,
+            count,
+            dst.handle(),
+            dst_offset,
         )
     }
 
