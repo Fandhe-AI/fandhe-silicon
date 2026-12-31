@@ -46772,11 +46772,16 @@ mod imp {
                 VertexState,
             };
             use fandhe_silicon_core::parity::pixel::{PixelView, T3, compare_pixels};
+            use fandhe_silicon_core::parity::tolerance::{T1, compare_f32};
             use fandhe_silicon_core::texture_format::TextureFormat;
 
             const SIZES: [(u32, u32); 2] = [(64, 64), (1280, 720)];
             /// R・G・B・A の順。4 つの値が違うので、並びの取り違えが分かる。
             const COLOR: [u8; 4] = [51, 102, 204, 255];
+            /// R・G・B・A の順。4 つの値が違う。
+            const FLOAT_COLOR: [f32; 4] = [0.0, 0.25, 0.5, 1.0];
+            /// 0 未満と 1 を超える成分を持つ色。
+            const WIDE_COLOR: [f32; 4] = [-2.0, 1.5, 4.0, 1.0];
             /// 画面全体を覆う三角形。
             const COVERING: [[f32; 4]; 3] = [
                 [-1.0, -1.0, 0.0, 1.0],
@@ -46790,8 +46795,8 @@ mod imp {
 
             fn graphics_device() -> MetalDevice {
                 let mut device = new_graphics_device();
-                // 1280×720 の描画先の写し先は、既定の上限を超える。
-                device.limits.max_buffer_bytes = 1 << 23;
+                // 1280×720 の、1 画素 16 バイトの描画先の写し先は、既定の上限を超える。
+                device.limits.max_buffer_bytes = 1 << 24;
                 device
             }
 
@@ -46865,41 +46870,67 @@ mod imp {
                 );
             }
 
-            #[test]
-            #[ignore = "touches the Metal device; run only in a dedicated device session"]
-            fn a_bgra8_pipeline_paints_the_given_color() {
+            /// 全部の画素の 4 成分が `color` であることを T-1 で照らす。
+            fn assert_rgba32(bytes: &[u8], width: u32, height: u32, color: [f32; 4]) {
+                let (words, rest) = bytes.as_chunks::<4>();
+                assert!(rest.is_empty(), "{width}x{height}");
+                let actual: Vec<f32> = words.iter().map(|w| f32::from_le_bytes(*w)).collect();
+                let expected = color.repeat(width as usize * height as usize);
+                let comparison = compare_f32(&expected, &actual, T1).expect("same length");
+                let outlier = comparison
+                    .first_mismatch()
+                    .map(|at| (at, expected[at], actual[at]));
+                assert!(
+                    comparison.is_match(),
+                    "{width}x{height} exceeded {} non-finite {} (index, expected, actual) = {outlier:?}",
+                    comparison.exceeded(),
+                    comparison.non_finite()
+                );
+            }
+
+            /// 全体を覆う三角形を `color` で描いて読み戻す。大きさごとに 2 回流し、バイトの一致も照らす。
+            fn assert_painted(
+                format: PixelFormat,
+                bytes_per_pixel: u64,
+                color: [f32; 4],
+                check: impl Fn(&[u8], u32, u32),
+            ) {
                 let device = graphics_device();
-                let pipeline = format_pipeline(&device, TextureFormat::Bgra8Unorm, color_f32());
+                let pipeline = format_pipeline(&device, TextureFormat::from(format), color);
                 let points = covering_points(&device);
                 for (width, height) in SIZES {
-                    let byte_len = u64::from(width) * u64::from(height) * 4;
+                    let byte_len = u64::from(width) * u64::from(height) * bytes_per_pixel;
                     let [first, second] = [(); 2].map(|()| {
                         let target = device
-                            .create_offscreen_target(width, height, PixelFormat::Bgra8Unorm)
+                            .create_offscreen_target(width, height, format)
                             .expect("color target");
                         let mut encoder = color_encoder(&device, &target);
                         draw(&device, &mut encoder, &pipeline, &points);
                         wait(&device, device.submit_render(encoder, &[]).expect("draw"));
                         let bytes = copied(&device, &target, byte_len, 0);
-                        assert_bgra(&bytes, width, height);
+                        check(&bytes, width, height);
                         bytes
                     });
                     assert!(first == second, "{width}x{height}");
                 }
             }
 
-            #[test]
-            #[ignore = "touches the Metal device; run only in a dedicated device session"]
-            fn a_bgra8_target_takes_the_given_clear_color() {
+            /// 描かずに `color` で消去して読み戻す。大きさごとに 2 回流し、バイトの一致も照らす。
+            fn assert_cleared(
+                format: PixelFormat,
+                bytes_per_pixel: u64,
+                color: [f32; 4],
+                check: impl Fn(&[u8], u32, u32),
+            ) {
                 let device = graphics_device();
                 for (width, height) in SIZES {
-                    let byte_len = u64::from(width) * u64::from(height) * 4;
+                    let byte_len = u64::from(width) * u64::from(height) * bytes_per_pixel;
                     let [first, second] = [(); 2].map(|()| {
-                        let (color, depth) = device
+                        let (target, depth) = device
                             .create_offscreen_target_with_depth(
                                 width,
                                 height,
-                                PixelFormat::Bgra8Unorm,
+                                format,
                                 DepthConfig {
                                     format: DepthFormat::Depth32Float,
                                     clear_value: 1.0,
@@ -46909,15 +46940,59 @@ mod imp {
                             )
                             .expect("color and depth targets");
                         let encoder =
-                            device.create_render_encoder_with_depth(&color, &depth, color_f32());
+                            device.create_render_encoder_with_depth(&target, &depth, color);
                         assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
                         wait(&device, device.submit_render(encoder, &[]).expect("clear"));
-                        let bytes = copied(&device, &color, byte_len, 0);
-                        assert_bgra(&bytes, width, height);
+                        let bytes = copied(&device, &target, byte_len, 0);
+                        check(&bytes, width, height);
                         bytes
                     });
                     assert!(first == second, "{width}x{height}");
                 }
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_bgra8_pipeline_paints_the_given_color() {
+                assert_painted(PixelFormat::Bgra8Unorm, 4, color_f32(), assert_bgra);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_bgra8_target_takes_the_given_clear_color() {
+                assert_cleared(PixelFormat::Bgra8Unorm, 4, color_f32(), assert_bgra);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn an_rgba32float_pipeline_paints_the_given_color() {
+                assert_painted(PixelFormat::Rgba32Float, 16, FLOAT_COLOR, |bytes, w, h| {
+                    assert_rgba32(bytes, w, h, FLOAT_COLOR)
+                });
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn an_rgba32float_target_takes_the_given_clear_color() {
+                assert_cleared(PixelFormat::Rgba32Float, 16, FLOAT_COLOR, |bytes, w, h| {
+                    assert_rgba32(bytes, w, h, FLOAT_COLOR)
+                });
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn an_rgba32float_pipeline_keeps_values_below_zero_and_above_one() {
+                assert_painted(PixelFormat::Rgba32Float, 16, WIDE_COLOR, |bytes, w, h| {
+                    assert_rgba32(bytes, w, h, WIDE_COLOR)
+                });
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn an_rgba32float_target_keeps_clear_values_below_zero_and_above_one() {
+                assert_cleared(PixelFormat::Rgba32Float, 16, WIDE_COLOR, |bytes, w, h| {
+                    assert_rgba32(bytes, w, h, WIDE_COLOR)
+                });
             }
         }
 
