@@ -458,6 +458,40 @@ pub(super) fn judge(finished: &Finished) -> Result<&str, String> {
     }
 }
 
+/// 種類 `kind` の報告の文にある、要の語。報告を期待に持つ種類だけが値を返す。
+///
+/// 書きと常駐していない資源の読みは、バッファの先頭からの位置（書きは 64 バイトの終わりから 16 バイト後ろ）も含む。
+pub(super) fn expected_words(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "write-past-end" => &["Invalid store", "address space", "at offset 80"],
+        "null-buffer" => &["Invalid load", "address space"],
+        "null-texture" => &["Null texture access"],
+        "texture-type" => &[
+            "Invalid texture type",
+            "MTLTextureType3D",
+            "MTLTextureType2D",
+        ],
+        "non-resident" => &["Invalid load", "address space", "at offset 0"],
+        _ => return None,
+    })
+}
+
+/// 結果の行 `line` が、種類の期待（`ValidationFailed`・報告 1 件・要の語）に合うこと。期待の無い種類は通す。
+pub(super) fn check_expectation(kind: &str, line: &str) -> Result<(), String> {
+    let Some(words) = expected_words(kind) else {
+        return Ok(());
+    };
+    let message = line
+        .split_once(" returned=ValidationFailed report=yes count=1 message=")
+        .map(|(_, message)| message);
+    match message {
+        Some(message) if words.iter().all(|word| message.contains(word)) => Ok(()),
+        _ => Err(format!(
+            "{kind}: expected ValidationFailed with one report containing {words:?}, got: {line}"
+        )),
+    }
+}
+
 const STEP_MARK: &str = "validation-step: ";
 
 /// 子が 1 つの段に入ることを、その段の前に出す。止まった段を親が読めるようにする。
@@ -467,6 +501,7 @@ pub(super) fn print_step(step: &str) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::validation_report::tests::REPORTED_SENTENCES;
     use super::*;
     use std::io::{BufRead, BufReader};
 
@@ -779,6 +814,75 @@ mod tests {
             line(Observation::NotCompiled { reason: "r".into() }),
             "compiled=no control=- returned=- report=- count=- message=r"
         );
+    }
+
+    /// 種類 `kind` の投入の結果 `result` の行。
+    fn submitted_line(kind: &str, result: Result<(), ContractError>) -> String {
+        let observation = Observation::Submitted {
+            controlled: true,
+            result,
+        };
+        ResultLine {
+            kind,
+            msl: 400,
+            observation: &observation,
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn a_reported_kind_needs_one_report_with_its_words() {
+        for (kind, given, kept) in REPORTED_SENTENCES {
+            let report = |sentences: &[&str]| {
+                let entries = sentences.iter().map(|s| Some((*s).to_owned())).collect();
+                let message = report_of_log(Some((sentences.len(), entries)), 1000);
+                submitted_line(kind, failed(&message.expect("report")))
+            };
+            let line = report(&[given]);
+            assert_eq!(check_expectation(kind, &line), Ok(()));
+            assert!(line.ends_with(&format!(
+                " count=1 message=shader validation reported 1 error(s): {kept}"
+            )));
+            for word in expected_words(kind).expect("words") {
+                let line = report(&[&given.replace(word, "other")]);
+                assert!(check_expectation(kind, &line).is_err(), "{kind}: {word}");
+            }
+            for line in [
+                report(&[given, given]),
+                submitted_line(kind, Ok(())),
+                submitted_line(kind, failed("secret")),
+                submitted_line(kind, Err(ContractError::Timeout)),
+            ] {
+                let reason = check_expectation(kind, &line).expect_err(kind);
+                assert!(!reason.contains("secret"), "{reason}");
+            }
+            for observation in [
+                Observation::NotCompiled {
+                    reason: given.into(),
+                },
+                Observation::ControlFailed(failed(&format!(
+                    "shader validation reported 1 error(s): {given}"
+                ))),
+            ] {
+                let line = ResultLine {
+                    kind,
+                    msl: 400,
+                    observation: &observation,
+                };
+                assert!(check_expectation(kind, &line.to_string()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_without_an_expectation_passes_with_any_result() {
+        for kind in ["mpp/row-stride", "cast/this", "other"] {
+            assert_eq!(expected_words(kind), None);
+            for result in [Ok(()), failed("a"), Err(ContractError::Timeout)] {
+                let line = submitted_line(kind, result);
+                assert_eq!(check_expectation(kind, &line), Ok(()));
+            }
+        }
     }
 
     #[test]

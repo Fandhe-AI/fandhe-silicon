@@ -59,6 +59,16 @@ const ADDRESS_SPACES: [&str; 7] = [
     "object_data",
 ];
 
+/// 番地の値の前で切った文の終わりに残る、値を導く語。
+#[cfg(any(test, feature = "shader-validation"))]
+const ADDRESS_LEAD: &str = " at GPU address";
+
+/// 文の終わりの空白と区切り（句点・コロン・コンマ）を外す。
+#[cfg(any(test, feature = "shader-validation"))]
+fn trim_end_marks(sentence: &str) -> &str {
+    sentence.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ':' | ','))
+}
+
 /// 番地の空間の名前でない物を囲む（または閉じていない）最初の一重引用符の位置。
 #[cfg(any(test, feature = "shader-validation"))]
 fn foreign_quote(line: &str) -> Option<usize> {
@@ -81,6 +91,7 @@ fn foreign_quote(line: &str) -> Option<usize> {
 /// 1 行目を、二重引用符・番地の空間の名前でない一重引用符・山括弧・16 進の値・区切りの斜線・実行していた
 /// 関数の節の、最初に現れる所で切る。
 /// ラベル・関数名・アドレス・パス・ほかの行（確保の場所、パイプラインの識別子）は残さない。
+/// 終わりの区切りと、値を失った `ADDRESS_LEAD` も外す。
 #[cfg(any(test, feature = "shader-validation"))]
 fn kind_sentence(description: &str) -> String {
     let line = description
@@ -98,15 +109,14 @@ fn kind_sentence(description: &str) -> String {
         .filter(|c| !c.is_control())
         .take(SENTENCE_LIMIT)
         .collect();
+    let sentence = trim_end_marks(sentence.trim_start());
     let sentence = sentence
-        .trim()
-        .trim_end_matches([':', ','])
-        .trim_end()
-        .to_owned();
+        .strip_suffix(ADDRESS_LEAD)
+        .map_or(sentence, trim_end_marks);
     if sentence.is_empty() {
         "unreadable entry".to_owned()
     } else {
-        sentence
+        sentence.to_owned()
     }
 }
 
@@ -282,11 +292,36 @@ impl ValidationWatch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const LIMIT: usize = 4096;
     const SAMPLE: &str = "Invalid load in 'device' or 'constant' address space at offset 80, executing compute function: \"read_past_end\" \nMTLBuffer: <no label>, length:64,  gpuAddress: 0x11000008c800, resident:Read Write\n\npipeline: \"(null)\", pipeline UID: \"C8F3\"\n\nMTLBuffer allocated here: /Users/someone/app";
+
+    /// 種類の名前・報告の文（番地の後ろなど、切った先は含まない）・組み立てた後の文。
+    pub(in super::super) const REPORTED_SENTENCES: [(&str, &str, &str); 5] = [
+        (
+            "write-past-end",
+            "Invalid store in 'device' or 'constant' address space at offset 80",
+            "Invalid store in 'device' or 'constant' address space at offset 80",
+        ),
+        (
+            "null-buffer",
+            "Invalid load in 'device' or 'constant' address space at GPU address",
+            "Invalid load in 'device' or 'constant' address space",
+        ),
+        ("null-texture", "Null texture access", "Null texture access"),
+        (
+            "texture-type",
+            "Invalid texture type MTLTextureType3D bound to shader, expected MTLTextureType2D.",
+            "Invalid texture type MTLTextureType3D bound to shader, expected MTLTextureType2D",
+        ),
+        (
+            "non-resident",
+            "Invalid load in 'device' or 'constant' address space at offset 0",
+            "Invalid load in 'device' or 'constant' address space at offset 0",
+        ),
+    ];
 
     fn watch() -> (ValidationWatch, Arc<ReportCell>) {
         let watch = ValidationWatch::new();
@@ -563,6 +598,39 @@ mod tests {
         for text in ["", "\n \n", "\"only a name\""] {
             assert_eq!(kind_sentence(text), "unreadable entry");
         }
+    }
+
+    /// 種類の試験で出る 5 つの文（`REPORTED_SENTENCES`）と範囲外の読みの文に、名前・番地・パスを続けても、
+    /// 種類の文だけが残る。後ろに続ける部分は、この試験が作った例。
+    #[test]
+    fn the_reported_sentences_end_before_names_addresses_and_paths() {
+        let read = "Invalid load in 'device' or 'constant' address space at offset 80";
+        let rest = SAMPLE.strip_prefix(read).expect("the first sentence");
+        let sentences = REPORTED_SENTENCES
+            .iter()
+            .map(|(_, given, kept)| (*given, *kept))
+            .chain([(read, read)]);
+        for (given, kept) in sentences {
+            assert_eq!(kind_sentence(given), kept);
+            for tail in [
+                rest,
+                " 0x11000008c800, executing compute function: \"secret\"",
+                ": 0x0.",
+                " <secret>",
+                " 'secret'",
+                " \"secret\"",
+                " /Users/secret/app",
+                ".\nMTLBuffer: secret, gpuAddress: 0x11000008c800",
+            ] {
+                let entry = format!("{given}{tail}");
+                assert_eq!(kind_sentence(&entry), kept, "{entry}");
+            }
+        }
+        // 値を導く語は、文の終わりにあるときだけ外す。
+        let kept = "load at GPU address space";
+        assert_eq!(kind_sentence(kept), kept);
+        assert_eq!(kind_sentence(" at GPU address 0x0"), "at GPU address");
+        assert_eq!(kind_sentence("... 0x0"), "unreadable entry");
     }
 
     #[test]

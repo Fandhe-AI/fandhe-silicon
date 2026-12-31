@@ -130,7 +130,7 @@ device の列の「要」は、`#[ignore]` 付きで対応する device が要�
 | 同 `an_expired_wait_and_a_callback_treat_an_unread_report_as_unfinished` | 期限が切れても状態は決まらない | 不要 |
 | 同 `a_wait_that_returns_first_keeps_the_later_notification`・`an_expired_wait_for_the_notification_fails_the_submission`・`sealing_does_not_wait_for_a_written_or_unknown_entry` | 通知の結果の待ち | 不要 |
 | 同 `reclaiming_releases_the_buffers_that_no_pending_group_holds`・`a_panic_in_a_later_group_leaves_no_registration_of_the_released_one`・`retain_keeps_only_the_referenced_buffers` | 登録の手放し | 不要 |
-| 同 `the_message_keeps_the_kind_and_drops_names_addresses_and_paths`・`an_empty_log_is_no_report_and_an_unreadable_one_is_a_failure`・`the_message_is_bounded_in_entries_and_bytes` | 説明の組み立て | 不要 |
+| 同 `the_message_keeps_the_kind_and_drops_names_addresses_and_paths`・`the_reported_sentences_end_before_names_addresses_and_paths`・`an_empty_log_is_no_report_and_an_unreadable_one_is_a_failure`・`the_message_is_bounded_in_entries_and_bytes` | 説明の組み立て | 不要 |
 | `backend_metal` の `only_the_own_report_of_a_failed_submission_is_a_validation_failure` | 自分の報告だけが `ValidationFailed` | 不要 |
 | `imp/pipeline_validation_report.rs` の `a_validation_report_fails_the_submission` | 待ち・`poll`・`on_complete`・バッファの読み戻し・引き継ぎ、通る投入 | 要（Apple6 以上・macOS 15 以降） |
 | 同 `a_returned_report_reaches_the_scope_and_not_the_intake` | 検証の範囲と受け口 | 要（Apple6 以上・macOS 15 以降） |
@@ -141,6 +141,7 @@ device の列の「要」は、`#[ignore]` 付きで対応する device が要�
 ### 種類ごとの報告を調べる試験（TASK-1571）
 
 `imp/pipeline_validation_kinds.rs` の試験は、不正なカーネルを 1 種類ずつ流し、検証の報告が出るかを 1 行で標準出力に出す。
+最初の 5 つ（`kind_1`〜`kind_4`）は、`returned=ValidationFailed`・報告 1 件・文の要の語（`validation_child.rs` の `expected_words`）も照らす。ほかは結果を出すだけで、期待を持たない。
 どれも `#[ignore]` 付きで、対応する device（Apple6 以上・macOS 15 以降）が要る。名前の番号は影響の軽い順。
 
 | 試験 | 種類 | 不正な形 |
@@ -157,7 +158,7 @@ device の列の「要」は、`#[ignore]` 付きで対応する device が要�
 | `kind_5e_mpp_past_end` | `mpp/past-end` | 同じ積に、後ろの 8 バイトがバッファの終わりを越える入力を渡す |
 | `kind_6a_cast_keyword`・`kind_6b_cast_unqualified`・`kind_6c_cast_this` | `cast/keyword`・`cast/unqualified`・`cast/this` | `thread` の実体を指す総称のポインタを `device` のポインタへ変換する。総称のポインタの書き方だけが違い、変換したポインタは null と比べるだけで読み書きしない |
 
-合否は次の守りだけで決め、種類の結果では決めない。
+どの種類も次の守りを通らなければ失敗にする。期待を持たない種類の合否は守りだけで決める。
 
 - 環境変数 `FS_TEST_VALIDATION_KINDS` が `1` のときだけ流す。違えば、子を起こさず、流し方を示す文で失敗にする
 - 1 つの種類を子プロセス 1 つで流す。子に渡す Metal の変数は `MTL_SHADER_VALIDATION=1` と `MTL_SHADER_VALIDATION_DEFAULT_STATE=none` だけで、子も違えば流さない
@@ -165,7 +166,7 @@ device の列の「要」は、`#[ignore]` 付きで対応する device が要�
 - 子は、同じ device で既知の範囲外の読みが件数の読める `ValidationFailed` になった後にだけ、不正なカーネルを投入する。どのパイプラインも検証を `Enabled` にして作る
 - 不正な投入の前と後に、正しいカーネルが通り、書いた値が合う。どの投入も 10 秒で終わらなければ失敗
 - 3〜6 は、正しい形の対照（3D として読む投入、集合に入れたバッファを読む投入、正しい入力の積、`thread` への変換）が通った後にだけ、不正な形を投入する。対照の結果は合否にしない
-- 守りを通らない種類が出ると、同じプロセスの残りの種類は流さずに失敗にする
+- 守りを通らない種類が出ると、同じプロセスの残りの種類は流さずに失敗にする。守りを通り、期待にだけ合わない種類は、行を出してから失敗し、残りは流れる
 
 出力の行は次の形。
 
@@ -178,6 +179,25 @@ validation-kind: kind=<種類> msl=<言語の版> compiled=<yes|no> control=<ok�
 - `report=unreadable` は、`ValidationFailed` だが報告を読めなかったことを表す
 - 守りを通らなければ、終わり方・始めた段・結果の行を出して失敗にする。子の標準エラーは捨てる
 
+#### 種類ごとの結果
+
+次は 1 台の Mac で、環境変数 `MTL_SHADER_VALIDATION=1`・`MTL_SHADER_VALIDATION_DEFAULT_STATE=none` を付け、MSL 4.0 でコンパイルした結果。
+ほかの計算機・OS・言語の版・変数の組で同じになるとは限らない。
+
+| 結果 | 種類 | 報告の文 |
+| ---- | ---- | -------- |
+| 報告が出た | `write-past-end` | `Invalid store in 'device' or 'constant' address space at offset 80` |
+| 同上 | `null-buffer` | `Invalid load in 'device' or 'constant' address space` |
+| 同上 | `null-texture` | `Null texture access` |
+| 同上 | `texture-type` | `Invalid texture type MTLTextureType3D bound to shader, expected MTLTextureType2D` |
+| 同上 | `non-resident` | `Invalid load in 'device' or 'constant' address space at offset 0` |
+| 投入したが、報告が出ず `Ok` が返った | `mpp/row-stride`・`mpp/alignment`・`mpp/inner-extent`・`mpp/past-end` | — |
+| コンパイルできず、投入しなかった | `mpp/simdgroup-row-stride`・`cast/keyword`・`cast/unqualified`・`cast/this` | — |
+
+- 文は、今の組み立て（終わりの句点と、値を失った `at GPU address` を外す）を通した形
+- 報告が出ずに `Ok` が返ったことは、その使い方が正しいことを意味しない。この 4 つの `Ok` を期待として固定する試験は無い
+- コンパイルできなかった 4 つは、検証が報告するかを確かめられていない。コンパイラが誤用を見分けたかどうかも、この結果からは言えない。`cast` のうち 2 つは総称のポインタの書き方そのものが通らず、`mpp/simdgroup-row-stride` はヘッダーのどの条件の `static_assert` で止まったかが分からない
+
 枠の試験は `validation_child.rs` にあり、device は要らない。
 
 | 試験 | 確かめること |
@@ -188,6 +208,7 @@ validation-kind: kind=<種類> msl=<言語の版> compiled=<yes|no> control=<ok�
 | `the_kinds_run_only_on_request` | 流すことを求める変数の判定 |
 | `only_the_two_validation_variables_reach_the_child`・`the_child_refuses_any_other_metal_variable` | 子の環境 |
 | `only_a_counted_message_is_a_report`・`the_result_line_has_one_form_and_hides_unprocessed_texts`・`a_compile_reason_is_one_line_without_names_and_paths`・`only_an_expired_submission_is_a_timeout`・`the_guards_need_one_result_and_the_done_line` | 報告の読み取り・出力の行・守りの判定 |
+| `a_reported_kind_needs_one_report_with_its_words`・`a_kind_without_an_expectation_passes_with_any_result` | 期待を持つ種類の照らしと、持たない種類 |
 
 ## 確かめ方
 
