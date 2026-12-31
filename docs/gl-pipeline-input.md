@@ -89,8 +89,8 @@ storage block の番号は、配置の slot から `storage_numbers` が決め�
 | 使ったこと、dispatch、barrier の順に記録し、512 バイトのバッファを offset 256 と 0 で束縛した長さは 256 と 512 | `a_dispatch_records_the_uses_then_the_dispatch_then_the_barriers` |
 | 次の dispatch とコピーの前に barrier が入り、後の投入で読み戻せる | `a_barrier_comes_before_the_next_dispatch_copy_and_readback` |
 | 整列の合わない位置と、最小の大きさに満たない範囲は、何も記録しない | `a_small_or_misaligned_range_records_nothing` |
-| 次元のどれかが 0 なら、照らした後、GL を呼ばず何も記録しない | `a_zero_dimension_is_checked_and_records_nothing` |
-| 別の device の物、解放したバッファ、storage でない用途、GL の buffer の無いバッファ、slot の過不足、`threads` の違い、`memory`、`constants`、時刻の書き込みは断る | `each_record_check_refuses_without_a_command` |
+| 次元のどれかが 0 で時刻の書き込みの指定が無ければ、照らした後、GL を呼ばず何も記録しない | `a_zero_dimension_is_checked_and_records_nothing` |
+| 別の device の物、解放したバッファ、storage でない用途、GL の buffer の無いバッファ、slot の過不足、`threads` の違い、`memory`、`constants` は断る | `each_record_check_refuses_without_a_command` |
 | プログラム・束縛・長さの設定の後にエラーがあれば dispatch せず、投入の失敗にする | `a_failed_binding_or_length_stops_the_dispatch_and_fails_the_submission` |
 | そのエラーがメモリ不足なら、投入は `DeviceLost` で、後の dispatch も呼ばない | `a_fatal_error_while_binding_loses_the_device_without_a_dispatch` |
 | 前から溜まっていたエラーがあっても dispatch し、投入の失敗にする | `an_earlier_error_does_not_stop_the_dispatch` |
@@ -99,6 +99,12 @@ storage block の番号は、配置の slot から `storage_numbers` が決め�
 | 投入の後に解放したバッファは、完了まで消さない | `a_buffer_released_after_the_submission_is_kept_until_it_completes` |
 | storage のバッファは対応付けできず、台帳が対応付け中なら投入を断る | `a_storage_buffer_is_never_mapped_and_a_mapping_in_the_ledger_refuses_the_submission` |
 | `dispatch_ex` は断る | `the_public_dispatch_is_still_refused` |
+| 時刻の書き込みは、開始を dispatch の前、終了を barrier の後に記録して送る。片方だけの指定もできる | `timestamps_are_written_before_the_dispatch_and_after_the_barriers` |
+| 時刻でない組、添字が無い・同じ・個数以上、解放した組は `InvalidArgument`、ほかの device の組は `DeviceMismatch`。GL を呼ばず何も記録しない | `refused_timestamp_writes_record_nothing` |
+| 次元のどれかが 0 で時刻の書き込みの指定があれば、時刻の書き込みだけを記録して送る | `a_zero_dimension_writes_only_the_timestamps` |
+| 名前を付けた記録先の debug の組は、時刻の書き込みと dispatch を囲む | `a_debug_group_of_the_label_surrounds_the_timestamps_and_the_dispatch` |
+| 範囲が block の最小の大きさと同じ束縛でも dispatch する | `a_range_of_exactly_the_minimum_size_is_dispatched` |
+| `glQueryCounter` の無い context では、時刻を書く dispatch の投入は `Unsupported` | `a_timed_dispatch_is_refused_at_the_submission_without_query_counter` |
 | 実行は束縛の前に、範囲がパイプラインの宣言と 1 対 1 で、最小の大きさ以上、今のバッファの長さの内であることを照らし、外れれば束縛も dispatch もせず投入の失敗にする | `ranges_that_do_not_fit_the_pipeline_or_the_buffers_are_not_dispatched` |
 | パイプラインを作った context でない印では、GL を呼ばない | `a_mark_of_another_context_calls_no_gl_function` |
 

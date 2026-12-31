@@ -1,12 +1,12 @@
 //! 深度・ステンシルの CPU の参照（TASK-2244）。試験から呼ばれる。
 //!
 //! feature `test-support` と `graphics` の両方があるときだけ公開される。
-//! 深度とステンシルの比較、ステンシルの操作と書き込み、1 サンプル分の更新を扱う。
+//! 深度とステンシルの比較、ステンシルの操作と書き込み、1 サンプル分の更新、深度バイアスを扱う。
 //! どれも値を受けて結果を返し、引数は書き換えない。
 
 use crate::error::ContractError;
 use crate::graphics::{
-    CompareFunction, DepthStencilState, StencilFaceState, StencilOperation,
+    CompareFunction, DepthBiasState, DepthStencilState, StencilFaceState, StencilOperation,
     check_depth_stencil_state,
 };
 
@@ -199,10 +199,90 @@ pub fn reference_depth_stencil_update(
     Ok((next, passed))
 }
 
+/// 深度に足すバイアスの下限と上限。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthBiasRange {
+    /// 小さいほうの値。
+    pub min: f64,
+    /// 大きいほうの値。
+    pub max: f64,
+}
+
+/// `Depth32Float` の三角形の深度バイアスを、Vulkan の仕様の Depth Bias Computation の式で返す。
+///
+/// - `min`・`max` は、傾きの項の 2 通りの求め方（絶対値の最大と 2 乗和の平方根）が作る幅。
+/// - `depths` は 3 頂点の深度で、0 以上。一定の項の単位は、その最大の `f32` の指数で決まる
+///   (最大が非正規化数なら、指数は `f32::MIN_POSITIVE` と同じ)。
+/// - `dzdx`・`dzdy` が `depths` と合うかは確かめない。
+/// - `bias.clamp` は、正なら上限、負なら下限、0 は制限なし。
+///
+/// ```
+/// use fandhe_silicon_core::graphics::DepthBiasState;
+/// use fandhe_silicon_core::parity::depth_stencil_reference::reference_depth_bias;
+///
+/// let bias = DepthBiasState {
+///     constant: 0,
+///     slope_scale: 2.0,
+///     clamp: 0.0,
+/// };
+/// let range = reference_depth_bias(&bias, [0.0, 0.25, 0.5], 0.25, 0.0).unwrap();
+/// assert_eq!((range.min, range.max), (0.5, 0.5));
+/// ```
+///
+/// # Errors
+///
+/// `depths`・`dzdx`・`dzdy`・`bias.slope_scale`・`bias.clamp` に有限でない値があるとき、
+/// `depths` に負の値があるか最大が 0 のときは [`ContractError::InvalidArgument`]。
+pub fn reference_depth_bias(
+    bias: &DepthBiasState,
+    depths: [f32; 3],
+    dzdx: f32,
+    dzdy: f32,
+) -> Result<DepthBiasRange, ContractError> {
+    // `f32::max` は NaN を無視するので、最大を取る前に検査する。
+    let others = [dzdx, dzdy, bias.slope_scale, bias.clamp];
+    if !depths.iter().chain(&others).all(|v| v.is_finite()) {
+        return Err(ContractError::InvalidArgument(format!(
+            "depth bias inputs must be finite: depths {depths:?}, dzdx {dzdx:?}, \
+            dzdy {dzdy:?}, bias {bias:?}"
+        )));
+    }
+    let max_depth = depths.iter().copied().fold(0.0, f32::max);
+    if depths.iter().any(|&d| d < 0.0) || max_depth == 0.0 {
+        return Err(ContractError::InvalidArgument(format!(
+            "depths must not be negative and at least one must be positive: {depths:?}"
+        )));
+    }
+    // 仮数のビットを落とすと、指数の 2 の冪だけが残る。非正規化数の指数は `f32` では最小の正規化数と同じ。
+    let floored = f64::from(max_depth.max(f32::MIN_POSITIVE));
+    let power = f64::from_bits(floored.to_bits() & f64::INFINITY.to_bits());
+    let constant_term = power * f64::from(f32::EPSILON) * f64::from(bias.constant);
+    let x = f64::from(dzdx).abs();
+    let y = f64::from(dzdy).abs();
+    let clamp = f64::from(bias.clamp);
+    let value = |slope: f64| {
+        let raw = slope * f64::from(bias.slope_scale) + constant_term;
+        if clamp > 0.0 {
+            raw.min(clamp)
+        } else if clamp < 0.0 {
+            raw.max(clamp)
+        } else {
+            raw
+        }
+    };
+    let a = value(x.max(y));
+    let b = value((x * x + y * y).sqrt());
+    // `slope_scale` が負だと大小が逆になる。
+    Ok(DepthBiasRange {
+        min: a.min(b),
+        max: a.max(b),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graphics::{DepthBiasState, StencilState};
+    use crate::graphics::StencilState;
     use crate::texture_format::TextureFormat;
 
     /// 比較関数と、左の値が右より小さい・等しい・大きいときの期待。
@@ -510,5 +590,152 @@ mod tests {
                 state.format
             );
         }
+    }
+
+    fn bias_state(constant: i32, slope_scale: f32, clamp: f32) -> DepthBiasState {
+        DepthBiasState {
+            constant,
+            slope_scale,
+            clamp,
+        }
+    }
+
+    fn range(min: f64, max: f64) -> DepthBiasRange {
+        DepthBiasRange { min, max }
+    }
+
+    /// 傾き 0 で、一定の項だけを返す。
+    fn constant_bias(constant: i32, depths: [f32; 3]) -> DepthBiasRange {
+        reference_depth_bias(&bias_state(constant, 0.0, 0.0), depths, 0.0, 0.0).unwrap()
+    }
+
+    #[test]
+    fn bias_constant_uses_exponent_of_max_depth() {
+        let expected = 3.0 * 2f64.powi(-24);
+        for depths in [[0.25, 0.5, 0.125], [0.5, 0.125, 0.25], [0.125, 0.25, 0.5]] {
+            assert_eq!(
+                constant_bias(3, depths),
+                range(expected, expected),
+                "{depths:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bias_constant_unit_at_exponent_boundaries() {
+        let below = |v: f32| f32::from_bits(v.to_bits() - 1);
+        for (depth, exponent) in [
+            (1.0, -23),
+            (below(1.0), -24),
+            (0.5, -24),
+            (below(0.5), -25),
+            (f32::MIN_POSITIVE, -149),
+            (below(f32::MIN_POSITIVE), -149),
+            (f32::from_bits(1), -149),
+        ] {
+            let unit = 2f64.powi(exponent);
+            assert_eq!(constant_bias(1, [depth; 3]), range(unit, unit), "{depth:e}");
+        }
+    }
+
+    #[test]
+    fn bias_constant_extremes_are_not_rounded() {
+        let max = 2_147_483_647.0 * 2f64.powi(-23);
+        assert_eq!(constant_bias(i32::MAX, [1.0; 3]), range(max, max));
+        assert_eq!(constant_bias(i32::MIN, [1.0; 3]), range(-256.0, -256.0));
+    }
+
+    /// 一定の項が 0 で、傾きが (`dzdx`, `dzdy`) の結果。
+    fn slope_bias(slope_scale: f32, clamp: f32, dzdx: f32, dzdy: f32) -> DepthBiasRange {
+        let bias = bias_state(0, slope_scale, clamp);
+        reference_depth_bias(&bias, [0.5; 3], dzdx, dzdy).unwrap()
+    }
+
+    #[test]
+    fn bias_slope_gives_range() {
+        assert_eq!(slope_bias(2.0, 0.0, 3.0, -4.0), range(8.0, 10.0));
+        assert_eq!(slope_bias(-2.0, 0.0, 3.0, -4.0), range(-10.0, -8.0));
+        assert_eq!(slope_bias(2.0, 0.0, -3.0, 0.0), range(6.0, 6.0));
+        assert_eq!(slope_bias(2.0, 0.0, 0.0, -4.0), range(8.0, 8.0));
+    }
+
+    #[test]
+    fn bias_adds_constant_and_slope_terms() {
+        let bias = bias_state(2, 2.0, 0.0);
+        let actual = reference_depth_bias(&bias, [1.0; 3], 3.0, -4.0).unwrap();
+        let unit = 2f64.powi(-22);
+        assert_eq!(actual, range(8.0 + unit, 10.0 + unit));
+    }
+
+    #[test]
+    fn bias_clamp_applies_to_sum_of_terms() {
+        let bias = bias_state(1, 2.0, 9.0);
+        let actual = reference_depth_bias(&bias, [1.0; 3], 3.0, -4.0).unwrap();
+        assert_eq!(actual, range(8.0 + 2f64.powi(-23), 9.0));
+    }
+
+    #[test]
+    fn bias_clamp_limits_by_sign() {
+        for (slope_scale, clamp, min, max) in [
+            (2.0, 9.0, 8.0, 9.0),
+            (2.0, 1.0, 1.0, 1.0),
+            (2.0, -9.0, 8.0, 10.0),
+            (2.0, 0.0, 8.0, 10.0),
+            (2.0, -0.0, 8.0, 10.0),
+            (-2.0, -9.0, -9.0, -8.0),
+            (-2.0, 9.0, -10.0, -8.0),
+        ] {
+            assert_eq!(
+                slope_bias(slope_scale, clamp, 3.0, -4.0),
+                range(min, max),
+                "{slope_scale} {clamp:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bias_stays_finite_for_largest_inputs() {
+        let actual = slope_bias(f32::MAX, 0.0, f32::MAX, f32::MAX);
+        assert!(actual.min.is_finite() && actual.max.is_finite());
+        assert!(actual.min < actual.max);
+    }
+
+    #[test]
+    fn bias_rejects_invalid_inputs() {
+        let valid = ([0.5; 3], 1.0, 1.0, 1.0, 1.0);
+        let mut cases = Vec::new();
+        for depths in [[0.0; 3], [-0.0; 3], [-0.25, 0.5, 0.5], [0.5, 0.5, -0.25]] {
+            cases.push((depths, valid.1, valid.2, valid.3, valid.4));
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for index in 0..3 {
+                let mut case = valid;
+                case.0[index] = bad;
+                cases.push(case);
+            }
+            cases.push((valid.0, bad, valid.2, valid.3, valid.4));
+            cases.push((valid.0, valid.1, bad, valid.3, valid.4));
+            cases.push((valid.0, valid.1, valid.2, bad, valid.4));
+            cases.push((valid.0, valid.1, valid.2, valid.3, bad));
+        }
+        for case in cases {
+            let (depths, dzdx, dzdy, slope_scale, clamp) = case;
+            let bias = bias_state(1, slope_scale, clamp);
+            assert!(
+                matches!(
+                    reference_depth_bias(&bias, depths, dzdx, dzdy),
+                    Err(ContractError::InvalidArgument(_))
+                ),
+                "{case:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bias_accepts_zero_vertices_and_depth_above_one() {
+        let low = 2f64.powi(-24);
+        assert_eq!(constant_bias(1, [0.0, -0.0, 0.5]), range(low, low));
+        let high = 2f64.powi(-22);
+        assert_eq!(constant_bias(1, [0.0, 2.0, 1.0]), range(high, high));
     }
 }

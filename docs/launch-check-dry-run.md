@@ -48,7 +48,7 @@
 | `validate_dispatch_timestamp_writes` | 同上 | 時刻の書き込みの指定を、組の種類・添字の有無・重なり・範囲の順に照らす。違えば `InvalidArgument` |
 
 - 指定を受ける操作は「指定を受ける操作」の節にある。
-- `validate_dispatch_timestamp_writes` は、組と記録先の device と、device が時刻の問合せを持つかを照らさない。背後実装からは呼ばれていない。
+- `validate_dispatch_timestamp_writes` は、組と記録先の device と、device が時刻の問合せを持つかを照らさない。GL の内側の dispatch の記録（[gl-pipeline-input](gl-pipeline-input.md)）が呼ぶ。
 
 ## 指定を受ける操作
 

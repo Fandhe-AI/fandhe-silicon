@@ -3,16 +3,22 @@
 //! feature の条件なしで公開される。背後実装の API は呼ばず、BLAS を指す不透明な handle、
 //! 加速構造の入力の頂点の形式の値の型、TLAS の値とそのインスタンスの型、
 //! BLAS の圧縮の準備の状態の型と、加速構造のフラグ・ジオメトリのフラグ・更新の方式・
-//! 索引の形式の値の型を置く。
+//! 索引の形式の値の型と、BLAS と TLAS の作成の記述の型と検査を置く。
 
 use core::ops::Range;
 
 use crate::error::ContractError;
 
 mod compaction;
+mod create;
 mod flags;
 
 pub use compaction::BlasCompaction;
+pub use create::{
+    BlasAabbSize, BlasCountLimits, BlasGeometrySizes, BlasIndexSize, BlasTriangleSize,
+    CreateBlasDescriptor, CreateTlasDescriptor, check_create_blas, check_create_tlas,
+    check_update_allowed, check_vertex_return_capability,
+};
 pub use flags::{
     AccelerationStructureFlags, AccelerationStructureGeometryFlags,
     AccelerationStructureIndexFormat, AccelerationStructureUpdateMode,

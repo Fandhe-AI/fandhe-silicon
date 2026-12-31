@@ -10,7 +10,7 @@ GL の背後実装が、問合せの種類から GL の target を選ぶ関数�
 | 選ぶ関数 | `crates/contract/src/backend_gl/query.rs` の `target`。`#![forbid(unsafe_code)]` で、GL を呼ばない | 同ファイル |
 | GL の呼び出し | `crates/contract/src/backend_gl/gl.rs` の `Current::create_query`・`delete_query`・`begin_query`・`end_query`・`write_timestamp`・`write_results_to_buffer`・`query_result`・`write_buffer`（[gl-backend-skeleton](gl-backend-skeleton.md)） | 同ファイル |
 | 作成と破棄 | `crates/contract/src/backend_gl/device/query_sets.rs` の `GlDevice::create_query_set`・`destroy_query_set` | 同ファイル |
-| 命令の記録 | 同じファイルの `GlDevice::begin_query`・`end_query`・`write_timestamp`。命令は `crates/contract/src/backend_gl/encoder.rs` の `Command`（[gl-command-encoder](gl-command-encoder.md)） | 同ファイル |
+| 命令の記録 | 同じファイルの `GlDevice::begin_query`・`end_query`・`write_timestamp`。命令は `crates/contract/src/backend_gl/encoder.rs` の `Command`（[gl-command-encoder](gl-command-encoder.md)）。dispatch の記録（[gl-pipeline-input](gl-pipeline-input.md)）も `WriteTimestamp` を足す | 同ファイル |
 | 命令の実行 | 同じファイルの `QuerySets::begin`・`end`・`write_timestamp`。投入（[gl-submit](gl-submit.md)）が順番の間に呼ぶ | 同ファイル |
 | 解決 | 同じファイルの `GlDevice::resolve_query_set`（記録）・`run_resolve`（実行）。台帳は共通の `ResolveLedger`（`crates/core/src/query_set.rs`） | 同ファイル |
 | 呼ぶ所 | 作成・破棄・記録を呼ぶのは試験だけなので、公開の投入がこの命令を実行することは無い。右のコマンドが出す試験でない行は、上の「命令の実行」のもの。`Device::query_sets()` は `None` | `grep -rnE '\.((create\|destroy\|resolve)_query_set\|(begin\|end)_query\|write_timestamp)\(' crates/contract/src/backend_gl` |
