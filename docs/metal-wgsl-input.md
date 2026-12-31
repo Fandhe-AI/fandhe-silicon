@@ -57,7 +57,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 4 | 能力の要求の不足（最初の 1 件） | `CapabilityInsufficient`。ソースは読まない |
 | 5 | 入口点の名前に NUL がある | `InvalidArgument` |
 | 5 | 検証の拒否（構文・型・入口点の名前・束縛の番号・上限など。上限の値が能力問合せで読めないときを含む） | `ArtifactRejected { kind: "wgsl" }` |
-| 5 | 受けない束縛 | `Unsupported { op: "create_pipeline", backend: Metal }` |
+| 5 | 受けない束縛（下の「受けない束縛」の `binding_array` の場合を除く） | `Unsupported { op: "create_pipeline", backend: Metal }` |
 | 6 | 大きさと整列の無い型のバッファ | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は `a storage buffer type has no host-visible layout` |
 | 7 | 変換が長さの列の番号を返したのに、バッファが無いか、バッファか列の番号が 30 を超えるか、列の番号がバッファの番号と重なる | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は `the index of the buffer length argument is not valid` |
 | 7 | 変換の失敗 | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は変換が返した固定の英語の句だけ |
@@ -70,6 +70,7 @@ WGSL でない入力には前置きは付かない。
 
 入口点から届く `var` のうち受けるのは、`var<private>`・`var<workgroup>` と、`@group(0)` の `var<storage>`（`binding_array` を除く）だけ（`validate_compute_for_slots`）。
 ほかが 1 つでもあれば `Unsupported`（試験 `a_uniform_buffer_is_unsupported` は `var<uniform>` で照らす）。
+受けない `var` のうち宣言の順で最初の 1 つが `binding_array` で、要素の種類が要る機能が足りなければ、`Unsupported` ではなく機能名が載る `ArtifactRejected { kind: "wgsl" }`（[wgsl-validation](wgsl-validation.md) の「束縛と上限」）。
 受ける束縛だけのソースで、`@binding(n)` の `n` が `slots` に無ければ `ArtifactRejected { kind: "wgsl" }`。
 `slots` だけにある番号は拒否しない。
 

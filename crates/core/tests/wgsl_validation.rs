@@ -452,13 +452,17 @@ mod validate_compute_for_slots_public {
         BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
     };
     use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::feature_key::{
+        FEATURE_BUFFER_BINDING_ARRAY, FEATURE_SHADER_F16, FEATURE_STORAGE_RESOURCE_BINDING_ARRAY,
+        FEATURE_TEXTURE_BINDING_ARRAY,
+    };
     use fandhe_silicon_core::limit_value::{
         LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY,
     };
     use fandhe_silicon_core::value_key::ValueKey;
     use fandhe_silicon_core::wgsl::{
-        ValidatedCompute, ValidationFailure, WgslBinding, validate_compute,
-        validate_compute_for_slots,
+        ValidatedCompute, ValidationFailure, WgslBinding, check_language_extensions,
+        compile_diagnostics_for_slots, parse_source, validate_compute, validate_compute_for_slots,
     };
 
     const BACKENDS: [BackendKind; 3] = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda];
@@ -833,5 +837,236 @@ mod validate_compute_for_slots_public {
         );
         let bindings: Vec<_> = ok.storage_buffers().iter().map(|b| b.binding).collect();
         assert_eq!(ok.storage_buffer_bindings(), bindings);
+    }
+
+    /// `short` の機能だけ `S1`、ほかは `S2` を返す能力。上限は [`Caps`] と同じ扱い。
+    struct Short {
+        short: &'static [FeatureId],
+        answers: bool,
+    }
+
+    impl Capabilities for Short {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            if self.short.contains(&feature) {
+                CapabilityLevel::S1
+            } else {
+                CapabilityLevel::S2
+            }
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+
+        fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+            Caps {
+                answers: self.answers,
+            }
+            .query_value(key)
+        }
+    }
+
+    fn run_short(
+        source: &str,
+        short: &'static [FeatureId],
+    ) -> Result<ValidatedCompute, ValidationFailure> {
+        let caps = Short {
+            short,
+            answers: true,
+        };
+        validate_compute_for_slots(source, "main", &[], &[], &caps, BackendKind::Metal)
+    }
+
+    fn missing_feature(place: &str, feature: &str) -> ContractError {
+        ContractError::ArtifactRejected {
+            kind: "wgsl",
+            reason: format!(
+                "{place}: enable extension not supported by device: wgpu_binding_array: {feature}=S1"
+            ),
+        }
+    }
+
+    const TEXTURE: &[FeatureId] = &[FEATURE_TEXTURE_BINDING_ARRAY];
+    const BUFFER: &[FeatureId] = &[FEATURE_BUFFER_BINDING_ARRAY];
+    const RESOURCE: &[FeatureId] = &[FEATURE_STORAGE_RESOURCE_BINDING_ARRAY];
+
+    /// 届く `binding_array` の形。`(先頭の宣言, 使う文, 足りない機能, 文言の位置, 文言の機能の名前)`。
+    type Reached = (
+        &'static str,
+        &'static str,
+        &'static [FeatureId],
+        &'static str,
+        &'static str,
+    );
+
+    const REACHED: [Reached; 6] = [
+        (
+            "@group(0) @binding(0) var a: binding_array<texture_2d<f32>, 4>;",
+            "_ = textureLoad(a[0], vec2u(0), 0);",
+            TEXTURE,
+            "2:27",
+            "TEXTURE_BINDING_ARRAY",
+        ),
+        (
+            "alias T = binding_array<texture_2d<f32>, 4>;\n@group(0) @binding(0) var a: T;",
+            "_ = textureLoad(a[0], vec2u(0), 0);",
+            TEXTURE,
+            "3:27",
+            "TEXTURE_BINDING_ARRAY",
+        ),
+        (
+            "@group(0) @binding(0) var a: binding_array<texture_storage_2d<rgba8unorm, write>, 4>;",
+            "textureStore(a[0], vec2u(0), vec4f());",
+            RESOURCE,
+            "2:27",
+            "STORAGE_RESOURCE_BINDING_ARRAY",
+        ),
+        (
+            "@group(0) @binding(0) var<uniform> a: binding_array<texture_2d<f32>, 4>;",
+            "_ = textureLoad(a[0], vec2u(0), 0);",
+            BUFFER,
+            "2:36",
+            "BUFFER_BINDING_ARRAY",
+        ),
+        (
+            "@group(0) @binding(0) var<storage, read> a: binding_array<texture_2d<f32>, 4>;",
+            "_ = textureLoad(a[0], vec2u(0), 0);",
+            RESOURCE,
+            "2:42",
+            "STORAGE_RESOURCE_BINDING_ARRAY",
+        ),
+        // 2 つとも足りないときは、固定の順で最初の機能。
+        (
+            "@group(0) @binding(0) var<storage, read> a: binding_array<texture_2d<f32>, 4>;",
+            "_ = textureLoad(a[0], vec2u(0), 0);",
+            &[
+                FEATURE_STORAGE_RESOURCE_BINDING_ARRAY,
+                FEATURE_BUFFER_BINDING_ARRAY,
+            ],
+            "2:42",
+            "BUFFER_BINDING_ARRAY",
+        ),
+    ];
+
+    // TASK-1639: 届く `binding_array` を断るとき、要素の機能が足りなければ機能名が載り、足りれば `Unsupported`。
+    #[test]
+    fn reached_binding_array_names_the_missing_feature() {
+        for (head, body, short, place, feature) in REACHED {
+            let head = format!("enable wgpu_binding_array;\n{head}");
+            let direct = main_with(&head, body);
+            let through = main_with(&format!("{head}\nfn f() {{ {body} }}"), "f();");
+            for source in [direct, through] {
+                let failure = run_short(&source, short).unwrap_err();
+                let expected = missing_feature(place, feature);
+                assert_eq!(failure.to_contract_error(), expected, "{source}");
+                // 能力に照らす入口の、変数の段の値と同じ。
+                let unit = parse_source(&source).unwrap();
+                let caps = Short {
+                    short,
+                    answers: true,
+                };
+                assert_eq!(
+                    check_language_extensions(&unit, &source, &caps),
+                    Err(expected),
+                    "{source}"
+                );
+                let listed = compile_diagnostics_for_slots(
+                    &source,
+                    "main",
+                    &[],
+                    &[],
+                    &caps,
+                    BackendKind::Metal,
+                )
+                .unwrap();
+                assert_eq!(listed, failure.diagnostics(), "{source}");
+
+                let enough = run_short(&source, &[]).unwrap_err();
+                assert_eq!(
+                    enough.to_contract_error(),
+                    unsupported(BackendKind::Metal),
+                    "{source}"
+                );
+                assert!(enough.diagnostics().is_empty());
+            }
+        }
+    }
+
+    // TASK-1639: 照らすのは断る変数の要素の機能だけで、束縛の段の順は変わらない。
+    #[test]
+    fn only_the_refused_binding_array_is_queried() {
+        let array = "@group(0) @binding(1) var a: binding_array<texture_2d<f32>, 4>;";
+        let used = "_ = textureLoad(a[0], vec2u(0), 0);";
+
+        // ほかの `enable` の不足は、束縛の段では返さない。
+        let other = main_with(
+            &format!("enable f16;\nenable wgpu_binding_array;\n{array}"),
+            used,
+        );
+        assert_eq!(
+            run_short(&other, &[FEATURE_SHADER_F16])
+                .unwrap_err()
+                .to_contract_error(),
+            unsupported(BackendKind::Metal)
+        );
+
+        // 照らしは `enable` の有無に依らない。
+        let bare = main_with(array, used);
+        assert_eq!(
+            run_short(&bare, TEXTURE).unwrap_err().to_contract_error(),
+            missing_feature("1:27", "TEXTURE_BINDING_ARRAY")
+        );
+        assert_eq!(
+            run_short(&bare, &[]).unwrap_err().to_contract_error(),
+            unsupported(BackendKind::Metal)
+        );
+
+        // 届かない `binding_array` の不足は、束縛の段では返さない。
+        let unreached = main_with(
+            &format!(
+                "enable wgpu_binding_array;\n{array}\n\
+                @group(0) @binding(0) var<uniform> u: vec4f;"
+            ),
+            "_ = u;",
+        );
+        assert_eq!(
+            run_short(&unreached, TEXTURE)
+                .unwrap_err()
+                .to_contract_error(),
+            unsupported(BackendKind::Metal)
+        );
+
+        // 先に宣言された別の受けない変数があれば、そちらの `Unsupported` が先。
+        let behind = main_with(
+            &format!(
+                "enable wgpu_binding_array;\n\
+                @group(0) @binding(0) var<uniform> u: vec4f;\n{array}"
+            ),
+            &format!("_ = u; {used}"),
+        );
+        assert_eq!(
+            run_short(&behind, TEXTURE).unwrap_err().to_contract_error(),
+            unsupported(BackendKind::Metal)
+        );
+
+        // 番号の不足より先で、上限より先。
+        let ahead = main_with(
+            &format!(
+                "enable wgpu_binding_array;\n\
+                @group(0) @binding(9) var<storage, read> s: array<u32>;\n{array}"
+            ),
+            &format!("_ = s[0]; {used}"),
+        );
+        let silent = Short {
+            short: TEXTURE,
+            answers: false,
+        };
+        let failure =
+            validate_compute_for_slots(&ahead, "main", &[], &[], &silent, BackendKind::Metal)
+                .unwrap_err();
+        assert_eq!(
+            failure.to_contract_error(),
+            missing_feature("3:27", "TEXTURE_BINDING_ARRAY")
+        );
     }
 }

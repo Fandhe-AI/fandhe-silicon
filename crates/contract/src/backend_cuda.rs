@@ -2643,7 +2643,7 @@ fn cuda_c_options<'a>(
 }
 
 /// `Wgsl` の診断の本体。device にも下位の API にも触らない。入口名の NUL、`slots` の重複、共通の検証の順に照らす。
-/// 検証の拒否は `Ok` の一覧、受けない束縛は `Unsupported`。
+/// 検証の拒否は `Ok` の一覧、受けない束縛は `Unsupported`（機能の足りない `binding_array` を除く）。
 fn wgsl_diagnostics<C: Capabilities + ?Sized>(
     source: &str,
     entry_point: &str,
@@ -10591,7 +10591,7 @@ impl ComputeOps for CudaDevice {
     ///
     /// - 順: ロスト。`Wgsl` は入口名の NUL、slot の重複、検証。ほかは入力の分類、ソースと入口名の NUL、slot の重複、`CudaCWithOptions` の列、NVRTC
     /// - 戻り値: コンパイル・検証の拒否は `Error` を含む一覧、成功は空の一覧
-    /// - エラー: `Ptx` と `Wgsl` の受けない束縛は `Unsupported`、`Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected`、NUL・slot の
+    /// - エラー: `Ptx` と `Wgsl` の受けない束縛は `Unsupported`（機能の足りない `binding_array` を除く）、`Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected`、NUL・slot の
     ///   重複は `InvalidArgument`。NVRTC のコンパイルの失敗以外の失敗は `create_pipeline` と同じ値
     fn compile_diagnostics(
         &self,

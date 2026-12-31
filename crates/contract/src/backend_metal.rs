@@ -22253,7 +22253,7 @@ mod compile_diagnostics_parts {
     }
 
     /// `Wgsl` の診断の本体。device にも Metal の API にも触らない。入口名の NUL、`slots` の重複、共通の検証の順に照らす。
-    /// 検証の拒否は `Ok` の一覧、受けない束縛は `Unsupported { op: "compile_diagnostics" }`。
+    /// 検証の拒否は `Ok` の一覧、受けない束縛は `Unsupported { op: "compile_diagnostics" }`（機能の足りない `binding_array` を除く）。
     pub(super) fn wgsl_diagnostics<C: Capabilities + ?Sized>(
         source: &str,
         entry_point: &str,
@@ -31994,7 +31994,7 @@ mod imp {
         /// - 順: ロスト。`Wgsl` は入口名の NUL、slot の重複、検証（Metal の API も変換の口も呼ばない）。ほかは入力の分類、入口名の NUL、
         ///   slot の重複、コンパイル
         /// - 戻り値: コンパイル・検証の拒否は `Error` を含む一覧、成功は空の一覧
-        /// - エラー: `Wgsl` の受けない束縛は `Unsupported`、ほかの言語は `ArtifactRejected`、NUL・slot の重複は `InvalidArgument`
+        /// - エラー: `Wgsl` の受けない束縛は `Unsupported`（機能の足りない `binding_array` を除く）、ほかの言語は `ArtifactRejected`、NUL・slot の重複は `InvalidArgument`
         fn compile_diagnostics(
             &self,
             input: PipelineInput<'_>,
