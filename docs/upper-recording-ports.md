@@ -40,3 +40,13 @@ doctest は `QuerySet` の型と `QuerySet::destroy` の rustdoc にある。
 - `create_returns_the_scripted_handle_and_errors_as_is`
 - `resolve_query_set_returns_each_scripted_value_as_is`
 - `write_timestamp_on_each_stage_returns_each_scripted_value_as_is`
+
+## 確かめ方
+
+```text
+cargo test -p fandhe-silicon-upper --locked --test upper_copy_clear
+cargo test -p fandhe-silicon-upper --locked --test upper_query_set
+RUSTC_BOOTSTRAP=1 cargo test -p fandhe-silicon-upper --locked --doc
+```
+
+どの試験もスタブの上で走り、GPU は要らない。
