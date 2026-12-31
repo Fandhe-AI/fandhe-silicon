@@ -86,7 +86,7 @@
 | 実装 | `dispatch_threads_ex` | `pipeline_max_threads` |
 | ---- | --------------------- | ---------------------- |
 | Metal・Vulkan | 上書きしない | ロストの後は `DeviceLost`、それ以外は引数を読まずに `Unsupported` |
-| CUDA | 上書きしない | ロストの後は `DeviceLost`、別の device は `DeviceMismatch`、表に無ければ `InvalidArgument`、ほかは作成の時に保持した値 |
+| CUDA | 総数が `threads_per_threadgroup` の倍数のときだけ、グループの数にして記録する（下の順） | ロストの後は `DeviceLost`、別の device は `DeviceMismatch`、表に無ければ `InvalidArgument`、ほかは作成の時に保持した値 |
 | GL | 上書きしない | `Device::compute()` が `None` |
 | `StubDevice` | 上書きしない | `Unsupported` |
 | `ScopedDevice` | 旗 `STRICT_WEBGPU_COMPLIANCE` があれば中を呼ばずに `Unsupported`、ほかは中へ渡す。失敗は範囲へ 1 回写す | 同じ。中の口が無くなれば `Unsupported` |
@@ -95,7 +95,16 @@
 
 記録の行の欄は、`queue.dispatch_threads_ex` が `queue.dispatch_ex` と同じ（`x`・`y`・`z` はスレッドの総数）、`compute.pipeline_max_threads` が `pipeline`。旗 `STRICT_WEBGPU_COMPLIANCE` を持たせた `ScopedDevice` は、機能 ID `cap:DISPATCH_THREADS`・`cap:PIPELINE_MAX_THREADS`（`thread_dispatch_key`）で照らし、どちらも拒む。
 
-CUDA の `record_dispatch` は `check_threads_per_group` で `threads_per_threadgroup` の 3 軸の積を `pipeline_max_threads` の値と比べ、大きければ `InvalidArgument` を返す。拒否は記録先を変えない。能力の問合せは、`cap:PIPELINE_MAX_THREADS` を提供、`cap:DISPATCH_THREADS` を非対応で返す。
+CUDA の `record_dispatch` は `check_threads_per_group` で `threads_per_threadgroup` の 3 軸の積を `pipeline_max_threads` の値と比べ、大きければ `InvalidArgument` を返す。拒否は記録先を変えない。能力の問合せは、`cap:PIPELINE_MAX_THREADS`・`cap:DISPATCH_THREADS` を提供、`cap:DISPATCH_THREADS_NON_MULTIPLE` を非対応で返す。
+
+CUDA の `dispatch_threads_ex` は、次の順で照らす。拒否は記録先を変えない。
+
+1. ロストの後は `DeviceLost`
+2. 記録先がこの device で開いていなければ `InvalidArgument`
+3. パイプラインが別の device なら `DeviceMismatch`
+4. 総数か `threads_per_threadgroup` に 0 があれば `InvalidArgument`
+5. どれかの軸の総数が倍数でなければ `Unsupported { op: "dispatch_threads_ex" }`（切り上げも切り捨てもしない）
+6. 商をグループの数にして、`dispatch_ex` と同じ `record_dispatch` で照らして記録する
 
 ## 外の crate からの試験
 
@@ -140,10 +149,13 @@ CUDA の `record_dispatch` は `check_threads_per_group` で `threads_per_thread
 | `a_thread_grid_passes_through_the_wrapper_unchanged` | `crates/core/tests/scoped_device_forward.rs` | 総数とグループの大きさが変わらずに中へ届く |
 | `a_thread_grid_passes_through_the_layer_unchanged` | `crates/core/tests/validation_layer_forward.rs` | 同じ（検証の層） |
 | `a_thread_grid_and_the_maximum_are_written_under_their_own_names` | `crates/core/tests/device_trace_ops.rs` | 記録の行の全文 |
-| `metal_refuses_both_operations`・`vulkan_refuses_both_operations`・`cuda_refuses_both_operations` | `crates/contract/tests/compute_threads_without_support.rs` | 背後実装の返し。device が要るので `#[ignore]` |
-| `the_keys_have_fixed_names_and_order`・`the_keys_do_not_appear_in_the_other_lists` | `crates/core/tests/thread_dispatch_keys.rs` | 2 つの機能 ID の名前と順。ほかの一覧に無い |
+| `metal_refuses_both_operations`・`vulkan_refuses_both_operations`・`cuda_rejects_a_handle_of_another_device` | `crates/contract/tests/compute_threads_without_support.rs` | 背後実装の返し。device が要るので `#[ignore]` |
+| `the_keys_have_fixed_names_and_order`・`the_keys_do_not_appear_in_the_other_lists` | `crates/core/tests/thread_dispatch_keys.rs` | 3 つの機能 ID の名前と順。ほかの一覧に無い |
 | `strict_rejects_only_the_listed_operations_before_the_inner_device` | `crates/core/tests/scoped_device_strict.rs` | 旗を持たせた device が、2 つの操作を中を呼ばずに拒む |
-| `the_thread_dispatch_keys_answer_the_same_for_every_capture_and_probe` | `crates/contract/src/backend_cuda.rs` | CUDA の 2 つの鍵の答え |
+| `the_thread_dispatch_keys_answer_the_same_for_every_capture_and_probe` | `crates/contract/src/backend_cuda.rs` | CUDA の 3 つの鍵の答え |
+| `the_thread_grid_answers_match_the_conversion` | `crates/contract/src/backend_cuda.rs` | `cap:DISPATCH_THREADS`・`cap:DISPATCH_THREADS_NON_MULTIPLE` の答えと、総数を直す関数の返し |
+| `a_thread_grid_of_multiples_becomes_the_group_counts`・`a_thread_grid_with_a_remainder_is_unsupported`・`a_zero_is_rejected_before_the_remainder` | `crates/contract/src/backend_cuda/compute_extension.rs` | 倍数の総数の商、倍数でない軸と 0 の拒否 |
+| `a_thread_grid_is_recorded_only_for_multiples_of_the_group` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 記録までの返しと記録の件数。device が要るので `#[ignore]` |
 | `a_threadgroup_must_stay_within_the_pipeline_thread_maximum` | `crates/contract/src/backend_cuda/compute_extension.rs` | ちょうど・超過・積のあふれ・0 を含む組 |
 
 指定を受ける操作の試験:

@@ -18,8 +18,8 @@ use fandhe_silicon_core::value_key::{
 };
 use fandhe_silicon_core::wgsl::{REQUIRES_NAMES, enable_features, validate_compute_for_slots};
 use wgsl_extension_sources::{
-    BINDING_ARRAY_SOURCES, ENABLE_SOURCES, ENTRY, REQUIRES_ACCEPTED, REQUIRES_REFUSED,
-    binding_array_position, insufficient_reason, requires_source,
+    BINDING_ARRAY_SOURCES, ENABLE_SOURCES, ENTRY, REACHED_BINDING_ARRAY_SOURCES, REQUIRES_ACCEPTED,
+    REQUIRES_REFUSED, binding_array_position, insufficient_reason, requires_source,
 };
 
 static LIMITS: LimitsTable = LimitsTable {
@@ -252,5 +252,40 @@ fn requires_does_not_depend_on_the_level() {
             let expected = format!("1:10: requires name not in the supported set: {name}");
             assert_eq!(check(&requires_source(name), &caps), Err(expected));
         }
+    }
+}
+
+// TASK-1639: 届く `binding_array` は、要素の機能が足りなければ機能名つきの拒否、足りれば `Unsupported`。
+#[test]
+fn reached_binding_arrays_follow_the_level() {
+    for (element, source) in REACHED_BINDING_ARRAY_SOURCES {
+        let run = |caps: &Caps| {
+            validate_compute_for_slots(source, ENTRY, &[], &[], caps, BackendKind::Metal)
+                .map(drop)
+                .map_err(|failure| failure.to_contract_error())
+        };
+        let key = element.required_features()[0];
+        let short = at(CapabilityLevel::S1);
+        let reason = insufficient_reason(
+            binding_array_position(source),
+            "wgpu_binding_array",
+            &[(key, short)],
+        );
+        assert_eq!(
+            run(&Caps::new(S2, &[key], short)),
+            Err(ContractError::ArtifactRejected {
+                kind: "wgsl",
+                reason
+            }),
+            "{element:?}"
+        );
+        assert_eq!(
+            run(&Caps::new(S2, &[], S2)),
+            Err(ContractError::Unsupported {
+                op: "create_pipeline",
+                backend: BackendKind::Metal
+            }),
+            "{element:?}"
+        );
     }
 }
