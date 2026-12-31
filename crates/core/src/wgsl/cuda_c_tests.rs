@@ -1,14 +1,14 @@
 //! CUDA C への変換の試験（TASK-1629）。期待は手で書いた字句と照らす。
 
-use super::cuda_c::{CudaCSource, translate, translate_with_limits};
+use super::cuda_c::{translate_limited, translate_with_limits};
+use super::dialect::Dialect;
 use super::msl_tests::{
     FUNCTION_POINTER_PAIR, POINTER_PAIRS, module as pointer_module, module_with_function,
 };
 use super::{
-    __BackendThreadBoundedCudaC, __backend_translate_cuda_c,
-    __backend_translate_cuda_c_with_thread_bounds, __backend_translate_glsl,
-    __backend_translate_msl, ValidatedCompute, WgslBinding, validate_compute,
-    validate_compute_for_slots,
+    __BackendThreadBoundedCudaC, __backend_translate_cuda_c_with_thread_bounds,
+    __backend_translate_glsl, __backend_translate_msl, ValidatedCompute, WgslBinding,
+    validate_compute, validate_compute_for_slots,
 };
 use crate::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
@@ -57,6 +57,46 @@ fn validated(source: &str, entry: &str, constants: &[PipelineConstant<'_>]) -> V
         BackendKind::Cuda,
     )
     .unwrap()
+}
+
+/// 変換の出力から、総数の仮引数と、総数の外のスレッドが戻る行を除いた物。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CudaCSource {
+    pub(super) source: String,
+    pub(super) entry_point: String,
+}
+
+/// 背後実装の使う口で変換する。総数の仮引数が入口の宣言の末尾に、戻る行が入口の最初に、1 回ずつだけあることを
+/// 確かめてから、その 2 つを除いて返す。
+pub(super) fn translate(
+    v: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<CudaCSource, &'static str> {
+    let out = __backend_translate_cuda_c_with_thread_bounds(v, bounds_checks)?;
+    assert!(out.skips_threads_outside);
+    for once in [TOTALS, RETURN_OUTSIDE, "extern \"C\" __global__ void "] {
+        assert_eq!(out.source.matches(once).count(), 1, "{once}");
+    }
+    let start = format!("{TOTALS}) {{\n{RETURN_OUTSIDE}");
+    let (declaration, rest) = out.source.split_once(&start).expect("the entry point");
+    let declaration = declaration.strip_suffix(", ").unwrap_or(declaration);
+    assert!(
+        declaration
+            .lines()
+            .last()
+            .is_some_and(|l| l.starts_with("extern \"C\" __global__ void "))
+    );
+    Ok(CudaCSource {
+        source: format!("{declaration}) {{\n{rest}"),
+        entry_point: out.entry_point,
+    })
+}
+
+/// 変換の出力の全文。
+fn full_source(v: &ValidatedCompute) -> String {
+    __backend_translate_cuda_c_with_thread_bounds(v, true)
+        .unwrap()
+        .source
 }
 
 fn translated(source: &str, entry: &str) -> CudaCSource {
@@ -518,7 +558,7 @@ const BINDING_ARRAYS: [(&str, &str); 6] = [
 /// CUDA C・MSL・GLSL への変換の出力。
 fn all_dialects(v: &ValidatedCompute) -> [Result<String, &'static str>; 3] {
     [
-        __backend_translate_cuda_c(v, true).map(|out| out.0),
+        __backend_translate_cuda_c_with_thread_bounds(v, true).map(|out| out.source),
         __backend_translate_msl(v, true).map(|out| out.0),
         __backend_translate_glsl(v, 430, false, &[(0, 0), (5, 5)]).map(|out| out.0),
     ]
@@ -641,7 +681,7 @@ fn a_refused_index_expression_keeps_its_phrase_on_both_sides() {
 #[test]
 fn limits_stop_the_translation() {
     let v = validated(&module("u = 1u;"), "e", &[]);
-    let full = translate(&v, true).unwrap().source;
+    let full = full_source(&v);
     let steps = (0..100)
         .find(|&s| translate_with_limits(&v, true, s, full.len()).is_ok())
         .unwrap();
@@ -2258,8 +2298,8 @@ fn deep_control_flow_does_not_overflow() {
 fn limits_stop_loops_and_the_bytes_repeat() {
     let source = module("for (var i = 0u; i < 4u; i++) { switch u { default: { } } }");
     let v = validated(&source, "e", &[]);
-    let full = translate(&v, true).unwrap().source;
-    assert_eq!(translate(&v, true).unwrap().source, full);
+    let full = full_source(&v);
+    assert_eq!(full_source(&v), full);
     assert_eq!(
         translate_with_limits(&v, true, 8, full.len()).err(),
         Some(STEPS)
@@ -2719,8 +2759,8 @@ fn deep_words_and_conversions_stay_within_limits() {
             ")".repeat(depth)
         ));
         let v = validated(&source, "e", &[]);
-        let full = translate(&v, true).unwrap().source;
-        assert_eq!(translate(&v, true).unwrap().source, full);
+        let full = full_source(&v);
+        assert_eq!(full_source(&v), full);
         assert_eq!(
             translate_with_limits(&v, true, 16, full.len()).err(),
             Some(STEPS)
@@ -2902,6 +2942,14 @@ fn bounded(source: &str, entry: &str, bounds_checks: bool) -> __BackendThreadBou
     __backend_translate_cuda_c_with_thread_bounds(&v, bounds_checks).unwrap()
 }
 
+/// 総数の仮引数も戻る文も足さない組み立て。返すのはソースと入口の名前。
+fn without_totals(
+    v: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<(String, String), &'static str> {
+    translate_limited(Dialect::CudaC, &[], v, bounds_checks, 1 << 20, 1 << 20)
+}
+
 /// 入口の最初の行。
 const RETURN_OUTSIDE: &str = "  if ((unsigned long long)blockIdx.x * blockDim.x + threadIdx.x >= g0 \
     || (unsigned long long)blockIdx.y * blockDim.y + threadIdx.y >= g1 \
@@ -2967,7 +3015,7 @@ fn an_entry_named_like_a_total_is_kept() {
     );
 }
 
-/// 総数の仮引数と戻る文を除くと、`__backend_translate_cuda_c` の出力と 1 バイトも違わない。
+/// 総数の仮引数と戻る文を除くと、どちらも足さない組み立ての出力と 1 バイトも違わない。
 #[test]
 fn only_the_totals_and_the_return_are_added() {
     let sources = [
@@ -2982,7 +3030,7 @@ fn only_the_totals_and_the_return_are_added() {
     for source in sources {
         for bounds_checks in [true, false] {
             let v = validated(&source, "e", &[]);
-            let plain = __backend_translate_cuda_c(&v, bounds_checks).unwrap();
+            let plain = without_totals(&v, bounds_checks).unwrap();
             let out = bounded(&source, "e", bounds_checks);
             assert_eq!(out.source.matches(TOTALS).count(), 1, "{source}");
             assert_eq!(out.source.matches(RETURN_OUTSIDE).count(), 1, "{source}");
@@ -2996,7 +3044,7 @@ fn only_the_totals_and_the_return_are_added() {
     }
 }
 
-/// `skips_threads_outside` が真の出力を作らない入口と、断る句が `__backend_translate_cuda_c` と同じこと。
+/// `skips_threads_outside` が真の出力を作らない入口と、断る句が総数を足さない組み立てと同じこと。
 #[test]
 fn kernels_that_depend_on_other_threads_are_not_marked() {
     let shared = "enable subgroups;\n\
@@ -3070,7 +3118,7 @@ fn kernels_that_depend_on_other_threads_are_not_marked() {
         let v = validated(&source, "e", &[]);
         for bounds_checks in [true, false] {
             let out = __backend_translate_cuda_c_with_thread_bounds(&v, bounds_checks);
-            let plain = __backend_translate_cuda_c(&v, bounds_checks);
+            let plain = without_totals(&v, bounds_checks);
             assert_eq!(out.as_ref().err(), plain.as_ref().err(), "{source}");
             assert!(!out.is_ok_and(|c| c.skips_threads_outside), "{source}");
         }

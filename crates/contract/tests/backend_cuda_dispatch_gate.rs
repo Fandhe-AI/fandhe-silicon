@@ -71,7 +71,8 @@ fn backend_cuda_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tes
         ),
         concat!(
             "fntranslate_to_cuda_c(validated:&ValidatedCompute,bounds_checks:bool,)->Result<(String,String),&'staticstr>",
-            "{fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated,bounds_checks)}",
+            "{fandhe_silicon_core::wgsl::__backend_translate_cuda_c_with_thread_bounds(validated,bounds_checks,)",
+            ".map(|c|(c.source,c.entry_point))}",
         ),
         concat!(
             "PipelineInput::Wgsl{source,entry_point,}=>Some((source,entry_point,WgslOptions::new())),",
@@ -91,4 +92,10 @@ fn backend_cuda_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tes
     }
     // core の変換の呼び出しは上の 1 つだけ。
     assert_eq!(code.matches("__backend_translate_cuda_c").count(), 1);
+    // 総数は、起動の引数の列を組み立てる前に、同じ起動のグループの数と大きさから入れる。
+    let launch = concat!(
+        "fnlaunch_kernel(&self,launch:&mutPreparedLaunch<'_>,grid:[u32;3],)->Result<(),ContractError>",
+        "{set_thread_totals(&mutlaunch.args,grid,launch.block)?;letmutparams:Vec<*mutc_void>=launch.args",
+    );
+    assert_eq!(code.matches(launch).count(), 1);
 }

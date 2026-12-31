@@ -1,7 +1,6 @@
 //! MSL への変換の試験（TASK-1627）。期待は手で書いた字句、CUDA C の出力、出力のハッシュと照らす。
 
-use super::cuda_c;
-use super::cuda_c_tests::{Caps, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
+use super::cuda_c_tests::{self, Caps, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
 use super::msl::{__BACKEND_MSL_TRANSLATOR_VERSION, MslSource, translate};
 use super::{ValidatedCompute, validate_compute_for_slots};
 use crate::capability::BackendKind;
@@ -236,7 +235,7 @@ fn the_body_is_the_same_as_the_cuda_c_output() {
         let v = validated(source, entry);
         for bounds_checks in [true, false] {
             let msl = translate(&v, bounds_checks).unwrap();
-            let cuda = cuda_c::translate(&v, bounds_checks).unwrap();
+            let cuda = cuda_c_tests::translate(&v, bounds_checks).unwrap();
             assert_eq!(msl.entry_point, cuda.entry_point);
             let expected: Vec<&str> = cuda
                 .source
@@ -361,7 +360,7 @@ fn the_same_forms_are_refused_with_the_same_phrase() {
         let v = validated(&module(body), "e");
         let phrase = translate(&v, true).err();
         assert!(phrase.is_some(), "{body}");
-        assert_eq!(phrase, cuda_c::translate(&v, true).err(), "{body}");
+        assert_eq!(phrase, cuda_c_tests::translate(&v, true).err(), "{body}");
     }
     for variable in [
         "var<workgroup> w: u32;",

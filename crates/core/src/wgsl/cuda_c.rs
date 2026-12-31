@@ -1,4 +1,4 @@
-//! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。背後実装へは `__backend_translate_cuda_c` と
+//! 検証を通した compute の入口点を CUDA C の文字列にする（TASK-1629）。背後実装へは
 //! `__backend_translate_cuda_c_with_thread_bounds` だけを渡す。
 //! 組み立ては MSL の出力（`msl`）・GLSL の出力（`glsl`）と共通で、組み立てから分けた字句は `dialect` から引く。
 //!
@@ -98,14 +98,6 @@ const RESERVED_NAMES: &[&str] = &[
     "isinf", "isnan", "signbit", "j0", "j0f", "j1", "j1f", "jn", "jnf", "y0", "y0f", "y1",
     "y1f", "yn", "ynf", "cyl_bessel_i0", "cyl_bessel_i0f", "cyl_bessel_i1", "cyl_bessel_i1f",
 ];
-
-/// 変換の結果。
-pub(super) struct CudaCSource {
-    /// CUDA C のソース。
-    pub(super) source: String,
-    /// `source` に書いた入口の名前。
-    pub(super) entry_point: String,
-}
 
 /// 型の宣言と本体を別々に 1 行ずつ積む。合計が上限を超える行は足さない。
 pub(super) struct Output {
@@ -287,19 +279,6 @@ fn entry_name(dialect: Dialect, name: &str) -> &str {
     }
 }
 
-/// 背後実装だけが使う。検証を通した入口点を CUDA C にし、ソースと、ソースに書いた入口の名前を返す。
-///
-/// 仮引数は、storage のバッファのポインタ（番号の昇順）と、同じ順・同じ数の長さ（`unsigned long long` のバイト数）。
-/// `bounds_checks` が `true` なら範囲の外の読みは 0、書きは捨て、`false` なら範囲の中へ寄せる。
-/// 書けない語は、入力の綴りを含まない固定の句で断る。
-#[doc(hidden)]
-pub fn __backend_translate_cuda_c(
-    validated: &ValidatedCompute,
-    bounds_checks: bool,
-) -> Result<(String, String), &'static str> {
-    translate(validated, bounds_checks).map(|c| (c.source, c.entry_point))
-}
-
 /// `__backend_translate_cuda_c_with_thread_bounds` の返り値。背後実装だけが使う。
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,24 +291,17 @@ pub struct __BackendThreadBoundedCudaC {
     pub skips_threads_outside: bool,
 }
 
-/// 背後実装だけが使う。走らせるスレッドの数を `g0`（x）・`g1`（y）・`g2`（z）で受ける入口を持つ CUDA C にする。
+/// 背後実装だけが使う。検証を通した入口点を、走らせるスレッドの数を `g0`（x）・`g1`（y）・`g2`（z）で受ける入口を持つ CUDA C にする。
 ///
-/// 呼び出し側は `n<番号>` に続けて `g0`・`g1`・`g2` を渡す。`g0` が 5 なら、x の番号が 5 から先のスレッドは何も書かずに終わる。
-/// `__backend_translate_cuda_c` の出力とは、この 3 つと `if (…) return;` の 1 行だけが違い、断るときの句は同じ。
+/// 仮引数は、storage のバッファのポインタ `b<番号>`（番号の昇順）、同じ順・同じ数の長さ `n<番号>`（`unsigned long long` のバイト数）、
+/// `g0`・`g1`・`g2`（`unsigned long long`）の順。`g0` が 5 なら、x の番号が 5 から先のスレッドは何も書かずに終わる。
+/// `bounds_checks` が `true` なら範囲の外の読みは 0、書きは捨て、`false` なら範囲の中へ寄せる。
+/// 書けない語は、入力の綴りを含まない固定の句で断る。
 #[doc(hidden)]
 pub fn __backend_translate_cuda_c_with_thread_bounds(
     validated: &ValidatedCompute,
     bounds_checks: bool,
 ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
-    let limits = (MAX_STEPS, MAX_SOURCE_BYTES);
-    translate_parts(Dialect::CudaC, &[], validated, bounds_checks, true, limits)
-}
-
-/// 検証を通した入口点を、既定の上限で CUDA C にする。
-pub(super) fn translate(
-    validated: &ValidatedCompute,
-    bounds_checks: bool,
-) -> Result<CudaCSource, &'static str> {
     translate_with_limits(validated, bounds_checks, MAX_STEPS, MAX_SOURCE_BYTES)
 }
 
@@ -339,13 +311,9 @@ pub(super) fn translate_with_limits(
     bounds_checks: bool,
     steps: u64,
     bytes: usize,
-) -> Result<CudaCSource, &'static str> {
-    let (source, entry_point) =
-        translate_limited(Dialect::CudaC, &[], validated, bounds_checks, steps, bytes)?;
-    Ok(CudaCSource {
-        source,
-        entry_point,
-    })
+) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+    let limits = (steps, bytes);
+    translate_parts(Dialect::CudaC, &[], validated, bounds_checks, true, limits)
 }
 
 /// 検証を通した入口点を、頭の行 `header` を置いて既定の上限で `dialect` の言語にする。返すのはソースと、ソースに書いた入口の名前。

@@ -1,7 +1,7 @@
 //! GLSL への変換の試験（TASK-2657）。期待は手で書いた字句と照らす。GLSL のコンパイラは通さない。
 
-use super::cuda_c::{self, translate_limited};
-use super::cuda_c_tests::{Caps, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
+use super::cuda_c::translate_limited;
+use super::cuda_c_tests::{self, Caps, ELEMENTWISE, MATRIX_PRODUCT, TOP_K};
 use super::dialect::Dialect;
 use super::glsl::HELPERS;
 use super::msl_tests::{
@@ -397,7 +397,7 @@ fn versions_numbers_and_words_are_refused_with_fixed_phrases() {
             phrase.is_some_and(|p| p.ends_with(" is not supported")),
             "{body}: {phrase:?}"
         );
-        assert_eq!(phrase, cuda_c::translate(&v, true).err(), "{body}");
+        assert_eq!(phrase, cuda_c_tests::translate(&v, true).err(), "{body}");
     }
     let shared = "var<workgroup> w: u32;\n@compute @workgroup_size(1) fn e() { let p = &w; }";
     assert_eq!(
