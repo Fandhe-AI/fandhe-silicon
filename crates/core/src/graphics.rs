@@ -2,7 +2,7 @@
 //!
 //! feature `graphics` の裏にあり、feature の無い構成では module ごと無い。
 //! `PixelFormat`・`DepthFormat` から `TextureFormat` への変換（TASK-1312）も置く。
-//! 描画パスの状態の値の型と、範囲つきの描画の範囲の型と検査も置く。
+//! 描画パスの状態の値の型と、範囲つきの描画の範囲の型と検査・能力の要求を作る関数も置く。
 //! 描画パスの状態を設定する操作も trait にある。
 //! 記述子 [`RenderPipelineDescriptor`] から描画パイプラインを作る操作も trait にある。
 //! mesh shader の描画の操作も trait にある。
@@ -2030,7 +2030,8 @@ pub use render_query::{check_query_index, check_query_use, occlusion_offset};
 
 mod draw_range;
 pub use draw_range::{
-    DrawRange, IndexedDrawRange, validate_draw_range, validate_indexed_draw_range,
+    DrawRange, IndexedDrawRange, base_vertex_requirements, needs_base_vertex, validate_draw_range,
+    validate_indexed_draw_range,
 };
 mod primitive_state;
 pub use primitive_state::{

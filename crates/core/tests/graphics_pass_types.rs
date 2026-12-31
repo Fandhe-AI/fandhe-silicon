@@ -7,11 +7,15 @@
 #![allow(clippy::type_complexity)]
 
 use fandhe_silicon_core::binding::BindGroup;
+use fandhe_silicon_core::capability::{Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+use fandhe_silicon_core::capability_requirement::{Requirement, check_requirements};
+use fandhe_silicon_core::downlevel_key::DOWNLEVEL_BASE_VERTEX;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::PipelineHandle;
 use fandhe_silicon_core::graphics::{
     DrawRange, GraphicsOps, IndexFormat, IndexedDrawRange, RenderEncoder, ScissorRect, Viewport,
-    index_format_bytes, validate_draw_range, validate_indexed_draw_range,
+    base_vertex_requirements, index_format_bytes, needs_base_vertex, validate_draw_range,
+    validate_indexed_draw_range,
 };
 use fandhe_silicon_core::memory::BufferHandle;
 
@@ -281,4 +285,80 @@ fn rejection_is_invalid_argument_only() {
     for r in &results {
         assert!(is_invalid(r), "{r:?}");
     }
+}
+
+/// 全部の機能に同じ段階を返す能力。
+struct Level(CapabilityLevel);
+
+impl Capabilities for Level {
+    fn query(&self, _: FeatureId) -> CapabilityLevel {
+        self.0
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        static LIMITS: LimitsTable = LimitsTable {
+            max_buffer_bytes: 0,
+            max_dispatch_dims: [0, 0, 0],
+            max_texture_size: 0,
+        };
+        &LIMITS
+    }
+}
+
+/// `(first_instance, base_vertex, 要るか)`。
+const BASE_VERTEX_ROWS: [(u32, i32, bool); 6] = [
+    (0, 0, false),
+    (1, 0, true),
+    (0, 1, true),
+    (0, -1, true),
+    (u32::MAX, 0, true),
+    (0, i32::MIN, true),
+];
+
+// TASK-838: 最初のインスタンスか頂点に足す値が 0 でないときだけ要る。
+#[test]
+fn base_vertex_is_needed_when_either_value_is_nonzero() {
+    for (first_instance, base_vertex, want) in BASE_VERTEX_ROWS {
+        assert_eq!(
+            needs_base_vertex(first_instance, base_vertex),
+            want,
+            "{first_instance} / {base_vertex}"
+        );
+    }
+}
+
+// TASK-838: 要るときは呼び出し側の段階の要求が 1 つ、要らないときは空。
+#[test]
+fn base_vertex_requirements_hold_one_key_only_when_needed() {
+    for (first_instance, base_vertex, needed) in BASE_VERTEX_ROWS {
+        let want = needed.then_some(Requirement {
+            feature: DOWNLEVEL_BASE_VERTEX,
+            required: CapabilityLevel::S3,
+        });
+        let got = base_vertex_requirements(first_instance, base_vertex, |_| CapabilityLevel::S3);
+        assert_eq!(
+            got,
+            want.into_iter().collect::<Vec<_>>(),
+            "{first_instance} / {base_vertex}"
+        );
+    }
+}
+
+// TASK-838: 要求は、能力が足りなければ鍵を名指して拒み、足りれば通る。
+#[test]
+fn base_vertex_requirements_are_checked_against_capabilities() {
+    let required = CapabilityLevel::S1;
+    let requirements = base_vertex_requirements(0, -1, |_| CapabilityLevel::S1);
+    for actual in [CapabilityLevel::S0, CapabilityLevel::Unsupported] {
+        assert_eq!(
+            check_requirements(&Level(actual), &requirements),
+            Err(ContractError::CapabilityInsufficient {
+                feature: DOWNLEVEL_BASE_VERTEX,
+                required,
+                actual,
+            })
+        );
+    }
+    assert_eq!(DOWNLEVEL_BASE_VERTEX.0, "downlevel:BASE_VERTEX");
+    assert_eq!(check_requirements(&Level(required), &requirements), Ok(()));
 }
