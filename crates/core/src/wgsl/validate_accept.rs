@@ -80,6 +80,8 @@ struct Summary {
     atomics: Vec<WgslScalar>,
     /// 個数が `override` の配列を含む。
     override_sized: bool,
+    /// 個数の無い配列を含む。
+    runtime_sized: bool,
 }
 
 fn push_unique(list: &mut Vec<WgslScalar>, value: WgslScalar) {
@@ -244,6 +246,7 @@ impl<'c> Acceptor<'c, RulesOnly> {
                     Type::Atomic(s) => push_unique(&mut summary.atomics, *s),
                     Type::Array { element, count } => {
                         summary.override_sized |= matches!(count, ArrayCount::Override(_));
+                        summary.runtime_sized |= matches!(count, ArrayCount::Runtime);
                         pending.push(element);
                     }
                     Type::BindingArray { element, .. } => pending.push(element),
@@ -261,6 +264,7 @@ impl<'c> Acceptor<'c, RulesOnly> {
                                 push_unique(&mut summary.atomics, s);
                             }
                             summary.override_sized |= inner.override_sized;
+                            summary.runtime_sized |= inner.runtime_sized;
                         }
                     }
                     _ => {}
@@ -426,6 +430,33 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
         }
     }
 
+    /// 変数・メンバー・配列の要素に値として置ける型か。
+    ///
+    /// テクスチャ・サンプラー・加速構造・束縛の配列・ポインタは置けない。
+    fn storable(ty: &Type) -> bool {
+        !matches!(
+            ty,
+            Type::BindingArray { .. }
+                | Type::Pointer { .. }
+                | Type::Reference { .. }
+                | Type::Named(
+                    NamedType::Sampler { .. }
+                        | NamedType::Texture { .. }
+                        | NamedType::AccelerationStructure { .. }
+                )
+        )
+    }
+
+    /// `space` のポインタが指せる型か。実行時に大きさの決まる型は `storage` だけで指せる。
+    fn pointee(&self, store: &Type, space: AddressSpace) -> bool {
+        let runtime = match store {
+            Type::Array { count, .. } => matches!(count, ArrayCount::Runtime),
+            Type::Struct(n) => self.summary(*n).is_some_and(|s| s.runtime_sized),
+            _ => false,
+        };
+        Self::storable(store) && (!runtime || matches!(space, AddressSpace::Storage(_)))
+    }
+
     /// 型の木をたどり、葉ごとに規則の関数へ渡す。`space` は変数の空間（無ければ `None`）。
     fn walk(
         &self,
@@ -435,6 +466,8 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
         span: Span,
     ) -> Result<(), RuleFailure> {
         let mut pending: Vec<(&Type, Option<AddressSpace>)> = vec![(root, space)];
+        // 指す先の中の誤りを先に返すので、指せない型は覚えておき、たどり終えてから拒否する。
+        let mut bad_pointer = false;
         while let Some((ty, space)) = pending.pop() {
             self.budget.tick(1, span)?;
             match ty {
@@ -465,6 +498,7 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
                         check_address_space(*p, stages, false, self.enabled, None, self.caps),
                         span,
                     )?;
+                    bad_pointer |= !self.pointee(store, *p);
                     pending.push((store, Some(*p)));
                 }
                 Type::Reference { space: p, store } => pending.push((store, Some(*p))),
@@ -481,6 +515,10 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
                     }
                 }
             }
+        }
+        if bad_pointer {
+            let error = rule_violation("ptr", Rule::Type, None);
+            return Err(RuleFailure::Rule { error, span });
         }
         Ok(())
     }
@@ -574,6 +612,11 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
                     for (member, ty) in d.members.iter().zip(members) {
                         args(&member.ty)?;
                         self.walk(ty, None, ShaderStageSet::NONE, member.ty.span)?;
+                        if !Self::storable(ty) {
+                            let error = rule_violation("struct", Rule::Type, None);
+                            let span = member.ty.span;
+                            return Err(RuleFailure::Rule { error, span });
+                        }
                     }
                 }
                 Declaration::Function(d) => {
@@ -1083,6 +1126,116 @@ mod tests {
                 }
             }
         }
+    }
+
+    // TASK-1639: 値として置けない型は、使わない構造体のメンバーでも型の位置で拒否する。
+    #[test]
+    fn struct_members_are_storable() {
+        let head = "enable wgpu_binding_array;\nenable wgpu_ray_query;\n\
+            enable wgpu_cooperative_matrix;\nstruct Inner { a: vec4f }\n";
+        for (ty, accept) in [
+            ("texture_2d<f32>", false),
+            ("texture_depth_2d", false),
+            ("texture_storage_2d<rgba8unorm, write>", false),
+            ("texture_external", false),
+            ("sampler", false),
+            ("sampler_comparison", false),
+            ("acceleration_structure", false),
+            ("ptr<function, u32>", false),
+            ("ptr<storage, array<u32>>", false),
+            ("binding_array<sampler, 4>", false),
+            ("binding_array<Inner>", false),
+            ("u32", true),
+            ("vec3f", true),
+            ("mat2x2f", true),
+            ("atomic<u32>", true),
+            ("array<Inner, 4>", true),
+            ("array<u32>", true),
+            ("Inner", true),
+            ("RayDesc", true),
+            ("RayIntersection", true),
+            ("ray_query", true),
+            ("coop_mat8x8<f32, A>", true),
+        ] {
+            let source = format!("{head}struct S {{ a: u32, b: {ty} }}");
+            let expected =
+                (!accept).then(|| "5:23: language rule not satisfied: struct: type".to_string());
+            assert_eq!(reason(&source), expected, "{source}");
+        }
+        // `enable` の不足は先に返る。
+        assert_eq!(
+            reason("struct S { a: acceleration_structure }").as_deref(),
+            Some(
+                "1:15: language rule not satisfied: acceleration_structure: \
+                enable wgpu_ray_query or wgpu_ray_tracing_pipeline"
+            )
+        );
+    }
+
+    // TASK-1639: 値として置けない型と、`storage` のほかでの実行時の長さの型は、ポインタの先に書けない。
+    #[test]
+    fn pointer_targets_are_storable() {
+        let head = "enable wgpu_binding_array;\nenable wgpu_ray_query;\n\
+            enable wgpu_cooperative_matrix;\noverride n = 4;\nstruct Inner { a: vec4f }\n\
+            struct Tail { a: vec4f, b: array<vec4f> }\n";
+        let phrase = "language rule not satisfied: ptr: type";
+        let check = |declaration: &str, column: Option<usize>| {
+            let source = format!("{head}{declaration}");
+            let expected = column.map(|c| format!("7:{c}: {phrase}"));
+            assert_eq!(reason(&source), expected, "{source}");
+        };
+        for ty in [
+            "texture_2d<f32>",
+            "texture_depth_2d",
+            "texture_external",
+            "sampler",
+            "sampler_comparison",
+            "acceleration_structure",
+            "binding_array<sampler, 4>",
+            "binding_array<Inner>",
+        ] {
+            for space in ["function", "private"] {
+                check(&format!("fn f(p: ptr<{space}, {ty}>) {{}}"), Some(9));
+            }
+            for space in ["function", "private", "workgroup", "uniform", "storage"] {
+                check(&format!("alias P = ptr<{space}, {ty}>;"), Some(11));
+            }
+        }
+        for ty in ["array<vec4f>", "Tail"] {
+            for space in ["function", "private"] {
+                check(&format!("fn f(p: ptr<{space}, {ty}>) {{}}"), Some(9));
+            }
+            for space in ["function", "private", "workgroup", "uniform"] {
+                check(&format!("alias P = ptr<{space}, {ty}>;"), Some(11));
+            }
+            check(&format!("alias P = ptr<storage, {ty}>;"), None);
+            check(&format!("alias P = ptr<storage, {ty}, read_write>;"), None);
+        }
+        for ty in [
+            "u32",
+            "vec3f",
+            "mat2x2f",
+            "Inner",
+            "array<Inner, 4>",
+            "array<u32, n>",
+            "RayDesc",
+            "RayIntersection",
+            "ray_query",
+            "coop_mat8x8<f32, A>",
+        ] {
+            for space in ["function", "private"] {
+                check(&format!("fn f(p: ptr<{space}, {ty}>) {{}}"), None);
+            }
+        }
+        check("alias P = ptr<workgroup, array<u32, n>>;", None);
+        // `enable` の不足は先に返る。
+        assert_eq!(
+            reason("fn f(p: ptr<function, acceleration_structure>) {}").as_deref(),
+            Some(
+                "1:9: language rule not satisfied: acceleration_structure: \
+                enable wgpu_ray_query or wgpu_ray_tracing_pipeline"
+            )
+        );
     }
 
     #[test]
