@@ -32,6 +32,17 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 - 種類は `LaunchAttributeKind` の宣言の順に照らし、最初に当たった 1 件を返す
 - cluster の大きさは、0 の軸、グループ数がその軸の倍数か、3 軸の積が上限以下か、の順に照らす。積の溢れは上限の超過と同じに扱う
 
+## subgroup の幅を指定する作成（TASK-2070）
+
+| 口 | ファイル | 内容 |
+| -- | -------- | ---- |
+| `ComputeOps::create_pipeline_with_subgroup_size` | `crates/core/src/execution/compute.rs` | `create_pipeline_with_requirements` の引数に、subgroup の幅を足した作成。既定の本体は、幅の値に依らず `UnsupportedExtensionDefault` |
+| `check_subgroup_size_control` | `crates/core/src/launch_attributes.rs` | `cap:SUBGROUP_SIZE_CONTROL` の段階が `S1` に届かなければ `CapabilityInsufficient`。幅の値は受けない |
+
+- 失敗の配達の層は、幅を変えずに中へ渡し、失敗を 1 回だけ写す。`STRICT_WEBGPU_COMPLIANCE` の device では、中を呼ばずに `Unsupported`
+- 検査の層は、中の `ComputeOps` をそのまま返す
+- 記録の行の欄は `slots`・`requirements`・`subgroup_size`
+
 ## 包む型
 
 - 失敗の配達の層は、2 つの操作をそのまま中へ渡し、失敗を 1 回だけ写す。`STRICT_WEBGPU_COMPLIANCE` の device では、鍵のある種類と宣言を断る

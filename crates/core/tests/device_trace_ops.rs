@@ -602,6 +602,7 @@ fn options_are_written_only_when_they_are_given() {
     drop(compute.create_pipeline_with_options(input(), &layout, &options));
     let options = ComputePipelineOptions::new(false);
     drop(compute.create_pipeline_checked_with_options(input(), &layout, &[], &options));
+    drop(compute.create_pipeline_with_subgroup_size(input(), &layout, &[], 32));
     let buffer = BufferHandle::__backend_new(1, 21, 1, 64, BufferUsage::STORAGE);
     let bindings = [Binding::new(4, &buffer, 16)];
     let consts = [ConstantBinding::new(9, b"key.")];
@@ -639,6 +640,9 @@ fn options_are_written_only_when_they_are_given() {
             "compute.create_pipeline_with_options ok slots=1 zero_initialize_workgroup_memory=1 id=58".to_string(),
             "compute.create_pipeline_checked_with_options ok slots=1 declared=0 \
                 zero_initialize_workgroup_memory=0 id=59"
+                .to_string(),
+            "compute.create_pipeline_with_subgroup_size ok slots=1 requirements=0 subgroup_size=32 \
+                id=62"
                 .to_string(),
             "queue.check_bindings ok pipeline=51 slot=4 buffer=21 offset=16 constants=1 declared=2"
                 .to_string(),

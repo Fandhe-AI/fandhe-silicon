@@ -13,6 +13,7 @@ use crate::capability_requirement::Requirement;
 use crate::compile_diagnostic::CompileDiagnostic;
 use crate::compute_extension::{
     ComputeExtensionValues, DYNAMIC_SHARED_MEMORY_OPT_IN, PipelineExtensionValues,
+    SUBGROUP_SIZE_CONTROL,
 };
 #[cfg(feature = "shader-validation")]
 use crate::debug_capability_key::PIPELINE_SHADER_VALIDATION;
@@ -252,6 +253,40 @@ impl ComputeOps for ScopedDevice {
                         max_dynamic_bytes,
                     ),
                     None => Err(self.unsupported("create_pipeline_with_group_memory")),
+                }
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn create_pipeline_with_subgroup_size(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+        subgroup_size: u32,
+    ) -> Result<PipelineHandle, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("slots", layout.slots.len() as u64),
+                ("requirements", requirements.len() as u64),
+                ("subgroup_size", u64::from(subgroup_size)),
+            ]
+        });
+        self.run(
+            "compute.create_pipeline_with_subgroup_size",
+            fields,
+            |d| {
+                self.gate_input("create_pipeline_with_subgroup_size", &input)?;
+                self.gate("create_pipeline_with_subgroup_size", SUBGROUP_SIZE_CONTROL)?;
+                match d.compute() {
+                    Some(ops) => ops.create_pipeline_with_subgroup_size(
+                        input,
+                        layout,
+                        requirements,
+                        subgroup_size,
+                    ),
+                    None => Err(self.unsupported("create_pipeline_with_subgroup_size")),
                 }
             },
             |v| vec![("id", v.__backend_id())],

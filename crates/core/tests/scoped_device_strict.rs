@@ -40,6 +40,10 @@ const GATED_OPS: &[(&str, &str)] = &[
         "create_pipeline_with_group_memory",
         "create_pipeline_with_group_memory",
     ),
+    (
+        "create_pipeline_with_subgroup_size",
+        "create_pipeline_with_subgroup_size",
+    ),
     // 表の行は cluster の大きさを付けて呼ぶ。
     ("dispatch_with_attributes", "dispatch_with_attributes"),
     ("QuerySetOps::write_timestamp", "write_timestamp"),

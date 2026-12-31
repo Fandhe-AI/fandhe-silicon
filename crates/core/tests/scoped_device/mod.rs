@@ -1398,6 +1398,22 @@ impl ComputeOps for Counted {
         self.result(PipelineHandle::__backend_new(57, 11))
     }
 
+    fn create_pipeline_with_subgroup_size(
+        &self,
+        _: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+        subgroup_size: u32,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.op("create_pipeline_with_subgroup_size");
+        self.args.borrow_mut().extend([
+            layout.slots.len() as u64,
+            requirements.len() as u64,
+            u64::from(subgroup_size),
+        ]);
+        self.result(PipelineHandle::__backend_new(62, 11))
+    }
+
     fn create_pipeline_with_options(
         &self,
         _: PipelineInput<'_>,
@@ -2829,6 +2845,12 @@ pub fn port_failable() -> Vec<Failable> {
             d.compute()
                 .unwrap()
                 .create_pipeline_with_group_memory(input(), &layout(), &[], 65_536)
+                .map(drop)
+        }),
+        ("create_pipeline_with_subgroup_size", |d| {
+            d.compute()
+                .unwrap()
+                .create_pipeline_with_subgroup_size(input(), &layout(), &[], 32)
                 .map(drop)
         }),
         ("create_pipeline_with_options", |d| {

@@ -589,6 +589,39 @@ pub trait ComputeOps {
         })
     }
 
+    /// subgroup の幅を指定して、パイプラインを作る。
+    ///
+    /// `subgroup_size` は、1 つの subgroup に入るスレッドの数。ほかの引数は `create_pipeline_with_requirements` と同じ。
+    ///
+    /// 既定の本体は、幅の値に依らず、引数を読まずに
+    /// `UnsupportedExtensionDefault { op: "create_pipeline_with_subgroup_size" }` を返す。`create_pipeline` へは渡さない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{
+    ///     BindingLayout, ComputeOps, PipelineHandle, PipelineInput,
+    /// };
+    /// fn wide(ops: &dyn ComputeOps, input: PipelineInput<'_>, layout: &BindingLayout)
+    ///     -> Result<PipelineHandle, ContractError> {
+    ///     ops.create_pipeline_with_subgroup_size(input, layout, &[], 32)
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では、いつも `UnsupportedExtensionDefault`。
+    fn create_pipeline_with_subgroup_size(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _requirements: &[Requirement],
+        _subgroup_size: u32,
+    ) -> Result<PipelineHandle, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "create_pipeline_with_subgroup_size",
+        })
+    }
+
     /// 中身を決める指定を渡してパイプラインを作る。ほかの引数は `create_pipeline` と同じ。
     ///
     /// 既定の本体は、指定の値に依らず、引数を読まずに
