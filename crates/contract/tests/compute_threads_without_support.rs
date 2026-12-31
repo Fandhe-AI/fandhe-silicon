@@ -1,4 +1,4 @@
-//! 総スレッド数の dispatch と、パイプラインの最大のスレッド数の問合せを持たない背後実装の返し（TASK-2040 のポインタ）。
+//! この device が作っていない印を、総スレッド数の dispatch と最大のスレッド数の問合せに渡した返し（TASK-2040・TASK-2070 のポインタ）。
 //!
 //! 公開の口だけで確かめる。どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
 //! 説明は `docs/launch-check-dry-run.md`。
@@ -15,8 +15,11 @@ use fandhe_silicon_core::device::{DeviceOwnership, DeviceProvider, DeviceRequest
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::PipelineHandle;
 
-/// 2 つの口は、この device が作っていない印を渡しても、印を見る前に断る。
-fn both_operations_are_refused<P: DeviceProvider>(backend: BackendKind) {
+/// 問合せは `max_threads` の値を返し、dispatch は印を見る前に断る。
+fn both_operations_are_refused<P: DeviceProvider>(
+    backend: BackendKind,
+    max_threads: ContractError,
+) {
     let device = match P::request(DeviceRequest {
         backend,
         profile: Profile::ComputeOnly,
@@ -27,13 +30,7 @@ fn both_operations_are_refused<P: DeviceProvider>(backend: BackendKind) {
     };
     let foreign = PipelineHandle::__backend_new(u64::MAX, 0);
     let compute = device.compute().expect("compute ops");
-    assert_eq!(
-        compute.pipeline_max_threads(&foreign),
-        Err(ContractError::Unsupported {
-            op: "pipeline_max_threads",
-            backend,
-        })
-    );
+    assert_eq!(compute.pipeline_max_threads(&foreign), Err(max_threads));
     let queue = device.queue();
     let mut encoder = queue.create_encoder();
     assert_eq!(
@@ -44,12 +41,25 @@ fn both_operations_are_refused<P: DeviceProvider>(backend: BackendKind) {
     );
 }
 
+/// 最大のスレッド数の問合せを持たない背後実装の返し。
+#[cfg(any(
+    all(feature = "backend-metal", target_os = "macos"),
+    all(feature = "backend-vulkan", not(target_arch = "wasm32"))
+))]
+fn no_maximum(backend: BackendKind) -> ContractError {
+    ContractError::Unsupported {
+        op: "pipeline_max_threads",
+        backend,
+    }
+}
+
 #[cfg(all(feature = "backend-metal", target_os = "macos"))]
 #[test]
 #[ignore = "requires a Metal device"]
 fn metal_refuses_both_operations() {
     both_operations_are_refused::<fandhe_silicon_contract::backend_metal::MetalDeviceProvider>(
         BackendKind::Metal,
+        no_maximum(BackendKind::Metal),
     );
 }
 
@@ -59,6 +69,7 @@ fn metal_refuses_both_operations() {
 fn vulkan_refuses_both_operations() {
     both_operations_are_refused::<fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider>(
         BackendKind::Vulkan,
+        no_maximum(BackendKind::Vulkan),
     );
 }
 
@@ -66,7 +77,9 @@ fn vulkan_refuses_both_operations() {
 #[test]
 #[ignore = "requires a CUDA device"]
 fn cuda_refuses_both_operations() {
+    // 印の device の識別子は、どの device とも違う。
     both_operations_are_refused::<fandhe_silicon_contract::backend_cuda::CudaDeviceProvider>(
         BackendKind::Cuda,
+        ContractError::DeviceMismatch,
     );
 }
