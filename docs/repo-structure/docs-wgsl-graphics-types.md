@@ -14,6 +14,7 @@
 ├── docs/metal-wgsl-extensions.md  # Metal の device の enable・requires の受理と拒否の試験の所在（TASK-1639）
 ├── docs/wgsl-glsl.md  # WGSL の compute の入口点から GLSL への変換の所在（TASK-2657）
 ├── docs/wgsl-render-entry-point.md  # WGSL の描画の入口点の解決の所在（TASK-1734）
+├── docs/wgsl-stage-interface.md  # WGSL の前段の出力とフラグメントの入力の突き合わせの所在（TASK-1737）
 ├── docs/wgsl-compile-diagnostics.md  # WGSL の診断の一覧の所在（TASK-1621）
 ├── docs/render-target-handle.md  # 描画先の handle の型（`RenderTargetHandle`）と照合の関数（`check_render_target_device`）の所在と、本リポの現状の事実・現状の形（1/4・2/4）・試験（3/4）・完了の条件の確かめ（4/4）・描画の操作越しの確かめ（5/5）・今の値の補い（base 6b35dd9）（TASK-375）
 ├── docs/graphics-types.md    # 描画の公開の型と操作の trait の所在・現状の形（1/4）・device の口と試験用の device（2/4）・CI への組み込み（3/4）・型の試験（4/4）・完了の条件の確かめ（4/4）・段の表・今の値の補いの索引（TASK-837）

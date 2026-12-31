@@ -807,6 +807,10 @@ name = "wgsl_render_validation"
 required-features = ["wgsl"]
 
 [[test]]
+name = "wgsl_stage_interface"
+required-features = ["wgsl"]
+
+[[test]]
 name = "collective_match"
 required-features = ["test-support"]
 

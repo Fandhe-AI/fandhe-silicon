@@ -393,3 +393,52 @@ fn rejections_never_carry_the_given_or_source_names() {
     let entry = resolve_render_entry(&m, RenderStage::Vertex, Some("zq_vert_a")).unwrap();
     assert!(!format!("{entry:?}").contains("zq_vert_a"));
 }
+
+// TASK-1737
+#[test]
+fn mesh_entry_points_are_selected_by_the_same_rules() {
+    let head = "enable wgpu_mesh_shader;\nvar<private> o: i32;\n";
+    let mesh = |name: &str| format!("@mesh(o) @workgroup_size(1) fn {name}() {{}}\n");
+    let source = format!(
+        "{head}{}{}{}{COMPUTE}",
+        vertex("zq_vert_a"),
+        fragment("zq_frag_a"),
+        mesh("zq_mesh_a")
+    );
+    let one = module(&source);
+    for name in [None, Some("zq_mesh_a")] {
+        let entry = resolve_render_entry(&one, RenderStage::Mesh, name).unwrap();
+        assert_eq!(
+            (entry.name(), entry.stage()),
+            ("zq_mesh_a", RenderStage::Mesh)
+        );
+    }
+    for (name, declared) in [
+        ("zq_vert_a", "vertex"),
+        ("zq_frag_a", "fragment"),
+        ("zq_compute", "compute"),
+    ] {
+        assert_eq!(
+            render_reason(&one, RenderStage::Mesh, Some(name)),
+            format!(
+                "{}entry point is a {declared} stage, not mesh",
+                located_at(&source, name)
+            )
+        );
+    }
+    assert_eq!(
+        render_reason(&one, RenderStage::Mesh, Some("zq_missing_name")),
+        "entry point not found"
+    );
+    let two = module(&format!("{source}{}", mesh("zq_mesh_b")));
+    let entry = resolve_render_entry(&two, RenderStage::Mesh, Some("zq_mesh_b")).unwrap();
+    assert_eq!(entry.name(), "zq_mesh_b");
+    assert_eq!(
+        render_reason(&two, RenderStage::Mesh, None),
+        "multiple entry points were found for stage mesh, but no entry point was specified"
+    );
+    assert_eq!(
+        render_reason(&module(&fragment("zq_frag_a")), RenderStage::Mesh, None),
+        "no entry point was found for stage mesh"
+    );
+}
