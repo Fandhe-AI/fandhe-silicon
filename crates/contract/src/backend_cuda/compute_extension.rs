@@ -6,7 +6,9 @@
 use std::ffi::c_char;
 
 use cudarc::driver::sys::{CUlaunchAttribute, CUlaunchAttributeID, CUlaunchAttributeValue};
-use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery, FeatureId};
+use fandhe_silicon_core::capability::{
+    CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+};
 use fandhe_silicon_core::capability_requirement::satisfies;
 use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
 use fandhe_silicon_core::compute_extension::{
@@ -18,6 +20,7 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::launch_attributes::{
     LaunchAttributes, check_cluster_size, check_cooperative_groups,
 };
+use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery};
 
 use super::{BACKEND, MIN_COMPUTE_CAPABILITY, backend_failure, runtime_decided};
 
@@ -37,6 +40,16 @@ pub(super) struct ExtensionSnapshot {
     pub(super) compute_capability: (i32, i32),
     /// 共有メモリの上限。
     pub(super) shared_memory: SharedMemoryLimits,
+}
+
+/// 1 グループの共有メモリの上限の鍵の答え。値は、宣言しないパイプラインの照らしに使う既定の上限。
+pub(super) fn storage_size_limit_of(limits: SharedMemoryLimits) -> LimitValueQuery {
+    LimitValueQuery::with_value(
+        CapabilityLevel::S2,
+        Some(CapabilityEvidence::RuntimeApi),
+        LimitValue::Integer(limits.default_bytes),
+    )
+    .unwrap_or(LimitValueQuery::capture_failed())
 }
 
 /// 2 つの属性の値を写す。既定の上限を読めないか 0 以下なら `DeviceUnavailable`。
@@ -527,6 +540,36 @@ mod tests {
             limit(Some(0), -1),
             Err(ContractError::BackendFailure { .. })
         ));
+    }
+
+    // TASK-2064 のポインタ。
+    /// 鍵の答えと記録の照らしの境は同じ値になる。
+    #[test]
+    fn the_answered_storage_size_is_the_boundary_of_the_dispatch_check() {
+        for default_bytes in [4, 16 * KIB, 48 * KIB] {
+            let limits = SharedMemoryLimits {
+                default_bytes,
+                ..LIMITS
+            };
+            let Some(LimitValue::Integer(answered)) = storage_size_limit_of(limits).value() else {
+                panic!("no value for {default_bytes}");
+            };
+            let most = u32::try_from(answered).unwrap();
+            let check = |bytes, fixed| {
+                check_dynamic_memory(
+                    bytes,
+                    dynamic_memory_limit(None, Ok(fixed), limits).unwrap(),
+                )
+            };
+            // 動的な分だけ、静的な分だけ、両方の合計の境。
+            assert_eq!(check(most, 0), Ok(()));
+            assert!(is_invalid(check(most + 1, 0)));
+            let fixed = i32::try_from(most).unwrap();
+            assert_eq!(check(0, fixed), Ok(()));
+            assert!(is_invalid(check(0, fixed + 1)));
+            assert_eq!(check(most - 1, 1), Ok(()));
+            assert!(is_invalid(check(most, 1)));
+        }
     }
 
     #[test]
