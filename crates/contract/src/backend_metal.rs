@@ -12418,6 +12418,21 @@ mod capability_tests {
         }
     }
 
+    // TASK-2070 のポインタ。
+    /// スレッドの総数の dispatch の鍵は、どの捕捉の値でも、表に行の無い鍵の値を返す。
+    #[test]
+    fn the_thread_dispatch_keys_are_unlisted() {
+        for &key in fandhe_silicon_core::thread_dispatch_key::THREAD_DISPATCH_KEYS {
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), key),
+                    UNLISTED_FEATURE_QUERY,
+                    "{key:?}"
+                );
+            }
+        }
+    }
+
     /// 鍵の一覧の外の ID は、どの捕捉の値でも core の `UNLISTED_FEATURE_QUERY` と等しい値を返す。
     // DEV-99
     #[test]

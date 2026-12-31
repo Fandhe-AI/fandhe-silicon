@@ -151,18 +151,20 @@ WGSL から作ったパイプラインのカーネルは、最後の 3 つの仮
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 値 | 軸ごとの「グループの数 × `threads_per_threadgroup`」。64 ビットで計算する |
-| 決める時 | 起動の直前（`crates/contract/src/backend_cuda.rs` の `set_thread_totals`）。グループの数をバッファから読む dispatch も、読んだ数で決める |
+| 値（`dispatch_threads_ex`） | 渡された総数そのもの。倍数でなくても切り上げない |
+| 値（ほかの dispatch） | 軸ごとの「グループの数 × `threads_per_threadgroup`」。64 ビットで計算する |
+| 決める時 | 起動の直前（`crates/contract/src/backend_cuda.rs` の `thread_totals`）。グループの数をバッファから読む dispatch も、読んだ数で決める |
 | 記録 | 引数の並びに `ThreadTotal` を 3 件置く。起動の前の照らしは、ほかの引数と同じに仮引数の数と大きさ（8 バイト）を見る |
 | 宣言つきの作成 | 総数の仮引数が 8 バイトでなければ `InvalidArgument`（`C2: kernel parameter <i> takes <size> bytes, which is not the 8 bytes of a thread total`） |
 
-値はどのスレッドの番号よりも大きいので、入口の最初の文で戻るスレッドは無い。
+`dispatch_threads_ex` の総数が倍数でないときだけ、切り上げたグループの、番号が総数の外のスレッドが入口の最初の文で戻る（[照らす順](./launch-check-dry-run.md)）。ほかでは、値はどのスレッドの番号よりも大きく、戻るスレッドは無い。
 
 | 試験 | device | 照らすこと |
 | ---- | ------ | ---------- |
 | `the_thread_totals_are_the_products_of_the_same_axis` | 触らない | 軸ごとの積と、`u32` の最大どうしの積 |
 | `only_the_thread_total_arguments_are_set` | 触らない | 総数だけに x・y・z の順に入り、ほかの引数は変わらない |
-| `an_indirect_wgsl_record_has_the_same_arguments` | 触らない | グループの数の渡し方によらず、引数の並びが同じ |
+| `every_wgsl_record_has_the_same_arguments` | 触らない | グループの数・総数の渡し方によらず、引数の並びが同じ |
+| `a_given_thread_grid_reaches_the_kernel_unchanged` | 触らない | 渡した総数は、倍数でなくても切り上げた積にならない |
 | `translated_params_are_pointers_followed_by_lengths` | 触らない | 宣言つきの作成の、仮引数の数と大きさの照らし |
 | `the_kernel_receives_the_thread_totals_after_the_lengths` | 要る | カーネルが受けた 3 つの値が、`dispatch_ex` と `dispatch_indirect_ex` で同じ |
 | `a_kernel_without_the_lengths_or_the_totals_is_not_launched` | 要る | 総数の仮引数の無いカーネルを、宣言つきの作成と投入が断る |

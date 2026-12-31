@@ -70,9 +70,8 @@ fn backend_cuda_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tes
             "{matchkind{PipelineInputKind::Wgsl=>Some(translate_to_cuda_c),_=>None,}}",
         ),
         concat!(
-            "fntranslate_to_cuda_c(validated:&ValidatedCompute,bounds_checks:bool,)->Result<(String,String),&'staticstr>",
-            "{fandhe_silicon_core::wgsl::__backend_translate_cuda_c_with_thread_bounds(validated,bounds_checks,)",
-            ".map(|c|(c.source,c.entry_point))}",
+            "fntranslate_to_cuda_c(validated:&ValidatedCompute,bounds_checks:bool,)->Result<__BackendThreadBoundedCudaC,&'staticstr>",
+            "{fandhe_silicon_core::wgsl::__backend_translate_cuda_c_with_thread_bounds(validated,bounds_checks,)}",
         ),
         concat!(
             "PipelineInput::Wgsl{source,entry_point,}=>Some((source,entry_point,WgslOptions::new())),",
@@ -92,10 +91,48 @@ fn backend_cuda_wgsl_translator_takes_only_the_plain_wgsl_input_outside_unit_tes
     }
     // core の変換の呼び出しは上の 1 つだけ。
     assert_eq!(code.matches("__backend_translate_cuda_c").count(), 1);
-    // 総数は、起動の引数の列を組み立てる前に、同じ起動のグループの数と大きさから入れる。
+    // 総数は、起動の引数の列を組み立てる前に、同じ起動の記録・グループの数・大きさから入れる。
     let launch = concat!(
         "fnlaunch_kernel(&self,launch:&mutPreparedLaunch<'_>,grid:[u32;3],)->Result<(),ContractError>",
-        "{set_thread_totals(&mutlaunch.args,grid,launch.block)?;letmutparams:Vec<*mutc_void>=launch.args",
+        "{lettotals=thread_totals(launch.grid,grid,launch.block)?;set_thread_totals(&mutlaunch.args,totals);letmutparams:Vec<*mutc_void>=launch.args",
     );
     assert_eq!(code.matches(launch).count(), 1);
+}
+
+/// 倍数でない総数を受けるカーネルを決める印の出どころと、記録の照らしの順を、空白を除いたソースで守る。
+///
+/// - 印を変換の結果から事実へ写すのは 1 か所で、変換の口を差し込む試験より前のコードに印を真と書く所は無い
+/// - 総数を渡す dispatch は、受けた総数をそのまま渡し、切り上げたグループの数で記録する
+/// - 印は、パイプラインの表を引いた直後、束縛とグループの数の上限の照らしの前に、同じ引いた値で照らす
+#[test]
+fn backend_cuda_partial_groups_need_the_mark_of_the_translation() {
+    let (product, _) = SOURCE
+        .split_once("\nmod wgsl_input_tests {")
+        .expect("the tests of the WGSL input");
+    let code: String = product.split_whitespace().collect();
+    assert!(!code.contains("skips_threads_outside:true"));
+    assert_eq!(code.matches("skips_threads_outside=").count(), 1);
+    for expected in [
+        "facts.skips_threads_outside=kernel.skips_threads_outside;",
+        concat!(
+            "letgroups=compute_extension::groups_from_threads(threads_per_grid,threads_per_threadgroup)?;",
+            "self.record_dispatch(encoder,pipeline,bindings,consts,",
+            "DispatchSize::Threads{groups,threads:threads_per_grid,},threads_per_threadgroup,threadgroup_memory,)}",
+        ),
+        concat!(
+            "ContractError::InvalidArgument(\"dispatch_ex:unknownpipeline\".into())})?};",
+            "ifletDispatchSize::Threads{threads,..}=size{",
+            "letskips=wgsl.as_ref().is_some_and(|facts|facts.skips_threads_outside);",
+            "compute_extension::check_partial_groups(threads,threads_per_threadgroup,skips)?;}",
+            "letmutusages=",
+        ),
+        // 投入は、切り上げたグループの数で起動する。
+        "LaunchGrid::Direct(grid)|LaunchGrid::Threads{groups:grid,..}=>{Some(grid)}",
+        concat!(
+            "ifletDispatchSize::Direct{dims,..}|DispatchSize::Threads{groups:dims,..}=size",
+            "{check_dispatch_dims(dims,self.limits.max_dispatch_dims)?;}",
+        ),
+    ] {
+        assert_eq!(code.matches(expected).count(), 1, "{expected}");
+    }
 }

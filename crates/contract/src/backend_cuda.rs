@@ -311,8 +311,8 @@ use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 use fandhe_silicon_core::value_key::{LIMIT_MAX_COMPUTE_WORKGROUP_STORAGE_SIZE, ValueKey};
 use fandhe_silicon_core::wgsl::{
-    ValidatedCompute, check_entry_point_name, compile_diagnostics_for_slots,
-    validate_compute_for_slots,
+    __BackendThreadBoundedCudaC, ValidatedCompute, check_entry_point_name,
+    compile_diagnostics_for_slots, validate_compute_for_slots,
 };
 use nvrtc_options::{nvrtc_options, specialization_tag};
 
@@ -1626,11 +1626,12 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
         PIPELINE_FROM_IDENTIFIER,
     };
     use fandhe_silicon_core::thread_dispatch_key::{
-        DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE, PIPELINE_MAX_THREADS,
+        DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE, DISPATCH_THREADS_NON_MULTIPLE_WGSL,
+        PIPELINE_MAX_THREADS,
     };
 
     match feature {
-        PIPELINE_MAX_THREADS | DISPATCH_THREADS => {
+        PIPELINE_MAX_THREADS | DISPATCH_THREADS | DISPATCH_THREADS_NON_MULTIPLE_WGSL => {
             Some(fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE)
         }
         PIPELINE_CACHE_HIT_REQUIRED
@@ -2136,11 +2137,12 @@ fn check_unique_slots(slots: &[u32]) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// 検証を通った WGSL の入口点を CUDA C にする変換の口。末尾の引数は範囲の検査の有無。CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句。
+/// 検証を通った WGSL の入口点を CUDA C にする変換の口。末尾の引数は範囲の検査の有無。CUDA C のソースと、ソースに書いた入口の名前と、
+/// 番号が総数の外のスレッドが何もせずに戻るか（`skips_threads_outside`）を返す。失敗は固定の英語の句。
 /// 返す CUDA C の入口の仮引数は、`WgslKernelFacts::buffers` の順のバッファのポインタが 1 つずつと、その後に同じ順・同じ数の
 /// `unsigned long long`、最後に走らせるスレッドの総数の `unsigned long long` 3 つ（x・y・z の順）で、ほかは無い。
 /// ポインタに続く値は、そのポインタから確保の終わりまでのバイト数（TASK-1629）。
-type WgslToCudaC = fn(&ValidatedCompute, bool) -> Result<(String, String), &'static str>;
+type WgslToCudaC = fn(&ValidatedCompute, bool) -> Result<__BackendThreadBoundedCudaC, &'static str>;
 
 /// `Wgsl`・`WgslWithOptions` のソース・入口の名前・選択。`Wgsl` の選択は既定（検査は 2 つともあり）。ほかの入力は `None`。
 fn wgsl_request<'a>(input: &PipelineInput<'a>) -> Option<(&'a str, &'a str, WgslOptions)> {
@@ -2169,13 +2171,15 @@ struct TranslatedWgsl {
     facts: WgslKernelFacts,
 }
 
-/// WGSL から作ったカーネルの、投入の記録で照らす事実。検証を通った型から作る（TASK-1629）。
+/// WGSL から作ったカーネルの、投入の記録で照らす事実。検証を通った型と、変換の結果から作る（TASK-1629・TASK-2070）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WgslKernelFacts {
     /// 入口点から届くバッファ（番号の昇順）。カーネルに渡す並び。
     buffers: Box<[WgslBufferFacts]>,
     /// `override` を代入した後の `@workgroup_size`。
     workgroup_size: [u32; 3],
+    /// 番号が総数の外のスレッドは、何もせずに戻る。変換の結果の値だけが真にする。真のカーネルだけが、倍数でない総数を受ける。
+    skips_threads_outside: bool,
 }
 
 /// 入口点から届くバッファ 1 つの番号と、型の最小の大きさ・整列（バイト）。
@@ -2188,6 +2192,7 @@ struct WgslBufferFacts {
 
 impl WgslKernelFacts {
     /// 検証を通った入口点から作る。最小の大きさと整列が求められない型のバッファが 1 つでもあれば `None`。
+    /// `skips_threads_outside` は偽で、変換の後に `translate_wgsl` が変換の結果の値にする。
     fn new(validated: &ValidatedCompute) -> Option<Self> {
         let buffers = validated
             .storage_buffers()
@@ -2203,6 +2208,7 @@ impl WgslKernelFacts {
         Some(Self {
             buffers,
             workgroup_size: validated.workgroup_size(),
+            skips_threads_outside: false,
         })
     }
 
@@ -2251,13 +2257,13 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
         kind: "wgsl-translate",
         reason: reason.to_string(),
     };
-    let facts = WgslKernelFacts::new(&validated)
+    let mut facts = WgslKernelFacts::new(&validated)
         .ok_or_else(|| rejected("the memory layout of a storage buffer type is not defined"))?;
-    let (cuda_c, function) =
-        translate(&validated, options.runtime_checks.bounds_checks()).map_err(rejected)?;
+    let kernel = translate(&validated, options.runtime_checks.bounds_checks()).map_err(rejected)?;
+    facts.skips_threads_outside = kernel.skips_threads_outside;
     let translated = TranslatedWgsl {
-        cuda_c,
-        function,
+        cuda_c: kernel.source,
+        function: kernel.entry_point,
         entry_point: validated.entry_point().to_string(),
         facts,
     };
@@ -2268,12 +2274,11 @@ fn translate_wgsl<C: Capabilities + ?Sized>(
 fn translate_to_cuda_c(
     validated: &ValidatedCompute,
     bounds_checks: bool,
-) -> Result<(String, String), &'static str> {
+) -> Result<__BackendThreadBoundedCudaC, &'static str> {
     fandhe_silicon_core::wgsl::__backend_translate_cuda_c_with_thread_bounds(
         validated,
         bounds_checks,
     )
-    .map(|c| (c.source, c.entry_point))
 }
 
 /// 単体試験のほかのビルドの、入力の種類ごとの変換の口。`Wgsl` だけが持ち、`WgslWithOptions` は選択によらず持たない（TASK-1629）。
@@ -3956,7 +3961,7 @@ enum RecordedArg {
     /// `slot` の束縛の「確保の長さ − `offset`」。`Wgsl` から作ったパイプラインだけが持つ。
     BufferLength { slot: u32, bytes: u64 },
     /// 走らせるスレッドの、1 つの軸の総数。`Wgsl` から作ったパイプラインだけが、x・y・z の順に 3 件持つ。
-    /// グループの数をバッファから読む件があるので、値は起動の直前に `set_thread_totals` が決める。
+    /// グループの数をバッファから読む件があるので、値は起動の直前に `launch_kernel` が決める。
     ThreadTotal,
 }
 
@@ -3990,7 +3995,7 @@ struct DispatchRecord {
     args: Vec<RecordedArg>,
     /// カーネルに渡さない束縛（slot の昇順）。解放済みの照らしと使った投入の登録は `args` のバッファと同じに扱う。
     unpassed: Vec<(u32, RecordedBuffer)>,
-    /// グループの数か、それを読むバッファ。後者も、触るバッファに数える。
+    /// グループの数、総数とそれを切り上げたグループの数、グループの数を読むバッファのどれか。バッファは、触るバッファに数える。
     grid: LaunchGrid,
     block: [u32; 3],
     /// `ThreadgroupMemory` の各 `bytes` の合計（動的な共有メモリのバイト数）。
@@ -4808,8 +4813,16 @@ fn check_translated_params(
     Ok(())
 }
 
-/// 起動するスレッドの、軸ごとの総数（グループの数 × グループの大きさ）。64 ビットに収まらなければ `InvalidArgument`。
-fn thread_totals(grid: [u32; 3], block: [u32; 3]) -> Result<[u64; 3], ContractError> {
+/// カーネルに渡す、軸ごとの総数。`Threads` の記録は `dispatch_threads_ex` が受けた値、ほかは起動するグループの数 `grid` と
+/// グループの大きさ `block` の積。積が 64 ビットに収まらなければ `InvalidArgument`。
+fn thread_totals(
+    recorded: LaunchGrid,
+    grid: [u32; 3],
+    block: [u32; 3],
+) -> Result<[u64; 3], ContractError> {
+    if let LaunchGrid::Threads { threads, .. } = recorded {
+        return Ok(threads.map(u64::from));
+    }
     let mut totals = [0; 3];
     for ((total, groups), threads) in totals.iter_mut().zip(grid).zip(block) {
         *total = u64::from(groups)
@@ -4822,12 +4835,7 @@ fn thread_totals(grid: [u32; 3], block: [u32; 3]) -> Result<[u64; 3], ContractEr
 }
 
 /// `args` の `ThreadTotal` に、並びの順で x・y・z の総数を入れる。ほかの引数は変えない。`launch_kernel` が起動の直前に呼ぶ。
-fn set_thread_totals(
-    args: &mut [LaunchArg<'_>],
-    grid: [u32; 3],
-    block: [u32; 3],
-) -> Result<(), ContractError> {
-    let totals = thread_totals(grid, block)?;
+fn set_thread_totals(args: &mut [LaunchArg<'_>], totals: [u64; 3]) {
     let places = args.iter_mut().filter_map(|arg| match arg {
         LaunchArg::ThreadTotal(total) => Some(total),
         _ => None,
@@ -4835,7 +4843,6 @@ fn set_thread_totals(
     for (place, total) in places.zip(totals) {
         *place = total;
     }
-    Ok(())
 }
 
 /// 起動 1 件の引数 1 つ。`kernelParams` の各要素はこの値を指す。
@@ -7461,7 +7468,9 @@ impl CudaDevice {
                                 detail: "the dispatch has no prepared launch".into(),
                             })?;
                     let grid = match launch.grid {
-                        LaunchGrid::Direct(grid) => Some(grid),
+                        LaunchGrid::Direct(grid) | LaunchGrid::Threads { groups: grid, .. } => {
+                            Some(grid)
+                        }
                         LaunchGrid::Indirect { buffer, offset } => {
                             let entry = map.get(&buffer.buffer_id).ok_or_else(unknown)?;
                             self.read_groups(&entry.slice, offset)?
@@ -7635,7 +7644,8 @@ impl CudaDevice {
         launch: &mut PreparedLaunch<'_>,
         grid: [u32; 3],
     ) -> Result<(), ContractError> {
-        set_thread_totals(&mut launch.args, grid, launch.block)?;
+        let totals = thread_totals(launch.grid, grid, launch.block)?;
+        set_thread_totals(&mut launch.args, totals);
         let mut params: Vec<*mut c_void> = launch
             .args
             .iter_mut()
@@ -7672,8 +7682,10 @@ impl CudaDevice {
         // `Wgsl` から作ったパイプラインでは、`args` はポインタの並びの後に、同じ順・同じ数の束縛の長さが続き、最後に総数が 3 つ並ぶ。長さは記録の時点に
         // `check_dispatch_record` が表の確保の長さから `offset` を引いた値で、`dispatch_ex` の引数に長さは無い。表の 1 件は確保（一時資源では領域の中の場所）の長さを変えず、識別子は使い回さず、
         // 投入の時に識別子と世代が記録と同じであることを確かめたので、ポインタから長さの分はその確保か場所の中に収まる。
-        // 総数は、この起動に渡す `grid` と `launch.block` の軸ごとの積で、`set_thread_totals` が入れる。`dispatch_ex` の引数に総数は無い。値で渡す整数なので、
-        // 上のポインタと長さの条件には関わらない。
+        // 総数は `thread_totals` が決め、`set_thread_totals` が入れる。`dispatch_threads_ex` の記録では引数の総数そのもの、ほかの記録では、この起動に渡す `grid` と
+        // `launch.block` の軸ごとの積。値で渡す整数なので、上のポインタと長さの条件には関わらない。
+        // 引数の総数が積より小さいのは倍数でない総数のときだけで、`record_dispatch` の `check_partial_groups` が、総数の外のスレッドが何もせずに戻るカーネル
+        // （`skips_threads_outside`。core の変換が、戻る文を書いた所だけで真にする）だけを通す。ほかのカーネルでは、起動するスレッドの数が渡された総数と等しい。
         // `check_kernel_params` は数と大きさだけを見て、並びの順は照らさない。どれも 8 バイトのポインタ・長さ・総数の順が仮引数と合うのは、
         // core の変換が書く入口の宣言と `check_dispatch_record` の並べ方が同じ順（番号の昇順のポインタ、同じ順の長さ、x・y・z の総数）だからで、
         // 宣言は `the_translated_kernel_takes_the_pointers_and_then_the_lengths`、記録は `dispatch_record_tests` の試験が照らす。
@@ -11276,9 +11288,10 @@ impl CudaDevice {
     /// dispatch 1 件を、記録の時点に照らしてから記録先に積む。stream へ積むのは投入の時。
     ///
     /// 照らす順は、記録先（開いていなければ `InvalidArgument`）、パイプライン（別の device は `DeviceMismatch`、
-    /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
+    /// 表に無ければ `InvalidArgument`）、総数を渡されたときは倍数でない軸（`check_partial_groups`。総数の外のスレッドが戻るカーネルのほかは
+    /// `Unsupported`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
     /// 全部の束縛の照らしの後に並びの順で束縛の用途（確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`）、
-    /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
+    /// `dispatch_dims`（総数を渡されたときは切り上げたグループの数。`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
     /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリの合計と、
     /// `Wgsl` から作ったパイプラインだけスレッド数・共有メモリ・束縛の整列と大きさ（`check_dispatch_record`・`check_wgsl_dispatch`）、
     /// 1 グループのスレッド数の積とパイプラインの最大（`check_threads_per_group`）、
@@ -11324,6 +11337,12 @@ impl CudaDevice {
                     ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
                 })?
         };
+        if let DispatchSize::Threads { threads, .. } = size {
+            let skips = wgsl
+                .as_ref()
+                .is_some_and(|facts| facts.skips_threads_outside);
+            compute_extension::check_partial_groups(threads, threads_per_threadgroup, skips)?;
+        }
         let mut usages = Vec::with_capacity(bindings.len());
         let (buffer_args, groups) = {
             let buffers = self.lock();
@@ -11350,7 +11369,7 @@ impl CudaDevice {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let groups = match size {
-                DispatchSize::Direct { .. } => None,
+                DispatchSize::Direct { .. } | DispatchSize::Threads { .. } => None,
                 DispatchSize::Indirect { buffer, .. } => Some(indirect_dispatch::prefixed(
                     check_transfer_operand(self.transfer_operand(&buffers, buffer)),
                 )?),
@@ -11367,7 +11386,8 @@ impl CudaDevice {
                 UsageRole::IndirectArguments,
             )?;
         }
-        if let DispatchSize::Direct { dims, .. } = size {
+        if let DispatchSize::Direct { dims, .. } | DispatchSize::Threads { groups: dims, .. } = size
+        {
             check_dispatch_dims(dims, self.limits.max_dispatch_dims)?;
         }
         check_constant_alignment(consts)?;
@@ -11647,10 +11667,12 @@ impl CommandQueue for CudaDevice {
         )
     }
 
-    /// 総数が `threads_per_threadgroup` の倍数の dispatch だけを受け、グループの数にして記録する。
+    /// 総数を軸ごとに切り上げたグループの数にして記録する。カーネルへは渡された総数を渡す。
     ///
-    /// 照らす順は、ロスト、記録先、別の device、0（`InvalidArgument`）、倍数でない軸（`Unsupported`）、残りは `dispatch_ex` と同じ
-    /// 照らし（`record_dispatch`）。拒否は記録先を変えない。
+    /// 倍数でない軸のある総数を受けるのは、WGSL から作ったパイプラインで、総数の外のスレッドが何もせずに戻るカーネルだけ。
+    /// カーネルが読む `num_workgroups` は、起動するグループの数（切り上げた数）。
+    /// 照らす順は、ロスト、記録先、別の device、0（`InvalidArgument`）、パイプライン（表に無ければ `InvalidArgument`）、倍数でない軸
+    /// （`Unsupported`）、残りは `dispatch_ex` と同じ照らし（`record_dispatch`）。拒否は記録先を変えない。
     fn dispatch_threads_ex(
         &self,
         encoder: &mut CommandEncoder,
@@ -11673,9 +11695,9 @@ impl CommandQueue for CudaDevice {
             pipeline,
             bindings,
             consts,
-            DispatchSize::Direct {
-                dims: groups,
-                attributes: &LaunchAttributes::new(),
+            DispatchSize::Threads {
+                groups,
+                threads: threads_per_grid,
             },
             threads_per_threadgroup,
             threadgroup_memory,
@@ -24935,6 +24957,7 @@ mod dispatch_record_tests {
                 })
                 .collect(),
             workgroup_size: [1, 1, 1],
+            skips_threads_outside: false,
         }
     }
 
@@ -25063,9 +25086,9 @@ mod dispatch_record_tests {
     }
 
     // TASK-2070 のポインタ。
-    /// グループの数をバッファから読む記録も、直接渡す記録と同じ引数の並びを持つ。
+    /// グループの数をバッファから読む記録と総数を渡した記録も、直接渡す記録と同じ引数の並びと、渡したままの数を持つ。
     #[test]
-    fn an_indirect_wgsl_record_has_the_same_arguments() {
+    fn every_wgsl_record_has_the_same_arguments() {
         let record = |grid: LaunchGrid| {
             check_dispatch_record(
                 1,
@@ -25078,31 +25101,70 @@ mod dispatch_record_tests {
                 &[],
             )
             .expect("record")
-            .args
         };
+        let grids = [
+            LaunchGrid::Indirect {
+                buffer: recorded(9),
+                offset: 0,
+            },
+            LaunchGrid::Direct([2, 3, 4]),
+            LaunchGrid::Threads {
+                groups: [2, 3, 4],
+                threads: [2, 3, 4],
+            },
+        ];
+        let args = record(grids[0]).args;
+        assert!(args.ends_with(&TOTALS));
+        for grid in grids {
+            let record = record(grid);
+            assert_eq!(record.args, args);
+            assert_eq!(record.grid, grid);
+        }
+    }
+
+    // TASK-2070 のポインタ。
+    /// 総数は、同じ軸のグループの数と大きさの積。どの軸も最大のときまで桁があふれない。グループの数をバッファから読む記録も同じ。
+    #[test]
+    fn the_thread_totals_are_the_products_of_the_same_axis() {
         let indirect = LaunchGrid::Indirect {
             buffer: recorded(9),
             offset: 0,
         };
-        let args = record(indirect);
-        assert_eq!(args, record(LaunchGrid::Direct([2, 3, 4])));
-        assert!(args.ends_with(&TOTALS));
+        let largest = u64::from(u32::MAX) * u64::from(u32::MAX);
+        for (grid, block, expected) in [
+            ([2, 3, 5], [7, 11, 13], [14, 33, 65]),
+            ([u32::MAX; 3], [u32::MAX; 3], [largest; 3]),
+            (
+                [u32::MAX, 1, 2],
+                [2, u32::MAX, 1],
+                [8_589_934_590, 4_294_967_295, 2],
+            ),
+        ] {
+            for source in [LaunchGrid::Direct(grid), indirect] {
+                assert_eq!(thread_totals(source, grid, block), Ok(expected));
+            }
+        }
     }
 
     // TASK-2070 のポインタ。
-    /// 総数は、同じ軸のグループの数と大きさの積。どの軸も最大のときまで桁があふれない。
+    /// 総数を渡した記録では、切り上げたグループの数と大きさの積ではなく、渡した総数がそのまま届く。
     #[test]
-    fn the_thread_totals_are_the_products_of_the_same_axis() {
-        assert_eq!(thread_totals([2, 3, 5], [7, 11, 13]), Ok([14, 33, 65]));
-        let largest = u64::from(u32::MAX) * u64::from(u32::MAX);
-        assert_eq!(
-            thread_totals([u32::MAX; 3], [u32::MAX; 3]),
-            Ok([largest; 3])
-        );
-        assert_eq!(
-            thread_totals([u32::MAX, 1, 2], [2, u32::MAX, 1]),
-            Ok([8_589_934_590, 4_294_967_295, 2])
-        );
+    fn a_given_thread_grid_reaches_the_kernel_unchanged() {
+        for (threads, block) in [
+            ([14, 33, 65], [7, 11, 13]),
+            ([13, 23, 1], [7, 11, 13]),
+            ([u32::MAX; 3], [2, 3, 4]),
+        ] {
+            let groups = compute_extension::groups_from_threads(threads, block).expect("groups");
+            let size = DispatchSize::Threads { groups, threads };
+            let recorded = size.recorded();
+            assert_eq!(recorded, LaunchGrid::Threads { groups, threads });
+            assert_eq!(recorded.buffer(), None);
+            assert_eq!(
+                thread_totals(recorded, groups, block),
+                Ok(threads.map(u64::from))
+            );
+        }
     }
 
     // TASK-2070 のポインタ。
@@ -25129,11 +25191,11 @@ mod dispatch_record_tests {
                 .collect()
         };
         let others = [('p', 41), ('c', 36), ('n', 42)];
-        set_thread_totals(&mut args, [2, 3, 5], [7, 11, 13]).expect("totals");
+        set_thread_totals(&mut args, [14, 33, 65]);
         assert_eq!(values(&args)[..3], others);
         assert_eq!(values(&args)[3..], [('g', 14), ('g', 33), ('g', 65)]);
         args.truncate(3);
-        set_thread_totals(&mut args, [2, 3, 5], [7, 11, 13]).expect("no totals");
+        set_thread_totals(&mut args, [14, 33, 65]);
         assert_eq!(values(&args), others);
     }
 
@@ -35477,8 +35539,8 @@ mod preset_query_tests {
     #[test]
     fn the_thread_dispatch_keys_answer_the_same_for_every_capture_and_probe() {
         use fandhe_silicon_core::thread_dispatch_key::{
-            DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE, PIPELINE_MAX_THREADS,
-            THREAD_DISPATCH_KEYS,
+            DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE, DISPATCH_THREADS_NON_MULTIPLE_WGSL,
+            PIPELINE_MAX_THREADS, THREAD_DISPATCH_KEYS,
         };
 
         assert_eq!(
@@ -35486,7 +35548,8 @@ mod preset_query_tests {
             [
                 DISPATCH_THREADS,
                 PIPELINE_MAX_THREADS,
-                DISPATCH_THREADS_NON_MULTIPLE
+                DISPATCH_THREADS_NON_MULTIPLE,
+                DISPATCH_THREADS_NON_MULTIPLE_WGSL,
             ]
         );
         let not_supported = CapabilityQuery {
@@ -35505,6 +35568,10 @@ mod preset_query_tests {
                     fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE,
                 ),
                 (DISPATCH_THREADS_NON_MULTIPLE, not_supported),
+                (
+                    DISPATCH_THREADS_NON_MULTIPLE_WGSL,
+                    fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE,
+                ),
             ] {
                 assert_eq!(
                     cuda_capability_with_probe(snapshot, probe, key),
@@ -35520,30 +35587,49 @@ mod preset_query_tests {
         }
     }
 
-    /// 問合せの 2 つの鍵の答えと、総数をグループの数に直す関数の返しが合う。
+    /// 問合せの 3 つの鍵の答えと、総数の照らしの返しが合う。倍数でない総数を受けるのは、WGSL から変換したカーネルだけ。
     #[test]
-    fn the_thread_grid_answers_match_the_conversion() {
+    fn the_thread_grid_answers_match_the_checks() {
+        use super::wgsl_input_tests::{DISPATCH_WGSL, LimitCaps};
         use fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE;
         use fandhe_silicon_core::thread_dispatch_key::{
-            DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE,
+            DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE, DISPATCH_THREADS_NON_MULTIPLE_WGSL,
         };
 
+        let (translated, _) = translate_wgsl(
+            wgsl_translator_of(PipelineInputKind::Wgsl),
+            DISPATCH_WGSL,
+            "k",
+            &WgslOptions::new(),
+            &BindingLayout::new(vec![2, 3]),
+            &[],
+            &LimitCaps(Some(1024)),
+        )
+        .expect("translation");
+        let from_wgsl = translated.facts.skips_threads_outside;
+        let check = |threads, skips| {
+            compute_extension::check_partial_groups(threads, translated.facts.workgroup_size, skips)
+        };
         assert_eq!(preset_query(DISPATCH_THREADS), Some(CUSTOM_PORT_AVAILABLE));
-        assert_eq!(
-            compute_extension::groups_from_threads([8, 1, 1], [4, 1, 1]),
-            Ok([2, 1, 1])
-        );
+        for skips in [false, from_wgsl] {
+            assert_eq!(check([8, 1, 1], skips), Ok(()));
+        }
         assert_eq!(
             preset_query(DISPATCH_THREADS_NON_MULTIPLE),
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         );
         assert_eq!(
-            compute_extension::groups_from_threads([7, 1, 1], [4, 1, 1]),
+            check([7, 1, 1], false),
             Err(ContractError::Unsupported {
                 op: "dispatch_threads_ex",
                 backend: BACKEND,
             })
         );
+        assert_eq!(
+            preset_query(DISPATCH_THREADS_NON_MULTIPLE_WGSL),
+            Some(CUSTOM_PORT_AVAILABLE)
+        );
+        assert_eq!(check([7, 1, 1], from_wgsl), Ok(()));
     }
 
     #[test]
@@ -38066,16 +38152,28 @@ mod wgsl_input_tests {
         static BOUNDS_CHECKS: Cell<Option<bool>> = const { Cell::new(None) };
     }
 
+    /// 総数の外のスレッドが戻る印の無い、変換の口の返り値。
+    pub(super) fn unmarked(source: &str, entry_point: &str) -> __BackendThreadBoundedCudaC {
+        __BackendThreadBoundedCudaC {
+            source: source.to_string(),
+            entry_point: entry_point.to_string(),
+            skips_threads_outside: false,
+        }
+    }
+
     fn translate(
         _: &ValidatedCompute,
         bounds_checks: bool,
-    ) -> Result<(String, String), &'static str> {
+    ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
         CALLS.with(|c| c.set(c.get() + 1));
         BOUNDS_CHECKS.with(|c| c.set(Some(bounds_checks)));
-        Ok((CUDA_C.to_string(), "wgsl_entry".to_string()))
+        Ok(unmarked(CUDA_C, "wgsl_entry"))
     }
 
-    fn fail_to_translate(_: &ValidatedCompute, _: bool) -> Result<(String, String), &'static str> {
+    fn fail_to_translate(
+        _: &ValidatedCompute,
+        _: bool,
+    ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
         CALLS.with(|c| c.set(c.get() + 1));
         Err("unsupported construct")
     }
@@ -38127,8 +38225,8 @@ mod wgsl_input_tests {
     pub(super) fn translate_to_dispatch_source(
         _: &ValidatedCompute,
         _: bool,
-    ) -> Result<(String, String), &'static str> {
-        Ok((DISPATCH_CUDA_C.to_string(), "k".to_string()))
+    ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+        Ok(unmarked(DISPATCH_CUDA_C, "k"))
     }
 
     /// 上限の 4 つの鍵に同じ値を返す能力。`None` はどの鍵にも答えない。
@@ -38315,6 +38413,7 @@ mod wgsl_input_tests {
                 facts: WgslKernelFacts {
                     buffers: Box::new([buffer(0, 4, 4), buffer(2, 4, 4)]),
                     workgroup_size: [4, 1, 1],
+                    skips_threads_outside: false,
                 },
             }
         );
@@ -38550,6 +38649,31 @@ mod wgsl_input_tests {
         }
     }
 
+    // TASK-2070 のポインタ。
+    /// 総数の外のスレッドが戻る印は、変換の口の返した値がそのまま事実に入る。core の変換の出力は、選択によらず印を持つ。
+    #[test]
+    fn the_mark_of_skipped_threads_comes_from_the_translation() {
+        fn marked(
+            _: &ValidatedCompute,
+            _: bool,
+        ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+            Ok(__BackendThreadBoundedCudaC {
+                skips_threads_outside: true,
+                ..unmarked(CUDA_C, "k")
+            })
+        }
+        for (translator, bounds_checks, expected) in [
+            (translate as WgslToCudaC, true, false),
+            (marked, true, true),
+            (translate_to_cuda_c, true, true),
+            (translate_to_cuda_c, false, true),
+        ] {
+            let input = with_checks(SOURCE, bounds_checks, true);
+            let translated = run_input(Some(translator), &input, &[2, 0], Some(1024)).unwrap();
+            assert_eq!(translated.facts.skips_threads_outside, expected);
+        }
+    }
+
     /// device の要る投入の試験の入力は、検証を通り、番号 0 を仮引数にしない。
     #[test]
     fn the_dispatch_input_passes_only_its_two_buffers() {
@@ -38567,6 +38691,7 @@ mod wgsl_input_tests {
             WgslKernelFacts {
                 buffers: Box::new([buffer(2, 4, 4), buffer(3, 4, 4)]),
                 workgroup_size: [4, 1, 1],
+                skips_threads_outside: false,
             }
         );
         let binding = |slot: u32| DispatchBufferArg {
@@ -38695,6 +38820,7 @@ mod wgsl_input_tests {
             WgslKernelFacts {
                 buffers: Box::new([buffer(1, 48, 16), buffer(3, 28, 4), buffer(5, 32, 16)]),
                 workgroup_size: [2, 3, 4],
+                skips_threads_outside: false,
             }
         );
         assert_eq!(translated.facts.buffer_slots(), [1, 3, 5]);
@@ -38729,6 +38855,7 @@ mod wgsl_input_tests {
         let facts = WgslKernelFacts {
             buffers: Box::new([buffer(1, 32, 16), buffer(4, 4, 4)]),
             workgroup_size: [2, 3, 4],
+            skips_threads_outside: false,
         };
         let args = bindings.map(|(slot, buffer_len, offset)| DispatchBufferArg {
             slot,
@@ -38829,6 +38956,7 @@ mod wgsl_input_tests {
         let facts = |align| WgslKernelFacts {
             buffers: Box::new([buffer(1, 4, align)]),
             workgroup_size: [1, 1, 1],
+            skips_threads_outside: false,
         };
         let pointer = RecordedArg::Buffer {
             slot: 1,
@@ -39121,7 +39249,9 @@ mod wgsl_input_tests {
 /// WGSL の入力の入口の、device の要る試験。
 #[cfg(test)]
 mod wgsl_input_device_tests {
-    use super::wgsl_input_tests::{DISPATCH_CUDA_C, DISPATCH_WGSL, translate_to_dispatch_source};
+    use super::wgsl_input_tests::{
+        DISPATCH_CUDA_C, DISPATCH_WGSL, translate_to_dispatch_source, unmarked,
+    };
     use super::*;
     use fandhe_silicon_core::execution::DType;
     use fandhe_silicon_core::feature_key::FEATURE_EXPERIMENTAL_MESH_SHADER;
@@ -39129,15 +39259,18 @@ mod wgsl_input_device_tests {
     const SOURCE: &str = "@group(0) @binding(0) var<storage, read_write> a: array<u32>;\n\
         @compute @workgroup_size(1) fn k() { a[0] = 1u; }";
 
-    fn fail_to_translate(_: &ValidatedCompute, _: bool) -> Result<(String, String), &'static str> {
+    fn fail_to_translate(
+        _: &ValidatedCompute,
+        _: bool,
+    ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
         Err("unsupported construct")
     }
 
     fn translate_to_broken_source(
         _: &ValidatedCompute,
         _: bool,
-    ) -> Result<(String, String), &'static str> {
-        Ok(("this is not CUDA C".to_string(), "k".to_string()))
+    ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+        Ok(unmarked("this is not CUDA C", "k"))
     }
 
     fn device() -> CudaDevice {
@@ -39389,7 +39522,9 @@ mod wgsl_input_device_tests {
 /// WGSL から作ったパイプラインを投入する、device の要る試験。
 #[cfg(all(test, feature = "native-blocking-wait"))]
 mod wgsl_dispatch_device_tests {
-    use super::wgsl_input_tests::{DISPATCH_SLOTS, DISPATCH_WGSL, translate_to_dispatch_source};
+    use super::wgsl_input_tests::{
+        DISPATCH_SLOTS, DISPATCH_WGSL, translate_to_dispatch_source, unmarked,
+    };
     use super::*;
     use fandhe_silicon_core::execution::DType;
     use std::sync::mpsc;
@@ -39578,32 +39713,44 @@ mod wgsl_dispatch_device_tests {
     fn translate_to_length_writer(
         _: &ValidatedCompute,
         _: bool,
-    ) -> Result<(String, String), &'static str> {
-        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes, unsigned long long, unsigned long long, unsigned long long) { if (blockIdx.x == 0 && threadIdx.x == 0 && a_bytes >= 16ull) { unsigned long long* out = (unsigned long long*)a; out[0] = a_bytes; out[1] = b_bytes; } }".to_string(), "k".to_string()))
+    ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+        Ok(unmarked(
+            "extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes, unsigned long long, unsigned long long, unsigned long long) { if (blockIdx.x == 0 && threadIdx.x == 0 && a_bytes >= 16ull) { unsigned long long* out = (unsigned long long*)a; out[0] = a_bytes; out[1] = b_bytes; } }",
+            "k",
+        ))
     }
 
     /// 番号 2 の先頭の 24 バイトに、受け取った 3 つの総数を書くカーネル。長さが 24 より小さければ何も書かない。
     fn translate_to_total_writer(
         _: &ValidatedCompute,
         _: bool,
-    ) -> Result<(String, String), &'static str> {
-        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int*, unsigned long long a_bytes, unsigned long long, unsigned long long gx, unsigned long long gy, unsigned long long gz) { if (blockIdx.x == 0 && blockIdx.y == 0 && blockIdx.z == 0 && threadIdx.x == 0 && threadIdx.y == 0 && threadIdx.z == 0 && a_bytes >= 24ull) { unsigned long long* out = (unsigned long long*)a; out[0] = gx; out[1] = gy; out[2] = gz; } }".to_string(), "k".to_string()))
+    ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+        Ok(unmarked(
+            "extern \"C\" __global__ void k(unsigned int* a, const unsigned int*, unsigned long long a_bytes, unsigned long long, unsigned long long gx, unsigned long long gy, unsigned long long gz) { if (blockIdx.x == 0 && blockIdx.y == 0 && blockIdx.z == 0 && threadIdx.x == 0 && threadIdx.y == 0 && threadIdx.z == 0 && a_bytes >= 24ull) { unsigned long long* out = (unsigned long long*)a; out[0] = gx; out[1] = gy; out[2] = gz; } }",
+            "k",
+        ))
     }
 
     /// 長さも総数も仮引数に持たないカーネル。
     fn translate_without_lengths(
         _: &ValidatedCompute,
         _: bool,
-    ) -> Result<(String, String), &'static str> {
-        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b) { a[0] = b[0]; }".to_string(), "k".to_string()))
+    ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+        Ok(unmarked(
+            "extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b) { a[0] = b[0]; }",
+            "k",
+        ))
     }
 
     /// 総数だけを仮引数に持たないカーネル。
     fn translate_without_totals(
         _: &ValidatedCompute,
         _: bool,
-    ) -> Result<(String, String), &'static str> {
-        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long, unsigned long long) { a[0] = b[0]; }".to_string(), "k".to_string()))
+    ) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+        Ok(unmarked(
+            "extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long, unsigned long long) { a[0] = b[0]; }",
+            "k",
+        ))
     }
 
     // TASK-2070 のポインタ。

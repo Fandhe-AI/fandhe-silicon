@@ -1,4 +1,4 @@
-//! グループの数をバッファから読む dispatch の、記録の値・照らし・読み戻し（TASK-807 のポインタ）。
+//! dispatch のグループの数の持ち方と、グループの数をバッファから読む dispatch の照らし・読み戻し（TASK-807・TASK-2070 のポインタ）。
 //!
 //! 呼び出し元は、記録の時点の `dispatch_indirect_ex`・`record_dispatch` と、投入の時の `issue_event`・`launch_transfers`。
 
@@ -20,6 +20,8 @@ pub(super) const OP: &str = "dispatch_indirect_ex";
 pub(super) enum LaunchGrid {
     /// 記録の時点に決まった値。
     Direct([u32; 3]),
+    /// スレッドの総数 `threads` と、それを軸ごとに切り上げたグループの数。カーネルには `threads` を渡す。
+    Threads { groups: [u32; 3], threads: [u32; 3] },
     /// 投入の中で、この件を積む直前に読むバッファと開始位置（バイト）。
     Indirect { buffer: RecordedBuffer, offset: u64 },
 }
@@ -28,7 +30,7 @@ impl LaunchGrid {
     /// グループの数を読むバッファ。
     pub(super) fn buffer(&self) -> Option<RecordedBuffer> {
         match self {
-            Self::Direct(_) => None,
+            Self::Direct(_) | Self::Threads { .. } => None,
             Self::Indirect { buffer, .. } => Some(*buffer),
         }
     }
@@ -47,6 +49,8 @@ pub(super) enum DispatchSize<'a> {
         dims: [u32; 3],
         attributes: &'a LaunchAttributes,
     },
+    /// スレッドの総数と、それを軸ごとに切り上げたグループの数。
+    Threads { groups: [u32; 3], threads: [u32; 3] },
     Indirect {
         buffer: &'a BufferHandle,
         offset: u64,
@@ -58,6 +62,10 @@ impl DispatchSize<'_> {
     pub(super) fn recorded(&self) -> LaunchGrid {
         match self {
             Self::Direct { dims, .. } => LaunchGrid::Direct(*dims),
+            Self::Threads { groups, threads } => LaunchGrid::Threads {
+                groups: *groups,
+                threads: *threads,
+            },
             Self::Indirect { buffer, offset } => LaunchGrid::Indirect {
                 buffer: RecordedBuffer {
                     buffer_id: buffer.__backend_id(),
