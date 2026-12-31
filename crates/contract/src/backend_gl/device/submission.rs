@@ -479,6 +479,12 @@ impl GlDevice {
                 ref ranges,
                 groups,
             } => return self.run_dispatch(gl, pipeline, ranges, groups),
+            Command::DispatchIndirect {
+                pipeline,
+                ref ranges,
+                buffer,
+                offset,
+            } => return self.run_dispatch_indirect(gl, pipeline, ranges, buffer, offset),
             Command::Use(_) => {}
             #[cfg(test)]
             Command::Numbered(_) => {}

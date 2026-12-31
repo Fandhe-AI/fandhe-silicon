@@ -68,9 +68,14 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_gl/device/compute_dispatch.rs",
         source: include_str!("../src/backend_gl/device/compute_dispatch.rs"),
         expected: UnsafeCounts {
-            block: 1,
+            block: 2,
             ..UnsafeCounts::ZERO
         },
+    },
+    ExpectedFile {
+        path: "src/backend_gl/device/compute_dispatch/tests/indirect.rs",
+        source: include_str!("../src/backend_gl/device/compute_dispatch/tests/indirect.rs"),
+        expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
         path: "src/backend_gl/device/compute_pipelines.rs",
@@ -86,6 +91,14 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_gl/device/compute_shaders.rs",
         source: include_str!("../src/backend_gl/device/compute_shaders.rs"),
         expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/device/indirect_dispatch.rs",
+        source: include_str!("../src/backend_gl/device/indirect_dispatch.rs"),
+        expected: UnsafeCounts {
+            block: 1,
+            ..UnsafeCounts::ZERO
+        },
     },
     ExpectedFile {
         path: "src/backend_gl/device/map_copy.rs",

@@ -32,7 +32,7 @@ GL の背後実装の context の順番と、device を開く処理・落とす�
 
 ## device を開く処理と片付け
 
-`crates/contract/src/backend_gl/device.rs` にある（TASK-2607 のポインタ）。`#![deny(unsafe_code)]`（`unsafe` を持つ子は `compute_dispatch` だけで、ほかの子は各自が `forbid` する）で、公開の項目を持たない。
+`crates/contract/src/backend_gl/device.rs` にある（TASK-2607 のポインタ）。`#![deny(unsafe_code)]`（`unsafe` を持つ子は `compute_dispatch` と `indirect_dispatch` だけで、ほかの子は各自が `forbid` する）で、公開の項目を持たない。
 context を current にする口（`MarkSource`）を製品の側で実装する型は `EglSource`（`egl.rs`）と `WglSource`（`wgl/system.rs`。Windows だけ）。利用者のビルドでは、束ねた instance の GL の部品から作る（[gl-egl-context](gl-egl-context.md) の「公開の instance からの到達」）。
 
 | 項目 | 事実 | 試験（`backend_gl::device::tests`） |
