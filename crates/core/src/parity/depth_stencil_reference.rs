@@ -665,6 +665,13 @@ mod tests {
     }
 
     #[test]
+    fn bias_clamp_applies_to_sum_of_terms() {
+        let bias = bias_state(1, 2.0, 9.0);
+        let actual = reference_depth_bias(&bias, [1.0; 3], 3.0, -4.0).unwrap();
+        assert_eq!(actual, range(8.0 + 2f64.powi(-23), 9.0));
+    }
+
+    #[test]
     fn bias_clamp_limits_by_sign() {
         for (slope_scale, clamp, min, max) in [
             (2.0, 9.0, 8.0, 9.0),
