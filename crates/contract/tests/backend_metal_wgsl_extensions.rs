@@ -289,6 +289,26 @@ fn requires_names_are_accepted_or_refused() {
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
 
+// TASK-153: 言語機能の答えは、同じ device の `requires` の受理と拒否に一致する。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn the_language_features_match_create_pipeline() {
+    let device = new_device();
+    let device = device.as_ref();
+    let compute = compute_ops(device);
+    let features = device.wgsl_language_features();
+    assert_eq!(features, REQUIRES_ACCEPTED);
+    let mut mismatches = Vec::new();
+    for name in REQUIRES_ACCEPTED.iter().chain(&REQUIRES_REFUSED) {
+        let result = create(compute, &requires_source(name), vec![]);
+        println!("name={name} result={}", describe_result(&result));
+        if result.is_ok() != features.contains(name) {
+            mismatches.push(format!("{name}: {result:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
+}
+
 // TASK-1639: 同じ入力は、同じ問合せの値と同じ結果になる。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]

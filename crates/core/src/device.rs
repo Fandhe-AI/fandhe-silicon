@@ -34,7 +34,7 @@ use crate::capability::{BackendKind, Capabilities};
 use crate::error::{CompletionStateEx, ContractError};
 use crate::execution::{CommandQueue, QueueDescriptor};
 use crate::memory::MemoryOps;
-use crate::pipeline_input_kind::PipelineInputKinds;
+use crate::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 
 /// device の要求。背後実装・プロファイル・所有形態の 3 つだけを持つ。
 #[derive(Debug)]
@@ -163,6 +163,17 @@ impl RegistryEntryId {
     }
 }
 
+/// WGSL の言語機能の名前の表（唯一の定義）。`Device::wgsl_language_features` と、
+/// feature `wgsl` の裏の `wgsl` module（`requires` の名前の照らし）が同じ表を引く。
+pub(crate) mod language_features {
+    /// 受け付ける `requires` の名前（3 件）。
+    pub const REQUIRES_NAMES: [&str; 3] = [
+        "readonly_and_readwrite_storage_textures",
+        "packed_4x8_integer_dot_product",
+        "pointer_composite_access",
+    ];
+}
+
 /// 背後実装が実装する device の口。
 ///
 /// 上と下-2 は `DeviceProvider::request` で `Box<dyn Device>` を得て、能力の問合せ（`Capabilities`）と
@@ -196,6 +207,31 @@ pub trait Device: Capabilities + Any {
         match self.compute() {
             Some(_) => crate::pipeline_input_kind::accepted_pipeline_inputs(self.backend()),
             None => PipelineInputKinds::new(),
+        }
+    }
+
+    /// WGSL の `requires` で受け付ける言語機能の名前を返す。失敗しない。
+    ///
+    /// 既定は、`accepted_pipeline_inputs` に `Wgsl` が在れば 3 つの名前、無ければ空。
+    /// `Wgsl` 以外の種類だけを含むときも空。名前は `wgsl::REQUIRES_NAMES`（feature `wgsl`）と同じ表で、
+    /// この口の答えは feature `wgsl` の有無で変わらない。受け付けない名前の一覧は返さない。
+    /// ほかの device を包む型は、中の device の値を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::device::Device;
+    ///
+    /// fn supports(device: &dyn Device, name: &str) -> bool {
+    ///     device.wgsl_language_features().contains(&name)
+    /// }
+    /// ```
+    fn wgsl_language_features(&self) -> &'static [&'static str] {
+        if self
+            .accepted_pipeline_inputs()
+            .contains(PipelineInputKind::Wgsl)
+        {
+            &language_features::REQUIRES_NAMES
+        } else {
+            &[]
         }
     }
 

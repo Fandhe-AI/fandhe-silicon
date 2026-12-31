@@ -64,6 +64,8 @@ private spec 側の記録に従う（ポインタのみ）。
 
 中身の検査の成否は含まない。呼び出しの前後で値は変わらない。
 
+`Device::wgsl_language_features` は、この集合に `Wgsl` が在るかで答えを決める（[wgsl-extensions](./wgsl-extensions.md)）。
+
 ## device の問合せの試験
 
 所在は `crates/core/tests/pipeline_input_gate.rs`（`test-support` の feature が要る）。試験用の device は、関門を `create_pipeline` の最初に呼び、通ったときだけ下の層の呼び出しを数える。
