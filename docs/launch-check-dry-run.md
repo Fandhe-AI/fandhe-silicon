@@ -190,7 +190,20 @@ CUDA の `dispatch_threads_ex` は、次の順で照らす。拒否は記録先�
 | `an_indirect_dispatch_runs_every_thread_of_a_translated_kernel`・`a_cluster_launch_runs_every_thread_of_a_translated_kernel` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 軸ごとに総数の違う WGSL を、グループの数をバッファから読む dispatch と cluster の大きさを付けた起動で走らせ、各スレッドが自分の番号の語に 1 回ずつ書く。cluster を受けない device では断られることだけを照らし、その旨を出力に 1 行出す。device が要るので `#[ignore]` |
 | `a_remainder_on_one_axis_runs_only_the_threads_inside`・`a_remainder_on_every_axis_runs_only_the_threads_inside`・`a_thread_grid_within_one_group_runs_only_the_threads_inside` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 倍数でない総数（1 軸ずつ・全部の軸・1 スレッドだけ・1 グループより小さい）で、総数の中のスレッドだけが 1 回ずつ書く。語は切り上げた範囲のスレッドごとに 1 つで、総数の外の語は初めの値のまま。device が要るので `#[ignore]` |
 | `the_numbering_cases_have_the_named_remainders`・`every_launched_thread_has_its_own_word`・`a_wrong_return_condition_changes_the_expected_words` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 上の試験の総数の表と期待の語。戻る条件の取り違え（軸の入れ替え・1 軸の抜け・`>=` と `>`）は、全部の軸に余りのある総数で必ず期待の語と食い違う。device に触らない |
+| `the_extra_threads_and_the_launch_times_are_printed` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 余分に走るスレッドの数と、起動の時間を 1 行で出す（下）。照らすのは、書いた語と、戻る行の無いカーネルが倍数でない総数を断ることで、時間は照らさない。device が要るので `#[ignore]` |
+| `the_extra_threads_are_the_launched_ones_outside_the_grid`・`the_times_are_written_on_one_line`・`only_the_return_is_removed_for_the_timed_kernel` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 余分の数（0・1 軸・全部の軸・`u64` に収まらない積）、出力の行の形、比べるカーネルから除くのが戻る行だけであること。device に触らない |
 | `the_counting_wgsl_sources_are_translated` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 上の WGSL のソースが変換を通って印を持つ。device に触らない |
+
+`the_extra_threads_and_the_launch_times_are_printed` の行の欄は次のとおり。時間はどれもマイクロ秒で、`runs` 回の最小。`<名前>` は、倍数でない総数の `inside`、切り上げた総数の `rounded`、切り上げた総数を戻る行の無いカーネルで走らせた `no_return`。
+
+| 欄 | 値 |
+| -- | -- |
+| `threads`・`block` | 総数と 1 グループの大きさ |
+| `extra_threads` | 切り上げたグループの数と 1 グループの大きさの積から、総数の積を引いた数 |
+| `runs` | 測った回数 |
+| `<名前>_launch_us` | 記録と `submit` が戻るまで |
+| `<名前>_done_us` | 完了を待ち終えるまで |
+| `<名前>_gpu_us` | `gpu_timing` の終わりと始まりの差。取れなければ `unavailable` |
 
 dispatch を走らせる試験が単体試験の側にあるのは、`DISPATCH_EXECUTION_ENABLED` が単体試験のビルドだけで開くため。
 
@@ -217,6 +230,8 @@ cargo test -p fandhe-silicon-core --doc execution::pipeline_options
 cargo test -p fandhe-silicon-core --doc execution::dispatch_options
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --test backend_cuda_dispatch_threads -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension_device_tests -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib compute_extension_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib the_extra_threads_and_the_launch_times_are_printed -- --ignored --nocapture
 ```
 
 ## 確かめ（3/3）

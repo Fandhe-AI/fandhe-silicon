@@ -10,6 +10,7 @@ use fandhe_silicon_core::compute_extension::{
     DYNAMIC_SHARED_MEMORY_OPT_IN, LaunchAttributeKind, SHADER_CLOCK_DEVICE, SHADER_CLOCK_SUBGROUP,
     SUBGROUP_SIZE_CONTROL,
 };
+use std::time::{Duration, Instant};
 
 /// 渡された動的な共有メモリの末尾の 1 語に書き、読み戻して出力に置く。
 const LAST_WORD: &str = "extern \"C\" __global__ void last_word(unsigned int* out, unsigned int words) { extern __shared__ unsigned int scratch[]; if (threadIdx.x == 0) { scratch[words - 1] = 41u + blockIdx.x; out[blockIdx.x] = scratch[words - 1] + 1u; } }";
@@ -1401,6 +1402,165 @@ fn a_thread_grid_within_one_group_runs_only_the_threads_inside() {
     check_only_the_threads_inside_write(WITHIN_ONE_GROUP.to_vec());
 }
 
+/// 余分に走るスレッドの数。軸ごとに切り上げたグループの数と 1 グループの大きさの積から、総数の積を引く。
+/// 切り上げた範囲は軸ごとに 33 ビットに収まるので、`u128` では桁があふれない。
+fn extra_threads(threads: [u32; 3], block: [u32; 3]) -> u128 {
+    let groups = compute_extension::groups_from_threads(threads, block).expect("groups");
+    let launched: u128 = groups
+        .iter()
+        .zip(block)
+        .map(|(count, size)| u128::from(*count) * u128::from(size))
+        .product();
+    let inside: u128 = threads.iter().copied().map(u128::from).product();
+    launched - inside
+}
+
+/// 時間を出す試験の総数。全部の軸に余りがあり、切り上げた範囲は 256・128・64。
+const TIMED: Numbering = Numbering {
+    threads: [253, 125, 61],
+    block: [8, 8, 4],
+};
+
+/// 時間を測る回数。測る前に 1 回走らせる。
+const TIMED_RUNS: u32 = 5;
+
+/// 起動 1 件の時間。`launch` は `submit` が戻るまで、`done` は完了を待ち終えるまで、`gpu` は `gpu_timing` の差（取れなければ `None`）。
+#[derive(Debug, Clone, Copy)]
+struct LaunchTimes {
+    launch: Duration,
+    done: Duration,
+    gpu: Option<Duration>,
+}
+
+impl LaunchTimes {
+    /// 欄ごとの小さい方。`gpu` は、取れた方だけを見る。
+    fn min(self, other: Self) -> Self {
+        Self {
+            launch: self.launch.min(other.launch),
+            done: self.done.min(other.done),
+            gpu: self.gpu.into_iter().chain(other.gpu).min(),
+        }
+    }
+}
+
+/// `case` を 1 回起動し、完了を待って時間を取る。`gpu_timing` が時刻を持つのは、期限なしの待ちの後だけ。
+fn timed_launch(
+    d: &CudaDevice,
+    case: Numbering,
+    pipeline: &PipelineHandle,
+    data: &BufferHandle,
+) -> LaunchTimes {
+    let start = Instant::now();
+    let token = case.launch(d, pipeline, data);
+    let launch = start.elapsed();
+    d.wait_blocking(token, None).expect("wait");
+    let done = start.elapsed();
+    let gpu = match d.gpu_timing(token) {
+        GpuTiming::Available {
+            start_seconds,
+            end_seconds,
+        } => Duration::try_from_secs_f64(end_seconds - start_seconds).ok(),
+        _ => None,
+    };
+    LaunchTimes { launch, done, gpu }
+}
+
+/// 時間を出す試験の 1 行。時間はマイクロ秒で、GPU の時間が取れなければ `unavailable`。
+fn times_line(case: Numbering, runs: u32, times: &[(&str, LaunchTimes)]) -> String {
+    let us = |time: Duration| format!("{:.3}", time.as_secs_f64() * 1e6);
+    let mut line = format!(
+        "threads={:?} block={:?} extra_threads={} runs={runs}",
+        case.threads,
+        case.block,
+        extra_threads(case.threads, case.block)
+    );
+    for (label, times) in times {
+        let gpu = times.gpu.map_or_else(|| "unavailable".to_string(), us);
+        line.push_str(&format!(
+            " {label}_launch_us={} {label}_done_us={} {label}_gpu_us={gpu}",
+            us(times.launch),
+            us(times.done)
+        ));
+    }
+    line
+}
+
+/// core の変換の出力から、総数の外のスレッドが戻る行だけを除く変換の口。仮引数は変えず、印は偽にする。
+fn translate_without_the_return(
+    validated: &ValidatedCompute,
+    bounds_checks: bool,
+) -> Result<__BackendThreadBoundedCudaC, &'static str> {
+    let kernel = translate_to_cuda_c(validated, bounds_checks)?;
+    let (removed, kept): (Vec<&str>, Vec<&str>) = kernel
+        .source
+        .lines()
+        .partition(|line| line.starts_with("  if (") && line.ends_with(" >= g2) return;"));
+    if removed.len() != 1 {
+        return Err("the return of the threads outside is not one line");
+    }
+    Ok(__BackendThreadBoundedCudaC {
+        source: kept.join("\n") + "\n",
+        skips_threads_outside: false,
+        ..kernel
+    })
+}
+
+/// 余分に走るスレッドの数と時間を 1 行で出す。`inside` は `TIMED` の総数、`rounded` は切り上げた総数、`no_return` は切り上げた総数を
+/// 戻る行の無いカーネルで走らせた時間の、`TIMED_RUNS` 回の最小。照らすのは、書いた語と、戻る行の無いカーネルが `TIMED` の総数を断ることで、
+/// 時間は照らさない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_extra_threads_and_the_launch_times_are_printed() {
+    within(|| {
+        let mut d = device();
+        let rounded = Numbering {
+            threads: TIMED.launched(),
+            ..TIMED
+        };
+        let mut lines = Vec::new();
+        for (label, case, translator) in [
+            ("inside", TIMED, translate_to_cuda_c as WgslToCudaC),
+            ("rounded", rounded, translate_to_cuda_c),
+            ("no_return", rounded, translate_without_the_return),
+        ] {
+            d.wgsl_translator = Some(translator);
+            let (pipeline, data) = case.prepare(&d);
+            // 倍数でない総数は、戻る行のあるカーネルだけが受ける。測るパイプラインを取り違えていれば、ここで分かる。
+            let mut encoder = d.create_encoder();
+            let recorded = d.dispatch_threads_ex(
+                &mut encoder,
+                &pipeline,
+                &[Binding::new(0, &data, 0)],
+                &[],
+                TIMED.threads,
+                TIMED.block,
+                &[],
+            );
+            if label == "no_return" {
+                assert!(
+                    matches!(recorded, Err(ContractError::Unsupported { .. })),
+                    "{recorded:?}"
+                );
+            } else {
+                assert_eq!(recorded, Ok(()), "{label}");
+            }
+            drop(encoder);
+            timed_launch(&d, case, &pipeline, &data);
+            let times = (0..TIMED_RUNS)
+                .map(|_| timed_launch(&d, case, &pipeline, &data))
+                .reduce(LaunchTimes::min)
+                .expect("times");
+            let launches = TIMED_RUNS.checked_add(1).expect("launches");
+            assert!(
+                read_words(&d, &data) == case.expected(launches),
+                "{label}: unexpected words"
+            );
+            lines.push((label, times));
+        }
+        println!("{}", times_line(TIMED, TIMED_RUNS, &lines));
+    });
+}
+
 /// グループの数をバッファから読む dispatch でも、変換したカーネルの全スレッドが自分の番号の語に 1 回ずつ書く。
 /// 総数の軸が入れ替われば、どれかの軸の総数が小さくなり、書かないスレッドが出る。
 #[test]
@@ -1609,6 +1769,83 @@ fn a_wrong_return_condition_changes_the_expected_words() {
             assert!(differs(case, &blind), "{case:?} without {axis}");
         }
     }
+}
+
+/// 余分の数は、倍数の総数では 0、余りがあれば切り上げた積との差。`u64` に収まらない積でも正しい。番号の試験の表では、総数の外の語の数と合う。
+/// device に触らない。
+#[test]
+fn the_extra_threads_are_the_launched_ones_outside_the_grid() {
+    const MAX: u32 = u32::MAX;
+    for (threads, block, expected) in [
+        ([8, 6, 15], [4, 2, 3], 0),
+        ([MAX; 3], [1; 3], 0),
+        ([MAX; 3], [MAX; 3], 0),
+        ([5, 6, 9], [4, 2, 3], 162),
+        ([12, 5, 9], [4, 2, 3], 108),
+        ([12, 6, 7], [4, 2, 3], 144),
+        ([9, 5, 7], [4, 2, 3], 333),
+        ([1, 1, 1], [4, 2, 3], 23),
+        ([MAX, 1, 1], [2, 1, 1], 1),
+        ([MAX; 3], [2; 3], 55_340_232_208_243_752_961),
+        ([1; 3], [MAX; 3], 79_228_162_458_924_105_385_300_197_374),
+    ] {
+        let extra = extra_threads(threads, block);
+        assert_eq!(extra, expected, "{threads:?} {block:?}");
+    }
+    for case in remainders().into_iter().chain([WHOLE, TIMED]) {
+        let kept = case.initial().iter().filter(|w| **w == OUTSIDE).count();
+        let extra = extra_threads(case.threads, case.block);
+        assert_eq!(u128::try_from(kept), Ok(extra), "{case:?}");
+    }
+}
+
+/// 時間の行は、余分の数と、渡した順の時間を 1 行に持つ。GPU の時間は、取れた回があればその最小、無ければ `unavailable`。device に触らない。
+#[test]
+fn the_times_are_written_on_one_line() {
+    let times = |launch, done, gpu: Option<u64>| LaunchTimes {
+        launch: Duration::from_micros(launch),
+        done: Duration::from_micros(done),
+        gpu: gpu.map(Duration::from_nanos),
+    };
+    let fast = times(9, 30, Some(2500)).min(times(7, 40, None));
+    let missing = times(1, 2, None).min(times(3, 1, None));
+    assert_eq!(
+        times_line(EVERY_AXIS, 2, &[("a", fast), ("b", missing)]),
+        concat!(
+            "threads=[9, 5, 7] block=[4, 2, 3] extra_threads=333 runs=2",
+            " a_launch_us=7.000 a_done_us=30.000 a_gpu_us=2.500",
+            " b_launch_us=1.000 b_done_us=1.000 b_gpu_us=unavailable"
+        )
+    );
+}
+
+/// 戻る行を除く変換の口は、core の変換の出力の 1 行だけを除き、印を持たない。device に触らない。
+#[test]
+fn only_the_return_is_removed_for_the_timed_kernel() {
+    let translated = |translator: WgslToCudaC| {
+        translate_wgsl(
+            Some(translator),
+            &TIMED.wgsl(),
+            "k",
+            &WgslOptions::new(),
+            &BindingLayout::new(vec![0]),
+            &[],
+            &LimitCaps(Some(1024)),
+        )
+        .map(|(t, _)| t)
+        .expect("translation")
+    };
+    let with = translated(translate_to_cuda_c);
+    let without = translated(translate_without_the_return);
+    assert!(!without.facts.skips_threads_outside);
+    assert_eq!(without.function, with.function);
+    let removed = concat!(
+        "  if ((unsigned long long)blockIdx.x * blockDim.x + threadIdx.x >= g0",
+        " || (unsigned long long)blockIdx.y * blockDim.y + threadIdx.y >= g1",
+        " || (unsigned long long)blockIdx.z * blockDim.z + threadIdx.z >= g2) return;\n"
+    );
+    assert_eq!(with.cuda_c.matches(removed).count(), 1);
+    assert_eq!(without.cuda_c, with.cuda_c.replace(removed, ""));
 }
 
 /// 上の試験の WGSL は、検証と CUDA C への変換を通り、総数の外のスレッドが戻る印を持つ。device に触らない。
