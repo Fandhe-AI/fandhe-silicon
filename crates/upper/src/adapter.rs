@@ -41,15 +41,11 @@ impl<'a> UpperAdapter<'a> {
     }
 
     /// 契約の `info()` を 1 回呼び、返った借用をそのまま返す。借用は、包んだ adapter が生きる間使える。
-    ///
-    /// 値の無い欄は、契約が入れた `InfoValue::Unavailable`・`InfoValue::ReadFailed` のまま返る。
     pub fn info(&self) -> &'a AdapterInfo {
         self.adapter.info()
     }
 
     /// 契約の `query(feature)` を 1 回呼び、段階を値のまま返す。
-    ///
-    /// `S0` と `Unsupported` は別の値のまま返る。
     pub fn query(&self, feature: FeatureId) -> CapabilityLevel {
         self.adapter.query(feature)
     }
@@ -74,7 +70,7 @@ impl<'a> UpperAdapter<'a> {
         self.adapter.limits()
     }
 
-    /// 契約の `query_value(key)` を 1 回呼び、値のまま返す。`limits()` の値では補わない。
+    /// 契約の `query_value(key)` を 1 回呼び、値のまま返す。
     pub fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         self.adapter.query_value(key)
     }

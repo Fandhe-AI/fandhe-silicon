@@ -93,6 +93,61 @@ fn info_keeps_the_fields_without_a_source_unavailable() {
 }
 
 #[test]
+fn info_keeps_known_values_as_is() {
+    let mut expected = AdapterInfo::new(BackendKind::Cuda, DeviceType::DiscreteGpu);
+    expected.name = InfoValue::Known(" Example (1.2.3) ".into());
+    expected.vendor = InfoValue::Known(1);
+    expected.device = InfoValue::Known(0);
+    expected.device_pci_bus_id = InfoValue::Known("0000:01:00.0".into());
+    expected.driver = InfoValue::Known(String::new());
+    expected.driver_info = InfoValue::Known("2".into());
+    expected.subgroup_min_size = InfoValue::Known(3);
+    expected.subgroup_max_size = InfoValue::Known(4);
+    expected.transient_saves_memory = InfoValue::Known(false);
+
+    let lower = InfoAdapter::new(expected.clone());
+    assert_eq!(*UpperAdapter::new(&lower).info(), expected);
+}
+
+#[test]
+fn info_keeps_the_reason_a_value_is_missing() {
+    fn failed<T>(op: &'static str) -> InfoValue<T> {
+        InfoValue::ReadFailed {
+            op,
+            detail: format!("{op}: code 3"),
+        }
+    }
+    const HIDDEN: UnavailableReason = UnavailableReason::NotExposed;
+
+    let mut unexposed = AdapterInfo::new(BackendKind::Metal, DeviceType::IntegratedGpu);
+    unexposed.name = InfoValue::Unavailable(HIDDEN);
+    unexposed.vendor = InfoValue::Unavailable(HIDDEN);
+    unexposed.device = InfoValue::Unavailable(HIDDEN);
+    unexposed.device_pci_bus_id = InfoValue::Unavailable(HIDDEN);
+    unexposed.driver = InfoValue::Unavailable(HIDDEN);
+    unexposed.driver_info = InfoValue::Unavailable(HIDDEN);
+    unexposed.subgroup_min_size = InfoValue::Unavailable(HIDDEN);
+    unexposed.subgroup_max_size = InfoValue::Unavailable(HIDDEN);
+    unexposed.transient_saves_memory = InfoValue::Unavailable(HIDDEN);
+
+    let mut unread = AdapterInfo::new(BackendKind::Metal, DeviceType::IntegratedGpu);
+    unread.name = failed("name");
+    unread.vendor = failed("vendor");
+    unread.device = failed("device");
+    unread.device_pci_bus_id = failed("device_pci_bus_id");
+    unread.driver = failed("driver");
+    unread.driver_info = failed("driver_info");
+    unread.subgroup_min_size = failed("subgroup_min_size");
+    unread.subgroup_max_size = failed("subgroup_max_size");
+    unread.transient_saves_memory = failed("transient_saves_memory");
+
+    for expected in [unexposed, unread] {
+        let lower = InfoAdapter::new(expected.clone());
+        assert_eq!(*UpperAdapter::new(&lower).info(), expected);
+    }
+}
+
+#[test]
 fn boxed_adapter_can_be_wrapped() {
     let boxed: Box<dyn Adapter> = Box::new(InfoAdapter::new(AdapterInfo::new(
         BackendKind::Vulkan,

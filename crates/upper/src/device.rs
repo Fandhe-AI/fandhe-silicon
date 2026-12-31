@@ -149,8 +149,6 @@ impl<'d> UpperDevice<'d> {
 
     /// 契約の `query(feature)` を 1 回呼び、段階を値のまま返す。
     ///
-    /// `S0` と `Unsupported` は別の値のまま返る。
-    ///
     /// ```
     /// use fandhe_silicon_core::capability::{CapabilityLevel, FeatureId};
     /// use fandhe_silicon_core::error::UnsupportedReason;
@@ -187,7 +185,7 @@ impl<'d> UpperDevice<'d> {
         self.device.limits()
     }
 
-    /// 契約の `query_value(key)` を 1 回呼び、値のまま返す。`limits()` の値では補わない。
+    /// 契約の `query_value(key)` を 1 回呼び、値のまま返す。
     pub fn query_value(&self, key: ValueKey) -> LimitValueQuery {
         self.device.query_value(key)
     }
