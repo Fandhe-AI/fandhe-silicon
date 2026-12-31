@@ -66,11 +66,13 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 答えの材料 | device を作るときに 1 回だけ読む `CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK` と `CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN`。読み取りの失敗は device の作成を失敗させない |
-| `cap:DYNAMIC_SHARED_MEMORY_OPT_IN` | compute capability が 7.5 より低い device は、2 つの値の大小と読み取りの可否によらず `Unsupported`（`NotSupported`・`RuntimeApi`）。7.5 以上では、後者が前者より大きければ `S2`（`RuntimeApi`）、同じなら `Unsupported`（`NotSupported`・`RuntimeApi`）、読めなければ `S0` |
+| 答えの材料 | device を作るときに 1 回だけ読む `CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK` と `CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN`。前者を読めないか 0 以下なら、属性の名前を入れた `DeviceUnavailable` で device の作成を断る。後者を読めないか、0 以下か、前者より小さければ、後者だけを読めていない扱いにし、作成は断らない |
+| `cap:DYNAMIC_SHARED_MEMORY_OPT_IN` | compute capability が 7.5 より低い device は、2 つの値の大小と読み取りの可否によらず `Unsupported`（`NotSupported`・`RuntimeApi`）。7.5 以上では、後者が前者より大きければ `S2`（`RuntimeApi`）、同じなら `Unsupported`（`NotSupported`・`RuntimeApi`）、後者を読めていなければ `S0` |
 | device の値 | 鍵が `S2` のときだけ、`max_opt_in_dynamic_shared_memory_bytes` に後者の値 |
-| 宣言つきの作成 | 宣言が上限を超えれば、カーネルのコンパイルの前に `InvalidArgument`。関数の取得の後に、関数が静的に使う量を引いた上限に照らし直し、通れば `CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES` を 1 回設定する（0 バイトの宣言では設定しない） |
-| dispatch | `ThreadgroupMemory` の合計がパイプラインの上限を超えれば、記録の前に `InvalidArgument`。宣言しないパイプラインの上限は、既定の上限から静的な量を引いた値。上限か静的な量を読めていなければ照らさない |
+| 宣言つきの作成 | 宣言が後者を超えれば、カーネルのコンパイルの前に `InvalidArgument`。関数の取得の後に、関数が静的に使う量を引いた上限に照らし直し、通れば `CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES` を 1 回設定する（0 バイトの宣言では設定しない） |
+| dispatch | `ThreadgroupMemory` の合計がパイプラインの上限を超えれば、記録の前に `InvalidArgument`。宣言しないパイプラインの上限は、前者から静的な量を引いた値 |
+| dispatch（静的な量を読めていない） | 宣言しないパイプラインの作成は断らず、動的な共有メモリを 1 バイトでも求めれば、記録の前に `InvalidArgument`。求めない dispatch は受ける |
+| dispatch（静的な量だけで前者を超える） | 宣言しないパイプラインと 0 バイトを宣言したパイプラインでは、作成は断らず、どの dispatch も記録の前に `InvalidArgument`。1 バイト以上の宣言は後者から静的な量を引いた値に照らすので、前者を超えていても残りに収まれば受ける |
 
 - 部品は `crates/contract/src/backend_cuda/compute_extension.rs`、device の要る試験は同じ置き場の `compute_extension_device_tests.rs`
 - レジスタを共有メモリへ逃がす指定（`.pragma "enable_smem_spilling"`）はカーネルの本文に書く。本文はキャッシュキーの材料なので、有無でキーが変わる

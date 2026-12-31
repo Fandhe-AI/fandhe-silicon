@@ -1108,6 +1108,11 @@ fn open_device_with(
                 _ => Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Z,
             })
         })?;
+        // 宣言つきの上限の読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
+        let shared_memory = compute_extension::read_shared_memory_limits(
+            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
+            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN),
+        )?;
         let nvrtc_version = nvrtc();
         // 読み取りの失敗は device の作成を失敗させず、その機能の値だけを `S0` にする。
         let can_map_host_memory =
@@ -1128,11 +1133,6 @@ fn open_device_with(
         // 読めなければ、`Unified` の置き場の確保を `BackendFailure` にする。
         let managed_memory = flag_of(ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY).ok());
         let concurrent_managed_access = flag_of(concurrent_access);
-        // 読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
-        let shared_memory = compute_extension::shared_memory_limits_of(
-            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
-            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN),
-        );
         #[cfg(feature = "ext-interop")]
         let physical_gpu_id = read_physical_gpu_id(|| ctx.uuid().map(|u| u.bytes))?;
         let stream = ctx.new_stream().map_err(|e| {
@@ -5916,8 +5916,8 @@ struct PipelineEntry {
     origin: PipelineOrigin,
     /// `Wgsl` から作ったものだけ `Some`。投入の記録で照らす。
     wgsl: Option<WgslKernelFacts>,
-    /// 1 回の dispatch が渡せる動的な共有メモリの上限（バイト）。`None` なら照らさない。
-    dynamic_memory_limit: Option<u64>,
+    /// 1 回の dispatch が渡せる動的な共有メモリの上限。
+    dynamic_memory_limit: compute_extension::DynamicMemoryLimit,
     /// 作成の時に読んだ、1 グループの最大のスレッド数。
     max_threads: u32,
 }
@@ -11160,7 +11160,7 @@ impl CudaDevice {
         &self,
         function: &CudaFunction,
         declared: Option<u64>,
-    ) -> Result<Option<u64>, ContractError> {
+    ) -> Result<compute_extension::DynamicMemoryLimit, ContractError> {
         const OP: &str = "cuFuncSetAttribute";
         let limit = compute_extension::dynamic_memory_limit(
             declared,
@@ -11278,7 +11278,7 @@ impl CudaDevice {
     /// `Wgsl` から作ったパイプラインだけスレッド数・共有メモリ・束縛の整列と大きさ（`check_dispatch_record`・`check_wgsl_dispatch`）、
     /// 1 グループのスレッド数の積とパイプラインの最大（`check_threads_per_group`）、
     /// 1 グループの大きさの 0 と device の上限（`check_threadgroup_size`）、
-    /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`）、最後にパイプラインの印が持つ能力の要求の当て直し
+    /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`。静的な量を読めていないパイプラインと、静的な量だけで既定の上限を超えるパイプラインも照らす）、最後にパイプラインの印が持つ能力の要求の当て直し
     /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
     /// `size` がバッファを指すときは、その存在（device・世代・表・大きさ）を束縛の存在の後に、用途（`INDIRECT`）を束縛の用途の後に照らし、
     /// グループの数は読まずに記録する。属性の組が空でなければ、最後に属性の値をパイプラインの値に照らし、組の写しを記録に持たせる。
@@ -33963,17 +33963,10 @@ mod capability_list_tests {
     fn extension_keys_without_support_have_no_extension_row() {
         use super::compute_extension::{ExtensionSnapshot, SharedMemoryLimits, extension_query};
 
-        let limits = [
-            None,
-            Some(SharedMemoryLimits {
-                default_bytes: 49_152,
-                opt_in_bytes: 101_376,
-            }),
-            Some(SharedMemoryLimits {
-                default_bytes: 49_152,
-                opt_in_bytes: 49_152,
-            }),
-        ];
+        let limits = [None, Some(101_376), Some(49_152)].map(|opt_in_bytes| SharedMemoryLimits {
+            default_bytes: 49_152,
+            opt_in_bytes,
+        });
         for snapshot in snapshots() {
             for shared_memory in limits {
                 let extension = ExtensionSnapshot {
