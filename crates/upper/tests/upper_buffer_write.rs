@@ -49,6 +49,17 @@ fn lines(path: &std::path::Path, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// 記録の中の `name` の行がちょうど 1 つで、結果の語 `outcome` と `fields` を持つこと。
+fn assert_one_call(path: &std::path::Path, name: &str, outcome: &str, fields: &[&str]) {
+    let calls = lines(path, name);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let words: Vec<&str> = calls[0].split(' ').collect();
+    assert_eq!(words[1], outcome, "{words:?}");
+    for field in fields {
+        assert!(words.contains(field), "{words:?}");
+    }
+}
+
 fn create(dev: &dyn Device, byte_len: u64, usage: BufferUsage) -> Buffer {
     UpperDevice::new(dev)
         .create_buffer(byte_len, usage)
@@ -59,7 +70,7 @@ fn write(dev: &dyn Device, b: &Buffer, offset: u64, data: &[u8]) -> Result<(), C
     UpperDevice::new(dev).queue().write_buffer(b, offset, data)
 }
 
-/// コールバックが 1 回呼ばれることを確かめて、その結果を返す。
+/// `map_write_async` を呼び、コールバックが呼ばれることを確かめて結果を返す（2 回の呼び出しは `FnOnce` の型が防ぐ）。
 fn map_write_async(
     dev: &dyn Device,
     b: &Buffer,
@@ -73,9 +84,7 @@ fn map_write_async(
         len,
         Box::new(move |result| tx.send(result).unwrap()),
     );
-    let result = rx.recv_timeout(Duration::from_secs(10)).expect("callback");
-    assert!(rx.try_recv().is_err(), "callback ran twice");
-    result
+    rx.recv_timeout(Duration::from_secs(10)).expect("callback")
 }
 
 fn contents(dev: &dyn Device, b: &Buffer, len: u64) -> Vec<u8> {
@@ -98,13 +107,12 @@ fn map_write_async_maps_in_the_write_direction_and_unmap_releases() {
 
     map_write_async(&*dev, &buffer, 8, 16).unwrap();
 
-    let calls = lines(&path, "memory.map_async");
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    let words: Vec<&str> = calls[0].split(' ').collect();
-    assert_eq!(words[1], "ok", "{words:?}");
-    for field in ["write=1", "offset=8", "bytes=16"] {
-        assert!(words.contains(&field), "{words:?}");
-    }
+    assert_one_call(
+        &path,
+        "memory.map_async",
+        "ok",
+        &["write=1", "offset=8", "bytes=16"],
+    );
 
     let mapped = write(&*dev, &buffer, 0, &[1; 4]);
     assert!(
@@ -113,48 +121,66 @@ fn map_write_async_maps_in_the_write_direction_and_unmap_releases() {
     );
 
     buffer.unmap(&UpperDevice::new(&*dev)).unwrap();
-    let calls = lines(&path, "memory.unmap");
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert_eq!(calls[0].split(' ').nth(1), Some("ok"), "{calls:?}");
+    assert_one_call(&path, "memory.unmap", "ok", &[]);
 
     write(&*dev, &buffer, 0, &[1; 4]).unwrap();
 }
 
 #[test]
 fn map_write_async_returns_the_contract_error_as_is() {
-    let (dev, _path) = traced("map-err");
-    let buffer = create(&*dev, 32, BufferUsage::MAP_WRITE);
+    // 2 つ目は終端が `u64` であふれる範囲。
+    for (name, offset, len) in [
+        ("map-err-end", 24, 16),
+        ("map-err-overflow", u64::MAX - 7, 16),
+    ] {
+        let (dev, path) = traced(name);
+        let buffer = create(&*dev, 32, BufferUsage::MAP_WRITE);
 
-    let upper = map_write_async(&*dev, &buffer, 24, 16).expect_err("out of range");
+        let upper = map_write_async(&*dev, &buffer, offset, len).expect_err("out of range");
 
-    let (tx, rx) = mpsc::channel();
-    dev.memory().map_async(
-        buffer.handle(),
-        MapMode::Write,
-        24,
-        16,
-        Box::new(move |result| tx.send(result).unwrap()),
-    );
-    let direct = rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("callback")
-        .expect_err("out of range");
-    assert_eq!(upper, direct);
-    assert!(
-        matches!(upper, ContractError::InvalidArgument(_)),
-        "{upper:?}"
-    );
+        // 直の呼び出しも記録に載るので、その前に行を数える。
+        assert_one_call(
+            &path,
+            "memory.map_async",
+            "InvalidArgument",
+            &[
+                "write=1",
+                &format!("offset={offset}"),
+                &format!("bytes={len}"),
+            ],
+        );
+
+        let (tx, rx) = mpsc::channel();
+        dev.memory().map_async(
+            buffer.handle(),
+            MapMode::Write,
+            offset,
+            len,
+            Box::new(move |result| tx.send(result).unwrap()),
+        );
+        let direct = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("callback")
+            .expect_err("out of range");
+        assert_eq!(upper, direct);
+        assert!(
+            matches!(upper, ContractError::InvalidArgument(_)),
+            "{upper:?}"
+        );
+    }
 }
 
 #[test]
 fn unmap_returns_the_contract_error_as_is() {
-    let (dev, _path) = traced("unmap-err");
+    let (dev, path) = traced("unmap-err");
     let other = stub();
     let mut buffer = create(&other, 32, BufferUsage::MAP_WRITE);
 
     let upper = buffer
         .unmap(&UpperDevice::new(&*dev))
         .expect_err("foreign buffer");
+    // 直の呼び出しも記録に載るので、その前に行を数える。
+    assert_one_call(&path, "memory.unmap", "DeviceMismatch", &[]);
     let direct = dev
         .memory()
         .unmap(buffer.handle_mut())
@@ -173,13 +199,7 @@ fn write_buffer_passes_the_offset_and_bytes_through() {
     expected[2..6].copy_from_slice(&[21, 22, 23, 24]);
     assert_eq!(contents(&*dev, &buffer, 8), expected);
 
-    let calls = lines(&path, "memory.upload");
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    let words: Vec<&str> = calls[0].split(' ').collect();
-    assert_eq!(words[1], "ok", "{words:?}");
-    for field in ["offset=2", "bytes=4"] {
-        assert!(words.contains(&field), "{words:?}");
-    }
+    assert_one_call(&path, "memory.upload", "ok", &["offset=2", "bytes=4"]);
     // 別の領域を確保せず、投入もしない。
     assert_eq!(lines(&path, "memory.allocate").len(), 1);
     assert!(lines(&path, "queue.submit").is_empty());
@@ -187,19 +207,31 @@ fn write_buffer_passes_the_offset_and_bytes_through() {
 
 #[test]
 fn write_buffer_returns_the_contract_error_as_is() {
-    let (dev, _path) = traced("write-err");
-    let buffer = create(&*dev, 8, BufferUsage::STORAGE);
-    let before = contents(&*dev, &buffer, 8);
+    // 2 つ目は終端が `u64` であふれる範囲。
+    for (name, offset) in [("write-err-end", 6), ("write-err-overflow", u64::MAX)] {
+        let (dev, path) = traced(name);
+        let buffer = create(&*dev, 8, BufferUsage::STORAGE);
+        let before = contents(&*dev, &buffer, 8);
 
-    let upper = write(&*dev, &buffer, 6, &[1; 4]).expect_err("out of range");
-    let direct = dev
-        .memory()
-        .upload(buffer.handle(), 6, &[1; 4])
-        .expect_err("out of range");
-    assert_eq!(upper, direct);
-    assert!(
-        matches!(upper, ContractError::InvalidArgument(_)),
-        "{upper:?}"
-    );
-    assert_eq!(contents(&*dev, &buffer, 8), before);
+        let upper = write(&*dev, &buffer, offset, &[1; 4]).expect_err("out of range");
+
+        // 直の呼び出しも記録に載るので、その前に行を数える。
+        assert_one_call(
+            &path,
+            "memory.upload",
+            "InvalidArgument",
+            &[&format!("offset={offset}"), "bytes=4"],
+        );
+
+        let direct = dev
+            .memory()
+            .upload(buffer.handle(), offset, &[1; 4])
+            .expect_err("out of range");
+        assert_eq!(upper, direct);
+        assert!(
+            matches!(upper, ContractError::InvalidArgument(_)),
+            "{upper:?}"
+        );
+        assert_eq!(contents(&*dev, &buffer, 8), before);
+    }
 }
