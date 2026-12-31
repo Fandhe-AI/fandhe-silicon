@@ -32110,8 +32110,8 @@ mod imp {
         ///
         /// 記述子の指定だけでは検証は有効にならない。利用する側が、プログラムの起動の前に
         /// `MTL_SHADER_VALIDATION=1` を付ける（基盤は読まず、書かない）。device を開くときに 1 回だけ試し、
-        /// 有効にならなければ鍵は `Unsupported` で、この作成も `Unsupported`。鍵が `S2` でも、ラベルを指定する
-        /// 設定などで個別に打ち消されたパイプラインは `BackendFailure` になる。
+        /// 有効にならなければ鍵は `Unsupported` で、この作成も `Unsupported`。鍵が `S2` でも、
+        /// 作ったパイプラインの検証が有効でなければ（設定で個別に打ち消されたときなど）`BackendFailure` になる。
         /// pipeline cache と binary archive は使わない。ほかの指定はロストの照らしの後 `Unsupported`。
         #[cfg(feature = "shader-validation")]
         fn create_pipeline_with_validation(

@@ -44,7 +44,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     - macOS 15 以降で Apple の GPU family の世代 6 以上の device は、開くときに検証を有効にした小さなパイプラインを 1 回作り、有効と読み戻せれば `S2`、そうでなければ `Unsupported`（理由 `NotSupported`）。試しに作る処理の失敗は、開くことを失敗にしない
     - `S2` になるには、利用する側がプログラムの起動の前に `MTL_SHADER_VALIDATION=1` を付ける。基盤はこの変数を読まず、書かない。`Unsupported` の device では、`Enabled` の作成も `Unsupported`
     - 指定したパイプラインにだけ効かせるには、Metal の説明のとおり `MTL_SHADER_VALIDATION_DEFAULT_STATE=none` も付ける
-    - `S2` でも、ラベルを指定する設定などで個別に打ち消されたパイプラインは、`Enabled` の作成が `BackendFailure`
+    - `S2` でも、作ったパイプラインの検証が有効でなければ（設定で個別に打ち消されたときなど）、`Enabled` の作成は `BackendFailure`
 - `Enabled` で作ったパイプラインを 1 つでも使う投入の結果（Metal）
     - Metal は検証の報告を command buffer の `Error` にせず、ログに残す。件はコマンドバッファの状態が完了になった後に入ることがあるので、確定の前に登録した完了の通知（`addCompletedHandler`）がログを読むまで、その投入は未完了と答える
     - 報告があれば失敗した投入になる。`wait_blocking` は `ValidationFailed`、`poll`・`poll_ex`・`on_complete`・読み戻しは `Error` で終わった投入と同じ扱い（読み戻しの `BackendFailure` の説明は同じ文）。引き継いで失敗した後の投入は `BackendFailure`。device は使い続けられ、検証の受け口と診断の口へは出さない
