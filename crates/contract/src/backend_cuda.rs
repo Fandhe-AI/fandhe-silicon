@@ -301,6 +301,9 @@ use fandhe_silicon_core::pipeline_compile_info::{
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKind;
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::shader_runtime_checks::{__backend_check_wgsl_options, WgslOptions};
+use fandhe_silicon_core::surface_extension_key::{
+    SURFACE_EXTENSION_KEYS, SurfaceExtensionState, surface_extension_query,
+};
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
@@ -1495,6 +1498,7 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// 範囲外のアクセスの 5 つの鍵も表を引かず、捕捉の値によらず `NO_API_QUERY` を返す（TASK-1591）。
 /// 常駐の 4 つの鍵も表を引かず、捕捉の値によらず `NO_API_QUERY` を返す（TASK-1826）。
 /// WGSL の言語機能の口の鍵も表を引かず、捕捉の値によらず `CUSTOM_PORT_AVAILABLE` を返す（TASK-153）。
+/// 表示の拡張の 20 の鍵も表を引かず、表示先の鍵の答えを渡した `surface_extension_query` の値を返す（TASK-2356）。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
     if let Some(q) = cuda_pipeline_compile_info_query(feature) {
         return q;
@@ -1538,6 +1542,15 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
     }
     if fandhe_silicon_core::memory::RESIDENCY_CAPABILITY_KEYS.contains(&feature) {
         return NO_API_QUERY;
+    }
+    if SURFACE_EXTENSION_KEYS.contains(&feature) {
+        // この device は表示の拡張を有効にしないので `NotEnabled` を渡す。
+        return surface_extension_query(
+            BACKEND,
+            cuda_capability_of(snapshot, fandhe_silicon_core::feature_key::FEATURE_SURFACE),
+            SurfaceExtensionState::NotEnabled,
+            feature,
+        );
     }
     query_from_table(&CUDA_FEATURE_TABLE, feature, |rule| {
         evaluate(rule, snapshot)
@@ -34291,6 +34304,89 @@ mod surface_query_tests {
                 fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY,
                 "{id:?}"
             );
+        }
+    }
+}
+
+/// 表示の拡張の鍵の値の、device に触らない試験（TASK-2356）。
+#[cfg(test)]
+mod surface_extension_query_tests {
+    use super::*;
+    use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+    use fandhe_silicon_core::feature_key::FEATURE_SURFACE;
+
+    const EXPECTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+            backend: BackendKind::Vulkan,
+        }),
+        evidence: None,
+    };
+
+    fn snapshots() -> Vec<CapabilitySnapshot> {
+        let mut all = Vec::new();
+        for compute_capability in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+            for can_map_host_memory in [None, Some(false), Some(true)] {
+                all.push(CapabilitySnapshot {
+                    compute_capability,
+                    can_map_host_memory,
+                });
+            }
+        }
+        all
+    }
+
+    /// どの捕捉・probe の値でも、`Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なしで、表示先の鍵の答えと等しい。
+    #[test]
+    fn every_key_answers_like_the_surface_key() {
+        assert_eq!(SURFACE_EXTENSION_KEYS.len(), 20);
+        let all_passed = CudaProbeSnapshot::from_passed([true; CUDA_PROBE_TABLE.len()]);
+        let none_passed = CudaProbeSnapshot::from_passed([false; CUDA_PROBE_TABLE.len()]);
+        for s in snapshots() {
+            let surface = cuda_capability_of(&s, FEATURE_SURFACE);
+            for &key in SURFACE_EXTENSION_KEYS {
+                let answer = cuda_capability_of(&s, key);
+                assert_eq!(answer, EXPECTED, "{key:?} {s:?}");
+                assert_eq!(answer, surface, "{key:?} {s:?}");
+                for probe in [None, Some(&all_passed), Some(&none_passed)] {
+                    assert_eq!(
+                        cuda_capability_with_probe(&s, probe, key),
+                        EXPECTED,
+                        "{key:?} {s:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 名前の近い ID は、行の無い鍵の値のまま。
+    #[test]
+    fn ids_next_to_the_keys_stay_unlisted() {
+        for id in [
+            "cap:SURFACE",
+            "cap:SURFACE_PRESENT",
+            "cap:surface_present_fence",
+            "cap:SURFACE_PRESENT_FENCE ",
+        ] {
+            for s in snapshots() {
+                assert_eq!(
+                    cuda_capability_of(&s, FeatureId(id)),
+                    UNLISTED_FEATURE_QUERY,
+                    "{id:?} {s:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn every_answer_passes_the_common_checks() {
+        use fandhe_silicon_core::capability_rule::check_query;
+        for s in snapshots() {
+            for &key in SURFACE_EXTENSION_KEYS {
+                check_query(key, cuda_capability_of(&s, key))
+                    .unwrap_or_else(|e| panic!("{key:?} {s:?}: {e:?}"));
+            }
         }
     }
 }

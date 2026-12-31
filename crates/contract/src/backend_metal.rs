@@ -189,6 +189,9 @@ use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType, RecordedUse,
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 use fandhe_silicon_core::shader_runtime_checks::{__backend_check_wgsl_options, WgslOptions};
+use fandhe_silicon_core::surface_extension_key::{
+    SURFACE_EXTENSION_KEYS, SurfaceExtensionState, surface_extension_query,
+};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureUsage, validate_texture_descriptor,
@@ -11330,6 +11333,7 @@ fn metal_texture_kind_query(
 /// 常駐の 4 つの鍵（TASK-1824）も鍵の一覧の外にあり、`metal_residency_query` の値を、表を引かずに返す。
 /// 描画先の用途などのテクスチャの 3 つの鍵も鍵の一覧の外にあり、feature `graphics` のビルドでは
 /// `metal_texture_kind_query` の値を、表を引かずに返す。
+/// 表示の拡張の 20 の鍵も鍵の一覧の外にあり、`FEATURE_SURFACE` の答えを渡した `surface_extension_query` の値を返す（TASK-2356）。
 /// ほかの鍵は機能の表・形式の鍵の表・compute の拡張の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
@@ -11409,6 +11413,15 @@ fn metal_capability_of(
     #[cfg(feature = "graphics")]
     if let Some(q) = metal_texture_kind_query(snapshot, feature) {
         return q;
+    }
+    if SURFACE_EXTENSION_KEYS.contains(&feature) {
+        // この device は表示の拡張を有効にしないので `NotEnabled` を渡す。
+        return surface_extension_query(
+            BackendKind::Metal,
+            metal_capability_of(snapshot, FEATURE_SURFACE),
+            SurfaceExtensionState::NotEnabled,
+            feature,
+        );
     }
     let table: &[FeatureRow<MetalRule>] = if find_row(&METAL_FEATURE_TABLE, feature).is_some() {
         &METAL_FEATURE_TABLE
@@ -15429,6 +15442,97 @@ mod pipeline_cache_tests {
                     metal_capability_with_ledger(captured, None, FEATURE_PIPELINE_CACHE),
                     UNLISTED_FEATURE_QUERY
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod surface_extension_query_tests {
+    //! 表示の拡張の鍵の答えの確かめ（TASK-2356。どの OS でも流れる）。
+    use super::*;
+
+    const EXPECTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NotSupported),
+        evidence: None,
+    };
+
+    /// 捕捉の値 5 つ: 捕捉の失敗・Apple の family なし・世代 1・6・9。
+    fn captures() -> [Option<MetalCapabilitySnapshot>; 5] {
+        let snap = |g| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: g,
+                bc_texture_compression: true,
+                msl_version: None,
+            })
+        };
+        [
+            None,
+            snap(None),
+            snap(Some(1)),
+            snap(Some(6)),
+            snap(Some(9)),
+        ]
+    }
+
+    fn probes() -> [Option<MetalProbeSnapshot>; 3] {
+        [
+            None,
+            Some([true; METAL_PROBE_COUNT]),
+            Some([false; METAL_PROBE_COUNT]),
+        ]
+        .map(|passed| passed.map(|passed| MetalProbeSnapshot { passed }))
+    }
+
+    /// どの捕捉・probe の値でも、`Unsupported`・`NotSupported`・根拠なしで、表示先の鍵の答えと等しい。
+    #[test]
+    fn every_key_answers_like_the_surface_key() {
+        assert_eq!(SURFACE_EXTENSION_KEYS.len(), 20);
+        for s in captures() {
+            let surface = metal_capability_of(s.as_ref(), FEATURE_SURFACE);
+            for &key in SURFACE_EXTENSION_KEYS {
+                let answer = metal_capability_of(s.as_ref(), key);
+                assert_eq!(answer, EXPECTED, "{key:?} {s:?}");
+                assert_eq!(answer, surface, "{key:?} {s:?}");
+                for p in probes() {
+                    assert_eq!(
+                        metal_capability_with_ledger(s.as_ref(), p.as_ref(), key),
+                        EXPECTED,
+                        "{key:?} {s:?} {p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 名前の近い ID は、行の無い鍵の値のまま。
+    #[test]
+    fn ids_next_to_the_keys_stay_unlisted() {
+        for id in [
+            "cap:SURFACE",
+            "cap:SURFACE_PRESENT",
+            "cap:surface_present_fence",
+            "cap:SURFACE_PRESENT_FENCE ",
+        ] {
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), FeatureId(id)),
+                    UNLISTED_FEATURE_QUERY,
+                    "{id:?} {s:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn every_answer_passes_the_common_checks() {
+        use fandhe_silicon_core::capability_rule::check_query;
+        for s in captures() {
+            for &key in SURFACE_EXTENSION_KEYS {
+                check_query(key, metal_capability_of(s.as_ref(), key))
+                    .unwrap_or_else(|e| panic!("{key:?} {s:?}: {e:?}"));
             }
         }
     }

@@ -67,12 +67,27 @@ private spec 側の記録に従う（ポインタのみ）。
 | `NotEnabled` | `Unsupported` | `NotSupported` | `RuntimeApi` |
 | `Unavailable` | `S0` | なし | なし |
 
+## 背後実装の答え
+
+Metal・CUDA・Vulkan の能力を決める純粋関数は、同じ捕捉の `FEATURE_SURFACE` の答えを `surface_extension_query` に渡す。どの device も表示の拡張を有効にしないので、`state` は `NotEnabled`。20 の鍵の答えはどれも同じで、`FEATURE_SURFACE` の答えと等しい。
+
+| 背後実装 | 関数 | 段階 | 理由 | 根拠 |
+| -------- | ---- | ---- | ---- | ---- |
+| Metal | `metal_capability_of` | `Unsupported` | `NotSupported` | なし |
+| CUDA | `cuda_capability_of` | `Unsupported` | `ProvidedBySameGpu { backend: Vulkan }` | なし |
+| Vulkan（捕捉あり） | `vulkan_capability_of` | `Unsupported` | `NotSupported` | なし |
+| Vulkan（捕捉なし） | `vulkan_capability_of` | `S0` | なし | なし |
+
+「捕捉なし」は、関数に `None` を渡したときの値。
+
 ## 試験
 
 | ファイル | 内容 |
 | -------- | ---- |
 | `crates/core/tests/surface_extension_keys.rs` | 鍵の文字列と並び・ほかの一覧と重ならないこと・`surface` の段階 `S1`〜`S6` のそれぞれでの 300 通りの組の答え・`Unsupported` と `S0` の `surface` がそのまま返ること・一覧に無い鍵。feature `test-support` で、共通の規則の検査と、要求の拒否 |
 | `crates/core/tests/strict_gate.rs` | `STRICT_WEBGPU_COMPLIANCE` の旗で 20 の鍵が絞られること |
+| `crates/contract/src/backend_metal.rs`・`backend_cuda.rs` の `surface_extension_query_tests` | 捕捉と probe の値の組ごとの 20 の鍵の答え・名前の近い ID・共通の規則の検査。device は要らない |
+| `crates/contract/src/backend_vulkan.rs` の `tests` の `surface_extension_keys_answer_like_the_surface_key`・`ids_next_to_the_surface_extension_keys_stay_unlisted`・`surface_extension_keys_pass_the_common_checks` | 捕捉が無い場合を含む、同じ確かめ。device は要らない |
 
 ## 確かめ方
 
@@ -81,4 +96,5 @@ cargo test -p fandhe-silicon-core --test surface_extension_keys
 cargo test -p fandhe-silicon-core --features test-support --test surface_extension_keys
 cargo test -p fandhe-silicon-core --features test-support --test strict_gate
 cargo test -p fandhe-silicon-core --doc surface_extension_key
+cargo test -p fandhe-silicon-contract --all-features --lib surface_extension
 ```

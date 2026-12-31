@@ -147,6 +147,9 @@ use fandhe_silicon_core::out_of_bounds_access::{
 };
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::query_set::ResolveLedger;
+use fandhe_silicon_core::surface_extension_key::{
+    SURFACE_EXTENSION_KEYS, SurfaceExtensionState, surface_extension_query,
+};
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 use fandhe_silicon_core::value_key::ValueKey;
 
@@ -928,6 +931,7 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
 /// 束縛の組・束縛の組の配置・パイプラインの配置の custom の 3 つの鍵も同じく、固定の `NATIVE_PORT_NO_API` を返す（TASK-440）。
 /// パイプラインの検証の指定の鍵は、固定の `Unsupported`（`NotSupported`）を返す。
 /// WGSL の言語機能の口の鍵は、表を引かず捕捉の値によらず `CUSTOM_PORT_AVAILABLE` を返す（TASK-153）。
+/// 表示の拡張の 20 の鍵は、表を引かず、表示先の鍵の答えを渡した `surface_extension_query` の値を返す（TASK-2356）。
 fn vulkan_capability_of(
     snapshot: Option<&CapabilitySnapshot>,
     feature: FeatureId,
@@ -978,6 +982,15 @@ fn vulkan_capability_of(
     }
     if let Some(q) = out_of_bounds_query_of(snapshot.and_then(|s| s.out_of_bounds), feature) {
         return q;
+    }
+    if SURFACE_EXTENSION_KEYS.contains(&feature) {
+        // この device は表示の拡張を有効にしないので `NotEnabled` を渡す。
+        return surface_extension_query(
+            BACKEND,
+            vulkan_capability_of(snapshot, FEATURE_SURFACE),
+            SurfaceExtensionState::NotEnabled,
+            feature,
+        );
     }
     let table: &[FeatureRow<VulkanRule>] = if find_row(&VULKAN_FEATURE_TABLE, feature).is_some() {
         &VULKAN_FEATURE_TABLE
@@ -8502,6 +8515,71 @@ mod tests {
                 vulkan_capability_of(s.as_ref(), FEATURE_SURFACE),
             )
             .unwrap_or_else(|e| panic!("{e:?}"));
+        }
+    }
+
+    // --- TASK-2356: 表示の拡張の 20 の鍵（device の要らない試験） ---
+
+    /// 捕捉があれば `Unsupported`・`NotSupported`・根拠なし、無ければ `S0`・理由なし・根拠なしで、
+    /// 表示先の鍵の答えと等しい。
+    #[test]
+    fn surface_extension_keys_answer_like_the_surface_key() {
+        assert_eq!(SURFACE_EXTENSION_KEYS.len(), 20);
+        let mut seen = [0usize; 2];
+        for s in snapshots() {
+            let expected = if s.is_some() {
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NotSupported),
+                    evidence: None,
+                }
+            } else {
+                CapabilityQuery {
+                    level: CapabilityLevel::S0,
+                    unsupported_reason: None,
+                    evidence: None,
+                }
+            };
+            seen[usize::from(s.is_some())] += 1;
+            let surface = vulkan_capability_of(s.as_ref(), FEATURE_SURFACE);
+            for &key in SURFACE_EXTENSION_KEYS {
+                let answer = vulkan_capability_of(s.as_ref(), key);
+                assert_eq!(answer, expected, "{key:?}");
+                assert_eq!(answer, surface, "{key:?}");
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+    }
+
+    /// 表示の拡張の鍵に名前の近い ID は、行の無い鍵の値のまま。
+    #[test]
+    fn ids_next_to_the_surface_extension_keys_stay_unlisted() {
+        for id in [
+            "cap:SURFACE",
+            "cap:SURFACE_PRESENT",
+            "cap:surface_present_fence",
+            "cap:SURFACE_PRESENT_FENCE ",
+        ] {
+            for s in snapshots() {
+                assert_eq!(
+                    vulkan_capability_of(s.as_ref(), FeatureId(id)),
+                    fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY,
+                    "{id:?}"
+                );
+            }
+        }
+    }
+
+    /// 表示の拡張の鍵の値は、捕捉が無い場合を含めて共通の規則の検査を通る。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn surface_extension_keys_pass_the_common_checks() {
+        use fandhe_silicon_core::capability_rule::check_query;
+        for s in snapshots() {
+            for &key in SURFACE_EXTENSION_KEYS {
+                check_query(key, vulkan_capability_of(s.as_ref(), key))
+                    .unwrap_or_else(|e| panic!("{key:?}: {e:?}"));
+            }
         }
     }
 
