@@ -1,6 +1,6 @@
 # CUDA の背後実装の WGSL の入力（TASK-537）の所在と本リポの現状
 
-CUDA の背後実装が `PipelineInput::Wgsl` を受ける入口、カーネルへ渡す引数の絞り込み、診断について、本リポで観測できる事実を置く。
+CUDA の背後実装が `PipelineInput::Wgsl` を受ける入口、カーネルへ渡す引数の絞り込み、診断の現状を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -85,13 +85,14 @@ private spec 側の記録に従う（ポインタのみ）。
 | -------- | ----------------------- |
 | 仮引数の数 | `C2: the kernel takes <n> parameters but <m> buffers of the WGSL source need a pointer and a length each, followed by 3 thread totals` |
 | 長さの仮引数の大きさ | `C2: slot <slot>: kernel parameter <i> takes <size> bytes, which is not the 8 bytes of a buffer length` |
+| 総数の仮引数の大きさ | `C2: kernel parameter <i> takes <size> bytes, which is not the 8 bytes of a thread total` |
 
-長さと総数は基盤が計算する。`dispatch_ex` の引数に、渡す口は無い。
+長さと総数は基盤が計算し、`dispatch_ex` では渡せない。
 
 ## 投入の照らしと、渡さない束縛
 
 `dispatch_ex`・`dispatch_with_attributes`・`dispatch_indirect_ex`・`dispatch_threads_ex` が通る `record_dispatch` は、パイプラインの `wgsl` を `check_dispatch_record` に渡す。
-`check_dispatch_record` は、`wgsl` の番号（下の `wgsl_buffer_slots`）で記録を組み立て、最後に `check_wgsl_dispatch` で照らす（[大きさ・整列・スレッド数の照らし](./wgsl-cuda-c.md)）。
+そこで、`wgsl` の番号（下の `wgsl_buffer_slots`）で記録を組み立て、最後に `check_wgsl_dispatch` で照らす（[大きさ・整列・スレッド数の照らし](./wgsl-cuda-c.md)）。
 
 - 束縛と定数の slot の照らしは、配置の `slots` の全部に対して行う
 - `wgsl_buffer_slots` の番号へ定数を渡すと `InvalidArgument`（`dispatch_ex: slot <n> is a buffer in the WGSL source`）。順は slot の照らしの後、空の定数の照らしの前
@@ -99,7 +100,7 @@ private spec 側の記録に従う（ポインタのみ）。
 - 長さは、表の長さ（一時資源では領域の中の場所の長さ）から `offset` を引いた値。渡さない束縛の長さは入らない。`offset` が長さを超える束縛は、`check_dispatch_extents` が先に断る
 - ほかの束縛は `DispatchRecord` の `unpassed` に slot の昇順で入る。`TransferRecord::buffers`・`TransferJob::buffer_ids` に数え、`plan_transfers` の解放済みの照らしにも入る（`args` が先）
 - ほかの定数は記録しない
-- `Wgsl`・`WgslWithOptions` 以外から作ったパイプラインは `wgsl` が `None` で、全部の束縛と定数が `args` に入り、長さは入らない。`check_wgsl_dispatch` も通らない
+- `Wgsl`・`WgslWithOptions` 以外から作ったパイプラインは `wgsl` が `None` で、全部の束縛と定数が `args` に入り、長さも総数も入らない。`check_wgsl_dispatch` も通らない
 - 利用者のカーネルを走らせる門 `DISPATCH_EXECUTION_ENABLED` は `cfg!(test)`
 
 ## 診断
@@ -337,7 +338,7 @@ $ gh run view --job 158819675513 --log | grep -oE 'backend_cuda::wgsl_(input_tes
 
 ## 今の値の補い（TASK-1629。base 5bb65330）
 
-「試験の一覧と件数」の表と「確かめ（4/4）」は書き換えない。以下は base `5bb65330` に対するこの変更の後の今の値。
+「試験の一覧と件数」の表と「確かめ（4/4）」は書き換えない。以下はこの変更の後の値。
 
 | 表の行 | 前の値 → 今の値 |
 | ------ | --------------- |
@@ -348,7 +349,7 @@ $ gh run view --job 158819675513 --log | grep -oE 'backend_cuda::wgsl_(input_tes
 | `dispatch_record_tests` の行 | 6 本の並び → `wgsl_record_appends_the_lengths_in_the_order_of_the_pointers`・`a_record_of_another_input_has_no_lengths`・`wgsl_record_rejects_an_offset_beyond_the_buffer` を足した 9 本 |
 | `declared_param_tests` の行 | 1 本 → `translated_params_are_pointers_followed_by_lengths` を足した 2 本 |
 
-足した device の要る試験が照らすこと。
+足した device の要る試験。
 
 | 試験 | 照らすこと |
 | ---- | ---------- |
