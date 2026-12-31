@@ -1,7 +1,8 @@
 //! 上の層の問合せの組の包み（`lib.rs` から `pub use` される）。
 //!
 //! 契約の `QuerySetHandle`（`fandhe-silicon-core`）を値で持つ。作成と破棄は、引数の
-//! `QuerySetOps` の操作を値のまま呼ぶ。解決の記録は `encoder.rs` の `CommandEncoder` が持つ。
+//! `QuerySetOps` の操作を値のまま呼ぶ。解決の記録は `encoder.rs` の `CommandEncoder`、
+//! タイムスタンプの書き込みの記録は `CommandEncoder` と `pass.rs` のパスの型が持つ。
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType};
@@ -18,7 +19,7 @@ use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySe
 /// }
 /// ```
 ///
-/// 作成、解決の記録、投入の順に使う。例は組を破棄せず、投入の印と一緒に呼び出し元へ返す。
+/// 作成、タイムスタンプの書き込みと解決の記録、投入の順に使う。例は組を破棄せず、投入の印と一緒に呼び出し元へ返す。
 ///
 /// ```no_run
 /// use fandhe_silicon_core::error::ContractError;
@@ -32,7 +33,8 @@ use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySe
 /// ) -> Result<(QuerySet, SubmitId), ContractError> {
 ///     let set = QuerySet::create(ops, &QuerySetDescriptor::new(QueryType::Timestamp, 8))?;
 ///     let mut encoder = queue.create_command_encoder();
-///     encoder.resolve_query_set(ops, &set, 0, set.count(), dst, 0)?;
+///     encoder.write_timestamp(ops, &set, 0)?;
+///     encoder.resolve_query_set(ops, &set, 0, 1, dst, 0)?;
 ///     let id = queue.submit(encoder.finish())?;
 ///     Ok((set, id))
 /// }
@@ -84,7 +86,7 @@ impl QuerySet {
         query_sets.destroy(self.handle);
     }
 
-    /// 包んだ handle を借りる。`CommandEncoder::resolve_query_set` から呼ぶ。
+    /// 包んだ handle を借りる。`CommandEncoder::resolve_query_set` と `encoder.rs` の `Recording::write_timestamp` から呼ぶ。
     pub(crate) fn handle(&self) -> &QuerySetHandle {
         &self.handle
     }
