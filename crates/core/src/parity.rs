@@ -10,7 +10,7 @@
 //! 点・線・三角形の塗る画素の CPU の参照の描画は `raster_reference`（feature `graphics` もあるときだけ。TASK-2222）。
 //! 頂点形式の値の CPU の参照は `vertex_reference`（feature `graphics` もあるときだけ。TASK-2212）。
 //! マルチサンプルの書き込み・alpha to coverage の mask・解決の CPU の参照は `multisample_reference`（feature `graphics` もあるときだけ。TASK-2232）。
-//! 深度の比較とステンシルの比較の CPU の参照は `depth_stencil_reference`（feature `graphics` もあるときだけ。TASK-2244）。
+//! 深度とステンシルの比較、ステンシルの操作と書き込み、1 サンプル分の更新の CPU の参照は `depth_stencil_reference`（feature `graphics` もあるときだけ。TASK-2244）。
 //! 門の行の形に特殊値の 13 ケースを置いた入力と、流して比べる枠は `gemm_special_inputs`（TASK-1014）。
 //! 行列積の性能の run の 1 セルの枠は `gemm_perf`（TASK-1065）。
 //! 比べ方の追加（後続の作業）は、このモジュール配下にファイルを足して `pub mod` で束ねる。

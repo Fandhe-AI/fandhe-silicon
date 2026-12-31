@@ -2,6 +2,7 @@
 //!
 //! `&dyn Device` を借用で包み、`Queue` の各操作は呼ぶたびに `device.queue()` で得た
 //! 契約の `CommandQueue` の操作をちょうど 1 回呼んで、結果を値のまま返す。
+//! ただし `Queue` の `write_buffer` は契約の `memory()` の `upload` を 1 回呼び、値のまま返す。
 //! `UpperDevice` の `poll`・`wait` も契約の `Device` の操作を 1 回呼んで値のまま返す。
 //! `UpperDevice` の `create_buffer` は契約の `memory()` の `allocate` を 1 回呼び、結果を `Buffer` に包んで返す。
 //! `UpperDevice` の `push_error_scope`・`on_uncaptured_error` も契約の `errors()` の部品の操作を 1 回呼んで値のまま渡す。
@@ -222,7 +223,7 @@ impl<'d> UpperDevice<'d> {
     }
 }
 
-/// 記録先の作成・投入・待ち・時刻の読み取りの窓口。持つのは `&dyn Device` だけ。
+/// 記録先の作成・投入・待ち・時刻の読み取り・バッファへの書き込みの窓口。持つのは `&dyn Device` だけ。
 ///
 /// `native-blocking-wait` を有効にしないビルドには `wait_blocking` が無い。
 ///
@@ -253,6 +254,22 @@ impl<'d> Queue<'d> {
             .queue()
             .submit(buffer.into_contract(), &[])
             .map(SubmitId::from_token)
+    }
+
+    /// 契約の `upload(buffer, offset, data)` を 1 回呼び、結果を値のまま返す。
+    ///
+    /// 上の層は `data` を保持しない。
+    ///
+    /// # Errors
+    ///
+    /// 契約の `upload` が返した値。
+    pub fn write_buffer(
+        &self,
+        buffer: &Buffer,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), ContractError> {
+        self.device.memory().upload(buffer.handle(), offset, data)
     }
 
     /// 契約の `wait_blocking(token, timeout)` を 1 回呼び、結果を値のまま返す。

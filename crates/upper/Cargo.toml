@@ -36,6 +36,11 @@ required-features = ["sync-request"]
 name = "upper_wait_blocking"
 required-features = ["native-blocking-wait"]
 
+# read_blocking を呼ぶ統合テストは feature の下でだけ組む。
+[[test]]
+name = "upper_buffer_read_blocking"
+required-features = ["native-blocking-wait"]
+
 # 上の層の buffer と device を下-2 に渡す統合テストは feature の下でだけ組む。
 [[test]]
 name = "cross_layer_types"
