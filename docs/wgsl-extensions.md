@@ -101,6 +101,8 @@ pub fn check_language_extensions<C: Capabilities + ?Sized>(
 
 `<機能>` は鍵の文字列から `feature:` を除いた名前。
 
+変数の段の「機能が足りない」の値は、compute の検証の束縛の段も、受けない `var` が `binding_array` のときに返す（[wgsl-validation](wgsl-validation.md) の「束縛と上限」）。文言を作る所は `check_element_features` の 1 か所。
+
 ### 試験の入力と期待
 
 | 試験 | 入力 → 期待 |

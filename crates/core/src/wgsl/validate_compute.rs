@@ -8,11 +8,13 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 
 use super::acceptance::{AddressSpace, EnabledExtensions};
-use super::ast::{Declaration, Expression, FunctionDecl};
+use super::ast::{Declaration, Expression, FunctionDecl, VariableDecl};
 use super::check::{CheckedModule, check_source};
 use super::const_eval::ConstEvaluator;
 use super::entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_entry};
-use super::extensions::check_language_extensions;
+use super::extensions::{
+    binding_array_variables, check_element_features, check_language_extensions,
+};
 use super::implicit_types::check_implicit_types;
 use super::override_expressions::{OverrideEvaluation, resolve_override_expressions};
 use super::program::ComputeProgram;
@@ -347,6 +349,9 @@ pub fn validate_compute<C: Capabilities + ?Sized>(
 /// 段の順と失敗の値は [`validate_compute`] と同じで、束縛の段だけが違う。
 /// 届く `var` のうち受けるのは、`var<private>`・`var<workgroup>` と、`@group(0)` の
 /// `var<storage>`（`binding_array` を除く）。ほかが 1 つでもあれば診断の無い `Unsupported`。
+/// ただし、受けない `var` のうち宣言の順で最初の 1 つが `binding_array`（`alias` を含む）で、
+/// その要素の種類が要る機能（[`required_features`](super::BindingArrayElement::required_features)）が
+/// 足りなければ、機能名を `reason` に載せた `ArtifactRejected`。
 /// 全部受けるときに、`@binding(n)` の `n` が `slots` に無ければ `ArtifactRejected`。
 /// `slots` の並びと重複は結果に効かず、届かない `var` と `slots` だけにある番号は拒否しない。
 ///
@@ -463,7 +468,15 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
     let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
 
     let structs = check_reached(&module, &checker, &evaluator, &evaluation, reached, &budget)?;
-    let storage = check_bindings(&checker, &evaluator, unit, source, reached, rule, &budget)?;
+    let storage = check_bindings(
+        &checker,
+        &evaluator,
+        &module,
+        reached,
+        rule,
+        capabilities,
+        &budget,
+    )?;
     let counts = |d: u32| evaluation.array_count(d);
     let storage_buffers = storage_buffer_layouts(&checker, source, &storage, &structs, &counts)?;
     let storage_buffer_bindings = storage_buffers.iter().map(|b| b.binding).collect();
@@ -600,15 +613,19 @@ fn storage_buffer_layouts(
 }
 
 /// 届く `var` の束縛を `rule` に照らし、届く storage の `var` を宣言の順で返す。
-fn check_bindings(
+///
+/// `capabilities` を引くのは、`Slots` の規則が受けない `var` が `binding_array` のときだけ。
+/// その要素の機能が足りなければ [`check_binding_array`] の拒否、足りれば `Unsupported`。
+fn check_bindings<C: Capabilities + ?Sized>(
     checker: &Checker<'_>,
     evaluator: &ConstEvaluator<'_>,
-    unit: &super::ast::TranslationUnit,
-    source: &str,
+    module: &CheckedModule,
     reached: &EntryPoint,
     rule: BindingRule<'_>,
+    capabilities: &C,
     budget: &Budget,
 ) -> Result<Vec<StorageVariable>, ValidationFailure> {
+    let (unit, source, _) = module.parts();
     let (set, slots): (HashSet<(u32, u32)>, HashSet<u32>) = match rule {
         BindingRule::Set(bindings) => (
             bindings.iter().map(|b| (b.group, b.binding)).collect(),
@@ -656,6 +673,7 @@ fn check_bindings(
                     }
                 }
                 _ => {
+                    check_binding_array(unit, source, variable, capabilities)?;
                     return Err(ValidationFailure::unsupported("create_pipeline", backend));
                 }
             },
@@ -665,6 +683,28 @@ fn check_bindings(
         return Err(missing(span));
     }
     Ok(storage)
+}
+
+/// 束縛の段が受けない `var` が `binding_array`（`alias` を含む）なら、要素の機能を能力に照らす。
+///
+/// `check_bindings` が `Unsupported` を返す直前に呼ぶ。`binding_array` でない `var` と、
+/// 要素の種類を決められない `var` は拒否せず、呼び出し側の `Unsupported` に任せる。
+/// 見るのは渡された `var` 1 つだけで、ほかの `var` と `enable` の名前は照らさない。
+/// 診断の位置は `var` の名前の行と列。
+fn check_binding_array<C: Capabilities + ?Sized>(
+    unit: &super::ast::TranslationUnit,
+    source: &str,
+    variable: &VariableDecl,
+    capabilities: &C,
+) -> Result<(), ValidationFailure> {
+    let found = binding_array_variables(unit, source)
+        .into_iter()
+        .find(|v| v.name == variable.name.span);
+    match found.and_then(|v| v.element.map(|element| (element, v.name))) {
+        Some((element, name)) => check_element_features(element, name, source, capabilities)
+            .map_err(|error| ValidationFailure::rejection(error, name.location(source))),
+        None => Ok(()),
+    }
 }
 
 /// 受理の規則を本物の能力で走らせ直し、言語拡張と暗に入る型も照らす。

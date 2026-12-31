@@ -54,7 +54,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 4 | 能力の要求の不足（最初の 1 件） | `CapabilityInsufficient`。ソースは読まない |
 | 5 | 入口名に NUL がある | `InvalidArgument` |
 | 5 | 検証の拒否（構文・型・入口名・束縛の番号・上限など） | `ArtifactRejected { kind: "wgsl" }` |
-| 5 | 受けない束縛 | `Unsupported { op: "create_pipeline", backend: Cuda }` |
+| 5 | 受けない束縛（下の「受けない束縛」の `binding_array` の場合を除く） | `Unsupported { op: "create_pipeline", backend: Cuda }` |
 | 6 | 最小の大きさと整列が求められない型のバッファがある（変換の口は呼ばない） | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は `the memory layout of a storage buffer type is not defined` |
 | 6 | 変換の失敗 | `ArtifactRejected { kind: "wgsl-translate" }`。`reason` は変換が返した固定の英語の句だけ |
 | 7 | 変換の後の `cuda-c`・`module`・`function` の拒否 | `kind` は変えず、`reason` の頭に `translated from WGSL: ` が付く |
@@ -66,6 +66,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 入口点から届く `var` のうち受けるのは、`var<private>`・`var<workgroup>` と、`@group(0)` の `var<storage>`（`binding_array` を除く）だけ（`validate_compute_for_slots`）。
 ほかが 1 つでもあれば `Unsupported`（公開テストは `var<uniform>`・`@group(1)`・テクスチャ・サンプラー・`binding_array` などで照らす）。
+受けない `var` のうち宣言の順で最初の 1 つが `binding_array` で、要素の種類が要る機能が足りなければ、`Unsupported` ではなく機能名が載る `ArtifactRejected { kind: "wgsl" }`（[wgsl-validation](wgsl-validation.md) の「束縛と上限」）。
 受ける束縛だけのソースで、`@binding(n)` の `n` が `slots` に無ければ `ArtifactRejected { kind: "wgsl" }`。
 `slots` だけにある番号は拒否しない。
 
@@ -110,7 +111,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ロスト | `DeviceLost` |
 | 入口名の NUL・`slots` の重複 | `InvalidArgument` |
 | 検証の拒否 | `Ok` の一覧（`Error` の診断） |
-| 受けない束縛 | `Unsupported { op: "compile_diagnostics", backend: Cuda }` |
+| 受けない束縛 | `Unsupported { op: "compile_diagnostics", backend: Cuda }`。機能の足りない `binding_array` は `Ok` の一覧（上の「受けない束縛」） |
 | 検証を通る | `Ok` の空の一覧 |
 
 ## 試験の一覧と件数
