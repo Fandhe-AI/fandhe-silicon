@@ -177,3 +177,12 @@
 | 「今の値の補い（base 3e32680）」の `deps-approved.toml` の記録の件数 | 5 件 → 8 件（`block2`・`ash`・`libloading` が加わった。8 件とも `used_by` は `fandhe-silicon-contract`） | `grep -c '^\[\[approval\]\]' deps-approved.toml`（8 が返る）、`grep -n '^name\|^used_by' deps-approved.toml` |
 | 同じ節の、製品の workspace の `members` | 4 crate → 5 crate（`crates/wasm-abi` が加わった） | ルートの `Cargo.toml` の `members` |
 | 「今の値の補い（base d082bc1）」の `measure/Cargo.toml` の `members` | 4 crate → 8 crate（`clock-resolution`・`gemm-perf`・`kernel-accept`・`upper-dispatch` が加わった） | `measure/Cargo.toml` の `members` |
+
+## 今の値の補い（base a742a221）
+
+記録時点の表と既存の節は書き換えない。以下は `measure-validation-cost`（TASK-1571）を足した後の値。
+
+| 節・行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 「今の値の補い（base 2ff141ab）」の `measure/Cargo.toml` の `members` | 8 crate → 9 crate（`validation-cost` が加わった） | `measure/Cargo.toml` の `members` |
+| 同じ節の `measure/Cargo.lock` の `[[package]]` の件数 | 25 件 → 26 件 | `grep -c '^\[\[package\]\]' measure/Cargo.lock`（26 が返る） |

@@ -154,6 +154,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "measure-validation-cost"
+version = "0.0.0"
+dependencies = [
+ "fandhe-silicon-core",
+ "measure-perf",
+]
+
+[[package]]
 name = "objc2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
