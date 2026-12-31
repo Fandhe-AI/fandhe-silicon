@@ -445,7 +445,7 @@ fn a_failed_thread_maximum_read_fails_the_creation() {
     assert!(pipelines.map.is_empty());
 }
 
-/// ロストの後の最大のスレッド数の問合せは、印に依らず `DeviceLost`。
+/// 最大のスレッド数の問合せは、ロストの前は表に無い印に `InvalidArgument` を、ロストの後は印に依らず `DeviceLost` を返す。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn the_thread_maximum_query_checks_loss_first() {
@@ -455,6 +455,12 @@ fn the_thread_maximum_query_checks_loss_first() {
     let layout = BindingLayout::new(vec![0, 1]);
     let pipeline = d.create_pipeline(input(), &layout).expect("pipeline");
     assert!(d.pipeline_max_threads(&pipeline).is_ok_and(|n| n > 0));
+    assert_eq!(
+        d.pipeline_max_threads(&PipelineHandle::__backend_new(u64::MAX, d.id)),
+        Err(ContractError::InvalidArgument(
+            "pipeline_max_threads: unknown pipeline".into()
+        ))
+    );
     d.injection
         .arm("cuFuncGetAttribute", CUDA_ERROR_ILLEGAL_ADDRESS);
     assert!(d.create_pipeline(input(), &layout).is_err());

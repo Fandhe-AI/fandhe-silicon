@@ -274,13 +274,9 @@ pub(super) fn max_threads_from_attribute(
 ///
 /// 超過と積のあふれは `InvalidArgument`。0 を含む組は積が 0 で、ここでは拒まない。
 pub(super) fn check_threads_per_group(threads: [u32; 3], max: u32) -> Result<(), ContractError> {
-    let product = if threads.contains(&0) {
-        Some(0)
-    } else {
-        threads
-            .iter()
-            .try_fold(1_u64, |acc, &n| acc.checked_mul(u64::from(n)))
-    };
+    let product = threads
+        .iter()
+        .try_fold(1_u64, |acc, &n| acc.checked_mul(u64::from(n)));
     match product {
         Some(total) if total <= u64::from(max) => Ok(()),
         _ => Err(ContractError::InvalidArgument(format!(
