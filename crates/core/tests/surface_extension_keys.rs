@@ -132,6 +132,16 @@ const USABLE_SURFACE: CapabilityQuery = answer(
     Some(CapabilityEvidence::RuntimeApi),
 );
 
+/// そのまま返らない表示先の段階の全部。
+const OPEN_LEVELS: [CapabilityLevel; 6] = [
+    CapabilityLevel::S1,
+    CapabilityLevel::S2,
+    CapabilityLevel::S3,
+    CapabilityLevel::S4,
+    CapabilityLevel::S5,
+    CapabilityLevel::S6,
+];
+
 /// そのまま返る表示先の答え。
 fn closed_surfaces() -> Vec<CapabilityQuery> {
     let reasons = [
@@ -150,7 +160,7 @@ fn closed_surfaces() -> Vec<CapabilityQuery> {
     surfaces
 }
 
-/// `USABLE_SURFACE` のときの期待の答え。
+/// 表示先の段階が `OPEN_LEVELS` のどれかのときの期待の答え。
 fn expected(backend: BackendKind, state: SurfaceExtensionState, rule: Vulkan) -> CapabilityQuery {
     if backend == BackendKind::Metal {
         return UNDOCUMENTED;
@@ -237,14 +247,17 @@ fn the_keys_do_not_appear_in_the_other_lists() {
 
 #[test]
 fn every_combination_matches_the_written_table() {
-    let count = each_combination(|backend, state, key, rule| {
-        assert_eq!(
-            surface_extension_query(backend, USABLE_SURFACE, state, key),
-            expected(backend, state, rule),
-            "{backend:?} {state:?} {key:?}"
-        );
-    });
-    assert_eq!(count, 300);
+    for level in OPEN_LEVELS {
+        let surface = answer(level, None, Some(CapabilityEvidence::RuntimeApi));
+        let count = each_combination(|backend, state, key, rule| {
+            assert_eq!(
+                surface_extension_query(backend, surface, state, key),
+                expected(backend, state, rule),
+                "{level:?} {backend:?} {state:?} {key:?}"
+            );
+        });
+        assert_eq!(count, 300);
+    }
 }
 
 #[test]

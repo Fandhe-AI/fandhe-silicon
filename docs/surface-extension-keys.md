@@ -71,7 +71,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | ファイル | 内容 |
 | -------- | ---- |
-| `crates/core/tests/surface_extension_keys.rs` | 鍵の文字列と並び・ほかの一覧と重ならないこと・300 通りの組の答え・`surface` がそのまま返ること・一覧に無い鍵。feature `test-support` で、共通の規則の検査と、要求の拒否 |
+| `crates/core/tests/surface_extension_keys.rs` | 鍵の文字列と並び・ほかの一覧と重ならないこと・`surface` の段階 `S1`〜`S6` のそれぞれでの 300 通りの組の答え・`Unsupported` と `S0` の `surface` がそのまま返ること・一覧に無い鍵。feature `test-support` で、共通の規則の検査と、要求の拒否 |
 | `crates/core/tests/strict_gate.rs` | `STRICT_WEBGPU_COMPLIANCE` の旗で 20 の鍵が絞られること |
 
 ## 確かめ方
