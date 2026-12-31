@@ -505,10 +505,12 @@ fn a_thread_grid_is_recorded_only_for_multiples_of_the_group() {
     let count = || d.open.lock()[&id].len();
 
     let mut other_encoder = other.create_encoder();
-    assert!(matches!(
-        record(&mut other_encoder, &pipeline, [0; 3], [1; 3]),
-        Err(ContractError::InvalidArgument(_))
-    ));
+    assert_eq!(
+        record(&mut other_encoder, &foreign, [8, 1, 1], [4, 1, 1]),
+        Err(ContractError::InvalidArgument(
+            "encoder is not open on this device".into()
+        ))
+    );
     assert_eq!(
         record(&mut encoder, &foreign, [0; 3], [1; 3]),
         Err(ContractError::DeviceMismatch)

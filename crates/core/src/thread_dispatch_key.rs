@@ -1,4 +1,5 @@
-//! スレッドの総数を渡す dispatch と、パイプラインの最大のスレッド数の問合せの、能力の問合せの鍵（TASK-2070）。
+//! スレッドの総数を渡す dispatch（倍数でない総数を受けるかを含む）と、パイプラインの最大のスレッド数の問合せの、
+//! 能力の問合せの鍵（TASK-2070）。
 //!
 //! 外部依存を持たず、feature の条件なしで公開する。操作は
 //! [`CommandQueue::dispatch_threads_ex`](crate::execution::CommandQueue::dispatch_threads_ex) と
