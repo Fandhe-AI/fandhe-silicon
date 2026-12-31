@@ -1792,7 +1792,7 @@ impl<'c> Current<'c> {
                 let args = format!("{} {}", program.0, name.to_string_lossy());
                 simulation
                     .answer(Call::Gl(GlCall::GetUniformLocation), args)
-                    .map_or(-1, |value| simulated_u32(value).cast_signed())
+                    .map_or(-1, simulated_location)
             }
         };
         (location != -1).then_some(location)
@@ -1833,7 +1833,7 @@ impl<'c> Current<'c> {
                 );
                 simulation
                     .answer(Call::Gl(GlCall::GetProgramResourceIndex), args)
-                    .map_or(0, simulated_u32)
+                    .map_or(GL_INVALID_INDEX, simulated_u32)
             }
         };
         Ok((index != GL_INVALID_INDEX).then_some(index))
@@ -3073,6 +3073,15 @@ fn simulated_binding(simulation: &Simulation, target: Target) -> i32 {
 #[cfg(test)]
 fn simulated_u32(value: u64) -> u32 {
     u32::try_from(value).expect("a simulated name or code fits in u32")
+}
+
+/// 模擬が返した値を uniform の位置にする。0 以上の `i32` か、「無い」を表す 32 bit の -1（`0xFFFF_FFFF`）だけを受ける。
+#[cfg(test)]
+fn simulated_location(value: u64) -> i32 {
+    if value == u64::from(u32::MAX) {
+        return -1;
+    }
+    i32::try_from(value).expect("a simulated location is -1 or fits in a non-negative i32")
 }
 
 /// 模擬が返した値を sync の名前にする。先を読み書きできるポインタではない。
@@ -4640,6 +4649,47 @@ mod tests {
             let log = simulation.log();
             assert_eq!(log.len(), 2 + usize::from(index) + usize::from(binding));
         }
+    }
+
+    #[test]
+    fn a_failed_simulated_query_finds_no_uniform_and_no_block() {
+        let location = Call::Gl(GlCall::GetUniformLocation);
+        let block = Call::Gl(GlCall::GetProgramResourceIndex);
+        let mut values = SAMPLE.gl;
+        values.version = Some("4.3 (Core Profile)");
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateProgram), &[23])
+            .failing(location, When::Always, 0x0501)
+            .failing(block, When::Always, 0x0501);
+        let gl = Current::simulated(&simulation, &values, Box::new(Nothing));
+        let program = gl.create_program().unwrap();
+        assert_eq!(gl.uniform_location(&program, c"n0"), None);
+        assert_eq!(gl.storage_block_index(&program, c"B0"), Ok(None));
+        assert_eq!(simulation.unused_failures(), []);
+    }
+
+    /// 模擬の `glGetUniformLocation` に `value` を返させて、位置を引く。
+    fn simulated_uniform(value: u64) -> Option<i32> {
+        let simulation = Simulation::new()
+            .answering(Call::Gl(GlCall::CreateProgram), &[23])
+            .answering(Call::Gl(GlCall::GetUniformLocation), &[value]);
+        let gl = Current::simulated(&simulation, &SAMPLE.gl, Box::new(Nothing));
+        let program = gl.create_program().unwrap();
+        gl.uniform_location(&program, c"n0")
+    }
+
+    #[test]
+    fn a_simulated_location_is_not_negative() {
+        let max = u64::from(i32::MAX.cast_unsigned());
+        assert_eq!(simulated_uniform(0), Some(0));
+        assert_eq!(simulated_uniform(max), Some(i32::MAX));
+        assert_eq!(simulated_uniform(u64::from(u32::MAX)), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "a simulated location is -1 or fits in a non-negative i32")]
+    fn a_simulated_location_past_the_range_is_rejected() {
+        let _ = simulated_uniform(0x8000_0000);
     }
 
     #[test]
