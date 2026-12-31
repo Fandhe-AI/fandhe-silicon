@@ -8,7 +8,7 @@ use crate::capability::{BackendKind, Capabilities, CapabilityLevel, FeatureId};
 use crate::capability_requirement::{Requirement, check_requirements};
 use crate::compute_extension::{
     COOPERATIVE_LAUNCH, DEPENDENT_LAUNCH, DYNAMIC_SHARED_MEMORY_OPT_IN, LaunchAttributeKind,
-    LaunchAttributeKinds, WORKGROUP_CLUSTER,
+    LaunchAttributeKinds, SUBGROUP_SIZE_CONTROL, WORKGROUP_CLUSTER,
 };
 use crate::error::ContractError;
 
@@ -123,6 +123,21 @@ pub const fn launch_attribute_feature(kind: LaunchAttributeKind) -> Option<Featu
 pub fn check_group_memory_opt_in<C: Capabilities + ?Sized>(caps: &C) -> Result<(), ContractError> {
     let requirement = Requirement {
         feature: DYNAMIC_SHARED_MEMORY_OPT_IN,
+        required: CapabilityLevel::S1,
+    };
+    check_requirements(caps, &[requirement])
+}
+
+/// subgroup の幅の指定が、この device で使えるかを照らす。幅の値は受けず、照らさない。
+///
+/// # Errors
+///
+/// `SUBGROUP_SIZE_CONTROL` の問合せの段階が `S1` に届かなければ `CapabilityInsufficient`。
+pub fn check_subgroup_size_control<C: Capabilities + ?Sized>(
+    caps: &C,
+) -> Result<(), ContractError> {
+    let requirement = Requirement {
+        feature: SUBGROUP_SIZE_CONTROL,
         required: CapabilityLevel::S1,
     };
     check_requirements(caps, &[requirement])

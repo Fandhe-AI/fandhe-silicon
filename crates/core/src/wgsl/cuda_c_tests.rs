@@ -5,8 +5,10 @@ use super::msl_tests::{
     FUNCTION_POINTER_PAIR, POINTER_PAIRS, module as pointer_module, module_with_function,
 };
 use super::{
-    __backend_translate_cuda_c, __backend_translate_glsl, __backend_translate_msl,
-    ValidatedCompute, WgslBinding, validate_compute, validate_compute_for_slots,
+    __BackendThreadBoundedCudaC, __backend_translate_cuda_c,
+    __backend_translate_cuda_c_with_thread_bounds, __backend_translate_glsl,
+    __backend_translate_msl, ValidatedCompute, WgslBinding, validate_compute,
+    validate_compute_for_slots,
 };
 use crate::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
@@ -2893,4 +2895,186 @@ fn a_pointer_is_accepted_again_after_a_continuing_loop() {
     let lines = body("loop { continuing { break if true; } } let p = &u; *p = 1u;");
     let written = "*(unsigned int*)(b2 + 0ull) = 1u;";
     assert!(lines.iter().any(|l| l == written), "{lines:#?}");
+}
+
+fn bounded(source: &str, entry: &str, bounds_checks: bool) -> __BackendThreadBoundedCudaC {
+    let v = validated(source, entry, &[]);
+    __backend_translate_cuda_c_with_thread_bounds(&v, bounds_checks).unwrap()
+}
+
+/// 入口の最初の行。
+const RETURN_OUTSIDE: &str = "  if ((unsigned long long)blockIdx.x * blockDim.x + threadIdx.x >= g0 \
+    || (unsigned long long)blockIdx.y * blockDim.y + threadIdx.y >= g1 \
+    || (unsigned long long)blockIdx.z * blockDim.z + threadIdx.z >= g2) return;\n";
+const TOTALS: &str = "unsigned long long g0, unsigned long long g1, unsigned long long g2";
+
+/// 入口の全文。空の入口と、バッファ 2 つと `var<private>` のある入口。
+#[test]
+fn threads_outside_the_totals_return_first() {
+    let empty = bounded(
+        "@compute @workgroup_size(1) fn add_one() {}",
+        "add_one",
+        true,
+    );
+    assert_eq!(
+        empty,
+        __BackendThreadBoundedCudaC {
+            source: format!(
+                "extern \"C\" __global__ void add_one({TOTALS}) {{\n{RETURN_OUTSIDE}}}\n"
+            ),
+            entry_point: "add_one".to_string(),
+            skips_threads_outside: true,
+        }
+    );
+    let source = "@group(0) @binding(3) var<storage, read_write> c: u32;\n\
+        @group(0) @binding(0) var<storage, read> a: u32;\n\
+        var<private> p: u32 = 7u;\n\
+        fn add() { p += a; }\n\
+        @compute @workgroup_size(1) fn main() { add(); c = p; }";
+    let out = bounded(source, "main", true);
+    assert_eq!(out.entry_point, "wgsl_entry");
+    assert!(out.skips_threads_outside);
+    assert_eq!(
+        out.source,
+        format!(
+            "static __device__ void f3(unsigned char* b0, unsigned long long n0, \
+            unsigned int& p2) {{\n\
+            \x20 const unsigned int t0 = p2;\n\
+            \x20 const unsigned int t1 = *(const unsigned int*)(b0 + 0ull);\n\
+            \x20 const unsigned int t2 = t0 + t1;\n\
+            \x20 p2 = t2;\n\
+            }}\n\
+            extern \"C\" __global__ void wgsl_entry(unsigned char* b0, unsigned char* b3, \
+            unsigned long long n0, unsigned long long n3, {TOTALS}) {{\n\
+            {RETURN_OUTSIDE}\
+            \x20 unsigned int p2 = 7u;\n\
+            \x20 f3(b0, n0, p2);\n\
+            \x20 const unsigned int t3 = p2;\n\
+            \x20 *(unsigned int*)(b3 + 0ull) = t3;\n\
+            }}\n"
+        )
+    );
+}
+
+/// 総数と同じ綴りの入口は、`b0`・`t1` と同じく仮引数に隠れる形で残る。
+#[test]
+fn an_entry_named_like_a_total_is_kept() {
+    let out = bounded("@compute @workgroup_size(1) fn g0() {}", "g0", true);
+    assert_eq!(out.entry_point, "g0");
+    assert_eq!(
+        out.source,
+        format!("extern \"C\" __global__ void g0({TOTALS}) {{\n{RETURN_OUTSIDE}}}\n")
+    );
+}
+
+/// 総数の仮引数と戻る文を除くと、`__backend_translate_cuda_c` の出力と 1 バイトも違わない。
+#[test]
+fn only_the_totals_and_the_return_are_added() {
+    let sources = [
+        "@compute @workgroup_size(1) fn e() {}".to_string(),
+        module("u = u32(f) + 1u; if u > 3u { return; } i = -i;"),
+        with_buffers(
+            "struct S { v: vec3f, r: array<u32> }\nvar<private> q: vec4f;",
+            &["S", "array<f32>"],
+            "let n = u32(b1x[0]); b0x.r[n] = 1u; q.x = b1x[n]; b0x.v = q.xyz;",
+        ),
+    ];
+    for source in sources {
+        for bounds_checks in [true, false] {
+            let v = validated(&source, "e", &[]);
+            let plain = __backend_translate_cuda_c(&v, bounds_checks).unwrap();
+            let out = bounded(&source, "e", bounds_checks);
+            assert_eq!(out.source.matches(TOTALS).count(), 1, "{source}");
+            assert_eq!(out.source.matches(RETURN_OUTSIDE).count(), 1, "{source}");
+            let stripped = out
+                .source
+                .replace(&format!(", {TOTALS}"), "")
+                .replace(TOTALS, "")
+                .replace(RETURN_OUTSIDE, "");
+            assert_eq!((stripped, out.entry_point), plain, "{source}");
+        }
+    }
+}
+
+/// `skips_threads_outside` が真の出力を作らない入口と、断る句が `__backend_translate_cuda_c` と同じこと。
+#[test]
+fn kernels_that_depend_on_other_threads_are_not_marked() {
+    let shared = "enable subgroups;\n\
+        var<workgroup> w: u32;\n\
+        var<workgroup> wa: atomic<u32>;\n\
+        @group(0) @binding(0) var<storage, read_write> sa: atomic<u32>;\n\
+        @group(0) @binding(1) var<storage, read_write> u: u32;\n";
+    let plain = "@compute @workgroup_size(1) fn e";
+    let bodies = [
+        "workgroupBarrier();",
+        "storageBarrier();",
+        "textureBarrier();",
+        "subgroupBarrier();",
+        "u = workgroupUniformLoad(&w);",
+        "w = 1u;",
+        "u = w;",
+        "u = atomicLoad(&wa);",
+        "u = atomicLoad(&sa);",
+        "atomicStore(&sa, 1u);",
+        "atomicAdd(&sa, 1u);",
+        "atomicSub(&sa, 1u);",
+        "atomicMax(&sa, 1u);",
+        "atomicMin(&sa, 1u);",
+        "atomicAnd(&sa, 1u);",
+        "atomicOr(&sa, 1u);",
+        "atomicXor(&sa, 1u);",
+        "u = atomicExchange(&sa, 1u);",
+        "u = atomicCompareExchangeWeak(&sa, 1u, 2u).old_value;",
+        "u = u32(subgroupAll(true));",
+        "u = u32(subgroupAny(true));",
+        "u = subgroupAdd(1u);",
+        "u = subgroupMul(1u);",
+        "u = subgroupMin(1u);",
+        "u = subgroupMax(1u);",
+        "u = subgroupAnd(1u);",
+        "u = subgroupOr(1u);",
+        "u = subgroupXor(1u);",
+        "u = subgroupInclusiveAdd(1u);",
+        "u = subgroupInclusiveMul(1u);",
+        "u = subgroupExclusiveAdd(1u);",
+        "u = subgroupExclusiveMul(1u);",
+        "u = subgroupBallot(true).x;",
+        "u = subgroupBroadcast(1u, 0u);",
+        "u = subgroupBroadcastFirst(1u);",
+        "u = subgroupShuffle(1u, 0u);",
+        "u = subgroupShuffleXor(1u, 0u);",
+        "u = subgroupShuffleUp(1u, 0u);",
+        "u = subgroupShuffleDown(1u, 0u);",
+        "u = quadBroadcast(1u, 0u);",
+        "u = quadSwapX(1u);",
+        "u = quadSwapY(1u);",
+        "u = quadSwapDiagonal(1u);",
+    ];
+    let inputs = [
+        "subgroup_size",
+        "subgroup_invocation_id",
+        "num_subgroups",
+        "subgroup_id",
+    ]
+    .map(|b| format!("{shared}{plain}(@builtin({b}) s: u32) {{ u = s; }}"));
+    let sources = bodies
+        .iter()
+        .flat_map(|b| {
+            [
+                format!("{shared}{plain}() {{ {b} }}"),
+                format!("{shared}fn h() {{ {b} }}\n{plain}() {{ h(); }}"),
+            ]
+        })
+        .chain(inputs);
+    for source in sources {
+        let v = validated(&source, "e", &[]);
+        for bounds_checks in [true, false] {
+            let out = __backend_translate_cuda_c_with_thread_bounds(&v, bounds_checks);
+            let plain = __backend_translate_cuda_c(&v, bounds_checks);
+            assert_eq!(out.as_ref().err(), plain.as_ref().err(), "{source}");
+            assert!(!out.is_ok_and(|c| c.skips_threads_outside), "{source}");
+        }
+    }
+    let alone = format!("{shared}{plain}() {{ u = 1u; }}");
+    assert!(bounded(&alone, "e", true).skips_threads_outside);
 }

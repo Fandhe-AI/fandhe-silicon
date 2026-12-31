@@ -30,7 +30,7 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    108 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    109 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 35 * usize::from(cfg!(feature = "graphics"))
@@ -39,7 +39,7 @@ fn all_ops() -> usize {
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    77 + 2 * usize::from(cfg!(feature = "shader-validation"))
+    78 + 2 * usize::from(cfg!(feature = "shader-validation"))
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
@@ -480,6 +480,38 @@ fn launch_attributes_and_the_declared_group_memory_pass_through_the_wrapper_unch
             "create_pipeline_with_group_memory"
         ]
     );
+}
+
+/// 幅は、使えない値の 0 も含めて、包みを通しても変わらずに中へ届く。
+#[test]
+fn a_subgroup_size_passes_through_the_wrapper_unchanged() {
+    use fandhe_silicon_core::capability_requirement::Requirement;
+
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = __backend_scoped(Box::new(inner));
+    let requirement = Requirement {
+        feature: FeatureId("k"),
+        required: CapabilityLevel::S1,
+    };
+    for size in [0, 1, 32, u32::MAX] {
+        let made = device
+            .compute()
+            .unwrap()
+            .create_pipeline_with_subgroup_size(
+                PipelineInput::Msl {
+                    source: "s",
+                    entry_point: "main",
+                },
+                &BindingLayout::new(vec![4, 5]),
+                &[requirement],
+                size,
+            )
+            .unwrap();
+        assert_eq!(made.__backend_id(), 62);
+        assert_eq!(args.take(), [2, 1, u64::from(size)]);
+        assert_eq!(ops.take(), ["create_pipeline_with_subgroup_size"]);
+    }
 }
 
 /// スレッドの総数とグループの大きさは、包みを通しても変わらずに中へ届く。

@@ -13,7 +13,8 @@ use fandhe_silicon_core::capability::{
 };
 use fandhe_silicon_core::compute_extension::{
     COOPERATIVE_LAUNCH, ComputeExtensionValues, DEPENDENT_LAUNCH, DYNAMIC_SHARED_MEMORY_OPT_IN,
-    LaunchAttributeKind, LaunchAttributeKinds, PipelineExtensionValues, WORKGROUP_CLUSTER,
+    LaunchAttributeKind, LaunchAttributeKinds, PipelineExtensionValues, SUBGROUP_SIZE_CONTROL,
+    WORKGROUP_CLUSTER,
 };
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
@@ -22,7 +23,7 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::launch_attributes::{
     LaunchAttributes, check_cluster_size, check_cooperative_groups, check_group_memory_opt_in,
-    check_launch_attribute_kinds, launch_attribute_feature,
+    check_launch_attribute_kinds, check_subgroup_size_control, launch_attribute_feature,
 };
 
 const OP: &str = "dispatch_with_attributes";
@@ -279,6 +280,24 @@ fn the_group_memory_declaration_follows_its_feature() {
     }
 }
 
+#[test]
+fn the_subgroup_size_request_follows_its_feature() {
+    for level in LEVELS {
+        let caps = Level::new(level);
+        let expected = if usable(level) {
+            Ok(())
+        } else {
+            Err(ContractError::CapabilityInsufficient {
+                feature: SUBGROUP_SIZE_CONTROL,
+                required: CapabilityLevel::S1,
+                actual: level,
+            })
+        };
+        assert_eq!(check_subgroup_size_control(&caps), expected, "{level:?}");
+        assert_eq!(*caps.asked.borrow(), [SUBGROUP_SIZE_CONTROL]);
+    }
+}
+
 /// 必須の口だけを持ち、`dispatch_ex` が受けた値を控える実装。
 #[derive(Default)]
 struct Plain {
@@ -428,5 +447,26 @@ fn the_default_body_refuses_a_group_memory_declaration() {
             op: "create_pipeline_with_group_memory"
         })
     );
+    assert_eq!(ops.calls.get(), 0);
+}
+
+/// 幅の値に依らず断り、`create_pipeline` を呼ばない。
+#[test]
+fn the_default_body_refuses_a_subgroup_size() {
+    let ops = Plain::default();
+    for size in [0, 1, 32, u32::MAX] {
+        let input = PipelineInput::Msl {
+            source: "",
+            entry_point: "main",
+        };
+        let layout = BindingLayout::new(vec![]);
+        assert_eq!(
+            ops.create_pipeline_with_subgroup_size(input, &layout, &[], size)
+                .err(),
+            Some(ContractError::UnsupportedExtensionDefault {
+                op: "create_pipeline_with_subgroup_size"
+            })
+        );
+    }
     assert_eq!(ops.calls.get(), 0);
 }
