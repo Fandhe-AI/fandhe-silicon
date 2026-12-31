@@ -931,7 +931,8 @@ mod translation_tests {
     };
     use fandhe_silicon_core::value_key::ValueKey;
     use fandhe_silicon_core::wgsl::{
-        __backend_translate_cuda_c, __backend_translate_msl, validate_compute_for_slots,
+        __backend_translate_cuda_c_with_thread_bounds, __backend_translate_msl,
+        validate_compute_for_slots,
     };
 
     /// 上限の値に 1024 を返す能力。
@@ -977,9 +978,10 @@ mod translation_tests {
         };
         let (msl, ..) =
             __backend_translate_msl(&of(BackendKind::Metal), bounds_checks).expect("MSL");
-        let (cuda_c, _) =
-            __backend_translate_cuda_c(&of(BackendKind::Cuda), bounds_checks).expect("CUDA C");
-        [msl, cuda_c]
+        let cuda_c =
+            __backend_translate_cuda_c_with_thread_bounds(&of(BackendKind::Cuda), bounds_checks)
+                .expect("CUDA C");
+        [msl, cuda_c.source]
     }
 
     /// 実行時の添字を使う行が、`bounds_checks` が `true` ならその添字を個数に照らす `if`（`&&` でつないだ条件を含む）の中にあり、`false` なら個数より小さい方へ

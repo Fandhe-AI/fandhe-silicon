@@ -125,7 +125,7 @@
 //! device の NVRTC の呼び出し口 `compile_with_nvrtc` に渡し、試験のビルドの device はその呼び出し口に入った回数と、成功して返した PTX の SHA-256 を持つ（TASK-804・TASK-536）。
 //!
 //! `Wgsl` から作ったパイプラインの `dispatch_ex` は、バッファのポインタの並びの後に、同じ順・同じ数の「確保の長さ − `offset`」の
-//! バイト数を、カーネルの引数に足す。slot・定数・共有メモリの照らしの後・能力の要求の当て直しの前に、`threads_per_threadgroup` が
+//! バイト数と、走らせるスレッドの軸ごとの総数 3 つを、カーネルの引数に足す。slot・定数・共有メモリの照らしの後・能力の要求の当て直しの前に、`threads_per_threadgroup` が
 //! `@workgroup_size` と軸ごとに等しいこと、`threadgroup_memory` が空であること、束縛ごとに `offset` が型の整列の倍数で、
 //! `offset` から後のバイト数が型の最小の大きさ以上であることを照らす（`check_wgsl_dispatch`。TASK-1629）。
 //!
@@ -165,7 +165,7 @@
 //! （C1・C3）で照らし、NVRTC を呼ぶ前に、保持した driver の版を仮引数の情報の問合せの下限（12040）と照らす。下回れば `Unsupported`（`op` は入口の名に `(C2)` を付けた値）。関数を取得した後・
 //! パイプラインの表に登録する前に、カーネルの仮引数の数と大きさを、宣言を `slot` の昇順に並べた位置と照らし（C2。
 //! `check_declared_params`）、食い違えば先頭が `C2:` の `InvalidArgument` を返して表に何も足さない。仮引数の位置と型は
-//! 照らさない（TASK-458）。`Wgsl` から作るときの C2 は、バッファの番号の宣言と、その後に続く長さの仮引数を照らす
+//! 照らさない（TASK-458）。`Wgsl` から作るときの C2 は、バッファの番号の宣言と、その後に続く長さと総数の仮引数を照らす
 //! （`check_translated_params`。TASK-1629）。
 //!
 //! `Device::query_sets()` は `Some` を返し、`Timestamp` の問合せの組を作って破棄できる（刻みの周期は 1.0）。
@@ -2134,7 +2134,8 @@ fn check_unique_slots(slots: &[u32]) -> Result<(), ContractError> {
 
 /// 検証を通った WGSL の入口点を CUDA C にする変換の口。末尾の引数は範囲の検査の有無。CUDA C のソースと、ソースに書いた入口の名前を返す。失敗は固定の英語の句。
 /// 返す CUDA C の入口の仮引数は、`WgslKernelFacts::buffers` の順のバッファのポインタが 1 つずつと、その後に同じ順・同じ数の
-/// `unsigned long long` で、ほかは無い。後の値は、そのポインタから確保の終わりまでのバイト数（TASK-1629）。
+/// `unsigned long long`、最後に走らせるスレッドの総数の `unsigned long long` 3 つ（x・y・z の順）で、ほかは無い。
+/// ポインタに続く値は、そのポインタから確保の終わりまでのバイト数（TASK-1629）。
 type WgslToCudaC = fn(&ValidatedCompute, bool) -> Result<(String, String), &'static str>;
 
 /// `Wgsl`・`WgslWithOptions` のソース・入口の名前・選択。`Wgsl` の選択は既定（検査は 2 つともあり）。ほかの入力は `None`。
@@ -2264,7 +2265,11 @@ fn translate_to_cuda_c(
     validated: &ValidatedCompute,
     bounds_checks: bool,
 ) -> Result<(String, String), &'static str> {
-    fandhe_silicon_core::wgsl::__backend_translate_cuda_c(validated, bounds_checks)
+    fandhe_silicon_core::wgsl::__backend_translate_cuda_c_with_thread_bounds(
+        validated,
+        bounds_checks,
+    )
+    .map(|c| (c.source, c.entry_point))
 }
 
 /// 単体試験のほかのビルドの、入力の種類ごとの変換の口。`Wgsl` だけが持ち、`WgslWithOptions` は選択によらず持たない（TASK-1629）。
@@ -3920,7 +3925,9 @@ impl TransferRecord {
                 .iter()
                 .filter_map(|arg| match arg {
                     RecordedArg::Buffer { buffer, .. } => Some(*buffer),
-                    RecordedArg::Constant { .. } | RecordedArg::BufferLength { .. } => None,
+                    RecordedArg::Constant { .. }
+                    | RecordedArg::BufferLength { .. }
+                    | RecordedArg::ThreadTotal => None,
                 })
                 .chain(dispatch.unpassed.iter().map(|(_, buffer)| *buffer))
                 .chain(dispatch.grid.buffer())
@@ -3944,15 +3951,19 @@ enum RecordedArg {
     Constant { slot: u32, bytes: Vec<u8> },
     /// `slot` の束縛の「確保の長さ − `offset`」。`Wgsl` から作ったパイプラインだけが持つ。
     BufferLength { slot: u32, bytes: u64 },
+    /// 走らせるスレッドの、1 つの軸の総数。`Wgsl` から作ったパイプラインだけが、x・y・z の順に 3 件持つ。
+    /// グループの数をバッファから読む件があるので、値は起動の直前に `set_thread_totals` が決める。
+    ThreadTotal,
 }
 
 impl RecordedArg {
-    /// 配置の slot。
-    fn slot(&self) -> u32 {
+    /// 配置の slot。総数は slot を持たない。
+    fn slot(&self) -> Option<u32> {
         match self {
             RecordedArg::Buffer { slot, .. }
             | RecordedArg::Constant { slot, .. }
-            | RecordedArg::BufferLength { slot, .. } => *slot,
+            | RecordedArg::BufferLength { slot, .. } => Some(*slot),
+            RecordedArg::ThreadTotal => None,
         }
     }
 
@@ -3962,12 +3973,13 @@ impl RecordedArg {
             RecordedArg::Buffer { .. } => BUFFER_PARAM_BYTES,
             RecordedArg::Constant { bytes, .. } => bytes.len(),
             RecordedArg::BufferLength { .. } => BUFFER_LENGTH_PARAM_BYTES,
+            RecordedArg::ThreadTotal => THREAD_TOTAL_PARAM_BYTES,
         }
     }
 }
 
 /// 記録した dispatch 1 件。`args` はカーネルの引数の並びそのもので、渡す束縛と定数を slot の昇順に並べ、`Wgsl` から作った
-/// パイプラインではその後に束縛の長さを同じ順で並べる。パイプラインは表の識別子で指す。
+/// パイプラインではその後に束縛の長さを同じ順で、最後に総数を 3 件並べる。パイプラインは表の識別子で指す。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DispatchRecord {
     pipeline: u64,
@@ -3999,7 +4011,7 @@ struct DispatchBufferArg {
 /// slot への定数、定数の空、共有メモリの合計のあふれ、`wgsl` のバッファの束縛の `offset` が確保の長さを超えること
 /// （`dispatch_ex` では `check_dispatch_extents` が先に断る）、`wgsl` が `Some` のときの `check_wgsl_dispatch`。最初に当たったものを `dispatch_ex: ` を前置した `InvalidArgument` で返す。
 /// 通れば、束縛と定数を slot の昇順に並べた記録を返す。`wgsl` が `Some` なら `args` はその slot の束縛と、
-/// 同じ順の `BufferLength` だけで、ほかの束縛は `unpassed` に入り、ほかの定数は記録しない。`offset` の範囲と定数の合計は `check_dispatch_extents` が照らす。
+/// 同じ順の `BufferLength` と、3 件の `ThreadTotal` だけで、ほかの束縛は `unpassed` に入り、ほかの定数は記録しない。`offset` の範囲と定数の合計は `check_dispatch_extents` が照らす。
 #[allow(clippy::too_many_arguments)]
 fn check_dispatch_record(
     pipeline: u64,
@@ -4084,6 +4096,7 @@ fn check_dispatch_record(
             Ok(mut lengths) => {
                 lengths.sort_by_key(RecordedArg::slot);
                 args.append(&mut lengths);
+                args.extend([const { RecordedArg::ThreadTotal }; THREAD_TOTAL_PARAMS]);
             }
             Err(slot) => {
                 return invalid(format!(
@@ -4485,7 +4498,9 @@ impl TransferJob {
                 .iter()
                 .filter_map(|arg| match arg {
                     RecordedArg::Buffer { buffer, .. } => Some(buffer.buffer_id),
-                    RecordedArg::Constant { .. } | RecordedArg::BufferLength { .. } => None,
+                    RecordedArg::Constant { .. }
+                    | RecordedArg::BufferLength { .. }
+                    | RecordedArg::ThreadTotal => None,
                 })
                 .chain(dispatch.unpassed.iter().map(|(_, buffer)| buffer.buffer_id))
                 .chain(dispatch.grid.buffer().map(|buffer| buffer.buffer_id))
@@ -4676,6 +4691,12 @@ const BUFFER_PARAM_BYTES: usize = std::mem::size_of::<cudarc::driver::sys::CUdev
 /// `Wgsl` から作ったカーネルの、バッファの長さの仮引数の大きさ（`unsigned long long` のバイト数）。
 const BUFFER_LENGTH_PARAM_BYTES: usize = std::mem::size_of::<u64>();
 
+/// `Wgsl` から作ったカーネルの、総数の仮引数の数（x・y・z）。
+const THREAD_TOTAL_PARAMS: usize = 3;
+
+/// `Wgsl` から作ったカーネルの、総数の仮引数 1 つの大きさ（`unsigned long long` のバイト数）。
+const THREAD_TOTAL_PARAM_BYTES: usize = std::mem::size_of::<u64>();
+
 /// `create_pipeline_checked` の C2 の照らしで、driver の版が下限より前のときの `Unsupported` に載せる `op`。
 const C2_OP_CHECKED: &str = "create_pipeline_checked(C2)";
 
@@ -4739,33 +4760,76 @@ fn declared_in_slots<'a>(declared: &[OperandSpec<'a>], slots: &[u32]) -> Vec<Ope
 
 /// `Wgsl` から作ったカーネルの C2。`slots` はカーネルに渡すバッファの番号。device に触らない。
 ///
-/// 仮引数は `slots` の数の 2 倍で、前の半分を `slots` に絞った宣言と `check_declared_params` で照らし、後の半分は
-/// `BUFFER_LENGTH_PARAM_BYTES` にちょうど等しいことを照らす。食い違えば先頭が `C2:` の `InvalidArgument`。
+/// 仮引数は、`slots` と同じ数のポインタ、同じ数の長さ、`THREAD_TOTAL_PARAMS` 個の総数の順。ポインタは `slots` に絞った宣言と
+/// `check_declared_params` で照らし、長さと総数は 8 バイトにちょうど等しいことを照らす。食い違えば先頭が `C2:` の `InvalidArgument`。
 fn check_translated_params(
     declared: &[OperandSpec<'_>],
     slots: &[u32],
     params: &[KernelParam],
 ) -> Result<(), ContractError> {
     let invalid = |msg: String| Err(ContractError::InvalidArgument(format!("C2: {msg}")));
-    let Some((pointers, lengths)) = params
-        .split_at_checked(slots.len())
-        .filter(|(pointers, lengths)| pointers.len() == lengths.len())
-    else {
+    let split = || {
+        let (pointers, rest) = params.split_at_checked(slots.len())?;
+        let (lengths, totals) = rest.split_at_checked(slots.len())?;
+        (totals.len() == THREAD_TOTAL_PARAMS).then_some((pointers, lengths, totals))
+    };
+    let Some((pointers, lengths, totals)) = split() else {
         return invalid(format!(
-            "the kernel takes {} parameters but {} buffers of the WGSL source need a pointer and a length each",
+            "the kernel takes {} parameters but {} buffers of the WGSL source need a pointer and a length each, followed by {THREAD_TOTAL_PARAMS} thread totals",
             params.len(),
             slots.len()
         ));
     };
     check_declared_params(&declared_in_slots(declared, slots), pointers)?;
+    let first_length = pointers.len();
     for ((index, param), slot) in lengths.iter().enumerate().zip(slots) {
         if param.size != BUFFER_LENGTH_PARAM_BYTES {
             return invalid(format!(
                 "slot {slot}: kernel parameter {} takes {} bytes, which is not the {BUFFER_LENGTH_PARAM_BYTES} bytes of a buffer length",
-                slots.len().saturating_add(index),
+                first_length.saturating_add(index),
                 param.size
             ));
         }
+    }
+    let first_total = first_length.saturating_add(lengths.len());
+    for (index, param) in totals.iter().enumerate() {
+        if param.size != THREAD_TOTAL_PARAM_BYTES {
+            return invalid(format!(
+                "kernel parameter {} takes {} bytes, which is not the {THREAD_TOTAL_PARAM_BYTES} bytes of a thread total",
+                first_total.saturating_add(index),
+                param.size
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 起動するスレッドの、軸ごとの総数（グループの数 × グループの大きさ）。64 ビットに収まらなければ `InvalidArgument`。
+fn thread_totals(grid: [u32; 3], block: [u32; 3]) -> Result<[u64; 3], ContractError> {
+    let mut totals = [0; 3];
+    for ((total, groups), threads) in totals.iter_mut().zip(grid).zip(block) {
+        *total = u64::from(groups)
+            .checked_mul(u64::from(threads))
+            .ok_or_else(|| {
+                ContractError::InvalidArgument("submit: the thread total overflows".into())
+            })?;
+    }
+    Ok(totals)
+}
+
+/// `args` の `ThreadTotal` に、並びの順で x・y・z の総数を入れる。ほかの引数は変えない。`launch_kernel` が起動の直前に呼ぶ。
+fn set_thread_totals(
+    args: &mut [LaunchArg<'_>],
+    grid: [u32; 3],
+    block: [u32; 3],
+) -> Result<(), ContractError> {
+    let totals = thread_totals(grid, block)?;
+    let places = args.iter_mut().filter_map(|arg| match arg {
+        LaunchArg::ThreadTotal(total) => Some(total),
+        _ => None,
+    });
+    for (place, total) in places.zip(totals) {
+        *place = total;
     }
     Ok(())
 }
@@ -4778,6 +4842,8 @@ enum LaunchArg<'a> {
     Bytes(&'a [u8]),
     /// 束縛の長さ。記録の値の写し。
     Length(u64),
+    /// 1 つの軸の総数。`set_thread_totals` が入れるまでは 0（カーネルの全スレッドが何もせずに戻る値）。
+    ThreadTotal(u64),
 }
 
 /// 投入の時に積む前に組み立てた起動 1 件。引数はカーネルの引数の並びの順。
@@ -4824,7 +4890,9 @@ fn plan_transfers(
         if let TransferRecord::Dispatch(dispatch) = record {
             let passed = dispatch.args.iter().filter_map(|arg| match arg {
                 RecordedArg::Buffer { slot, buffer, .. } => Some((*slot, *buffer)),
-                RecordedArg::Constant { .. } | RecordedArg::BufferLength { .. } => None,
+                RecordedArg::Constant { .. }
+                | RecordedArg::BufferLength { .. }
+                | RecordedArg::ThreadTotal => None,
             });
             for (slot, buffer) in passed.chain(dispatch.unpassed.iter().copied()) {
                 if !alive(&buffer) {
@@ -7452,7 +7520,7 @@ impl CudaDevice {
     /// 投入の時に、dispatch の全件について、パイプラインの関数を引いてカーネルの仮引数と照らし、束縛のポインタを解決する。
     ///
     /// コピー・クリア・カーネルを stream に積む前に呼ぶ。1 件でも引けない・食い違う・解決できなければ、コピー・クリア・カーネルを
-    /// 何も積まずに `InvalidArgument` を返す（all-or-nothing）。先に全件の関数と仮引数を照らし（ポインタと束縛の長さは 8 バイトの引数として数える）、
+    /// 何も積まずに `InvalidArgument` を返す（all-or-nothing）。先に全件の関数と仮引数を照らし（ポインタ・束縛の長さ・総数は 8 バイトの引数として数える）、
     /// その後で全件のポインタを解決する。ポインタと `offset` の和があふれる場合も `InvalidArgument`。`offset` は記録の時点に確保の長さ以下と照らしてある。ポインタの解決は cudarc の event の待ち・記録を stream に積むことがあり、その失敗は解決の後に `BackendFailure`
     /// （`op` は `device_ptr`。sticky error は `DeviceLost`）で返す。錠は呼ぶ側が持つ「バッファの表 → 投入済みの表」の後に、パイプラインの表を取る。
     fn prepare_launches<'a>(
@@ -7539,6 +7607,7 @@ impl CudaDevice {
                     RecordedArg::BufferLength { bytes, .. } => {
                         args.push(LaunchArg::Length(*bytes));
                     }
+                    RecordedArg::ThreadTotal => args.push(LaunchArg::ThreadTotal(0)),
                 }
             }
             launches.push(PreparedLaunch {
@@ -7556,12 +7625,13 @@ impl CudaDevice {
         Ok(launches.into_iter())
     }
 
-    /// 組み立てた起動 1 件を、グループの数 `grid` で stream に積む。host は待たない。driver の失敗は `BackendFailure`（`op` は `cuLaunchKernel`、属性の組が空でなければ `cuLaunchKernelEx`。sticky error は `DeviceLost`）。
+    /// 組み立てた起動 1 件を、総数の引数に値を入れてから、グループの数 `grid` で stream に積む。host は待たない。driver の失敗は `BackendFailure`（`op` は `cuLaunchKernel`、属性の組が空でなければ `cuLaunchKernelEx`。sticky error は `DeviceLost`）。
     fn launch_kernel(
         &self,
         launch: &mut PreparedLaunch<'_>,
         grid: [u32; 3],
     ) -> Result<(), ContractError> {
+        set_thread_totals(&mut launch.args, grid, launch.block)?;
         let mut params: Vec<*mut c_void> = launch
             .args
             .iter_mut()
@@ -7569,6 +7639,7 @@ impl CudaDevice {
                 LaunchArg::Pointer(pointer) => std::ptr::from_mut(pointer).cast::<c_void>(),
                 LaunchArg::Bytes(bytes) => bytes.as_ptr().cast_mut().cast::<c_void>(),
                 LaunchArg::Length(bytes) => std::ptr::from_mut(bytes).cast::<c_void>(),
+                LaunchArg::ThreadTotal(total) => std::ptr::from_mut(total).cast::<c_void>(),
             })
             .collect();
         if !launch.attributes.kinds().is_empty() {
@@ -7580,8 +7651,9 @@ impl CudaDevice {
         // パイプラインの表もモジュールの `Arc` を持ち、表から外すのは device の `Drop` が stream の同期を確かめた後だけ
         // （確かめられなければ解放しない）なので、積んだカーネルが走り終えるまで読み込みは外されない。context は `prepare_launches` でこのスレッドに結び、stream は `self` が持つ。
         // `params` の要素数は `args` と同じで、`prepare_launches` の `check_kernel_params` が、関数の仮引数の数と各仮引数の
-        // 大きさが `args` の数と各要素のバイト数（ポインタは 8 バイト、定数は件の bytes の長さ、束縛の長さは 8 バイト）にちょうど等しいことを確かめた
-        // （driver が host 側で読む範囲は各要素が指す値の中に収まる）。`args`・件の bytes・`params` はこの呼び出しが戻るまで生き、
+        // 大きさが `args` の数と各要素のバイト数（ポインタは 8 バイト、定数は件の bytes の長さ、束縛の長さと総数は 8 バイト）にちょうど等しいことを確かめた
+        // （driver が host 側で読む範囲は各要素が指す値の中に収まる）。総数の値は `params` を組み立てる前に入れ終え、その後の `args` は、
+        // 要素の数も値も変えない。`args`・件の bytes・`params` はこの呼び出しが戻るまで生き、
         // driver は呼び出しの中で値を写して書かない（定数の要素は共有の借用から作ったポインタ）。束縛のポインタは同じ
         // `submit` の錠の中で解放済みでないと確かめたバッファの先頭に `offset` を足した値で、そのバッファは `issue_event` が
         // 使った投入にこの投入を足すので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
@@ -7593,10 +7665,12 @@ impl CudaDevice {
         // 積んだカーネルは、番号を持たずに終わった投入の分も印より前に並ぶ。印を積めないか完了を確かめられないときは、`release_managed_now` が stream の同期の
         // 成功を確かめてから落とし、確かめられなければ解放しない。この device のバッファに触る命令は
         // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。`offset` は記録の時点に確保の長さ以下と照らした。
-        // `Wgsl` から作ったパイプラインでは、`args` はポインタの並びの後に、同じ順・同じ数の束縛の長さが続く。長さは記録の時点に
+        // `Wgsl` から作ったパイプラインでは、`args` はポインタの並びの後に、同じ順・同じ数の束縛の長さが続き、最後に総数が 3 つ並ぶ。長さは記録の時点に
         // `check_dispatch_record` が表の確保の長さから `offset` を引いた値で、`dispatch_ex` の引数に長さは無い。表の 1 件は確保（一時資源では領域の中の場所）の長さを変えず、識別子は使い回さず、
         // 投入の時に識別子と世代が記録と同じであることを確かめたので、ポインタから長さの分はその確保か場所の中に収まる。
-        // カーネルが束縛の先のどこに触れるか（渡した長さを守るか）は照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
+        // 総数は、この起動に渡す `grid` と `launch.block` の軸ごとの積で、`set_thread_totals` が入れる。`dispatch_ex` の引数に総数は無い。値で渡す整数なので、
+        // 上のポインタと長さの条件には関わらない。
+        // カーネルが束縛の先のどこに触れるか（渡した長さと総数を守るか）は照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
         // 一時資源の束縛は領域の中の場所を指す。場所は使った投入の完了を確かめ、0 で埋める仕事の完了も確かめた後にだけ次へ渡り、
         // 領域は中の場所が全部空きに戻った後にだけ `release_slice` に渡る。
         // グループの数をバッファから読む件では、直前に stream を同期して読むが、その間も錠を放さず context も変えないので、上の条件は変わらない。
@@ -24885,13 +24959,21 @@ mod dispatch_record_tests {
         }
     }
 
+    /// `Some` の記録の末尾に並ぶ総数。
+    const TOTALS: [RecordedArg; 3] = [const { RecordedArg::ThreadTotal }; 3];
+
+    /// `args` の後に `TOTALS` を足した列。
+    fn with_totals(args: &[RecordedArg]) -> Vec<RecordedArg> {
+        [args, &TOTALS].concat()
+    }
+
     /// バッファの番号でない定数は、前・間・後のどこにあっても記録しない。
     #[test]
     fn wgsl_record_drops_unused_constants() {
         let record = wgsl_record(&[1, 3], &[(3, 2), (1, 1)], &[4, 0, 2]).expect("record");
         assert_eq!(
             record.args,
-            vec![passed(1, 1), passed(3, 2), whole_length(1), whole_length(3)]
+            with_totals(&[passed(1, 1), passed(3, 2), whole_length(1), whole_length(3)])
         );
         assert_eq!(record.unpassed, vec![]);
     }
@@ -24903,7 +24985,7 @@ mod dispatch_record_tests {
         let record = wgsl_record(&[1, 3], &buffers, &[]).expect("record");
         assert_eq!(
             record.args,
-            vec![passed(1, 2), passed(3, 4), whole_length(1), whole_length(3)]
+            with_totals(&[passed(1, 2), passed(3, 4), whole_length(1), whole_length(3)])
         );
         assert_eq!(
             record.unpassed,
@@ -24949,22 +25031,97 @@ mod dispatch_record_tests {
         let length = |slot, bytes| RecordedArg::BufferLength { slot, bytes };
         assert_eq!(
             record.args,
-            vec![
+            with_totals(&[
                 pointer(1, 3, 64),
                 pointer(3, 4, 8),
                 pointer(4, 1, 36),
                 length(1, 0),
                 length(3, 40),
                 length(4, 64),
-            ]
+            ])
         );
         assert_eq!(record.unpassed, vec![(0, recorded(2))]);
         let sizes: Vec<usize> = record.args.iter().map(RecordedArg::param_bytes).collect();
-        assert_eq!(sizes, [8; 6]);
+        assert_eq!(sizes, [8; 9]);
+    }
+
+    // TASK-2070 のポインタ。
+    /// グループの数をバッファから読む記録も、直接渡す記録と同じ引数の並びを持つ。
+    #[test]
+    fn an_indirect_wgsl_record_has_the_same_arguments() {
+        let record = |grid: LaunchGrid| {
+            check_dispatch_record(
+                1,
+                &[0, 1, 3, 4],
+                Some(&facts(&[1, 3, 4])),
+                &unequal_bindings(),
+                &[],
+                grid,
+                [1, 1, 1],
+                &[],
+            )
+            .expect("record")
+            .args
+        };
+        let indirect = LaunchGrid::Indirect {
+            buffer: recorded(9),
+            offset: 0,
+        };
+        let args = record(indirect);
+        assert_eq!(args, record(LaunchGrid::Direct([2, 3, 4])));
+        assert!(args.ends_with(&TOTALS));
+    }
+
+    // TASK-2070 のポインタ。
+    /// 総数は、同じ軸のグループの数と大きさの積。どの軸も最大のときまで桁があふれない。
+    #[test]
+    fn the_thread_totals_are_the_products_of_the_same_axis() {
+        assert_eq!(thread_totals([2, 3, 5], [7, 11, 13]), Ok([14, 33, 65]));
+        let largest = u64::from(u32::MAX) * u64::from(u32::MAX);
+        assert_eq!(
+            thread_totals([u32::MAX; 3], [u32::MAX; 3]),
+            Ok([largest; 3])
+        );
+        assert_eq!(
+            thread_totals([u32::MAX, 1, 2], [2, u32::MAX, 1]),
+            Ok([8_589_934_590, 4_294_967_295, 2])
+        );
+    }
+
+    // TASK-2070 のポインタ。
+    /// 総数を入れるのは `ThreadTotal` だけで、並びの順に x・y・z。ほかの引数と、`ThreadTotal` の無い列は変わらない。
+    #[test]
+    fn only_the_thread_total_arguments_are_set() {
+        let bytes = [9_u8; 4];
+        let mut args = vec![
+            LaunchArg::Pointer(41),
+            LaunchArg::Bytes(&bytes),
+            LaunchArg::Length(42),
+            LaunchArg::ThreadTotal(0),
+            LaunchArg::ThreadTotal(0),
+            LaunchArg::ThreadTotal(0),
+        ];
+        let values = |args: &[LaunchArg<'_>]| -> Vec<(char, u64)> {
+            args.iter()
+                .map(|arg| match arg {
+                    LaunchArg::Pointer(pointer) => ('p', *pointer),
+                    LaunchArg::Bytes(bytes) => ('c', bytes.iter().copied().map(u64::from).sum()),
+                    LaunchArg::Length(bytes) => ('n', *bytes),
+                    LaunchArg::ThreadTotal(total) => ('g', *total),
+                })
+                .collect()
+        };
+        let others = [('p', 41), ('c', 36), ('n', 42)];
+        set_thread_totals(&mut args, [2, 3, 5], [7, 11, 13]).expect("totals");
+        assert_eq!(values(&args)[..3], others);
+        assert_eq!(values(&args)[3..], [('g', 14), ('g', 33), ('g', 65)]);
+        args.truncate(3);
+        set_thread_totals(&mut args, [2, 3, 5], [7, 11, 13]).expect("no totals");
+        assert_eq!(values(&args), others);
     }
 
     // TASK-1629
-    /// `None` の記録は長さを足さない。引数の大きさは、束縛が 8、定数が bytes の長さ。
+    /// `None` の記録は長さも総数も足さない。引数の大きさは、束縛が 8、定数が bytes の長さ。
     #[test]
     fn a_record_of_another_input_has_no_lengths() {
         let bytes = [5_u8; 12];
@@ -24984,7 +25141,7 @@ mod dispatch_record_tests {
             .iter()
             .map(|arg| {
                 assert!(!matches!(arg, RecordedArg::BufferLength { .. }), "{arg:?}");
-                (arg.slot(), arg.param_bytes())
+                (arg.slot().expect("slot"), arg.param_bytes())
             })
             .collect();
         assert_eq!(args, [(0, 8), (1, 8), (2, 12), (3, 8), (4, 8)]);
@@ -25094,11 +25251,11 @@ mod dispatch_record_tests {
         );
     }
 
-    /// バッファの番号が無ければ、`args` は空で、束縛は全部 `unpassed`。
+    /// バッファの番号が無ければ、`args` は総数だけで、束縛は全部 `unpassed`。
     #[test]
     fn wgsl_record_without_buffer_slots_passes_nothing() {
         let record = wgsl_record(&[], &[(2, 2), (0, 1)], &[1, 3, 4]).expect("record");
-        assert_eq!(record.args, vec![]);
+        assert_eq!(record.args, TOTALS);
         assert_eq!(record.unpassed, vec![(0, recorded(1)), (2, recorded(2))]);
     }
 
@@ -32926,7 +33083,7 @@ mod declared_param_tests {
     }
 
     // TASK-1629
-    /// WGSL から作ったカーネルの C2 は、バッファの番号の宣言と、後に続く 8 バイトの長さを照らす。
+    /// WGSL から作ったカーネルの C2 は、バッファの番号の宣言と、後に続く 8 バイトの長さと、最後の 8 バイトの総数 3 つを照らす。
     #[test]
     fn translated_params_are_pointers_followed_by_lengths() {
         let declared = [
@@ -32939,27 +33096,46 @@ mod declared_param_tests {
             let params: Vec<KernelParam> = sizes.iter().map(|&size| param(0, size)).collect();
             check_translated_params(&declared, slots, &params)
         };
-        assert_eq!(check(&[0, 2], &[8, 8, 8, 8]), Ok(()));
-        assert_eq!(check(&[], &[]), Ok(()));
+        assert_eq!(check(&[0, 2], &[8; 7]), Ok(()));
+        assert_eq!(check(&[], &[8; 3]), Ok(()));
         let count = |n: usize, buffers: usize| {
             c2(&format!(
-                "C2: the kernel takes {n} parameters but {buffers} buffers of the WGSL source need a pointer and a length each"
+                "C2: the kernel takes {n} parameters but {buffers} buffers of the WGSL source need a pointer and a length each, followed by 3 thread totals"
             ))
         };
-        for sizes in [&[8_usize; 2][..], &[8; 3], &[8; 5], &[]] {
+        for sizes in [
+            &[8_usize; 2][..],
+            &[8; 3],
+            &[8; 4],
+            &[8; 5],
+            &[8; 6],
+            &[8; 8],
+            &[],
+        ] {
             assert_eq!(check(&[0, 2], sizes), count(sizes.len(), 2), "{sizes:?}");
         }
-        assert_eq!(check(&[], &[8]), count(1, 0));
+        for buffers_only in [0, 2, 4] {
+            let sizes = vec![8; buffers_only];
+            assert_eq!(check(&[], &sizes), count(buffers_only, 0));
+        }
         let length = |index: usize, slot: u32, size: usize| {
             c2(&format!(
                 "C2: slot {slot}: kernel parameter {index} takes {size} bytes, which is not the 8 bytes of a buffer length"
             ))
         };
-        assert_eq!(check(&[0, 2], &[8, 8, 4, 8]), length(2, 0, 4));
-        assert_eq!(check(&[0, 2], &[8, 8, 8, 16]), length(3, 2, 16));
+        assert_eq!(check(&[0, 2], &[8, 8, 4, 8, 8, 8, 8]), length(2, 0, 4));
+        assert_eq!(check(&[0, 2], &[8, 8, 8, 16, 4, 8, 8]), length(3, 2, 16));
+        let total = |index: usize, size: usize| {
+            c2(&format!(
+                "C2: kernel parameter {index} takes {size} bytes, which is not the 8 bytes of a thread total"
+            ))
+        };
+        assert_eq!(check(&[0, 2], &[8, 8, 8, 8, 4, 8, 8]), total(4, 4));
+        assert_eq!(check(&[0, 2], &[8, 8, 8, 8, 8, 8, 16]), total(6, 16));
+        assert_eq!(check(&[], &[8, 4, 8]), total(1, 4));
         // ポインタの側の食い違いは、宣言の照らしの値のまま先に返る。
         assert_eq!(
-            check(&[0, 2], &[8, 4, 4, 8]),
+            check(&[0, 2], &[8, 4, 4, 8, 4, 8, 8]),
             c2(
                 "C2: slot 2: kernel parameter 1 takes 4 bytes, which is neither the declared 64 bytes nor the 8 bytes of a buffer"
             )
@@ -37879,8 +38055,9 @@ mod wgsl_input_tests {
         @compute @workgroup_size(4) fn k(@builtin(global_invocation_id) id: vec3<u32>) {\n\
         a[id.x] = b[id.x] * 3u + 7u; }";
 
-    /// `DISPATCH_WGSL` と同じ計算の CUDA C。仮引数は番号 2・3 のバッファのポインタと、同じ順の長さ。長さの外の要素には触らない。
-    pub(super) const DISPATCH_CUDA_C: &str = "extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes) { unsigned long long i = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x; if (i < a_bytes / 4ull && i < b_bytes / 4ull) { a[i] = b[i] * 3u + 7u; } }";
+    /// `DISPATCH_WGSL` と同じ計算の CUDA C。仮引数は番号 2・3 のバッファのポインタ、同じ順の長さ、総数 3 つ。長さの外の要素には触らず、
+    /// 総数の外のスレッドは何もしない。
+    pub(super) const DISPATCH_CUDA_C: &str = "extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes, unsigned long long gx, unsigned long long gy, unsigned long long gz) { unsigned long long i = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x; if (i < gx && blockIdx.y < gy && blockIdx.z < gz && i < a_bytes / 4ull && i < b_bytes / 4ull) { a[i] = b[i] * 3u + 7u; } }";
 
     /// 時刻のカウンターを読んで出力に置く CUDA C。
     pub(super) const CLOCK_CUDA_C: PipelineInput<'static> = PipelineInput::CudaC {
@@ -38112,7 +38289,7 @@ mod wgsl_input_tests {
         assert_eq!(calls(), 1);
     }
 
-    /// core の変換の出力は、番号の昇順のポインタと同じ順の長さだけを仮引数に取り、ソースに書いた入口の名前を返す。
+    /// core の変換の出力は、番号の昇順のポインタ、同じ順の長さ、総数 3 つだけを仮引数に取り、ソースに書いた入口の名前を返す。
     #[test]
     fn the_translated_kernel_takes_the_pointers_and_then_the_lengths() {
         for (entry_point, function) in [("k", "k"), ("main", "wgsl_entry")] {
@@ -38129,7 +38306,7 @@ mod wgsl_input_tests {
             assert_eq!(translated.function, function);
             assert_eq!(translated.facts.buffer_slots(), [2, 3]);
             let signature = format!(
-                "extern \"C\" __global__ void {function}(unsigned char* b2, unsigned char* b3, unsigned long long n2, unsigned long long n3) {{"
+                "extern \"C\" __global__ void {function}(unsigned char* b2, unsigned char* b3, unsigned long long n2, unsigned long long n3, unsigned long long g0, unsigned long long g1, unsigned long long g2) {{"
             );
             assert_eq!(
                 translated.cuda_c.matches(&signature).count(),
@@ -38377,13 +38554,16 @@ mod wgsl_input_tests {
         )
         .unwrap();
         for record in [with_constant, with_buffer] {
-            let passed: Vec<(u32, Option<u64>)> = record
-                .args
+            let (args, totals) = record.args.split_at(4);
+            assert_eq!(totals, [const { RecordedArg::ThreadTotal }; 3]);
+            let passed: Vec<(u32, Option<u64>)> = args
                 .iter()
                 .map(|arg| match arg {
                     RecordedArg::Buffer { slot, .. } => (*slot, None),
                     RecordedArg::BufferLength { slot, bytes } => (*slot, Some(*bytes)),
-                    RecordedArg::Constant { .. } => panic!("unexpected constant"),
+                    RecordedArg::Constant { .. } | RecordedArg::ThreadTotal => {
+                        panic!("unexpected {arg:?}")
+                    }
                 })
                 .collect();
             assert_eq!(passed, [(2, None), (3, None), (2, Some(32)), (3, Some(32))]);
@@ -38409,7 +38589,7 @@ mod wgsl_input_tests {
                 check_translated_params(
                     &declared,
                     &translated.facts.buffer_slots(),
-                    &[eight_bytes; 4]
+                    &[eight_bytes; 7]
                 ),
                 Ok(())
             );
@@ -38445,7 +38625,7 @@ mod wgsl_input_tests {
             .iter()
             .filter_map(|arg| match arg {
                 RecordedArg::Buffer { slot, buffer, .. } => Some((*slot, buffer.buffer_id)),
-                RecordedArg::BufferLength { .. } => None,
+                RecordedArg::BufferLength { .. } | RecordedArg::ThreadTotal => None,
                 RecordedArg::Constant { .. } => panic!("unexpected constant"),
             })
             .collect();
@@ -39351,15 +39531,89 @@ mod wgsl_dispatch_device_tests {
         _: &ValidatedCompute,
         _: bool,
     ) -> Result<(String, String), &'static str> {
-        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes) { if (blockIdx.x == 0 && threadIdx.x == 0 && a_bytes >= 16ull) { unsigned long long* out = (unsigned long long*)a; out[0] = a_bytes; out[1] = b_bytes; } }".to_string(), "k".to_string()))
+        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long a_bytes, unsigned long long b_bytes, unsigned long long, unsigned long long, unsigned long long) { if (blockIdx.x == 0 && threadIdx.x == 0 && a_bytes >= 16ull) { unsigned long long* out = (unsigned long long*)a; out[0] = a_bytes; out[1] = b_bytes; } }".to_string(), "k".to_string()))
     }
 
-    /// 長さの仮引数を持たないカーネル。
+    /// 番号 2 の先頭の 24 バイトに、受け取った 3 つの総数を書くカーネル。長さが 24 より小さければ何も書かない。
+    fn translate_to_total_writer(
+        _: &ValidatedCompute,
+        _: bool,
+    ) -> Result<(String, String), &'static str> {
+        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int*, unsigned long long a_bytes, unsigned long long, unsigned long long gx, unsigned long long gy, unsigned long long gz) { if (blockIdx.x == 0 && blockIdx.y == 0 && blockIdx.z == 0 && threadIdx.x == 0 && threadIdx.y == 0 && threadIdx.z == 0 && a_bytes >= 24ull) { unsigned long long* out = (unsigned long long*)a; out[0] = gx; out[1] = gy; out[2] = gz; } }".to_string(), "k".to_string()))
+    }
+
+    /// 長さも総数も仮引数に持たないカーネル。
     fn translate_without_lengths(
         _: &ValidatedCompute,
         _: bool,
     ) -> Result<(String, String), &'static str> {
         Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b) { a[0] = b[0]; }".to_string(), "k".to_string()))
+    }
+
+    /// 総数だけを仮引数に持たないカーネル。
+    fn translate_without_totals(
+        _: &ValidatedCompute,
+        _: bool,
+    ) -> Result<(String, String), &'static str> {
+        Ok(("extern \"C\" __global__ void k(unsigned int* a, const unsigned int* b, unsigned long long, unsigned long long) { a[0] = b[0]; }".to_string(), "k".to_string()))
+    }
+
+    // TASK-2070 のポインタ。
+    /// カーネルは、長さの後に、走らせるスレッドの総数を x・y・z の順に受け取る。グループの数を直接渡しても、バッファから読ませても同じ。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_kernel_receives_the_thread_totals_after_the_lengths() {
+        within(|| {
+            let mut d = device();
+            d.wgsl_translator = Some(translate_to_total_writer);
+            let source = DISPATCH_WGSL.replace("@workgroup_size(4)", "@workgroup_size(4, 2, 3)");
+            assert_ne!(source, DISPATCH_WGSL);
+            let input = PipelineInput::Wgsl {
+                source: &source,
+                entry_point: "k",
+            };
+            let pipeline = d
+                .create_pipeline(input, &BindingLayout::new(vec![2, 3]))
+                .expect("pipeline");
+            let grid = [2_u32, 3, 5];
+            let block = [4, 2, 3];
+            let mut expected = [0_u8; 32];
+            let totals: Vec<u8> = [8_u64, 6, 15]
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect();
+            expected[..24].copy_from_slice(&totals);
+            let b = words(&d, &INPUT);
+            let groups = d
+                .allocate(12, BufferUsage::INDIRECT | BufferUsage::UPLOAD)
+                .expect("allocate");
+            let bytes: Vec<u8> = grid.iter().flat_map(|v| v.to_le_bytes()).collect();
+            d.upload(&groups, 0, &bytes).expect("upload");
+            for indirect in [false, true] {
+                let a = words(&d, &[0; 8]);
+                let bindings = [Binding::new(2, &a, 0), Binding::new(3, &b, 0)];
+                let mut e = d.create_encoder();
+                if indirect {
+                    d.dispatch_indirect_ex(
+                        &mut e,
+                        &pipeline,
+                        &bindings,
+                        &[],
+                        &groups,
+                        0,
+                        block,
+                        &[],
+                    )
+                    .expect("dispatch_indirect_ex");
+                } else {
+                    d.dispatch_ex(&mut e, &pipeline, &bindings, &[], grid, block, &[])
+                        .expect("dispatch_ex");
+                }
+                d.submit(e, &[]).expect("submit");
+                let bytes = d.download_blocking(&a, 0, a.size()).expect("download");
+                assert_eq!(bytes, expected, "indirect: {indirect}");
+            }
+        });
     }
 
     // TASK-1629
@@ -39399,13 +39653,12 @@ mod wgsl_dispatch_device_tests {
     }
 
     // TASK-1629
-    /// 長さの仮引数を持たないカーネルは、宣言つきの作成では C2 が、宣言の無い作成では投入の照らしが断り、起動しない。
+    /// 長さか総数の仮引数を持たないカーネルは、宣言つきの作成では C2 が、宣言の無い作成では投入の照らしが断り、起動しない。
     #[test]
     #[ignore = "requires a CUDA device"]
-    fn a_kernel_without_the_lengths_is_not_launched() {
+    fn a_kernel_without_the_lengths_or_the_totals_is_not_launched() {
         within(|| {
             let mut d = device();
-            d.wgsl_translator = Some(translate_without_lengths);
             let layout = BindingLayout::new(vec![2, 3]);
             let shape = [8_u64];
             let stride = [1_i64];
@@ -39416,33 +39669,38 @@ mod wgsl_dispatch_device_tests {
                 stride: &stride,
                 alignment: 4,
             };
-            assert_eq!(
-                d.create_pipeline_checked(input(), &layout, &[spec(2), spec(3)])
-                    .map(|_| ()),
-                Err(ContractError::InvalidArgument(
-                    "C2: the kernel takes 2 parameters but 2 buffers of the WGSL source need a pointer and a length each"
-                        .to_string()
-                ))
-            );
-            let pipeline = d.create_pipeline(input(), &layout).expect("pipeline");
-            let a = words(&d, &[0; 8]);
-            let b = words(&d, &INPUT);
-            let mut e = d.create_encoder();
-            record(
-                &d,
-                &mut e,
-                &pipeline,
-                &[Binding::new(2, &a, 0), Binding::new(3, &b, 0)],
-                &[],
-            )
-            .expect("dispatch_ex");
-            assert_eq!(
-                d.submit(e, &[]).map(|_| ()),
-                Err(ContractError::InvalidArgument(
-                    "submit: the kernel takes 2 parameters but 4 were recorded".to_string()
-                ))
-            );
-            assert_eq!(read_words(&d, &a), [0; 8]);
+            for (translator, taken) in [
+                (translate_without_lengths as WgslToCudaC, 2),
+                (translate_without_totals, 4),
+            ] {
+                d.wgsl_translator = Some(translator);
+                assert_eq!(
+                    d.create_pipeline_checked(input(), &layout, &[spec(2), spec(3)])
+                        .map(|_| ()),
+                    Err(ContractError::InvalidArgument(format!(
+                        "C2: the kernel takes {taken} parameters but 2 buffers of the WGSL source need a pointer and a length each, followed by 3 thread totals"
+                    )))
+                );
+                let pipeline = d.create_pipeline(input(), &layout).expect("pipeline");
+                let a = words(&d, &[0; 8]);
+                let b = words(&d, &INPUT);
+                let mut e = d.create_encoder();
+                record(
+                    &d,
+                    &mut e,
+                    &pipeline,
+                    &[Binding::new(2, &a, 0), Binding::new(3, &b, 0)],
+                    &[],
+                )
+                .expect("dispatch_ex");
+                assert_eq!(
+                    d.submit(e, &[]).map(|_| ()),
+                    Err(ContractError::InvalidArgument(format!(
+                        "submit: the kernel takes {taken} parameters but 7 were recorded"
+                    )))
+                );
+                assert_eq!(read_words(&d, &a), [0; 8]);
+            }
         });
     }
 
@@ -39536,7 +39794,7 @@ mod wgsl_dispatch_device_tests {
     }
 
     /// バッファの番号への定数は記録の時点で断り、同じ記録先への正しい投入は通る。
-    /// 宣言は配置の番号の全部で、C2 はバッファの番号の宣言と、後に続く長さの仮引数を照らす。
+    /// 宣言は配置の番号の全部で、C2 はバッファの番号の宣言と、後に続く長さと総数の仮引数を照らす。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn a_constant_for_a_buffer_of_the_source_is_rejected() {
