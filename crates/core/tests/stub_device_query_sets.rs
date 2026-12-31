@@ -64,7 +64,7 @@ fn submit_resolve(d: &StubDevice, set: &QuerySetHandle, buf: &BufferHandle) -> S
 }
 
 fn upload(d: &StubDevice, buf: &BufferHandle) -> Result<(), ContractError> {
-    d.memory().upload(buf, 0, &[1, 2, 3])
+    d.memory().upload(buf, 0, &[1, 2, 3, 4])
 }
 
 #[test]

@@ -116,7 +116,7 @@ fn correct_run(device: &dyn Device) -> Vec<String> {
     note(
         &mut log,
         "upload after free",
-        &memory.upload(&stale, 0, &[1]),
+        &memory.upload(&stale, 0, &[1; 4]),
     );
     log
 }
@@ -203,7 +203,7 @@ fn misuse_is_caught_only_with_the_layer() {
 /// 用途も範囲も食い違う `upload` の結果。
 fn both_wrong(device: &dyn Device) -> Result<(), ContractError> {
     let buffer = device.memory().allocate(8, BufferUsage::DOWNLOAD).unwrap();
-    device.memory().upload(&buffer, 6, &[1, 2, 3, 4])
+    device.memory().upload(&buffer, 8, &[1, 2, 3, 4])
 }
 
 // ERR-78

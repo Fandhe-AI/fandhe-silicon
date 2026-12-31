@@ -7,7 +7,7 @@ mod common;
 use common::memory_probe::{MemCall, MemoryProbe};
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps, validate_copy_alignment};
 use fandhe_silicon_core::parity::fallback_inputs::{
     F16FmaInputs, FALLBACK_LENGTHS, generate_f16_fma_r, generate_f16_fma_s,
 };
@@ -138,24 +138,68 @@ fn check_against_host_form(inputs: &F16FmaInputs, by_override: bool) {
 #[test]
 fn output_matches_the_host_form() {
     // BUILD-60
-    check_against_host_form(&generate_f16_fma_s().expect("s"), false);
-    check_against_host_form(&generate_f16_fma_s().expect("s"), true);
+    let s = even(generate_f16_fma_s().expect("s"));
+    check_against_host_form(&s, false);
+    check_against_host_form(&s, true);
     for n in FALLBACK_LENGTHS {
-        check_against_host_form(&generate_f16_fma_r(n).expect("r"), false);
+        check_against_host_form(&even(generate_f16_fma_r(n).expect("r")), false);
+    }
+}
+
+/// 要素数が奇数なら、先頭の要素を末尾に足して偶数にする。元の要素は全部残る。
+fn even(mut inputs: F16FmaInputs) -> F16FmaInputs {
+    if !inputs.len().is_multiple_of(2) {
+        for column in [&mut inputs.a, &mut inputs.b, &mut inputs.c] {
+            column.push(column[0]);
+        }
+    }
+    inputs
+}
+
+/// 要素数が奇数だと `n` × 2 バイトが 4 の倍数でないので、最初の読み出しが断られ、4 つの buffer は変わらない。
+/// 試験用の device と CUDA の背後実装がこの長さを断る。
+#[test]
+fn an_odd_length_is_rejected_by_the_lower_layer() {
+    let lengths: Vec<usize> = FALLBACK_LENGTHS
+        .into_iter()
+        .chain([generate_f16_fma_s().expect("s").len()])
+        .filter(|n| !n.is_multiple_of(2))
+        .collect();
+    assert_eq!(lengths, [1, 31, 33, 255, 257, 65_539, 3375]);
+    for n in lengths {
+        // 2 つ目は、足りないからではないことを見るため、1 要素ぶん大きい buffer。
+        for capacity in [n, n + 1] {
+            let dev = MemoryProbe::new();
+            let mut bufs = small(&dev, capacity);
+            let before = contents(&dev, &bufs);
+            let byte_len = n as u64 * 2;
+            let misaligned = validate_copy_alignment(0, byte_len).expect_err("misaligned");
+            let direct = dev.download_blocking(&bufs[0], 0, byte_len);
+            assert_eq!(direct, Err(misaligned.clone()), "{n}");
+            for (exec, over) in [
+                (Exec::new(&dev, CPU_ONLY), None),
+                (Exec::deny_by_default(&dev), Some(CPU_ONLY)),
+            ] {
+                let (r, calls) = dev.record(|| call(&exec, over, n as u64, &mut bufs));
+                assert_eq!(r.err(), Some(misaligned.clone()), "{n}");
+                assert_eq!(calls, expected_calls(&bufs, byte_len)[..1], "{n}");
+                assert_eq!(contents(&dev, &bufs), before, "{n}");
+            }
+        }
     }
 }
 
 #[test]
 fn elements_are_little_endian_and_start_at_the_first_byte() {
-    // 1.5 × 2.0 + 0.25 = 3.25、-2.0 × 0.5 + 1.0 = 0.0。n は 2、buffer は 3 要素ぶん。
+    // 1.5 × 2.0 + 0.25 = 3.25、-2.0 × 0.5 + 1.0 = 0.0。n は 2、buffer は 4 要素ぶん。
     let dev = MemoryProbe::new();
     let mut bufs = buffers(
         &dev,
         [
-            &[0x00, 0x3E, 0x00, 0xC0, 0xFF, 0xFF],
-            &[0x00, 0x40, 0x00, 0x38, 0xFF, 0xFF],
-            &[0x00, 0x34, 0x00, 0x3C, 0xFF, 0xFF],
-            &[SENTINEL; 6],
+            &[0x00, 0x3E, 0x00, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF],
+            &[0x00, 0x40, 0x00, 0x38, 0xFF, 0xFF, 0xFF, 0xFF],
+            &[0x00, 0x34, 0x00, 0x3C, 0xFF, 0xFF, 0xFF, 0xFF],
+            &[SENTINEL; 8],
         ],
     );
     let exec = Exec::new(&dev, CPU_ONLY);
@@ -164,7 +208,9 @@ fn elements_are_little_endian_and_start_at_the_first_byte() {
     assert_eq!(calls, expected_calls(&bufs, 4));
     assert_eq!(
         dev.contents(&bufs[3]),
-        [0x80, 0x42, 0x00, 0x00, SENTINEL, SENTINEL]
+        [
+            0x80, 0x42, 0x00, 0x00, SENTINEL, SENTINEL, SENTINEL, SENTINEL
+        ]
     );
 }
 

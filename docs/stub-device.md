@@ -122,6 +122,7 @@ device の trait を実装する、公開の試験用の device の型は、こ�
 | `StubDevice` | `StubDevice::new(req: DeviceRequest)` で作る。`Capabilities` と `Device` を実装する。`Send + Sync` を満たす |
 | `StubDeviceProvider` | 値を持たない型。`DeviceProvider::request` はどの要求にも `Ok(Box<dyn Device>)` を返す |
 | メモリの口・投入の口 | module の中の非公開の型で、`StubDevice::memory()`・`queue()` 越しにだけ届く。今は compute の口（`crates/core/src/stub_device.rs` の非公開の型 `StubCompute`）も同じく module の中の非公開の型で、`StubDevice::compute()` 越しにだけ届く（[device-compute](device-compute.md)）。今は描画の口（非公開の型 `StubGraphics`。feature `graphics` の裏）も同じく、`StubDevice::graphics()` 越しにだけ届く（[graphics-types](graphics-types.md)） |
+| 転送の範囲 | `upload`・`download_async`・`download_blocking` は、範囲がバッファの内かの次に、位置と長さが 4 の倍数かを `validate_copy_alignment` で照らし、倍数でなければ `InvalidArgument`（長さ 0 でも位置を照らす）。確保の大きさは 4 の倍数に限らず、終わりの 1〜3 バイトには転送が届かない（TASK-1780） |
 | feature の裏 | `download_blocking`・`wait_blocking` は feature `native-blocking-wait` の裏。`download_async`・`on_complete` は native と wasm32 の 2 版 |
 
 ### 1/5 の表からの変化
@@ -179,6 +180,8 @@ device の trait を実装する、公開の試験用の device の型は、こ�
 | `allocation_over_limit_is_rejected` | 上限を 1 超えると `InvalidArgument`、上限ちょうどは `Ok` |
 | `range_end_equal_to_length_is_accepted` | 終端が確保長ちょうどの範囲（`offset` が確保長で長さ 0 を含む）は通る |
 | `range_past_end_or_overflow_is_rejected_without_change` | 終端超過・オーバーフローは `InvalidArgument` で、拒否の後も内容は変わらない |
+| `misaligned_ranges_are_rejected_without_change` | 4 の倍数でない位置か長さは、範囲の内でも、長さ 0 でも `InvalidArgument` で、内容が変わらない |
+| `the_tail_of_an_unaligned_allocation_is_out_of_reach` | 大きさ 5・6・7 の確保は、先頭の 4 バイトだけ読み書きできる |
 | `handle_from_other_device_is_device_mismatch` | 別 device のハンドルは `DeviceMismatch` |
 | `forged_handles_are_invalid_argument` | 表に無い id・世代違い・長さ違いのハンドルは `InvalidArgument` |
 | `freed_handle_is_invalid_argument` | `free` 済みのハンドルは `InvalidArgument` |

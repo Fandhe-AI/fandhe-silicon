@@ -15,6 +15,9 @@
 //! 解決を含む投入は、`poll`・`wait_blocking` が完了を返すまで解決先を確かめていない状態にし、その間の解決の投入の再度の使用と
 //! ホストの読み書きは `InvalidArgument` で拒む（dispatch の束縛やコピーが使うバッファは台帳に照らさない）（TASK-609 のポインタ）。
 //!
+//! `upload` と `download_*` は、範囲の次に、位置と長さが 4 の倍数かを照らす（長さ 0 でも位置を照らす。TASK-1780 のポインタ）。
+//! 確保の大きさは制限しないので、4 の倍数でない大きさのバッファの末尾には届かない。
+//!
 //! バッファの対応付けは、呼び出しの中で済ませてからコールバックを呼ぶ。読み取り用のビューは、対応付けた範囲の写しを貸す。
 //! 書き込み用のビューは 0 で埋めた別の置き場を貸し、書いた値はバッファに入らない。このため、書き込み用のビューを貸したことがある
 //! バッファの `download_*` と読み出しの向きの対応付けは、`free`・`destroy` まで `Unsupported` を返す（TASK-2959 のポインタ）。
@@ -477,7 +480,7 @@ impl StubMemory {
         Ok(index)
     }
 
-    /// 範囲を検査して読み出す。`download_*` が共有し、`op` はその名前。
+    /// 範囲と、位置と長さが 4 の倍数かを照らして読み出す。`download_*` が共有し、`op` はその名前。
     fn read_range(
         &self,
         op: &'static str,
@@ -493,6 +496,7 @@ impl StubMemory {
         check_not_mapped(&buffers.mappings, id)?;
         let alloc_len = u64::try_from(data.len()).unwrap_or(u64::MAX);
         validate_buffer_range(offset, len, alloc_len)?;
+        validate_copy_alignment(offset, len)?;
         if buffers.write_lent.contains(&id) {
             return Err(self.unsupported(op));
         }
@@ -637,6 +641,7 @@ impl MemoryOps for StubMemory {
             .map_err(|_| ContractError::InvalidArgument("upload length overflows".to_string()))?;
         let alloc_len = u64::try_from(data.len()).unwrap_or(u64::MAX);
         validate_buffer_range(dst_offset, len, alloc_len)?;
+        validate_copy_alignment(dst_offset, len)?;
         let out_of_range =
             || ContractError::InvalidArgument("range is outside the buffer".to_string());
         let start = usize::try_from(dst_offset).map_err(|_| out_of_range())?;
@@ -3992,7 +3997,7 @@ mod tests {
         let mem = device.memory();
         let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
         let buf = mem.allocate(8, usage).expect("alloc");
-        mem.upload(&buf, 2, &[1, 2, 3]).expect("upload");
+        mem.upload(&buf, 4, &[1, 2, 3, 4]).expect("upload");
         type Downloaded = Vec<Result<Vec<u8>, ContractError>>;
         let slot: Arc<Mutex<Downloaded>> = Arc::default();
         let sink = Arc::clone(&slot);
@@ -4004,7 +4009,7 @@ mod tests {
         );
         let got = slot.lock().expect("lock");
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].as_ref().expect("ok"), &[0, 0, 1, 2, 3, 0, 0, 0]);
+        assert_eq!(got[0].as_ref().expect("ok"), &[0, 0, 0, 0, 1, 2, 3, 4]);
     }
 
     #[test]

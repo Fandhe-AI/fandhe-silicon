@@ -105,7 +105,7 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 | `validate_map_alignment(offset, len)` | `offset` が 8 の倍数、`len` が 4 の倍数でなければ `InvalidArgument` |
 
 - 検査は剰余だけで判定し、切り上げない。長さ 0 は通る。
-- CUDA の `upload`・`download_blocking`・`download_async` は、範囲の検査の次に `validate_copy_alignment` で照らす（[cuda-upload-download.md](./cuda-upload-download.md)）。
+- CUDA の背後実装（[cuda-upload-download.md](./cuda-upload-download.md)）と試験用の device（[stub-device.md](./stub-device.md)）の `upload`・`download_blocking`・`download_async` は、範囲の検査の次に `validate_copy_alignment` で照らす。
 - 確かめ方: `cargo test -p fandhe-silicon-core --doc alignment`
 
 ## 書き込み用のビューの書く口（TASK-1797 の 3/8）

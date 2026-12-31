@@ -32,11 +32,11 @@ fn read_async_passes_the_range_and_contents() {
     let (dev, path) = traced("async-ok");
     let buffer = filled(&*dev);
 
-    assert_eq!(read_async(&*dev, &buffer, 2, 4).unwrap(), DATA[2..6]);
+    assert_eq!(read_async(&*dev, &buffer, 4, 4).unwrap(), DATA[4..8]);
 
     let calls = lines(&path, "memory.download_async");
     assert_eq!(calls.len(), 1, "{calls:?}");
-    assert_range(&calls[0], "ok", 2, 4);
+    assert_range(&calls[0], "ok", 4, 4);
     assert!(lines(&path, "memory.download_blocking").is_empty());
 }
 

@@ -37,7 +37,7 @@ fn download(mem: &dyn MemoryOps, h: &BufferHandle) -> (usize, Result<Vec<u8>, Co
     mem.download_async(
         h,
         0,
-        1,
+        4,
         Box::new(move |r| sink.lock().expect("lock").push(r)),
     );
     let mut got = slot.lock().expect("lock");
@@ -67,8 +67,10 @@ fn destroy_rejects_later_use_like_free() {
     let destroyed_copy = dup(&destroyed);
     mem.free(freed);
     mem.destroy(destroyed);
-    let after_free = mem.upload(&freed_copy, 0, &[1]).expect_err("rejected");
-    let after_destroy = mem.upload(&destroyed_copy, 0, &[1]).expect_err("rejected");
+    let after_free = mem.upload(&freed_copy, 0, &[1; 4]).expect_err("rejected");
+    let after_destroy = mem
+        .upload(&destroyed_copy, 0, &[1; 4])
+        .expect_err("rejected");
     assert!(matches!(after_destroy, ContractError::InvalidArgument(_)));
     assert_eq!(
         std::mem::discriminant(&after_free),
@@ -106,13 +108,13 @@ fn destroy_of_another_devices_handle_leaves_own_buffer() {
     mem.upload(&own, 0, &[1, 2, 3, 4]).expect("pattern");
     let foreign = other.memory().allocate(4, usage()).expect("alloc");
     mem.destroy(foreign);
-    mem.upload(&own, 0, &[5]).expect("still writable");
+    mem.upload(&own, 0, &[5; 4]).expect("still writable");
     let (_, read) = download(mem, &own);
-    assert_eq!(read.expect("still readable"), vec![5]);
+    assert_eq!(read.expect("still readable"), vec![5; 4]);
     let copy = dup(&own);
     mem.destroy(own);
     assert!(matches!(
-        mem.upload(&copy, 0, &[1]),
+        mem.upload(&copy, 0, &[1; 4]),
         Err(ContractError::InvalidArgument(_))
     ));
 }

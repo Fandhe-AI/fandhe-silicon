@@ -10,7 +10,8 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{
-    __BackendStagingRegion, BufferHandle, BufferUsage, MapMode, MemoryOps,
+    __BackendStagingRegion, BufferHandle, BufferUsage, MapMode, MemoryOps, validate_buffer_range,
+    validate_copy_alignment,
 };
 use fandhe_silicon_core::stub_device::StubDeviceProvider;
 
@@ -85,12 +86,12 @@ fn allocate_returns_zeroed_buffer_with_requested_size_and_usage() {
 fn upload_then_download_round_trips() {
     let d = device();
     let mem = d.memory();
-    let h = mem.allocate(8, usage()).expect("alloc");
-    mem.upload(&h, 3, &[7, 8, 9]).expect("upload");
-    let (_, r) = download(mem, &h, 0, 8);
-    assert_eq!(r.expect("ok"), vec![0, 0, 0, 7, 8, 9, 0, 0]);
-    let (_, part) = download(mem, &h, 3, 3);
-    assert_eq!(part.expect("ok"), vec![7, 8, 9]);
+    let h = mem.allocate(12, usage()).expect("alloc");
+    mem.upload(&h, 4, &[6, 7, 8, 9]).expect("upload");
+    let (_, r) = download(mem, &h, 0, 12);
+    assert_eq!(r.expect("ok"), vec![0, 0, 0, 0, 6, 7, 8, 9, 0, 0, 0, 0]);
+    let (_, part) = download(mem, &h, 4, 4);
+    assert_eq!(part.expect("ok"), vec![6, 7, 8, 9]);
 }
 
 #[test]
@@ -101,7 +102,7 @@ fn download_async_calls_callback_once() {
     let (n_ok, ok) = download(mem, &h, 0, 4);
     assert_eq!(n_ok, 1);
     assert!(ok.is_ok());
-    let (n_err, err) = download(mem, &h, 0, 5);
+    let (n_err, err) = download(mem, &h, 0, 8);
     assert_eq!(n_err, 1);
     assert!(err.is_err());
 }
@@ -123,15 +124,16 @@ fn allocation_over_limit_is_rejected() {
 fn range_end_equal_to_length_is_accepted() {
     let d = device();
     let mem = d.memory();
-    let h = mem.allocate(4, usage()).expect("alloc");
-    mem.upload(&h, 0, &[1, 2, 3, 4]).expect("whole upload");
-    mem.upload(&h, 2, &[9, 9]).expect("tail upload");
-    mem.upload(&h, 4, &[]).expect("empty upload at end");
-    let (_, r) = download(mem, &h, 0, 4);
-    assert_eq!(r.expect("whole download"), vec![1, 2, 9, 9]);
-    let (_, tail) = download(mem, &h, 2, 2);
-    assert_eq!(tail.expect("tail download"), vec![9, 9]);
-    let (_, empty) = download(mem, &h, 4, 0);
+    let h = mem.allocate(8, usage()).expect("alloc");
+    mem.upload(&h, 0, &[1, 2, 3, 4, 5, 6, 7, 8])
+        .expect("whole upload");
+    mem.upload(&h, 4, &[9; 4]).expect("tail upload");
+    mem.upload(&h, 8, &[]).expect("empty upload at end");
+    let (_, r) = download(mem, &h, 0, 8);
+    assert_eq!(r.expect("whole download"), vec![1, 2, 3, 4, 9, 9, 9, 9]);
+    let (_, tail) = download(mem, &h, 4, 4);
+    assert_eq!(tail.expect("tail download"), vec![9; 4]);
+    let (_, empty) = download(mem, &h, 8, 0);
     assert_eq!(empty.expect("empty download"), Vec::<u8>::new());
 }
 
@@ -141,20 +143,83 @@ fn range_past_end_or_overflow_is_rejected_without_change() {
     let mem = d.memory();
     let h = mem.allocate(4, usage()).expect("alloc");
     mem.upload(&h, 0, &[1, 2, 3, 4]).expect("pattern");
-    assert!(is_invalid(mem.upload(&h, 1, &[0, 0, 0, 0])));
-    assert!(is_invalid(mem.upload(&h, 5, &[])));
-    assert!(is_invalid(mem.upload(&h, u64::MAX - 1, &[0, 0, 0])));
-    assert!(is_invalid(mem.upload(&h, u64::MAX, &[0])));
-    for (offset, len) in [(0, 5), (1, 4), (5, 0), (u64::MAX - 1, 3), (u64::MAX, 1)] {
-        let (n, r) = download(mem, &h, offset, len);
-        assert_eq!(n, 1);
-        assert!(
-            matches!(r, Err(ContractError::InvalidArgument(_))),
+    // 終わりの 5 組は 4 の倍数でもない。範囲の拒否が先に返る。
+    for (offset, len) in [
+        (0, 8),
+        (4, 4),
+        (8, 0),
+        (u64::MAX - 3, 4),
+        (0, 5),
+        (1, 4),
+        (5, 0),
+        (u64::MAX - 1, 3),
+        (u64::MAX, 1),
+    ] {
+        let past_the_end = validate_buffer_range(offset, len, 4).expect_err("past the end");
+        let bytes = vec![0; len as usize];
+        assert_eq!(
+            mem.upload(&h, offset, &bytes),
+            Err(past_the_end.clone()),
             "{offset} {len}"
         );
+        let (n, r) = download(mem, &h, offset, len);
+        assert_eq!(n, 1);
+        assert_eq!(r, Err(past_the_end), "{offset} {len}");
     }
     let (_, r) = download(mem, &h, 0, 4);
     assert_eq!(r.expect("unchanged"), vec![1, 2, 3, 4]);
+}
+
+/// 4 の倍数でない位置か長さは、範囲の内でも、長さ 0 でも断り、内容を変えない。
+#[test]
+fn misaligned_ranges_are_rejected_without_change() {
+    let d = device();
+    let mem = d.memory();
+    let h = nines(mem, usage());
+    for (offset, len) in [(2, 4), (4, 6), (1, 3), (0, 1), (13, 3), (1, 0), (15, 0)] {
+        let misaligned = validate_copy_alignment(offset, len).expect_err("misaligned");
+        assert!(matches!(misaligned, ContractError::InvalidArgument(_)));
+        let bytes = vec![1; len as usize];
+        assert_eq!(
+            mem.upload(&h, offset, &bytes),
+            Err(misaligned.clone()),
+            "{offset} {len}"
+        );
+        let (n, r) = download(mem, &h, offset, len);
+        assert_eq!((n, r), (1, Err(misaligned.clone())), "{offset} {len}");
+        #[cfg(feature = "native-blocking-wait")]
+        assert_eq!(
+            mem.download_blocking(&h, offset, len),
+            Err(misaligned),
+            "{offset} {len}"
+        );
+        assert_eq!(download(mem, &h, 0, 16).1, Ok(vec![9; 16]));
+    }
+    for (offset, len) in [(0, 0), (4, 0), (4, 8), (12, 4)] {
+        let bytes = vec![9; len as usize];
+        assert_eq!(mem.upload(&h, offset, &bytes), Ok(()), "{offset} {len}");
+        assert_eq!(download(mem, &h, offset, len), (1, Ok(bytes)));
+    }
+}
+
+/// 確保の大きさは 4 の倍数に限らない。4 の倍数の分だけ読み書きでき、残りのバイトには届かない。
+#[test]
+fn the_tail_of_an_unaligned_allocation_is_out_of_reach() {
+    let d = device();
+    let mem = d.memory();
+    for size in [5, 6, 7] {
+        let h = mem.allocate(size, usage()).expect("alloc");
+        assert_eq!(h.size(), size);
+        assert_eq!(mem.upload(&h, 0, &[1, 2, 3, 4]), Ok(()));
+        assert_eq!(download(mem, &h, 0, 4).1, Ok(vec![1, 2, 3, 4]));
+        for (offset, len) in [(4, size - 4), (0, size)] {
+            let misaligned = validate_copy_alignment(offset, len).expect_err("misaligned");
+            let bytes = vec![9; len as usize];
+            assert_eq!(mem.upload(&h, offset, &bytes), Err(misaligned.clone()));
+            assert_eq!(download(mem, &h, offset, len).1, Err(misaligned));
+        }
+        assert_eq!(download(mem, &h, 0, 4).1, Ok(vec![1, 2, 3, 4]));
+    }
 }
 
 #[test]
@@ -186,8 +251,8 @@ fn forged_handles_are_invalid_argument() {
         forge(&h, h.__backend_generation(), h.__backend_id(), own, 5),
     ];
     for f in &forged {
-        assert!(is_invalid(mem.upload(f, 0, &[1])));
-        let (n, r) = download(mem, f, 0, 1);
+        assert!(is_invalid(mem.upload(f, 0, &[1; 4])));
+        let (n, r) = download(mem, f, 0, 4);
         assert_eq!(n, 1);
         assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
     }
@@ -200,8 +265,8 @@ fn freed_handle_is_invalid_argument() {
     let h = mem.allocate(4, usage()).expect("alloc");
     let copy = dup(&h);
     mem.free(h);
-    assert!(is_invalid(mem.upload(&copy, 0, &[1])));
-    let (n, r) = download(mem, &copy, 0, 1);
+    assert!(is_invalid(mem.upload(&copy, 0, &[1; 4])));
+    let (n, r) = download(mem, &copy, 0, 4);
     assert_eq!(n, 1);
     assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
 }
@@ -225,7 +290,7 @@ fn free_ignores_foreign_and_unknown_handles() {
     ));
     let (_, r) = download(mem, &h, 0, 4);
     assert_eq!(r.expect("still readable"), vec![1, 2, 3, 4]);
-    mem.upload(&h, 0, &[5]).expect("still writable");
+    mem.upload(&h, 0, &[5; 4]).expect("still writable");
 }
 
 #[test]
@@ -235,8 +300,8 @@ fn destroyed_handle_is_invalid_argument() {
     let h = mem.allocate(4, usage()).expect("alloc");
     let copy = dup(&h);
     mem.destroy(h);
-    assert!(is_invalid(mem.upload(&copy, 0, &[1])));
-    let (n, r) = download(mem, &copy, 0, 1);
+    assert!(is_invalid(mem.upload(&copy, 0, &[1; 4])));
+    let (n, r) = download(mem, &copy, 0, 4);
     assert_eq!(n, 1);
     assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
 }
@@ -258,7 +323,7 @@ fn destroy_ignores_foreign_and_unknown_handles() {
     ));
     let (_, r) = download(mem, &h, 0, 4);
     assert_eq!(r.expect("still readable"), vec![1, 2, 3, 4]);
-    mem.upload(&h, 0, &[5]).expect("still writable");
+    mem.upload(&h, 0, &[5; 4]).expect("still writable");
 }
 
 #[test]
@@ -272,16 +337,17 @@ fn pending_release_count_is_none() {
 fn download_blocking_matches_download_async() {
     let d = device();
     let mem = d.memory();
-    let h = mem.allocate(4, usage()).expect("alloc");
-    mem.upload(&h, 0, &[1, 2, 3, 4]).expect("pattern");
-    let (_, async_ok) = download(mem, &h, 1, 2);
-    assert_eq!(mem.download_blocking(&h, 1, 2), async_ok);
-    let (_, async_err) = download(mem, &h, 3, 2);
-    assert_eq!(mem.download_blocking(&h, 3, 2), async_err);
-    assert!(matches!(
-        mem.download_blocking(&h, 3, 2),
-        Err(ContractError::InvalidArgument(_))
-    ));
+    let h = mem.allocate(12, usage()).expect("alloc");
+    mem.upload(&h, 4, &[1, 2, 3, 4]).expect("pattern");
+    let (_, async_ok) = download(mem, &h, 4, 4);
+    assert_eq!(async_ok, Ok(vec![1, 2, 3, 4]));
+    assert_eq!(mem.download_blocking(&h, 4, 4), async_ok);
+    // 範囲の超過と、4 の倍数でない位置・長さ。
+    for (offset, len) in [(8, 8), (11, 2), (1, 2), (1, 4), (4, 2)] {
+        let (_, async_err) = download(mem, &h, offset, len);
+        assert!(matches!(async_err, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(mem.download_blocking(&h, offset, len), async_err);
+    }
 }
 
 /// 全バイトが 9 の 16 バイトのバッファ。

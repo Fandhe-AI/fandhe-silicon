@@ -12,12 +12,12 @@ fn read_blocking_passes_the_range_and_contents() {
     let (dev, path) = traced("blocking-ok");
     let buffer = filled(&*dev);
 
-    let bytes = buffer.read_blocking(&UpperDevice::new(&*dev), 2, 4);
-    assert_eq!(bytes.unwrap(), DATA[2..6]);
+    let bytes = buffer.read_blocking(&UpperDevice::new(&*dev), 4, 4);
+    assert_eq!(bytes.unwrap(), DATA[4..8]);
 
     let calls = lines(&path, "memory.download_blocking");
     assert_eq!(calls.len(), 1, "{calls:?}");
-    assert_range(&calls[0], "ok", 2, 4);
+    assert_range(&calls[0], "ok", 4, 4);
     assert!(lines(&path, "memory.download_async").is_empty());
 }
 
