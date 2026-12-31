@@ -71,7 +71,7 @@ storage block の番号は、配置の slot から `storage_numbers` が決め�
 | GL が -1 を返した長さの位置は `None`、0 は `Some(0)` | `a_length_that_is_not_used_has_no_location` |
 | 番号の設定の後に GL のエラーがあれば、プログラムを消し、表に入れない。context のロストは device のロストにする | `an_error_after_setting_the_numbers_leaves_nothing_behind` |
 | 共有したプログラムには、番号を設定し直さない | `a_shared_program_does_not_set_the_numbers_again` |
-| 番号を設定する関数の無い context では失敗し、プログラムを残さない | `a_context_without_the_block_functions_fails_and_keeps_no_program` |
+| 番号を引く・設定する関数の無い context では、無い関数の名前を載せた `BackendFailure` にし、プログラムを残さない | `a_context_without_the_block_functions_fails_and_keeps_no_program` |
 | 位置の取得の後に GL のエラーがあれば失敗にする。新しく作ったプログラムは消す | `an_error_after_reading_a_location_deletes_a_new_program` |
 | 位置の取得の後の失敗は、共有中のプログラムの使う数を戻し、先のパイプラインを残す | `an_error_after_reading_a_location_returns_the_use_of_a_shared_program` |
 | GL に渡せない名前と、番号の無い `@binding` は `BackendFailure` | `a_name_or_a_number_that_cannot_be_used_is_refused` |
