@@ -201,6 +201,10 @@ pub(in super::super) unsafe fn load(
         c"glShaderStorageBlockBinding",
     );
     let dispatch_compute = when(has.context.has_compute_shaders(), c"glDispatchCompute");
+    let dispatch_compute_indirect = when(
+        has.context.has_compute_shaders(),
+        c"glDispatchComputeIndirect",
+    );
     // デスクトップの下限の版が必ず持ち、GLES には無い関数。
     let get_buffer_sub_data = when(!has.is_es(), c"glGetBufferSubData");
     let tex_image_2d_multisample = when(!has.is_es(), c"glTexImage2DMultisample");
@@ -212,6 +216,7 @@ pub(in super::super) unsafe fn load(
             get_string: a.required(c"glGetString")?,
             get_stringi: a.required(c"glGetStringi")?,
             get_integerv: a.required(c"glGetIntegerv")?,
+            get_integeri_v: a.required(c"glGetIntegeri_v")?,
             get_error: a.required(c"glGetError")?,
             pixel_storei: a.required(c"glPixelStorei")?,
             gen_vertex_arrays: a.required(c"glGenVertexArrays")?,
@@ -249,6 +254,7 @@ pub(in super::super) unsafe fn load(
             bind_buffer_range: a.required(c"glBindBufferRange")?,
             uniform_1ui: a.required(c"glUniform1ui")?,
             dispatch_compute: a.optional(dispatch_compute),
+            dispatch_compute_indirect: a.optional(dispatch_compute_indirect),
             fence_sync: a.required(c"glFenceSync")?,
             get_synciv: a.required(c"glGetSynciv")?,
             client_wait_sync: a.required(c"glClientWaitSync")?,
@@ -395,6 +401,7 @@ mod tests {
             get_string: _,
             get_stringi: _,
             get_integerv: _,
+            get_integeri_v,
             get_error,
             pixel_storei,
             gen_vertex_arrays,
@@ -430,6 +437,7 @@ mod tests {
             bind_buffer_range,
             uniform_1ui,
             dispatch_compute,
+            dispatch_compute_indirect,
             fence_sync,
             get_synciv,
             client_wait_sync,
@@ -520,6 +528,11 @@ mod tests {
             (Some(bind_buffer_range as usize), "glBindBufferRange"),
             (Some(uniform_1ui as usize), "glUniform1ui"),
             (dispatch_compute.map(|f| f as usize), "glDispatchCompute"),
+            (
+                dispatch_compute_indirect.map(|f| f as usize),
+                "glDispatchComputeIndirect",
+            ),
+            (Some(get_integeri_v as usize), "glGetIntegeri_v"),
             (Some(fence_sync as usize), "glFenceSync"),
             (Some(get_synciv as usize), "glGetSynciv"),
             (Some(client_wait_sync as usize), "glClientWaitSync"),
@@ -633,6 +646,7 @@ mod tests {
             name(p.get_program_resource_index.map(|f| f as usize)),
             name(p.shader_storage_block_binding.map(|f| f as usize)),
             name(p.dispatch_compute.map(|f| f as usize)),
+            name(p.dispatch_compute_indirect.map(|f| f as usize)),
         ]
         .join(" ")
     }
@@ -682,49 +696,54 @@ mod tests {
         const X: &str = "GetProgramResourceIndex";
         const S: &str = "ShaderStorageBlockBinding";
         const D: &str = "DispatchCompute";
+        const E: &str = "DispatchComputeIndirect";
         for (version, extensions, expected) in [
             (
                 c"3.3",
                 &[][..],
-                format!("- {G} - - - {I} - - {Q} {R} - - - -"),
+                format!("- {G} - - - {I} - - {Q} {R} - - - - -"),
             ),
             (
                 c"3.3",
                 ALL_DESKTOP,
-                format!("BufferStorage {G} ObjectLabel {T} {M} {I} {P} {Q} {R} - - - -"),
+                format!("BufferStorage {G} ObjectLabel {T} {M} {I} {P} {Q} {R} - - - - -"),
             ),
-            (c"4.1", &[], format!("- {G} - - - {I} - - {Q} {R} - - - -")),
+            (
+                c"4.1",
+                &[],
+                format!("- {G} - - - {I} - - {Q} {R} - - - - -"),
+            ),
             (
                 c"4.2",
                 &[],
-                format!("- {G} - {T} - {I} - - {Q} {R} {B} - - -"),
+                format!("- {G} - {T} - {I} - - {Q} {R} {B} - - - -"),
             ),
             (
                 c"4.3",
                 &[],
-                format!("- {G} ObjectLabel {T} {M} {I} {P} {Q} {R} {B} {X} {S} {D}"),
+                format!("- {G} ObjectLabel {T} {M} {I} {P} {Q} {R} {B} {X} {S} {D} {E}"),
             ),
             (
                 c"OpenGL ES 3.0",
                 &[],
-                format!("- - - {T} - - - - - - - - - -"),
+                format!("- - - {T} - - - - - - - - - - -"),
             ),
             (
                 c"OpenGL ES 3.0",
                 ALL_ES,
                 format!(
-                    "BufferStorageEXT - ObjectLabelKHR {T} - - PushDebugGroupKHR PopDebugGroupKHR - - - - - -"
+                    "BufferStorageEXT - ObjectLabelKHR {T} - - PushDebugGroupKHR PopDebugGroupKHR - - - - - - -"
                 ),
             ),
             (
                 c"OpenGL ES 3.1",
                 &[],
-                format!("- - - {T} {M} - - - - - {B} {X} - {D}"),
+                format!("- - - {T} {M} - - - - - {B} {X} - {D} {E}"),
             ),
             (
                 c"OpenGL ES 3.2",
                 &[],
-                format!("- - ObjectLabel {T} {M} - {P} - - {B} {X} - {D}"),
+                format!("- - ObjectLabel {T} {M} - {P} - - {B} {X} - {D} {E}"),
             ),
         ] {
             assert_eq!(
@@ -758,6 +777,7 @@ mod tests {
         for null in [0, 1, 2, 3, usize::MAX] {
             for name in [
                 c"glGetString",
+                c"glGetIntegeri_v",
                 c"glFenceSync",
                 c"glGetBufferSubData",
                 c"glTexImage2DMultisample",
@@ -783,6 +803,7 @@ mod tests {
             c"glPushDebugGroup",
             c"glTexStorage2D",
             c"glMemoryBarrier",
+            c"glDispatchComputeIndirect",
         ];
         let (result, _) = run(c"4.6", extensions, &missing, 0);
         let p = result.unwrap().0;
@@ -792,6 +813,8 @@ mod tests {
         assert!(p.pop_debug_group.is_some());
         assert!(p.tex_storage_2d.is_none());
         assert!(p.memory_barrier.is_none());
+        assert!(p.dispatch_compute_indirect.is_none());
+        assert!(p.dispatch_compute.is_some());
         assert!(p.tex_storage_3d.is_some());
     }
 }
