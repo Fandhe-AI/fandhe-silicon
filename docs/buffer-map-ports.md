@@ -128,6 +128,7 @@ cargo test -p fandhe-silicon-contract --test memory_map_ports_source
 cargo test -p fandhe-silicon-contract --features backend-metal --lib map_ledger
 cargo test -p fandhe-silicon-contract --features backend-metal --lib a_held_release_stays_until_the_view_returns
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::buffer_map
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib a_whole_upload_does_not_hide_a_wait_failure
 cargo test -p fandhe-silicon-contract --features backend-metal --lib buffer_map_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib buffer_map_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib reads_after_a_failed_last_use -- --ignored --test-threads=1
