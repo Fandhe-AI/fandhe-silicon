@@ -2700,6 +2700,10 @@ mod tests {
                     AllocationDescriptor::new(4, BufferUsage::STORAGE, MemoryPlacement::CpuVisible);
                 let refused = [
                     device.allocate_transient(4, PLAIN).err(),
+                    device.write_buffer_with(&second, 0, 4).err(),
+                    device
+                        .finish_buffer_write(&second, 0, __BackendStagingRegion::new(4).unwrap())
+                        .err(),
                     device.create_residency_set().err(),
                     device.residency_set_add(&set(), &second).err(),
                     device.residency_set_remove(&set(), &second).err(),
