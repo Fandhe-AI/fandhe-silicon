@@ -501,7 +501,7 @@ const CUDA_EXTRA: [ExpectedFile; 19] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 24] = [
+const METAL_EXTRA: [ExpectedFile; 28] = [
     ExpectedFile {
         path: "src/backend_metal/imp/buffer_map_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/buffer_map_device_tests.rs"),
@@ -548,6 +548,21 @@ const METAL_EXTRA: [ExpectedFile; 24] = [
     ExpectedFile {
         path: "src/backend_metal/imp/pipeline_validation/disabled_tests.rs",
         source: include_str!("../src/backend_metal/imp/pipeline_validation/disabled_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/pipeline_validation_kinds.rs",
+        source: include_str!("../src/backend_metal/imp/pipeline_validation_kinds.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/pipeline_validation_kinds/resources.rs",
+        source: include_str!("../src/backend_metal/imp/pipeline_validation_kinds/resources.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/pipeline_validation_kinds/shaders.rs",
+        source: include_str!("../src/backend_metal/imp/pipeline_validation_kinds/shaders.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
@@ -625,6 +640,11 @@ const METAL_EXTRA: [ExpectedFile; 24] = [
     ExpectedFile {
         path: "src/backend_metal/residency.rs",
         source: include_str!("../src/backend_metal/residency.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/validation_child.rs",
+        source: include_str!("../src/backend_metal/validation_child.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

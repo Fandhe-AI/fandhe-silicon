@@ -12,6 +12,7 @@ feature `shader-validation`（テスト・診断専用。既定は無効）の�
 | 鍵 `cap:PIPELINE_SHADER_VALIDATION` | `crates/core/src/debug_capability_key.rs` |
 | Metal の作成と報告の読み取り | `crates/contract/src/backend_metal/imp/pipeline_validation.rs`・`pipeline_validation_report.rs` |
 | 報告の判定と説明の組み立て | `crates/contract/src/backend_metal/validation_report.rs` |
+| 不正なカーネルの種類ごとに報告を調べる試験 | `crates/contract/src/backend_metal/imp/pipeline_validation_kinds.rs`（子プロセスの枠は `crates/contract/src/backend_metal/validation_child.rs`） |
 | Vulkan・CUDA の断り | `crates/contract/src/no_pipeline_shader_validation.rs` |
 
 - 値は `Default`（既定）と `Enabled`。型は `#[non_exhaustive]`
@@ -134,7 +135,59 @@ device の列の「要」は、`#[ignore]` 付きで対応する device が要�
 | `imp/pipeline_validation_report.rs` の `a_validation_report_fails_the_submission` | 待ち・`poll`・`on_complete`・バッファの読み戻し・引き継ぎ、通る投入 | 要（Apple6 以上・macOS 15 以降） |
 | 同 `a_returned_report_reaches_the_scope_and_not_the_intake` | 検証の範囲と受け口 | 要（Apple6 以上・macOS 15 以降） |
 
-同じ module の `child`・`report_child` は、上の 2 本が子のプロセスとして起動する。
+同じ module の `child`・`report_child` は、上の 2 本が子のプロセスとして起動する。親は 180 秒を過ぎた子を止めて、失敗にする。
+子の標準エラーは、子が失敗したときだけ、失敗の文に入れて出す。
+
+### 種類ごとの報告を調べる試験（TASK-1571）
+
+`imp/pipeline_validation_kinds.rs` の試験は、不正なカーネルを 1 種類ずつ流し、検証の報告が出るかを 1 行で標準出力に出す。
+どれも `#[ignore]` 付きで、対応する device（Apple6 以上・macOS 15 以降）が要る。名前の番号は影響の軽い順。
+
+| 試験 | 種類 | 不正な形 |
+| ---- | ---- | -------- |
+| `kind_1_write_past_end` | `write-past-end` | 64 バイトのバッファの終わりより 16 バイト後ろの 4 バイトへ書く |
+| `kind_2a_null_buffer` | `null-buffer` | 束縛していないバッファの引数を読む |
+| `kind_2b_null_texture` | `null-texture` | 束縛していないテクスチャの引数を読む |
+| `kind_3_texture_type`（feature `graphics` も要る） | `texture-type` | バッファに置いた 3D のテクスチャの識別子を、2D のテクスチャとして読む |
+| `kind_4_non_resident` | `non-resident` | 別のバッファの中の番地からだけ届く、常駐の集合に入れていないバッファを読む |
+| `kind_5a_mpp_row_stride` | `mpp/row-stride` | Metal Performance Primitives の行列の積に、行の間隔が行の長さより短い入力を渡す |
+| `kind_5b_mpp_simdgroup_row_stride` | `mpp/simdgroup-row-stride` | 5a と同じ入力を、1 つの SIMD グループの全部のスレッドで分担する積に渡す |
+| `kind_5c_mpp_alignment` | `mpp/alignment` | 同じ積に、先頭が要素の境目に揃わない入力を渡す |
+| `kind_5d_mpp_inner_extent` | `mpp/inner-extent` | 同じ積に、列の数が相手の行の数と合わない入力を渡す |
+| `kind_5e_mpp_past_end` | `mpp/past-end` | 同じ積に、後ろの 8 バイトがバッファの終わりを越える入力を渡す |
+| `kind_6a_cast_keyword`・`kind_6b_cast_unqualified`・`kind_6c_cast_this` | `cast/keyword`・`cast/unqualified`・`cast/this` | `thread` の実体を指す総称のポインタを `device` のポインタへ変換する。総称のポインタの書き方だけが違い、変換したポインタは null と比べるだけで読み書きしない |
+
+合否は次の守りだけで決め、種類の結果では決めない。
+
+- 環境変数 `FS_TEST_VALIDATION_KINDS` が `1` のときだけ流す。違えば、子を起こさず、流し方を示す文で失敗にする
+- 1 つの種類を子プロセス 1 つで流す。子に渡す Metal の変数は `MTL_SHADER_VALIDATION=1` と `MTL_SHADER_VALIDATION_DEFAULT_STATE=none` だけで、子も違えば流さない
+- 親は 180 秒を過ぎた子を止める。子は、標準入力の管が閉じた（親が消えた）ときと、240 秒を過ぎたときに自分で終わる
+- 子は、同じ device で既知の範囲外の読みが件数の読める `ValidationFailed` になった後にだけ、不正なカーネルを投入する。どのパイプラインも検証を `Enabled` にして作る
+- 不正な投入の前と後に、正しいカーネルが通り、書いた値が合う。どの投入も 10 秒で終わらなければ失敗
+- 3〜6 は、正しい形の対照（3D として読む投入、集合に入れたバッファを読む投入、正しい入力の積、`thread` への変換）が通った後にだけ、不正な形を投入する。対照の結果は合否にしない
+- 守りを通らない種類が出ると、同じプロセスの残りの種類は流さずに失敗にする
+
+出力の行は次の形。
+
+```text
+validation-kind: kind=<種類> msl=<言語の版> compiled=<yes|no> control=<ok・mismatch・エラーの種類の名前・-> returned=<Ok・エラーの種類の名前・-> report=<yes|no|unreadable|-> count=<件数・-> message=<説明・->
+```
+
+- `message` に出すのは、報告の説明の組み立て（`validation_report.rs`）を通した文だけ。コンパイルできなかったとき（`compiled=no`）は、コンパイラの最初の誤りの行を同じ処理に通して出し、投入しない
+- `control` は、先に投入した正しい形の対照の結果。`-` は対照の無い種類かコンパイルできなかったとき、`mismatch` は書いた値が違ったとき。`ok` でなければ不正な形を投入せず、`returned` は `-`、`message` は対照の報告の説明になる
+- `report=unreadable` は、`ValidationFailed` だが報告を読めなかったことを表す
+- 守りを通らなければ、終わり方・始めた段・結果の行を出して失敗にする。子の標準エラーは捨てる
+
+枠の試験は `validation_child.rs` にあり、device は要らない。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_child_over_its_limit_is_stopped_and_keeps_its_output`・`dropping_a_running_child_stops_it` | 期限を過ぎた子と、親が手放した子を止める |
+| `a_child_leaves_when_its_parent_is_killed`・`a_child_ends_at_its_own_limit` | 親が消えた子と、自分の期限を過ぎた子は終わる |
+| `a_finished_child_returns_its_result_line`・`a_failed_child_keeps_its_code_and_output`・`a_child_that_writes_more_than_the_kept_output_still_finishes`・`a_piped_stderr_is_returned_and_stays_out_of_the_judgement` | 終わり方と、標準出力・標準エラー |
+| `the_kinds_run_only_on_request` | 流すことを求める変数の判定 |
+| `only_the_two_validation_variables_reach_the_child`・`the_child_refuses_any_other_metal_variable` | 子の環境 |
+| `only_a_counted_message_is_a_report`・`the_result_line_has_one_form_and_hides_unprocessed_texts`・`a_compile_reason_is_one_line_without_names_and_paths`・`only_an_expired_submission_is_a_timeout`・`the_guards_need_one_result_and_the_done_line` | 報告の読み取り・出力の行・守りの判定 |
 
 ## 確かめ方
 
@@ -142,7 +195,7 @@ device の要らない試験。
 
 ```sh
 cargo test -p fandhe-silicon-core --all-features --test pipeline_shader_validation --test scoped_device_forward --test scoped_device_strict --test validation_layer_forward --test device_trace_ops --test stub_device_dispatch_checked
-cargo test -p fandhe-silicon-contract --features backend-metal,backend-vulkan,backend-cuda,native-blocking-wait,shader-validation --lib -- pipeline_validation_tests backend_metal::validation_report no_pipeline_shader_validation shader_validation_key only_the_own_report
+cargo test -p fandhe-silicon-contract --features backend-metal,backend-vulkan,backend-cuda,native-blocking-wait,shader-validation --lib -- pipeline_validation_tests backend_metal::validation_report backend_metal::validation_child no_pipeline_shader_validation shader_validation_key only_the_own_report
 cargo test -p fandhe-silicon-contract --features backend-metal --lib the_validation_key_is_unsupported_without_the_feature
 cargo test -p fandhe-silicon-contract --features backend-metal,shader-validation --test backend_metal_pipeline_validation_source
 cargo test -p fandhe-silicon-contract --features shader-validation --test feature_gate_enabled shader_validation_gate_is_visible
@@ -155,6 +208,13 @@ Metal の device のある macOS（Apple6 以上・macOS 15 以降）では、�
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,shader-validation --lib -- --ignored --test-threads=1 --nocapture a_validation_report_fails_the_submission a_returned_report_reaches_the_scope_and_not_the_intake a_pipeline_disabled_by_label_is_rejected
 cargo test -p fandhe-silicon-contract --features backend-metal,shader-validation --test backend_metal_pipeline_validation --test pipeline_shader_validation_without_support -- --ignored --nocapture
+```
+
+種類ごとの報告は、1 つの試験の名前を指定して 1 回ずつ、上の番号の順に流す。失敗したら後の種類を流さない。
+変数 `FS_TEST_VALIDATION_KINDS=1` を付けなければ、どの種類も流れずに失敗する。
+
+```sh
+FS_TEST_VALIDATION_KINDS=1 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,shader-validation,graphics --lib -- --ignored --test-threads=1 --nocapture kind_1_write_past_end
 ```
 
 Vulkan・CUDA の device では、次を流す。
