@@ -7,8 +7,12 @@
 //! `UpperDevice` の `create_buffer` は契約の `memory()` の `allocate` を 1 回呼び、結果を `Buffer` に包んで返す。
 //! `UpperDevice` の `push_error_scope`・`on_uncaptured_error` も契約の `errors()` の部品の操作を 1 回呼んで値のまま渡す。
 //! `compute_ops`・`graphics_ops`（feature `graphics`）は契約の操作の口を返し、持たない device では `Unsupported` を返す。
+//! 能力・上限・情報の問合せ（`query` から `backend` まで）は契約の同名の操作を 1 回呼び、値のまま返す。
 
-use fandhe_silicon_core::device::Device;
+use fandhe_silicon_core::capability::{
+    BackendKind, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
+};
+use fandhe_silicon_core::device::{Device, DeviceDiagnostics};
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
 use fandhe_silicon_core::error_scope::{
     ErrorFilter, ErrorScope, ErrorScopes, UncapturedErrorCallback, UncapturedErrorNotify,
@@ -16,7 +20,11 @@ use fandhe_silicon_core::error_scope::{
 use fandhe_silicon_core::execution::{ComputeOps, GpuTiming};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::GraphicsOps;
+use fandhe_silicon_core::limit_value::LimitValueQuery;
 use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
+use fandhe_silicon_core::value_key::ValueKey;
 use fandhe_silicon_exec::{Exec, OptIn};
 
 use crate::buffer::Buffer;
@@ -137,6 +145,61 @@ impl<'d> UpperDevice<'d> {
                 op: "graphics_ops",
                 backend: self.device.backend(),
             })
+    }
+
+    /// 契約の `query(feature)` を 1 回呼び、段階を値のまま返す。
+    ///
+    /// `S0` と `Unsupported` は別の値のまま返る。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{CapabilityLevel, FeatureId};
+    /// use fandhe_silicon_core::error::UnsupportedReason;
+    /// use fandhe_silicon_upper::UpperDevice;
+    ///
+    /// fn why_not(d: &UpperDevice<'_>, feature: FeatureId) -> Option<UnsupportedReason> {
+    ///     match d.query(feature) {
+    ///         CapabilityLevel::Unsupported => d.query_ex(feature).unsupported_reason,
+    ///         _ => None,
+    ///     }
+    /// }
+    /// ```
+    pub fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.device.query(feature)
+    }
+
+    /// 契約の `query_ex(feature)` を 1 回呼び、段階・理由・根拠を値のまま返す。
+    pub fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        self.device.query_ex(feature)
+    }
+
+    /// 契約の `query_list(list)` を 1 回呼び、鍵と値の組の列を値のまま返す。
+    pub fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
+        self.device.query_list(list)
+    }
+
+    /// 契約の `texture_format_features(format)` を 1 回呼び、値のまま返す。
+    pub fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+        self.device.texture_format_features(format)
+    }
+
+    /// 契約の `limits()` を 1 回呼び、返った借用をそのまま返す。借用は、包んだ device が生きる間使える。
+    pub fn limits(&self) -> &'d LimitsTable {
+        self.device.limits()
+    }
+
+    /// 契約の `query_value(key)` を 1 回呼び、値のまま返す。`limits()` の値では補わない。
+    pub fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        self.device.query_value(key)
+    }
+
+    /// 契約の `diagnostics()` を 1 回呼び、値のまま返す。
+    pub fn diagnostics(&self) -> DeviceDiagnostics {
+        self.device.diagnostics()
+    }
+
+    /// 契約の `backend()` を 1 回呼び、値のまま返す。
+    pub fn backend(&self) -> BackendKind {
+        self.device.backend()
     }
 
     /// 投入の窓口を返す。失敗しない。

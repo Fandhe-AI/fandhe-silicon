@@ -4,7 +4,7 @@
 //! 契約の型と操作の上に組み立て、チップ固有の型は公開面へ出さない（`UpperExec` は
 //! `fandhe-silicon-exec` の `Exec` を持つ）。`unsafe` は使わない（spec BUILD-56）。
 //!
-//! 公開の型: `UpperDevice`・`Queue`（device と投入の窓口）、`CommandEncoder`・`CommandBuffer`（記録先と投入前の値。バッファのコピーとクリアは `CommandEncoder::copy_buffer_to_buffer`・`CommandEncoder::clear_buffer`）、
+//! 公開の型: `UpperDevice`・`Queue`（device と投入の窓口）、`UpperAdapter`（adapter の能力・上限・情報の問合せ）、`CommandEncoder`・`CommandBuffer`（記録先と投入前の値。バッファのコピーとクリアは `CommandEncoder::copy_buffer_to_buffer`・`CommandEncoder::clear_buffer`）、
 //! `QuerySet`（問合せの組の包み。解決の記録は `CommandEncoder::resolve_query_set`、タイムスタンプの書き込みの記録は `CommandEncoder` と compute のパスの 3 つの型の `write_timestamp`）、
 //! `SubmitId`（投入の印）、`ComputePass`・`ComputePassWithPipeline`・`ComputePassReady`（compute のパスの 3 つの段）、
 //! `ComputePipeline`（compute のパイプライン）、`BindGroup`・`BindGroupEntry`・`BindGroupConst`（束縛の組と、作るときに渡す束縛）、
@@ -19,6 +19,7 @@
 #![doc = "```"]
 #![forbid(unsafe_code)]
 
+mod adapter;
 mod bind_group;
 mod buffer;
 mod device;
@@ -29,6 +30,7 @@ mod pass;
 mod pipeline;
 mod query_set;
 
+pub use adapter::UpperAdapter;
 pub use bind_group::{BindGroup, BindGroupConst, BindGroupEntry};
 pub use buffer::Buffer;
 pub use device::{Queue, UpperDevice};
