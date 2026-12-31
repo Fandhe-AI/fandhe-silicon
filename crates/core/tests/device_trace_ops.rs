@@ -423,6 +423,7 @@ fn a_mapping_line_carries_the_direction_and_the_range() {
 #[test]
 fn finishing_a_staging_write_goes_through_the_scoped_device() {
     let (inner, _, _) = Counted::new(None);
+    let finish_fail = std::rc::Rc::clone(&inner.finish_fail);
     let (device, mut recording) = Recording::wrap(inner);
     let buffer = BufferHandle::__backend_new(1, 21, 1, 64, BufferUsage::UPLOAD);
     let memory = device.memory();
@@ -435,6 +436,15 @@ fn finishing_a_staging_write_goes_through_the_scoped_device() {
     assert_eq!(
         recording.take(),
         ["memory.finish_buffer_write ok dst=21 offset=8 bytes=12"]
+    );
+
+    let write = memory.write_buffer_with(&buffer, 16, 4).unwrap();
+    recording.take();
+    *finish_fail.borrow_mut() = Some(ContractError::InvalidArgument("secret".into()));
+    write.finish().unwrap_err();
+    assert_eq!(
+        recording.take(),
+        ["memory.finish_buffer_write InvalidArgument dst=21 offset=16 bytes=4"]
     );
 }
 
