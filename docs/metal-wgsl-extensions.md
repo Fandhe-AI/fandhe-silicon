@@ -29,6 +29,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `enable_usages_follow_the_device_query` | 14 の名前の機能を使うソースと、`binding_array` の変数の 5 つのソース |
 | `reached_binding_arrays_follow_the_device_query` | 入口点から届く `binding_array` の変数の 4 つのソース（加速構造は持たない） |
 | `requires_names_are_accepted_or_refused` | 受理 3 つと拒否 2 つの `requires` の名前 |
+| `the_language_features_match_create_pipeline` | `Device::wgsl_language_features` の答えと、上の 5 つの名前の `requires` の受理と拒否の一致 |
 | `the_same_input_returns_the_same_result` | 同じ入力を 2 回渡した結果と、2 回の問合せ |
 | `a_refusal_leaves_the_device_usable` | 拒否の後の、指示の無いソースの生成 |
 
@@ -36,7 +37,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 出力の行
 
-宣言・使用の試験は 1 件ごとに `name=<名前> query=<機能>=<段階>[(<理由>)][, …] result=<ok か kind と reason>` を出す（使用の試験は `element=<変数の種類>` が加わる）。`requires` の試験は `name` と `result` だけ。届く `binding_array` の試験は `element=<変数の種類> query=… result=…` で、`name` は無い。
+宣言・使用の試験は 1 件ごとに `name=<名前> query=<機能>=<段階>[(<理由>)][, …] result=<ok か kind と reason>` を出す（使用の試験は `element=<変数の種類>` が加わる）。`requires` と言語機能の試験は `name` と `result` だけ。届く `binding_array` の試験は `element=<変数の種類> query=… result=…` で、`name` は無い。
 
 ## 流すコマンド
 
