@@ -7,8 +7,10 @@ fn tlas(slots: u32) -> Result<Tlas, ContractError> {
     Tlas::__backend_new(5, 3, 1, slots)
 }
 
+const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
 fn instance(id: u64) -> TlasInstance {
-    TlasInstance::new(&BlasHandle::__backend_new(2, id, 1))
+    TlasInstance::new(&BlasHandle::__backend_new(2, id, 1), IDENTITY, 0, 0xff)
 }
 
 fn identity(i: &TlasInstance) -> (u64, u64, u64) {
@@ -24,7 +26,7 @@ fn an_instance_copies_the_identity_of_its_blas() {
     // BLAS の handle がスコープを抜けた後も、写した値は読める。
     let mut i = {
         let first = BlasHandle::__backend_new(5, 3, 1);
-        TlasInstance::new(&first)
+        TlasInstance::new(&first, IDENTITY, 0, 0xff)
     };
     assert_eq!(identity(&i), (5, 3, 1));
 
@@ -33,6 +35,31 @@ fn an_instance_copies_the_identity_of_its_blas() {
         i.set_blas(&second);
     }
     assert_eq!(identity(&i), (u64::MAX, 0, 7));
+}
+
+/// 12 か所とも違う値の変換。
+const DISTINCT: [f32; 12] = [
+    1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5,
+];
+
+#[test]
+fn a_new_instance_keeps_the_given_values() {
+    let blas = BlasHandle::__backend_new(5, 3, 1);
+    let i = TlasInstance::new(&blas, DISTINCT, 0x00ab_cdef, 0x5a);
+    assert_eq!(i.transform, DISTINCT);
+    assert_eq!(i.custom_data, 0x00ab_cdef);
+    assert_eq!(i.mask, 0x5a);
+}
+
+#[test]
+fn replacing_the_blas_keeps_the_other_fields() {
+    let first = BlasHandle::__backend_new(5, 3, 1);
+    let mut i = TlasInstance::new(&first, DISTINCT, 42, 0x0f);
+    i.set_blas(&BlasHandle::__backend_new(6, 4, 2));
+    assert_eq!(identity(&i), (6, 4, 2));
+    assert_eq!(i.transform, DISTINCT);
+    assert_eq!(i.custom_data, 42);
+    assert_eq!(i.mask, 0x0f);
 }
 
 #[test]
@@ -155,7 +182,7 @@ fn an_empty_tlas_takes_only_the_empty_range() -> Result<(), ContractError> {
 fn slots_keep_what_was_written() -> Result<(), ContractError> {
     let mut t = tlas(3)?;
     // TLAS と違う device の識別子を持つ BLAS も、そのまま入る。
-    let other = TlasInstance::new(&BlasHandle::__backend_new(2, 11, 99));
+    let other = TlasInstance::new(&BlasHandle::__backend_new(2, 11, 99), IDENTITY, 0, 0xff);
     if let Some(slot) = t.get_mut_single(0) {
         *slot = Some(other.clone());
     }

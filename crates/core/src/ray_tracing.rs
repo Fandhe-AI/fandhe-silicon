@@ -3,7 +3,8 @@
 //! feature の条件なしで公開される。背後実装の API は呼ばず、BLAS を指す不透明な handle、
 //! 加速構造の入力の頂点の形式の値の型、TLAS の値とそのインスタンスの型、
 //! BLAS の圧縮の準備の状態の型と、加速構造のフラグ・ジオメトリのフラグ・更新の方式・
-//! 索引の形式の値の型と、BLAS と TLAS の作成の記述の型と検査、BLAS の構築の記述の型と検査を置く。
+//! 索引の形式の値の型と、BLAS と TLAS の作成の記述の型と検査、BLAS の構築の記述の型と検査、
+//! TLAS のインスタンスの検査を置く。
 
 use core::ops::Range;
 
@@ -200,45 +201,67 @@ impl AccelerationStructureVertexFormat {
 
 /// TLAS の槽に置くインスタンス。
 ///
-/// BLAS の識別（世代・識別子・device の識別子）の写しを持つ。BLAS は所有しない。
+/// BLAS の識別（世代・識別子・device の識別子）の写しと、公開の欄を持つ。BLAS は所有しない。
 ///
 /// ```
 /// use fandhe_silicon_core::ray_tracing::{BlasHandle, TlasInstance};
 /// let blas = BlasHandle::__backend_new(5, 3, 1);
-/// let mut instance = TlasInstance::new(&blas);
+/// let transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+/// let mut instance = TlasInstance::new(&blas, transform, 7, 0xff);
 /// drop(blas);
 /// assert_eq!(instance.__backend_blas_id(), 3);
 /// instance.set_blas(&BlasHandle::__backend_new(6, 4, 1));
 /// assert_eq!(instance.__backend_blas_id(), 4);
+/// assert_eq!((instance.transform, instance.custom_data, instance.mask), (transform, 7, 0xff));
 /// ```
 ///
 /// 構造体式は拒まれる。
 ///
 /// ```compile_fail,E0451
 /// use fandhe_silicon_core::ray_tracing::TlasInstance;
-/// let _ = TlasInstance { blas_generation: 5, blas_id: 3, blas_device_id: 1 };
+/// let _ = TlasInstance {
+///     blas_generation: 5,
+///     blas_id: 3,
+///     blas_device_id: 1,
+///     transform: [0.0; 12],
+///     custom_data: 0,
+///     mask: 0,
+/// };
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct TlasInstance {
     blas_generation: u64,
     blas_id: u64,
     blas_device_id: u64,
+    /// 行優先の 3×4 の変換行列。
+    pub transform: [f32; 12],
+    /// 利用者の値。
+    pub custom_data: u32,
+    /// インスタンスのマスク。
+    pub mask: u8,
 }
 
 impl TlasInstance {
-    /// `blas` の識別を写したインスタンスを作る。
+    /// `blas` の識別を写し、残りの欄を引数の値にしたインスタンスを作る。
+    ///
+    /// 値は検査しない。照らすのは [`check_tlas_instances`]。
     #[must_use]
-    pub fn new(blas: &BlasHandle) -> Self {
+    pub fn new(blas: &BlasHandle, transform: [f32; 12], custom_data: u32, mask: u8) -> Self {
         Self {
             blas_generation: blas.generation,
             blas_id: blas.id,
             blas_device_id: blas.device_id,
+            transform,
+            custom_data,
+            mask,
         }
     }
 
-    /// 指す BLAS を `blas` の識別に差し替える。
+    /// 指す BLAS を `blas` の識別に差し替える。ほかの欄は変えない。
     pub fn set_blas(&mut self, blas: &BlasHandle) {
-        *self = Self::new(blas);
+        self.blas_generation = blas.generation;
+        self.blas_id = blas.id;
+        self.blas_device_id = blas.device_id;
     }
 
     /// 背後実装向けの読み出しの口（BLAS の世代）。
@@ -260,6 +283,63 @@ impl TlasInstance {
     }
 }
 
+/// カスタムデータの上限（この値は含まない）。
+const CUSTOM_DATA_END: u32 = 1 << 24;
+
+const ERR_CUSTOM_DATA: &str = "TLAS instance custom data must fit in 24 bits";
+const ERR_TRANSFORM_NOT_FINITE: &str = "TLAS instance transform must be finite";
+const ERR_VERTEX_RETURN_BLAS: &str =
+    "TLAS with vertex return requires every BLAS to be created with vertex return";
+
+/// TLAS の構築の前に、インスタンスの並びを照らす。
+///
+/// - `flags` は TLAS の作成のフラグ、`instances` は [`Tlas::get`] の並び。空の槽は飛ばす。
+/// - `blas_flags` はインスタンスが指す BLAS の作成のフラグを返す。`flags` の中身に関わらず引く。
+/// - 1 件でも外れたら全体を断る。外れが複数あるとき、どれを返すかは約束しない。
+/// - `mask` は照らさない。
+///
+/// ```
+/// use fandhe_silicon_core::ray_tracing::{
+///     AccelerationStructureFlags as F, BlasHandle, TlasInstance, check_tlas_instances,
+/// };
+/// let blas = BlasHandle::__backend_new(5, 3, 1);
+/// let instances = [None, Some(TlasInstance::new(&blas, [0.0; 12], 0, 0xff))];
+/// assert!(check_tlas_instances(F::empty(), &instances, |_| Ok(F::empty())).is_ok());
+/// let wanted = F::ALLOW_RAY_HIT_VERTEX_RETURN;
+/// assert!(check_tlas_instances(wanted, &instances, |_| Ok(F::empty())).is_err());
+/// ```
+///
+/// # Errors
+///
+/// - `blas_flags` の `Err` はそのまま返す。
+/// - 次のときは `ContractError::InvalidArgument`:
+///   `custom_data` が 24 ビットに収まらない、`transform` に有限でない値がある、
+///   `flags` が `ALLOW_RAY_HIT_VERTEX_RETURN` を含み、指す BLAS のフラグが含まない。
+pub fn check_tlas_instances<F>(
+    flags: AccelerationStructureFlags,
+    instances: &[Option<TlasInstance>],
+    mut blas_flags: F,
+) -> Result<(), ContractError>
+where
+    F: FnMut(&TlasInstance) -> Result<AccelerationStructureFlags, ContractError>,
+{
+    let vertex_return = flags.contains(AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN);
+    for instance in instances.iter().flatten() {
+        if instance.custom_data >= CUSTOM_DATA_END {
+            return Err(create::invalid(ERR_CUSTOM_DATA));
+        }
+        if !instance.transform.iter().all(|value| value.is_finite()) {
+            return Err(create::invalid(ERR_TRANSFORM_NOT_FINITE));
+        }
+        let built = blas_flags(instance)?;
+        if vertex_return && !built.contains(AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN)
+        {
+            return Err(create::invalid(ERR_VERTEX_RETURN_BLAS));
+        }
+    }
+    Ok(())
+}
+
 /// TLAS を表す値。識別とインスタンスの槽を持つ。
 ///
 /// 欄は非公開で、`Clone`・`Copy` を実装しない。槽の中身は照らさない。
@@ -269,7 +349,7 @@ impl TlasInstance {
 /// let mut tlas = Tlas::__backend_new(5, 3, 1, 2)?;
 /// let blas = BlasHandle::__backend_new(8, 7, 1);
 /// if let Some(slot) = tlas.get_mut_single(0) {
-///     *slot = Some(TlasInstance::new(&blas));
+///     *slot = Some(TlasInstance::new(&blas, [0.0; 12], 0, 0xff));
 /// }
 /// assert_eq!(tlas.get().len(), 2);
 /// assert_eq!(tlas.lowest_unmodified(), 1);

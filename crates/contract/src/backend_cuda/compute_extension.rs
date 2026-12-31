@@ -253,6 +253,38 @@ pub(super) fn check_dynamic_memory(bytes: u32, limit: Option<u64>) -> Result<(),
     }
 }
 
+/// `value`（`max_threads_per_block` の読み値）を `device_limit` で頭打ちにして返す。
+///
+/// `value` が `u32` にならないときと、返す値が 0 になるときは `BackendFailure`。
+pub(super) fn max_threads_from_attribute(
+    value: i32,
+    device_limit: u32,
+) -> Result<u32, ContractError> {
+    const OP: &str = "cuFuncGetAttribute";
+    let max = u32::try_from(value)
+        .map_err(|e| backend_failure(OP, e))?
+        .min(device_limit);
+    if max == 0 {
+        return Err(backend_failure(OP, "maximum threads per block is zero"));
+    }
+    Ok(max)
+}
+
+/// dispatch の 1 グループのスレッド数（3 成分の積）を、パイプラインの最大に照らす。
+///
+/// 超過と積のあふれは `InvalidArgument`。0 を含む組は積が 0 で、ここでは拒まない。
+pub(super) fn check_threads_per_group(threads: [u32; 3], max: u32) -> Result<(), ContractError> {
+    let product = threads
+        .iter()
+        .try_fold(1_u64, |acc, &n| acc.checked_mul(u64::from(n)));
+    match product {
+        Some(total) if total <= u64::from(max) => Ok(()),
+        _ => Err(ContractError::InvalidArgument(format!(
+            "dispatch_ex: threads_per_threadgroup {threads:?} exceeds the pipeline maximum of {max} threads"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +428,49 @@ mod tests {
         assert_eq!(check_dynamic_memory(0, Some(0)), Ok(()));
         assert!(is_invalid(check_dynamic_memory(49_153, Some(49_152))));
         assert!(is_invalid(check_dynamic_memory(1, Some(0))));
+    }
+
+    #[test]
+    fn the_pipeline_thread_maximum_is_the_smaller_of_the_two_values() {
+        for (value, expected) in [(1, 1), (1023, 1023), (1024, 1024), (1025, 1024)] {
+            assert_eq!(
+                max_threads_from_attribute(value, 1024),
+                Ok(expected),
+                "{value}"
+            );
+        }
+        assert_eq!(max_threads_from_attribute(i32::MAX, 1024), Ok(1024));
+        for (value, limit) in [(-1, 1024), (i32::MIN, 1024), (0, 1024), (1024, 0)] {
+            assert!(
+                matches!(
+                    max_threads_from_attribute(value, limit),
+                    Err(ContractError::BackendFailure {
+                        op: "cuFuncGetAttribute",
+                        ..
+                    })
+                ),
+                "{value} {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_threadgroup_must_stay_within_the_pipeline_thread_maximum() {
+        assert_eq!(check_threads_per_group([64, 1, 1], 64), Ok(()));
+        assert_eq!(check_threads_per_group([4, 4, 4], 64), Ok(()));
+        assert!(is_invalid(check_threads_per_group([65, 1, 1], 64)));
+        assert!(is_invalid(check_threads_per_group([4, 4, 5], 64)));
+        assert!(is_invalid(check_threads_per_group([u32::MAX; 3], u32::MAX)));
+        // 0 を含む組はここでは拒まない。
+        assert_eq!(check_threads_per_group([0, u32::MAX, u32::MAX], 64), Ok(()));
+        assert_eq!(check_threads_per_group([u32::MAX, u32::MAX, 0], 64), Ok(()));
+        assert_eq!(
+            check_threads_per_group([13, 5, 1], 64),
+            Err(ContractError::InvalidArgument(
+                "dispatch_ex: threads_per_threadgroup [13, 5, 1] exceeds the pipeline maximum of 64 threads"
+                    .into()
+            ))
+        );
     }
 
     /// レジスタを共有メモリへ逃がす指定は成果物の本文に書くので、有無でキャッシュキーが変わる。

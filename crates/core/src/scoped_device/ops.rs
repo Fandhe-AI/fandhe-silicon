@@ -54,6 +54,7 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 use crate::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
 #[cfg(feature = "ext-interop")]
 use crate::texture_format::TextureFormat;
+use crate::thread_dispatch_key::PIPELINE_MAX_THREADS;
 use std::num::NonZeroU32;
 
 impl ComputeOps for ScopedDevice {
@@ -497,9 +498,12 @@ impl ComputeOps for ScopedDevice {
         self.run(
             "compute.pipeline_max_threads",
             fields,
-            |d| match d.compute() {
-                Some(ops) => ops.pipeline_max_threads(pipeline),
-                None => Err(self.unsupported("pipeline_max_threads")),
+            |d| {
+                self.gate("pipeline_max_threads", PIPELINE_MAX_THREADS)?;
+                match d.compute() {
+                    Some(ops) => ops.pipeline_max_threads(pipeline),
+                    None => Err(self.unsupported("pipeline_max_threads")),
+                }
             },
             |_| Vec::new(),
         )

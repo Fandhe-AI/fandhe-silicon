@@ -421,3 +421,58 @@ fn async_copy_and_peer_store_match_the_expected_words() {
         bytes_of(&[501, 500])
     );
 }
+
+/// 最大のスレッド数の属性の読みが失敗した作成は `BackendFailure` で、表に何も残らない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_failed_thread_maximum_read_fails_the_creation() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+
+    const OP: &str = "cuFuncGetAttribute";
+    let d = device();
+    // 同じ名前の最初の読みは共有メモリの上限で、宣言が無ければ失敗は捨てられる。
+    d.injection.arm(OP, CUDA_ERROR_INVALID_VALUE);
+    d.injection.arm_next(OP, CUDA_ERROR_INVALID_VALUE);
+    let made = d.create_pipeline(input(), &BindingLayout::new(vec![0, 1]));
+    assert!(
+        matches!(made, Err(ContractError::BackendFailure { op: OP, .. })),
+        "{made:?}"
+    );
+    let pipelines = d
+        .pipelines
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(pipelines.map.is_empty());
+}
+
+/// 最大のスレッド数の問合せは、ロストの前は表に無い印に `InvalidArgument` を、ロストの後は印に依らず `DeviceLost` を返す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_thread_maximum_query_checks_loss_first() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_ILLEGAL_ADDRESS;
+
+    let d = device();
+    let layout = BindingLayout::new(vec![0, 1]);
+    let pipeline = d.create_pipeline(input(), &layout).expect("pipeline");
+    assert!(d.pipeline_max_threads(&pipeline).is_ok_and(|n| n > 0));
+    assert_eq!(
+        d.pipeline_max_threads(&PipelineHandle::__backend_new(u64::MAX, d.id)),
+        Err(ContractError::InvalidArgument(
+            "pipeline_max_threads: unknown pipeline".into()
+        ))
+    );
+    d.injection
+        .arm("cuFuncGetAttribute", CUDA_ERROR_ILLEGAL_ADDRESS);
+    assert!(d.create_pipeline(input(), &layout).is_err());
+    assert!(d.is_lost());
+    let lost = Err(ContractError::DeviceLost {
+        generation: d.generation(),
+    });
+    for handle in [
+        pipeline,
+        PipelineHandle::__backend_new(u64::MAX, d.id),
+        PipelineHandle::__backend_new(u64::MAX, 0),
+    ] {
+        assert_eq!(d.pipeline_max_threads(&handle), lost);
+    }
+}
