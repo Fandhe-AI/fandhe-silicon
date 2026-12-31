@@ -18,22 +18,23 @@ use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySe
 /// }
 /// ```
 ///
-/// 作成、解決の記録、破棄の順に使う。
+/// 作成、解決の記録、投入の順に使う。例は組を破棄せず、投入の印と一緒に呼び出し元へ返す。
 ///
 /// ```no_run
 /// use fandhe_silicon_core::error::ContractError;
 /// use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetOps, QueryType};
-/// use fandhe_silicon_upper::{Buffer, CommandEncoder, QuerySet};
+/// use fandhe_silicon_upper::{Buffer, Queue, QuerySet, SubmitId};
 ///
 /// fn probe(
 ///     ops: &dyn QuerySetOps,
-///     encoder: &mut CommandEncoder<'_>,
+///     queue: &Queue<'_>,
 ///     dst: &Buffer,
-/// ) -> Result<(), ContractError> {
+/// ) -> Result<(QuerySet, SubmitId), ContractError> {
 ///     let set = QuerySet::create(ops, &QuerySetDescriptor::new(QueryType::Timestamp, 8))?;
+///     let mut encoder = queue.create_command_encoder();
 ///     encoder.resolve_query_set(ops, &set, 0, set.count(), dst, 0)?;
-///     set.destroy(ops);
-///     Ok(())
+///     let id = queue.submit(encoder.finish())?;
+///     Ok((set, id))
 /// }
 /// ```
 #[derive(Debug)]
