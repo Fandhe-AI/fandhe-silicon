@@ -15,10 +15,10 @@ use fandhe_silicon_core::device::{DeviceOwnership, DeviceProvider, DeviceRequest
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::PipelineHandle;
 
-/// 問合せは `max_threads` の値を返し、dispatch は印を見る前に断る。
+/// 問合せは渡されたエラーを返し、dispatch は印を見る前に断る。
 fn both_operations_are_refused<P: DeviceProvider>(
     backend: BackendKind,
-    max_threads: ContractError,
+    expected_query_error: ContractError,
 ) {
     let device = match P::request(DeviceRequest {
         backend,
@@ -30,7 +30,10 @@ fn both_operations_are_refused<P: DeviceProvider>(
     };
     let foreign = PipelineHandle::__backend_new(u64::MAX, 0);
     let compute = device.compute().expect("compute ops");
-    assert_eq!(compute.pipeline_max_threads(&foreign), Err(max_threads));
+    assert_eq!(
+        compute.pipeline_max_threads(&foreign),
+        Err(expected_query_error)
+    );
     let queue = device.queue();
     let mut encoder = queue.create_encoder();
     assert_eq!(
