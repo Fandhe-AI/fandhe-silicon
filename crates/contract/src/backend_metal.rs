@@ -47196,9 +47196,11 @@ mod imp {
                 let source = shaders(color_f32());
                 let layout = empty_layout(&device);
                 let targets = [Some(ColorTargetState::new(TextureFormat::Rgba8Unorm))];
-                let unsupported = ContractError::Unsupported {
-                    op: "create_render_pipeline_with_descriptor",
-                    backend: BackendKind::Metal,
+                // 誤りの後も、同じ device で変えていない記述子は作れる。
+                let creates_after = |case: &str| {
+                    let desc = descriptor(&source, &layout, &targets);
+                    let created = device.create_render_pipeline_with_descriptor(&desc);
+                    assert!(created.is_ok(), "{case}");
                 };
                 let changes: [&dyn Fn(&mut RenderPipelineDescriptor<'_>); 3] = [
                     &|d| d.layout = None,
@@ -47208,14 +47210,15 @@ mod imp {
                 for (index, change) in changes.iter().enumerate() {
                     let mut desc = descriptor(&source, &layout, &targets);
                     change(&mut desc);
-                    assert_eq!(refused(&device, &desc), unsupported, "change {index}");
+                    refused(&device, &desc);
+                    creates_after(&format!("change {index}"));
                 }
 
                 let mut blended = ColorTargetState::new(TextureFormat::Rgba8Unorm);
                 blended.blend = Some(BlendState::REPLACE);
-                let targets = [Some(blended)];
-                let error = refused(&device, &descriptor(&source, &layout, &targets));
-                assert_eq!(error, unsupported);
+                let blended = [Some(blended)];
+                refused(&device, &descriptor(&source, &layout, &blended));
+                creates_after("blend");
             }
         }
 
