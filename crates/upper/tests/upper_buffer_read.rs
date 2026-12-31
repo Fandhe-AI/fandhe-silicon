@@ -10,7 +10,7 @@ use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_upper::{Buffer, UpperDevice};
 
-/// `read_async` を呼び、コールバックが 1 回呼ばれることを確かめて結果を返す。
+/// `read_async` を呼び、コールバックが呼ばれることを確かめて結果を返す（2 回の呼び出しは `FnOnce` の型が防ぐ）。
 fn read_async(
     dev: &dyn Device,
     b: &Buffer,
@@ -24,9 +24,7 @@ fn read_async(
         len,
         Box::new(move |result| tx.send(result).unwrap()),
     );
-    let result = rx.recv_timeout(Duration::from_secs(10)).expect("callback");
-    assert!(rx.try_recv().is_err(), "callback ran twice");
-    result
+    rx.recv_timeout(Duration::from_secs(10)).expect("callback")
 }
 
 #[test]
