@@ -272,13 +272,13 @@ fn refuse_boxes(name: &str, boxes: Boxes) -> BuildRow {
 }
 
 pub fn base_rows() -> Vec<BuildRow> {
-    let mut rows = Vec::new();
-    rows.push(pass_tri("plain", tri()));
-    rows.push(pass_tri("uint16", indexed(IndexFormat::Uint16, 0, 6)));
-    rows.push(pass_tri("uint32", indexed(IndexFormat::Uint32, 0, 12)));
-    rows.push(pass_tri("transform", transformed(0, 48)));
-    rows.push(pass_boxes("aabb", boxes()));
-    rows
+    vec![
+        pass_tri("plain", tri()),
+        pass_tri("uint16", indexed(IndexFormat::Uint16, 0, 6)),
+        pass_tri("uint32", indexed(IndexFormat::Uint32, 0, 12)),
+        pass_tri("transform", transformed(0, 48)),
+        pass_boxes("aabb", boxes()),
+    ]
 }
 
 pub fn triangle_count_rows() -> Vec<BuildRow> {
@@ -362,22 +362,22 @@ pub fn triangle_attribute_rows() -> Vec<BuildRow> {
 }
 
 pub fn transform_presence_rows() -> Vec<BuildRow> {
-    let mut rows = Vec::new();
-    rows.push(pass_tri("neither", tri()));
-    rows.push(pass_tri("both", transformed(0, 48)));
-    rows.push(refuse_tri(
-        "flag only",
-        with(transformed(0, 48), |t| t.transform = None),
-    ));
-    rows.push(refuse_tri(
-        "transform only",
-        with(transformed(0, 48), |t| t.create_flags = F::empty()),
-    ));
-    rows.push(pass_boxes(
-        "aabb ignores the flag",
-        with(boxes(), |b| b.create_flags = F::USE_TRANSFORM),
-    ));
-    rows
+    vec![
+        pass_tri("neither", tri()),
+        pass_tri("both", transformed(0, 48)),
+        refuse_tri(
+            "flag only",
+            with(transformed(0, 48), |t| t.transform = None),
+        ),
+        refuse_tri(
+            "transform only",
+            with(transformed(0, 48), |t| t.create_flags = F::empty()),
+        ),
+        pass_boxes(
+            "aabb ignores the flag",
+            with(boxes(), |b| b.create_flags = F::USE_TRANSFORM),
+        ),
+    ]
 }
 
 pub fn aabb_creation_rows() -> Vec<BuildRow> {
@@ -492,7 +492,7 @@ pub fn vertex_range_rows() -> Vec<BuildRow> {
 pub fn stride_rows() -> Vec<BuildRow> {
     let mut rows = Vec::new();
     // 形式、バイト長、1 成分分小さい値、成分の倍数でない値。
-    let rows = [
+    let formats = [
         (Format::Float32x3, 12, 8, 13),
         (Format::Float32x2, 8, 4, 9),
         (Format::Float16x2, 4, 2, 5),
@@ -500,7 +500,7 @@ pub fn stride_rows() -> Vec<BuildRow> {
         (Format::Snorm16x2, 4, 2, 5),
         (Format::Snorm16x4, 8, 6, 9),
     ];
-    for (format, exact, short, uneven) in rows {
+    for (format, exact, short, uneven) in formats {
         let at = |stride| {
             with(tri(), |t| {
                 t.created.vertex_format = format;
@@ -517,17 +517,12 @@ pub fn stride_rows() -> Vec<BuildRow> {
 }
 
 pub fn index_range_rows() -> Vec<BuildRow> {
-    let mut rows = Vec::new();
-    rows.push(pass_tri("uint16 fits", indexed(IndexFormat::Uint16, 3, 12)));
-    rows.push(refuse_tri(
-        "uint16 short",
-        indexed(IndexFormat::Uint16, 3, 11),
-    ));
-    rows.push(pass_tri("uint32 fits", indexed(IndexFormat::Uint32, 3, 24)));
-    rows.push(refuse_tri(
-        "uint32 short",
-        indexed(IndexFormat::Uint32, 3, 23),
-    ));
+    let mut rows = vec![
+        pass_tri("uint16 fits", indexed(IndexFormat::Uint16, 3, 12)),
+        refuse_tri("uint16 short", indexed(IndexFormat::Uint16, 3, 11)),
+        pass_tri("uint32 fits", indexed(IndexFormat::Uint32, 3, 24)),
+        refuse_tri("uint32 short", indexed(IndexFormat::Uint32, 3, 23)),
+    ];
 
     let far = |format, first| indexed(format, first, u64::MAX);
     rows.push(pass_tri(
@@ -552,25 +547,22 @@ pub fn index_range_rows() -> Vec<BuildRow> {
 }
 
 pub fn transform_alignment_rows() -> Vec<BuildRow> {
-    let mut rows = Vec::new();
-    rows.push(pass_tri("fits", transformed(0, 48)));
-    rows.push(refuse_tri("short", transformed(0, 47)));
-    rows.push(pass_tri("offset fits", transformed(16, 64)));
-    rows.push(refuse_tri("offset short", transformed(16, 63)));
-    rows.push(pass_tri("aligned", transformed(16, 1000)));
-    rows.push(refuse_tri("half aligned", transformed(8, 1000)));
-    rows.push(refuse_tri("unaligned", transformed(17, 1000)));
-    rows.push(pass_tri("last", transformed(4_294_967_280, 4_294_967_328)));
-    rows.push(refuse_tri(
-        "last short",
-        transformed(4_294_967_280, 4_294_967_327),
-    ));
-    rows.push(refuse_tri("past u32", transformed(4_294_967_296, u64::MAX)));
-    rows.push(refuse_tri(
-        "end overflows",
-        transformed(18_446_744_073_709_551_600, u64::MAX),
-    ));
-    rows
+    vec![
+        pass_tri("fits", transformed(0, 48)),
+        refuse_tri("short", transformed(0, 47)),
+        pass_tri("offset fits", transformed(16, 64)),
+        refuse_tri("offset short", transformed(16, 63)),
+        pass_tri("aligned", transformed(16, 1000)),
+        refuse_tri("half aligned", transformed(8, 1000)),
+        refuse_tri("unaligned", transformed(17, 1000)),
+        pass_tri("last", transformed(4_294_967_280, 4_294_967_328)),
+        refuse_tri("last short", transformed(4_294_967_280, 4_294_967_327)),
+        refuse_tri("past u32", transformed(4_294_967_296, u64::MAX)),
+        refuse_tri(
+            "end overflows",
+            transformed(18_446_744_073_709_551_600, u64::MAX),
+        ),
+    ]
 }
 
 pub fn aabb_range_rows() -> Vec<BuildRow> {
