@@ -130,6 +130,7 @@ barrier の旗は `declared_buffer_uses` の値から決まる（`backend_gl::tr
 | 間接の実行の能力が無ければ `Unsupported` | `an_indirect_dispatch_needs_the_indirect_execution_capability` |
 | 照らしのプログラムのコンパイル・リンク・uniform の位置・上限の引き出しの失敗は、何も記録せず、作った物を消す | `a_failure_to_create_the_check_program_records_nothing_and_is_retried` |
 | 基盤のバッファの確保・照らしの束縛・照らしの dispatch・barrier の後のエラーは、利用者の dispatch を呼ばず、基盤のバッファを消して、投入の失敗にする。名前を作れなければ device はロスト | `a_gl_error_on_the_way_skips_the_dispatch_and_deletes_the_copy`・`a_copy_that_cannot_be_created_loses_the_device_without_a_dispatch` |
+| 照らしの束縛のエラーは、照らしのプログラムとバッファの表の錠を放してから控える。続けられないものなら、そこで device をロストにする | `an_error_of_the_check_is_handled_after_its_locks_are_released` |
 | 順番を取った後に照らしのプログラムが在れば、作らない。作った context と違う印では使わない | `filling_the_check_program_again_creates_nothing`・`the_check_program_is_not_used_on_another_context` |
 | 引数のバッファを利用者の storage にも束縛した形でも、2 つの旗の barrier を送ってから間接の dispatch をする | `an_args_buffer_bound_as_storage_gets_both_barrier_bits_before_the_indirect_dispatch` |
 | 最初の dispatch の前の barrier の後にエラーがあれば、直接も間接も dispatch しない | `an_error_of_the_barrier_before_the_first_dispatch_stops_every_dispatch` |
