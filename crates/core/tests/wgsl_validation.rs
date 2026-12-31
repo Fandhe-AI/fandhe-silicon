@@ -461,8 +461,9 @@ mod validate_compute_for_slots_public {
     };
     use fandhe_silicon_core::value_key::ValueKey;
     use fandhe_silicon_core::wgsl::{
-        ValidatedCompute, ValidationFailure, WgslBinding, check_language_extensions,
-        compile_diagnostics_for_slots, parse_source, validate_compute, validate_compute_for_slots,
+        ValidatedCompute, ValidationFailure, WgslBinding, artifact_rejected,
+        check_language_extensions, compile_diagnostics_for_slots, parse_source, validate_compute,
+        validate_compute_for_slots,
     };
 
     const BACKENDS: [BackendKind; 3] = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda];
@@ -980,6 +981,13 @@ mod validate_compute_for_slots_public {
                 )
                 .unwrap();
                 assert_eq!(listed, failure.diagnostics(), "{source}");
+                let location = listed[0].location.expect("location");
+                assert_eq!(
+                    format!("{}:{}", location.line, location.column),
+                    place,
+                    "{source}"
+                );
+                assert_eq!(artifact_rejected(&listed[0]), failure.to_contract_error());
 
                 let enough = run_short(&source, &[]).unwrap_err();
                 assert_eq!(

@@ -690,6 +690,7 @@ fn check_bindings<C: Capabilities + ?Sized>(
 /// `check_bindings` が `Unsupported` を返す直前に呼ぶ。`binding_array` でない `var` と、
 /// 要素の種類を決められない `var` は拒否せず、呼び出し側の `Unsupported` に任せる。
 /// 見るのは渡された `var` 1 つだけで、ほかの `var` と `enable` の名前は照らさない。
+/// 診断の位置は `var` の名前の行と列。
 fn check_binding_array<C: Capabilities + ?Sized>(
     unit: &super::ast::TranslationUnit,
     source: &str,
@@ -700,9 +701,8 @@ fn check_binding_array<C: Capabilities + ?Sized>(
         .into_iter()
         .find(|v| v.name == variable.name.span);
     match found.and_then(|v| v.element.map(|element| (element, v.name))) {
-        Some((element, name)) => {
-            check_element_features(element, name, source, capabilities).map_err(carried)
-        }
+        Some((element, name)) => check_element_features(element, name, source, capabilities)
+            .map_err(|error| ValidationFailure::rejection(error, name.location(source))),
         None => Ok(()),
     }
 }
