@@ -45,9 +45,10 @@ use crate::binding::{
 use crate::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
     API_INSTANCE_AS_CUSTOM, API_INSTANCE_FROM_CORE, API_INSTANCE_FROM_CUSTOM,
-    API_RENDER_PASS_AS_CUSTOM, API_RENDER_PIPELINE_AS_CUSTOM, BackendKind, CORE_PORT_UNSUPPORTED,
-    CUSTOM_PORT_AVAILABLE, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
-    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
+    API_INSTANCE_WGSL_LANGUAGE_FEATURES, API_RENDER_PASS_AS_CUSTOM, API_RENDER_PIPELINE_AS_CUSTOM,
+    BackendKind, CORE_PORT_UNSUPPORTED, CUSTOM_PORT_AVAILABLE, Capabilities, CapabilityLevel,
+    CapabilityQuery, FeatureId, LimitsTable, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT,
+    WEBGPU_PORT_UNSUPPORTED,
 };
 use crate::capability_requirement::{Requirement, check_requirements, merge_requirements};
 use crate::capability_table::{FeatureRow, query_from_table};
@@ -2581,6 +2582,7 @@ impl Capabilities for StubCaps {
             || feature == API_ADAPTER_FROM_CUSTOM
             || feature == API_INSTANCE_AS_CUSTOM
             || feature == API_INSTANCE_FROM_CUSTOM
+            || feature == API_INSTANCE_WGSL_LANGUAGE_FEATURES
         {
             return CUSTOM_PORT_AVAILABLE;
         }

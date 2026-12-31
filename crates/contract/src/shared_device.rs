@@ -528,6 +528,28 @@ mod tests {
     }
 
     // TASK-153 のポインタ
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_language_features_port_is_answered_by_the_inner_device() {
+        use fandhe_silicon_core::capability::{
+            API_INSTANCE_WGSL_LANGUAGE_FEATURES, CUSTOM_PORT_AVAILABLE,
+        };
+        use fandhe_silicon_core::device::{DeviceRequest, Profile};
+        use fandhe_silicon_core::stub_device::StubDevice;
+
+        let inner = Rc::new(StubDevice::new(DeviceRequest {
+            backend: BackendKind::Metal,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::Shared,
+        }));
+        let shared = SharedDevice::new(inner);
+        assert_eq!(
+            shared.query_ex(API_INSTANCE_WGSL_LANGUAGE_FEATURES),
+            CUSTOM_PORT_AVAILABLE
+        );
+    }
+
+    // TASK-153 のポインタ
     #[test]
     fn wgsl_language_features_come_from_the_inner_device() {
         let (devices, _, _) = three();

@@ -509,6 +509,12 @@ pub const API_INSTANCE_AS_CUSTOM: FeatureId =
 pub const API_INSTANCE_FROM_CUSTOM: FeatureId =
     FeatureId("api:wgpu/src/api/instance.rs:from_custom:432");
 
+/// WGSL の言語機能の名前を尋ねる口に当たる行の能力の問合せの鍵（TASK-153 のポインタ）。
+///
+/// 口は `Device::wgsl_language_features`。どの背後実装の device も `CUSTOM_PORT_AVAILABLE` を返す。鍵の一覧には入れない。
+pub const API_INSTANCE_WGSL_LANGUAGE_FEATURES: FeatureId =
+    FeatureId("api:wgpu/src/api/instance.rs:wgsl_language_features:136");
+
 /// core の値から instance を作る口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
 ///
 /// この鍵に `CORE_PORT_UNSUPPORTED` を求める規則を、`check_custom_ports` が確かめる。鍵の一覧には入れない。

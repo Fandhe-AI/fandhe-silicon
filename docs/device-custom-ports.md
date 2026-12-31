@@ -214,6 +214,7 @@ cargo test -p fandhe-silicon-contract --features contract-core --lib instance::
 - 共通の検査は `check_instance_custom_ports`（`capability_rule`・feature `test-support`）。各鍵の `query` と `query_ex` に `CUSTOM_PORT_AVAILABLE` を求め、違反は `CapabilityRuleViolation::CustomPortMismatch` として全部集めて返す。`check_custom_ports` と `check_render_custom_ports` が見る鍵は変わらない。
 - `StubDevice` は、プロファイルと所有形態によらず 4 鍵に上の値を返す。
 - Metal は `metal_capability_of` の custom の分岐の並びで、捕捉の値・probe・feature `graphics` の有無によらず 4 鍵に上の値を返す。
+- WGSL の言語機能を尋ねる口の鍵も同じ値を返す。この 4 鍵とは別で、背後実装ごとの返しは [wgsl-extensions](./wgsl-extensions.md) に置く。
 
 | 試験 | 置き場 | device |
 | ---- | ------ | ------ |

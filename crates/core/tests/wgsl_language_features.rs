@@ -3,7 +3,8 @@
 //! 答えは feature `wgsl` が無くても同じ。`requires` の照らしとの突き合わせだけは `wgsl` の裏に置く。GPU には触れない。
 
 use fandhe_silicon_core::capability::{
-    BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
+    API_INSTANCE_WGSL_LANGUAGE_FEATURES, BackendKind, CUSTOM_PORT_AVAILABLE, Capabilities,
+    CapabilityLevel, FeatureId, KeyList, LimitsTable,
 };
 use fandhe_silicon_core::device::{
     Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest, Profile,
@@ -134,6 +135,55 @@ fn the_stub_device_answers_by_its_compute_port() {
     ] {
         let device = stub(BackendKind::Vulkan, profile);
         assert_eq!(device.wgsl_language_features(), expected, "{profile:?}");
+    }
+}
+
+/// 能力の問合せの答えを、段階と `query_ex` の両方で照らす。
+#[track_caller]
+fn assert_port_available(device: &dyn Device) {
+    let key = API_INSTANCE_WGSL_LANGUAGE_FEATURES;
+    assert_eq!(device.query_ex(key), CUSTOM_PORT_AVAILABLE);
+    assert_eq!(device.query(key), CapabilityLevel::S2);
+}
+
+#[test]
+fn the_port_key_is_the_literal_and_outside_every_key_list() {
+    let key = API_INSTANCE_WGSL_LANGUAGE_FEATURES;
+    assert_eq!(
+        key.0,
+        "api:wgpu/src/api/instance.rs:wgsl_language_features:136"
+    );
+    for list in [
+        KeyList::Features,
+        KeyList::Downlevel,
+        KeyList::Limits,
+        KeyList::TextureFormats,
+    ] {
+        assert!(!list.keys().contains(&key), "{list:?}");
+    }
+}
+
+#[test]
+fn the_port_stays_available_over_wrappers_and_the_strict_flag() {
+    for backend in [
+        BackendKind::Metal,
+        BackendKind::Vulkan,
+        BackendKind::Cuda,
+        BackendKind::Gl,
+    ] {
+        for profile in [Profile::CpuOnly, Profile::ComputeOnly, Profile::Graphics] {
+            assert_port_available(&stub(backend, profile));
+        }
+        let boxed = || Box::new(stub(backend, Profile::ComputeOnly)) as Box<dyn Device>;
+        assert_port_available(&*__backend_scoped(boxed()));
+        assert_port_available(&*__backend_with_flags(
+            __backend_scoped(boxed()),
+            InstanceFlags::STRICT_WEBGPU_COMPLIANCE,
+        ));
+        #[cfg(feature = "api-validation")]
+        assert_port_available(
+            &fandhe_silicon_core::validation_layer::ValidationLayer::new(boxed()),
+        );
     }
 }
 

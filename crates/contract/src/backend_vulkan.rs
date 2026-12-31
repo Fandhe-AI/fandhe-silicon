@@ -927,12 +927,17 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
 /// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// 束縛の組・束縛の組の配置・パイプラインの配置の custom の 3 つの鍵も同じく、固定の `NATIVE_PORT_NO_API` を返す（TASK-440）。
 /// パイプラインの検証の指定の鍵は、固定の `Unsupported`（`NotSupported`）を返す。
+/// WGSL の言語機能の口の鍵は、表を引かず捕捉の値によらず `CUSTOM_PORT_AVAILABLE` を返す（TASK-153）。
 fn vulkan_capability_of(
     snapshot: Option<&CapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
+    }
+    // 名前の集合が空でも口は使えるので、捕捉の値を読まずに答える。
+    if feature == fandhe_silicon_core::capability::API_INSTANCE_WGSL_LANGUAGE_FEATURES {
+        return fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE;
     }
     if let Some(q) = crate::binding_ops::create_query(snapshot.is_some(), feature) {
         return q;
@@ -8307,6 +8312,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    // TASK-153 のポインタ。
+    #[test]
+    fn the_language_features_port_is_available_for_every_capture() {
+        use fandhe_silicon_core::capability::{
+            API_INSTANCE_WGSL_LANGUAGE_FEATURES, CUSTOM_PORT_AVAILABLE,
+        };
+
+        let key = API_INSTANCE_WGSL_LANGUAGE_FEATURES;
+        for (i, s) in webgpu_port_captures().iter().enumerate() {
+            assert_eq!(
+                vulkan_capability_of(s.as_ref(), key),
+                CUSTOM_PORT_AVAILABLE,
+                "#{i}"
+            );
+        }
+        assert!(find_row(&VULKAN_FEATURE_TABLE, key).is_none());
+        assert!(find_row(&VULKAN_SURFACE_TABLE, key).is_none());
     }
 
     const BINDING_CUSTOM_PORTS: [FeatureId; 3] = [
