@@ -96,6 +96,26 @@ pub(super) fn find<'x>(
         .find(|a| a.name.text(source) == Some(name))
 }
 
+/// 属性の引数が指すモジュールの `var`。宣言の添字・空間・指す先の型。
+pub(super) fn module_var<'c>(
+    checker: &'c Checker<'_>,
+    resolution: &Resolution,
+    attribute: &Attribute,
+) -> Option<(u32, AddressSpace, &'c Type)> {
+    let argument = attribute.arguments.as_ref()?.first()?;
+    let ExpressionKind::Identifier(ident) = &argument.kind else {
+        return None;
+    };
+    let Binding::Module(number) = resolution.binding(&ident.name)? else {
+        return None;
+    };
+    let typed = checker.module_value(number)?;
+    let Type::Reference { space, store } = &typed.ty else {
+        return None;
+    };
+    Some((number, *space, store))
+}
+
 /// 具体の成分のスカラー・ベクトル・行列なら、その型。
 pub(super) fn plain_of(ty: &Type) -> Option<PlainType> {
     let vector = |size: VectorSize| match size {
@@ -426,20 +446,9 @@ impl<'a, C: Capabilities + ?Sized> Cx<'_, 'a, C> {
         Ok(())
     }
 
-    /// 属性の引数が指すモジュールの `var`。宣言の添字・空間・指す先の型。
+    /// 属性の引数が指すモジュールの `var`。
     fn module_var(&self, attribute: &Attribute) -> Option<(u32, AddressSpace, &Type)> {
-        let argument = attribute.arguments.as_ref()?.first()?;
-        let ExpressionKind::Identifier(ident) = &argument.kind else {
-            return None;
-        };
-        let Binding::Module(number) = self.resolution.binding(&ident.name)? else {
-            return None;
-        };
-        let typed = self.checker.module_value(number)?;
-        let Type::Reference { space, store } = &typed.ty else {
-            return None;
-        };
-        Some((number, *space, store))
+        module_var(self.checker, self.resolution, attribute)
     }
 
     /// `@payload` の置き場と、届く `task_payload` の `var`、受け渡しの型の大きさを照らす。

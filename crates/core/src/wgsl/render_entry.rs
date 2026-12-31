@@ -1,4 +1,4 @@
-//! 描画の入口点（頂点・フラグメント）の解決（TASK-1734）。
+//! 描画の入口点（頂点・フラグメント・mesh）の解決（TASK-1734）。
 //!
 //! 検査を通したモジュールから、段ごとに入口点を 1 つ選ぶ。
 //! 当たらない場合はすべて `Err` で、渡された名前やソースの断片を失敗の句に載せない。
@@ -13,10 +13,13 @@ const NOT_FOUND: &str = "entry point not found";
 const NOT_AN_ENTRY: &str = "entry point not found: function has no stage attribute";
 const NONE_VERTEX: &str = "no entry point was found for stage vertex";
 const NONE_FRAGMENT: &str = "no entry point was found for stage fragment";
+const NONE_MESH: &str = "no entry point was found for stage mesh";
 const MANY_VERTEX: &str =
     "multiple entry points were found for stage vertex, but no entry point was specified";
 const MANY_FRAGMENT: &str =
     "multiple entry points were found for stage fragment, but no entry point was specified";
+const MANY_MESH: &str =
+    "multiple entry points were found for stage mesh, but no entry point was specified";
 
 /// 解決する描画の段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,6 +29,8 @@ pub enum RenderStage {
     Vertex,
     /// フラグメントの段。
     Fragment,
+    /// mesh の段。
+    Mesh,
 }
 
 /// 選んだ描画の入口点。
@@ -111,7 +116,7 @@ fn check_stage(stage: RenderStage, declared: Declared) -> Result<(), &'static st
     use Declared as D;
     use RenderStage as S;
     match (stage, declared) {
-        (S::Vertex, D::Vertex) | (S::Fragment, D::Fragment) => Ok(()),
+        (S::Vertex, D::Vertex) | (S::Fragment, D::Fragment) | (S::Mesh, D::Mesh) => Ok(()),
         (S::Vertex, D::Fragment) => Err("entry point is a fragment stage, not vertex"),
         (S::Vertex, D::Compute) => Err("entry point is a compute stage, not vertex"),
         (S::Vertex, D::Task) => Err("entry point is a task stage, not vertex"),
@@ -130,6 +135,14 @@ fn check_stage(stage: RenderStage, declared: Declared) -> Result<(), &'static st
         (S::Fragment, D::AnyHit) => Err("entry point is an any_hit stage, not fragment"),
         (S::Fragment, D::ClosestHit) => Err("entry point is a closest_hit stage, not fragment"),
         (S::Fragment, D::Miss) => Err("entry point is a miss stage, not fragment"),
+        (S::Mesh, D::Vertex) => Err("entry point is a vertex stage, not mesh"),
+        (S::Mesh, D::Fragment) => Err("entry point is a fragment stage, not mesh"),
+        (S::Mesh, D::Compute) => Err("entry point is a compute stage, not mesh"),
+        (S::Mesh, D::Task) => Err("entry point is a task stage, not mesh"),
+        (S::Mesh, D::RayGeneration) => Err("entry point is a ray_generation stage, not mesh"),
+        (S::Mesh, D::AnyHit) => Err("entry point is an any_hit stage, not mesh"),
+        (S::Mesh, D::ClosestHit) => Err("entry point is a closest_hit stage, not mesh"),
+        (S::Mesh, D::Miss) => Err("entry point is a miss stage, not mesh"),
     }
 }
 
@@ -222,6 +235,7 @@ pub fn resolve_render_entry(
     let (none, many) = match stage {
         RenderStage::Vertex => (NONE_VERTEX, MANY_VERTEX),
         RenderStage::Fragment => (NONE_FRAGMENT, MANY_FRAGMENT),
+        RenderStage::Mesh => (NONE_MESH, MANY_MESH),
     };
     let mut selected = None;
     for (index, function) in functions {
@@ -267,7 +281,11 @@ mod tests {
         }
     }
 
-    const STAGES: [RenderStage; 2] = [RenderStage::Vertex, RenderStage::Fragment];
+    const STAGES: [RenderStage; 3] = [
+        RenderStage::Vertex,
+        RenderStage::Fragment,
+        RenderStage::Mesh,
+    ];
 
     // TASK-1734: 名前を指すとその段のその名前だけが選ばれる。
     #[test]
@@ -416,6 +434,49 @@ mod tests {
         );
     }
 
+    // TASK-1737: mesh の入口点は、ほかの段と同じ規則で選ばれ、拒否される。
+    #[test]
+    fn mesh_entries_follow_the_same_rules() {
+        let mesh = |name: &str| format!("@mesh(o) @workgroup_size(1) fn {name}() {{}}\n");
+        let head = "enable wgpu_mesh_shader;\nvar<private> o: i32;\n";
+        let resolve = |source: &str, name: Option<&str>| {
+            resolve_render_entry(&module(source), RenderStage::Mesh, name)
+        };
+        let one = format!("{head}{}@fragment fn f() {{}}\n{}", vert("v"), mesh("m1"));
+        for name in [None, Some("m1")] {
+            let e = resolve(&one, name).unwrap();
+            assert_eq!((e.name(), e.stage()), ("m1", RenderStage::Mesh));
+        }
+        let two = format!("{one}{}", mesh("m2"));
+        assert_eq!(resolve(&two, Some("m2")).unwrap().name(), "m2");
+        assert_eq!(reason(resolve(&two, None).unwrap_err()), MANY_MESH);
+        for source in ["", "@fragment fn f() {}", "fn f() {}"] {
+            assert_eq!(reason(resolve(source, None).unwrap_err()), NONE_MESH);
+        }
+        for (attributes, declared) in [
+            ("@fragment", "a fragment"),
+            ("@compute @workgroup_size(1)", "a compute"),
+            ("@task @workgroup_size(1)", "a task"),
+            ("@ray_generation", "a ray_generation"),
+            ("@any_hit @incoming_payload(p)", "an any_hit"),
+            ("@closest_hit @incoming_payload(p)", "a closest_hit"),
+            ("@miss @incoming_payload(p)", "a miss"),
+        ] {
+            let source = format!(
+                "enable wgpu_mesh_shader, wgpu_ray_tracing_pipeline;\n\
+                var<incoming_ray_payload> p: i32;\n{attributes}\nfn e() {{}}"
+            );
+            assert_eq!(
+                reason(resolve(&source, Some("e")).unwrap_err()),
+                format!("4:4: entry point is {declared} stage, not mesh")
+            );
+        }
+        assert_eq!(
+            reason(resolve(&vert("v"), Some("v")).unwrap_err()),
+            "1:12: entry point is a vertex stage, not mesh"
+        );
+    }
+
     // TASK-1734: NUL と定数の `@workgroup_size` の誤りは、名前の引き当てより先に拒否する。
     #[test]
     fn earlier_checks_come_first() {
@@ -456,8 +517,10 @@ mod tests {
             NOT_AN_ENTRY,
             NONE_VERTEX,
             NONE_FRAGMENT,
+            NONE_MESH,
             MANY_VERTEX,
             MANY_FRAGMENT,
+            MANY_MESH,
         ] {
             assert!(message.is_ascii() && message.len() <= 128);
         }

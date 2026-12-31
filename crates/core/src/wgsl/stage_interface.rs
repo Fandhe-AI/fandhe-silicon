@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::ast::{Attribute, Declaration, Expression, FunctionDecl};
+use super::ast::{Attribute, Declaration, Expression, FunctionDecl, StructMember};
 use super::check::CheckedModule;
 use super::const_eval::ConstEvaluator;
 use super::entry::REJECTION_KIND;
@@ -19,7 +19,7 @@ use super::stage_io::{Interpolation, InterpolationSampling, PlainType};
 use super::typecheck::Checker;
 use super::types::Type;
 use super::validate::{Budget, ValidationFailure, validate};
-use super::validate_entry::{find, plain_of};
+use super::validate_entry::{find, module_var, plain_of};
 use super::workgroup_size::FOREIGN_ENTRY;
 use crate::error::ContractError;
 
@@ -94,7 +94,7 @@ struct Collector<'c, 'a> {
 }
 
 impl Collector<'_, '_> {
-    /// 突き合わせる側の値。頂点は出力、フラグメントは入力で、宣言の順に並ぶ。
+    /// 突き合わせる側の値。頂点と mesh は出力、フラグメントは入力で、宣言の順に並ぶ。
     fn values(&self) -> Result<Vec<Value>, SemanticError> {
         let Selected {
             declaration,
@@ -124,6 +124,11 @@ impl Collector<'_, '_> {
                     self.item(&parameter.attributes, ty, parameter.name.span, &mut values)?;
                 }
             }
+            RenderStage::Mesh => {
+                for number in self.mesh_outputs(function)? {
+                    self.structure(number, function.name.span, &mut values)?;
+                }
+            }
         }
         Ok(values)
     }
@@ -143,13 +148,46 @@ impl Collector<'_, '_> {
         }
     }
 
-    /// 構造体（宣言の添字 `number`）のメンバーをすべて集める。
-    fn structure(
+    /// `@mesh` の変数が持つ、頂点の出力とプリミティブの出力の構造体の番号。
+    fn mesh_outputs(&self, function: &FunctionDecl) -> Result<[u32; 2], SemanticError> {
+        let span = function.name.span;
+        let (_, _, resolution) = self.selected.module.parts();
+        let variable = find(&function.attributes, self.source, "mesh")
+            .and_then(|mesh| module_var(self.checker, resolution, mesh));
+        let Some((_, _, Type::Struct(output))) = variable else {
+            return Err(unavailable(span));
+        };
+        let mut elements = [None; 2];
+        for (member, ty) in self.members(*output, span)? {
+            self.budget.tick(1, member.name.span)?;
+            let builtin = find(&member.attributes, self.source, "builtin")
+                .and_then(|a| a.arguments.as_deref()?.first())
+                .map(|a| self.checker.enumerant_text(a))
+                .transpose()?;
+            let [vertices, primitives] = &mut elements;
+            let slot = match builtin {
+                Some("vertices") => vertices,
+                Some("primitives") => primitives,
+                _ => continue,
+            };
+            if let Type::Array { element, .. } = ty
+                && let Type::Struct(number) = element.as_ref()
+            {
+                *slot = Some(*number);
+            }
+        }
+        match elements {
+            [Some(vertices), Some(primitives)] => Ok([vertices, primitives]),
+            _ => Err(unavailable(span)),
+        }
+    }
+
+    /// 構造体（宣言の添字 `number`）のメンバーと型。
+    fn members(
         &self,
         number: u32,
         span: Span,
-        values: &mut Vec<Value>,
-    ) -> Result<(), SemanticError> {
+    ) -> Result<impl Iterator<Item = (&StructMember, &Type)>, SemanticError> {
         let (unit, _, _) = self.selected.module.parts();
         let declaration = usize::try_from(number)
             .ok()
@@ -159,7 +197,17 @@ impl Collector<'_, '_> {
         else {
             return Err(unavailable(span));
         };
-        for (member, ty) in declaration.members.iter().zip(types) {
+        Ok(declaration.members.iter().zip(types))
+    }
+
+    /// 構造体（宣言の添字 `number`）のメンバーの値をすべて集める。
+    fn structure(
+        &self,
+        number: u32,
+        span: Span,
+        values: &mut Vec<Value>,
+    ) -> Result<(), SemanticError> {
+        for (member, ty) in self.members(number, span)? {
             self.budget.tick(1, member.name.span)?;
             self.leaf(&member.attributes, ty, member.name.span, values)?;
         }
@@ -285,7 +333,7 @@ fn message(phrase: &'static str, number: u32, name: Option<&str>, bytes: u32) ->
     }
 }
 
-/// 頂点の入口点 `previous` の出力が、フラグメントの入口点 `fragment` の入力を満たすかを確かめる。
+/// 前段（頂点か mesh）の入口点 `previous` の出力が、フラグメントの入口点 `fragment` の入力を満たすかを確かめる。
 ///
 /// それぞれ、モジュールとそこから選んだ入口点の組で渡す。2 つのモジュールは同じでも別でもよい。
 /// `Ok` は、このモジュールをパイプラインにしてよいことを意味しない（束縛・上限・能力は見ていない）。
@@ -336,7 +384,7 @@ fn check_with(
 ) -> Result<(), ValidationFailure> {
     let previous = select(previous)?;
     let fragment = select(fragment)?;
-    if previous.stage != RenderStage::Vertex {
+    if !matches!(previous.stage, RenderStage::Vertex | RenderStage::Mesh) {
         return Err(invalid(PREVIOUS_STAGE));
     }
     if fragment.stage != RenderStage::Fragment {
@@ -397,14 +445,28 @@ mod tests {
         )
     }
 
-    /// 別々のソースの頂点とフラグメントを突き合わせる。
-    fn run(vertex: &str, fragment: &str) -> Result<(), ValidationFailure> {
-        let (v, f) = (module(vertex), module(fragment));
-        let (ve, fe) = (
-            entry(&v, RenderStage::Vertex),
-            entry(&f, RenderStage::Fragment),
-        );
-        check_stage_interface((&v, &ve), (&f, &fe))
+    /// 頂点の出力とプリミティブの出力にメンバーを足した mesh のソース。
+    fn mesh(vertices: &str, primitives: &str) -> String {
+        format!(
+            "enable wgpu_mesh_shader;\n\
+            struct V {{ @builtin(position) p: vec4f, {vertices} }}\n\
+            struct P {{ @builtin(triangle_indices) t: vec3u, {primitives} }}\n\
+            struct Out {{\n\
+            @builtin(primitives) p: array<P, 1>, @builtin(primitive_count) pc: u32,\n\
+            @builtin(vertices) v: array<V, 3>, @builtin(vertex_count) vc: u32,\n\
+            }}\n\
+            var<workgroup> o: Out;\n\
+            @mesh(o) @workgroup_size(1) fn m() {{}}\n"
+        )
+    }
+
+    /// 別々のソースの前段（頂点。無ければ mesh）とフラグメントを突き合わせる。
+    fn run(previous: &str, fragment: &str) -> Result<(), ValidationFailure> {
+        let (p, f) = (module(previous), module(fragment));
+        let pe = resolve_render_entry(&p, RenderStage::Vertex, None)
+            .unwrap_or_else(|_| entry(&p, RenderStage::Mesh));
+        let fe = entry(&f, RenderStage::Fragment);
+        check_stage_interface((&p, &pe), (&f, &fe))
     }
 
     fn accept(outputs: &str, inputs: &str) {
@@ -413,14 +475,18 @@ mod tests {
         }
     }
 
-    /// 診断の文と、入力の名前 `name` の位置を照らす。
     fn reject(outputs: &str, inputs: &str, name: &str, expected: &str) {
+        reject_after(&vertex(outputs), inputs, name, expected);
+    }
+
+    /// 診断の文と、入力の名前 `name` の位置を照らす。
+    fn reject_after(previous: &str, inputs: &str, name: &str, expected: &str) {
         let source = fragment(inputs);
-        let failure = run(&vertex(outputs), &source).expect_err(inputs);
+        let failure = run(previous, &source).expect_err(inputs);
         let [diagnostic] = failure.diagnostics() else {
             panic!("{inputs}: not one diagnostic");
         };
-        assert_eq!(diagnostic.message, expected, "{outputs} / {inputs}");
+        assert_eq!(diagnostic.message, expected, "{previous} / {inputs}");
         assert!(diagnostic.message.is_ascii() && diagnostic.message.len() <= 128);
         assert_eq!(diagnostic.severity, DiagnosticSeverity::Error);
         let location = diagnostic.location.unwrap();
@@ -758,6 +824,131 @@ mod tests {
             run(&good.0, bad_fragment).unwrap_err(),
             expected(bad_fragment)
         );
+    }
+
+    // TASK-1737: mesh の頂点の出力とプリミティブの出力の、合う組は通る。
+    #[test]
+    fn mesh_outputs_are_accepted() {
+        let previous = mesh(
+            "@location(0) a: vec4f, @location(4) @interpolate(flat) b: u32",
+            "@location(1) @per_primitive c: vec2f, @location(2) @per_primitive @interpolate(flat) d: i32",
+        );
+        for inputs in [
+            "",
+            "@builtin(position) p: vec4f",
+            "@location(0) zq: vec4f",
+            "@location(1) @per_primitive zq: vec2f",
+            "@location(0) @interpolate(per_vertex) zq: array<vec4f, 3>",
+            "@location(2) @per_primitive @interpolate(flat) zq: i32, \
+            @location(4) @interpolate(flat, first) zr: u32, \
+            @location(1) @interpolate(perspective) @per_primitive zs: vec2f, @location(0) zt: vec4f",
+        ] {
+            if let Err(e) = run(&previous, &fragment(inputs)) {
+                panic!("{inputs}: {}", e.to_contract_error());
+            }
+        }
+        // 同じモジュールの mesh とフラグメント。`@mesh` が指さない変数の型は見ない。
+        let source = previous.replace(
+            "@mesh(o)",
+            "struct W { @builtin(position) p: vec4f, @location(0) a: f32 }\n\
+            struct Other { @builtin(vertices) v: array<W, 3> }\n\
+            var<workgroup> other: Other;\n\
+            @fragment fn f(@location(0) zq: vec4f) {}\n@mesh(o)",
+        );
+        let m = module(&source);
+        let (me, fe) = (
+            entry(&m, RenderStage::Mesh),
+            entry(&m, RenderStage::Fragment),
+        );
+        assert!(check_stage_interface((&m, &me), (&m, &fe)).is_ok());
+    }
+
+    // TASK-1737: mesh の 2 つの出力の違いを、頂点の段と同じ診断で拒否する。
+    #[test]
+    fn mesh_mismatches() {
+        let previous = mesh(
+            "@location(0) @interpolate(linear) a: vec4f",
+            "@location(1) @per_primitive @interpolate(linear) b: vec4f",
+        );
+        for (number, own, other) in [(0, "", "@per_primitive"), (1, "@per_primitive", "")] {
+            for (input, phrase) in [
+                (format!("{own} @interpolate(flat) zq: vec4f"), INTERPOLATION),
+                (
+                    format!("{own} @interpolate(linear, centroid) zq: vec4f"),
+                    SAMPLING,
+                ),
+                (format!("{own} @interpolate(linear) zq: vec3f"), TYPE),
+                (
+                    format!("{other} @interpolate(linear) zq: vec4f"),
+                    PER_PRIMITIVE,
+                ),
+            ] {
+                reject_after(
+                    &previous,
+                    &format!("@location({number}) {input}"),
+                    "zq",
+                    &format!("{phrase}: @location({number}) zq"),
+                );
+            }
+        }
+        for own in ["", "@per_primitive"] {
+            reject_after(
+                &previous,
+                &format!("@location(2) {own} @interpolate(linear) zq: vec4f"),
+                "zq",
+                "fragment input has no matching output: @location(2) zq",
+            );
+        }
+    }
+
+    // TASK-1737: 検証を通らない mesh のモジュールは、検証の失敗のまま返す。
+    #[test]
+    fn invalid_mesh_modules_fail_validation() {
+        for source in [
+            mesh(
+                "@location(0) a: vec4f",
+                "@location(0) @per_primitive b: vec4f",
+            ),
+            mesh("", "").replace("var<workgroup> o: Out", "var<private> o: Out"),
+            mesh("", "").replace("var<workgroup> o: Out", "var<workgroup> o: u32"),
+            mesh("", "").replace("@builtin(vertices)", "@builtin(vertex_count)"),
+        ] {
+            assert_eq!(
+                run(&source, &fragment("@location(9) zq: f32")).unwrap_err(),
+                validate(&module(&source)).unwrap_err(),
+                "{source}"
+            );
+        }
+    }
+
+    // TASK-1737: mesh の手数も出力の件数に比例する。
+    #[test]
+    fn mesh_steps_grow_with_the_number_of_outputs() {
+        for count in [1u32, 1000] {
+            let members = |name: &str, attribute: &str, first: u32| {
+                (first..first + count)
+                    .map(|i| format!("@location({i}) {attribute} {name}{i}: f32, "))
+                    .collect::<String>()
+            };
+            let m = module(&mesh(
+                &members("a", "", 0),
+                &members("b", "@per_primitive", count),
+            ));
+            let f = module("@fragment fn f() {}");
+            let (me, fe) = (
+                entry(&m, RenderStage::Mesh),
+                entry(&f, RenderStage::Fragment),
+            );
+            // 出力の変数のメンバーの分と、2 つの構造体の組み込み値の分が足される。
+            let steps = u64::from(count) * 2 + 4 + 2;
+            let run = |limit| check_with((&m, &me), (&f, &fe), &Budget::with_limit(limit));
+            assert!(run(steps).is_ok(), "{count}");
+            for limit in [0, 3, steps - 1] {
+                let failure = run(limit).unwrap_err();
+                assert_eq!(failure.diagnostics()[0].message, TOO_MANY_STEPS);
+                assert!(failure.diagnostics()[0].location.is_some());
+            }
+        }
     }
 
     // TASK-1737: 手数は出力と入力の件数の和に比例し、超えたら位置つきの固定の句で拒否する。

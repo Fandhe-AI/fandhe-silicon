@@ -14,7 +14,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 公開の名前 | `resolve_render_entry`・`RenderStage`（`Vertex`・`Fragment`。`#[non_exhaustive]`）・`RenderEntry`（`name()`・`stage()`） |
+| 公開の名前 | `resolve_render_entry`・`RenderStage`（`Vertex`・`Fragment`・`Mesh`。`#[non_exhaustive]`）・`RenderEntry`（`name()`・`stage()`） |
 | 入力 | 検査を通したモジュール（`CheckedModule`）・段・`Option<&str>` の名前 |
 | 照らす順 | 名前の NUL の検査（`None` では照らさない）、全部の入口点の定数の `@workgroup_size`、名前の引き当てか段ごとの数え上げ、段の判定 |
 | 名前の NUL | `InvalidArgument` |
@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## 試験
 
-所在は `crates/core/tests/wgsl_render_entry.rs`。頂点とフラグメントの両方の段で照らす。
+所在は `crates/core/tests/wgsl_render_entry.rs`。頂点とフラグメントの両方の段で照らし、mesh の段は `mesh_entry_points_are_selected_by_the_same_rules` で照らす。
 
 | 試験 | 入力と返し |
 | ---- | ---------- |
@@ -44,8 +44,9 @@ private spec 側の記録に従う（ポインタのみ）。
 | `a_nul_in_the_name_is_an_invalid_argument_before_anything_else` | NUL を含む名前は先に `InvalidArgument` になる |
 | `constant_workgroup_size_errors_precede_name_resolution` | 定数の `@workgroup_size` の誤りは名前の引き当てより先に返る |
 | `rejections_never_carry_the_given_or_source_names` | 拒否の `reason` に渡した名前・ソースの名前を載せない |
+| `mesh_entry_points_are_selected_by_the_same_rules` | mesh の段で、名前の有無のそれぞれの選択と、0 件・2 件以上・段の違い・存在しない名前の拒否が、ほかの段と同じ形になる（TASK-1737） |
 
-module の中の単体試験は `render_entry.rs` に 8 件。
+module の中の単体試験は `render_entry.rs` に 9 件。
 
 ## 完了の条件の確かめ
 
