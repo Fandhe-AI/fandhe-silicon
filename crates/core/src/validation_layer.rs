@@ -180,11 +180,11 @@ impl ValidationLayer {
     }
 
     /// 用途を照らしてから中を呼ぶ。食い違えば中を呼ばない。
-    fn checked<'a, T>(
-        &self,
+    fn checked<'a, 'd, T>(
+        &'d self,
         op: &'static str,
         items: impl IntoIterator<Item = (&'a BufferHandle, UsageRole)>,
-        f: impl FnOnce(&dyn Device) -> Result<T, ContractError>,
+        f: impl FnOnce(&'d dyn Device) -> Result<T, ContractError>,
     ) -> Result<T, ContractError> {
         if !self.skip_checks()
             && let Err(e) = self.check(op, items)

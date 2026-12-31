@@ -40,7 +40,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 `crates/upper` には、`write_buffer_with` という関数は無い。次のコマンドは 0 を出す。
 
 ```text
-git grep -n 'write_buffer_with' -- crates | wc -l
+git grep -n 'write_buffer_with' -- crates/upper | wc -l
 ```
 
 ## feature

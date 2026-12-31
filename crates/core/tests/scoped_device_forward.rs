@@ -30,7 +30,7 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    106 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    108 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 35 * usize::from(cfg!(feature = "graphics"))
@@ -39,7 +39,7 @@ fn all_ops() -> usize {
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    75 + 2 * usize::from(cfg!(feature = "shader-validation"))
+    77 + 2 * usize::from(cfg!(feature = "shader-validation"))
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
@@ -223,6 +223,14 @@ fn residency_arguments_reach_the_inner_device() {
     let (inner, _, _) = Counted::new(None);
     let args = std::rc::Rc::clone(&inner.args);
     scoped_device::check_residency_arguments(&*__backend_scoped(Box::new(inner)), &args);
+}
+
+/// TASK-2965 のポインタ。
+#[test]
+fn staging_arguments_reach_the_inner_device() {
+    let (inner, _, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    scoped_device::check_staging_arguments(&*__backend_scoped(Box::new(inner)), &args);
 }
 
 /// TASK-1817 のポインタ。
@@ -818,7 +826,7 @@ fn rejected_encoders_when_port_disappears(
 
 /// ports を持たない操作（メモリ・投入）の件数。
 fn failable_ops_without_ports() -> usize {
-    50 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
+    52 + 2 * usize::from(cfg!(feature = "native-blocking-wait"))
         + usize::from(cfg!(feature = "ext-interop"))
 }
 

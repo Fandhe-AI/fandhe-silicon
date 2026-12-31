@@ -31,11 +31,11 @@ use crate::instance_flags::InstanceFlags;
 use crate::launch_attributes::{LaunchAttributes, launch_attribute_feature};
 use crate::limit_value::LimitValueQuery;
 use crate::memory::{
-    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
-    HeapDescriptor, HeapHandle, MEMORY_HEAP, MEMORY_PLACEMENT, MapMode, MappedRange,
-    MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport,
-    PurgeableState, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET, ResidencyPriority,
-    ResidencySetHandle,
+    __BackendStagingRegion, AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage,
+    DedicatedRequirement, HeapDescriptor, HeapHandle, MEMORY_HEAP, MEMORY_PLACEMENT, MapMode,
+    MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps,
+    MemoryReport, PurgeableState, RESIDENCY_LIMIT, RESIDENCY_PRIORITY, RESIDENCY_SET,
+    ResidencyPriority, ResidencySetHandle, StagingWrite,
 };
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
@@ -175,6 +175,15 @@ fn download_fields(src: &BufferHandle, src_offset: u64, byte_len: u64) -> Fields
     vec![
         ("src", src.__backend_id()),
         ("offset", src_offset),
+        ("bytes", byte_len),
+    ]
+}
+
+/// 書き込みの欄。
+fn write_fields(dst: &BufferHandle, dst_offset: u64, byte_len: u64) -> Fields {
+    vec![
+        ("dst", dst.__backend_id()),
+        ("offset", dst_offset),
         ("bytes", byte_len),
     ]
 }
@@ -371,17 +380,44 @@ impl MemoryOps for ScopedDevice {
         dst_offset: u64,
         bytes: &[u8],
     ) -> Result<(), ContractError> {
-        let fields = self.fields(|| {
-            vec![
-                ("dst", dst.__backend_id()),
-                ("offset", dst_offset),
-                ("bytes", bytes.len() as u64),
-            ]
-        });
+        let fields = self.fields(|| write_fields(dst, dst_offset, bytes.len() as u64));
         self.run(
             "memory.upload",
             fields,
             |d| d.memory().upload(dst, dst_offset, bytes),
+            |_| Vec::new(),
+        )
+    }
+
+    /// 返す値の確定も、この包みの `finish_buffer_write` を通す。
+    fn write_buffer_with<'a>(
+        &'a self,
+        dst: &'a BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        let fields = self.fields(|| write_fields(dst, dst_offset, size));
+        let write = self.run(
+            "memory.write_buffer_with",
+            fields,
+            |d| d.memory().write_buffer_with(dst, dst_offset, size),
+            |_| Vec::new(),
+        )?;
+        Ok(write.__backend_rebind(self))
+    }
+
+    fn finish_buffer_write(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        region: __BackendStagingRegion,
+    ) -> Result<(), ContractError> {
+        let size = region.as_slice().len() as u64;
+        let fields = self.fields(|| write_fields(dst, dst_offset, size));
+        self.run(
+            "memory.finish_buffer_write",
+            fields,
+            |d| d.memory().finish_buffer_write(dst, dst_offset, region),
             |_| Vec::new(),
         )
     }

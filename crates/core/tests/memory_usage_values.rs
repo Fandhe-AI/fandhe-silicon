@@ -135,6 +135,7 @@ impl MemoryOps for RecordingOps {
     placement_ops_stub!();
 
     map_ops_stub!();
+    staging_ops_stub!();
 }
 
 /// `mask` のビットが立つ定数を `|` で合わせる。

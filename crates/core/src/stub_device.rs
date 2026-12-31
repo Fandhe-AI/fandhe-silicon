@@ -77,12 +77,13 @@ use crate::graphics::{
     RenderEncoder, RenderPipelineDescriptor, ScissorRect, Viewport, check_debug_label,
 };
 use crate::memory::{
-    __BackendMapLender, AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage,
-    DedicatedRequirement, HeapDescriptor, HeapHandle, HeldMemory, MEMORY_PLACEMENT, MapMode,
-    MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps,
-    MemoryPlacement, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
-    UsageRole, check_memory_budget, check_memory_limit, validate_allocation_size,
-    validate_buffer_range, validate_map_alignment, validate_placement, validate_usage_for_role,
+    __BackendMapLender, __BackendStagingRegion, AllocationDescriptor, BufferHandle,
+    BufferRequirements, BufferUsage, DedicatedRequirement, HeapDescriptor, HeapHandle, HeldMemory,
+    MEMORY_PLACEMENT, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
+    MemoryLocation, MemoryOps, MemoryPlacement, MemoryReport, PurgeableState, ResidencyPriority,
+    ResidencySetHandle, StagingWrite, UsageRole, check_memory_budget, check_memory_limit,
+    validate_allocation_size, validate_buffer_range, validate_copy_alignment,
+    validate_map_alignment, validate_placement, validate_usage_for_role,
 };
 #[cfg(feature = "native-blocking-wait")]
 use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
@@ -497,6 +498,33 @@ impl StubMemory {
         }
         copy_range(data, offset, len)
     }
+
+    /// `write_buffer_with` と、その確定が共有する照らし。通れば書き先の範囲を返す。
+    fn staging_target<'a>(
+        &self,
+        buffers: &'a mut Buffers,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        len: u64,
+    ) -> Result<&'a mut [u8], ContractError> {
+        let id = dst.__backend_id();
+        let data = self.check(&mut buffers.map, dst)?;
+        let declared = buffers.usages.get(&id).copied();
+        validate_usage_for_role(
+            declared.unwrap_or(BufferUsage::empty()),
+            UsageRole::UploadDestination,
+        )?;
+        lock(&self.ledger).check_host_access(id)?;
+        check_not_mapped(&buffers.mappings, id)?;
+        let alloc_len = u64::try_from(data.len()).unwrap_or(u64::MAX);
+        validate_buffer_range(dst_offset, len, alloc_len)?;
+        validate_copy_alignment(dst_offset, len)?;
+        usize::try_from(dst_offset)
+            .ok()
+            .zip(usize::try_from(len).ok())
+            .and_then(|(start, len)| data.get_mut(start..start.checked_add(len)?))
+            .ok_or_else(|| invalid_argument("range is outside the buffer"))
+    }
 }
 
 /// `data` の `offset` から `len` バイト。範囲の外は `InvalidArgument`。
@@ -617,6 +645,32 @@ impl MemoryOps for StubMemory {
             return Err(out_of_range());
         };
         slice.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn write_buffer_with<'a>(
+        &'a self,
+        dst: &'a BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        self.staging_target(&mut lock(&self.buffers), dst, dst_offset, size)?;
+        let region = __BackendStagingRegion::new(size)?;
+        Ok(StagingWrite::__backend_new(self, dst, dst_offset, region))
+    }
+
+    fn finish_buffer_write(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        region: __BackendStagingRegion,
+    ) -> Result<(), ContractError> {
+        let bytes = region.as_slice();
+        let len = u64::try_from(bytes.len())
+            .map_err(|_| invalid_argument("staging region length overflows"))?;
+        let mut guard = lock(&self.buffers);
+        self.staging_target(&mut guard, dst, dst_offset, len)?
+            .copy_from_slice(bytes);
         Ok(())
     }
 

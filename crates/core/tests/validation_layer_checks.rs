@@ -22,7 +22,8 @@ use fandhe_silicon_core::execution::{
     Binding, CheckedBindings, CommandEncoder, DType, DispatchOptions, OperandSpec, PipelineHandle,
 };
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps,
+    __BackendStagingRegion, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+    MemoryOps, StagingWrite,
 };
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::validation_layer::ValidationLayer;
@@ -74,6 +75,12 @@ fn single_buffer_cases() -> Vec<(&'static str, BufferUsage, &'static str, Run)> 
         ("upload", BufferUsage::UPLOAD, "UPLOAD", |l, b| {
             l.memory().upload(b, 0, &[0; 4])
         }),
+        (
+            "write_buffer_with",
+            BufferUsage::UPLOAD,
+            "UPLOAD",
+            |l, b| l.memory().write_buffer_with(b, 0, 4).map(drop),
+        ),
         (
             "resolve_query_set",
             BufferUsage::QUERY_RESOLVE,
@@ -552,6 +559,21 @@ fn a_loss_reported_by_unmap_or_a_view_stops_the_checks() {
     }
 }
 
+/// 層がロストを覚えるのは、返った値の確定がこの層を通るときだけ。
+#[test]
+fn finishing_a_staging_write_goes_through_the_layer() {
+    let (layer, switches, ops) = switchable();
+    let buffer = alloc(&layer, BufferUsage::UPLOAD);
+    let write = layer.memory().write_buffer_with(&buffer, 0, 4).unwrap();
+    failed_message(map(&layer, &buffer, MapMode::Read));
+    switches.lost.set(true);
+    let lost = ContractError::DeviceLost { generation: 7 };
+    assert_eq!(write.finish(), Err(lost));
+    switches.lost.set(false);
+    assert_eq!(map(&layer, &buffer, MapMode::Read), Ok(()));
+    assert_eq!(count(&ops, "finish_buffer_write"), 0);
+}
+
 /// 中へ渡ったかを見るため、用途が食い違う `download_async` を 1 回呼び、中の呼び出しの数を返す。
 fn download_async_reaches_inner(layer: &ValidationLayer, ops: &Log, buffer: &BufferHandle) -> bool {
     layer
@@ -952,6 +974,7 @@ fn rejected_operation_names() -> Vec<String> {
 fn every_checked_operation_is_listed_once() {
     let mut expected = vec![
         "upload",
+        "write_buffer_with",
         "download_async",
         "map_async",
         "copy_buffer_to_buffer",
@@ -995,11 +1018,11 @@ fn every_checked_operation_is_listed_once() {
         feature = "graphics"
     ));
     if all_features {
-        assert_eq!(actual.len(), 26 + 2 * usize::from(cfg!(unix)));
+        assert_eq!(actual.len(), 27 + 2 * usize::from(cfg!(unix)));
     }
     assert_eq!(
         actual.len(),
-        16 + usize::from(cfg!(feature = "native-blocking-wait"))
+        17 + usize::from(cfg!(feature = "native-blocking-wait"))
             + usize::from(cfg!(feature = "ext-interop"))
             + 2 * usize::from(cfg!(all(feature = "ext-interop", unix)))
             + 8 * usize::from(cfg!(feature = "graphics"))
@@ -1134,6 +1157,33 @@ impl MemoryOps for Switchable {
         match self.loss() {
             Some(e) => Err(e),
             None => self.inner.upload(dst, offset, bytes),
+        }
+    }
+
+    fn write_buffer_with<'a>(
+        &'a self,
+        dst: &'a BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => Ok(self
+                .inner
+                .write_buffer_with(dst, offset, size)?
+                .__backend_rebind(self)),
+        }
+    }
+
+    fn finish_buffer_write(
+        &self,
+        dst: &BufferHandle,
+        offset: u64,
+        region: __BackendStagingRegion,
+    ) -> Result<(), ContractError> {
+        match self.loss() {
+            Some(e) => Err(e),
+            None => self.inner.finish_buffer_write(dst, offset, region),
         }
     }
 

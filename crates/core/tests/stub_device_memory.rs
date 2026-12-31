@@ -9,7 +9,9 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{
+    __BackendStagingRegion, BufferHandle, BufferUsage, MapMode, MemoryOps,
+};
 use fandhe_silicon_core::stub_device::StubDeviceProvider;
 
 const LIMIT: u64 = 1 << 28;
@@ -280,4 +282,127 @@ fn download_blocking_matches_download_async() {
         mem.download_blocking(&h, 3, 2),
         Err(ContractError::InvalidArgument(_))
     ));
+}
+
+/// 全バイトが 9 の 16 バイトのバッファ。
+fn nines(mem: &dyn MemoryOps, usage: BufferUsage) -> BufferHandle {
+    let h = mem.allocate(16, usage).expect("alloc");
+    mem.upload(&h, 0, &[9; 16]).expect("upload");
+    h
+}
+
+// TASK-2965 のポインタ。
+#[test]
+fn a_staging_write_reaches_the_buffer_only_when_it_is_finished() {
+    let d = device();
+    let mem = d.memory();
+    let h = nines(mem, usage());
+    let mut write = mem.write_buffer_with(&h, 4, 8).expect("write");
+    assert_eq!((write.len(), write.is_empty()), (8, false));
+    assert_eq!(format!("{write:?}"), "StagingWrite { len: 8 }");
+    write.copy_from_slice(&[1; 8]).expect("same length");
+    drop(write);
+    assert_eq!(download(mem, &h, 0, 16).1, Ok(vec![9; 16]));
+
+    // 書かなかったバイトは 0 で書かれる。
+    let mut write = mem.write_buffer_with(&h, 4, 8).expect("write");
+    let mut part = write.slice(2, 3).expect("in range");
+    part.copy_from_slice(&[1, 2, 3]).expect("same length");
+    write.write_at(7, 4).expect("in range");
+    write.iter_mut().next().expect("first").write(5);
+    assert_eq!(download(mem, &h, 0, 16).1, Ok(vec![9; 16]));
+    assert_eq!(write.finish(), Ok(()));
+    let want = vec![9, 9, 9, 9, 5, 0, 1, 2, 3, 0, 0, 4, 9, 9, 9, 9];
+    assert_eq!(download(mem, &h, 0, 16).1, Ok(want));
+}
+
+// TASK-2965 のポインタ。
+#[test]
+fn a_staging_write_rejects_the_same_inputs_at_both_calls() {
+    let (d, other) = (device(), device());
+    let mem = d.memory();
+    let h = nines(mem, usage());
+    let foreign = nines(other.memory(), usage());
+    let freed = nines(mem, usage());
+    let freed_copy = dup(&freed);
+    mem.free(freed);
+    let (generation, id, device_id) = (
+        h.__backend_generation(),
+        h.__backend_id(),
+        h.__backend_device_id(),
+    );
+    // 用途は、ハンドルの値ではなく確保のときの申告で照らす。
+    let no_upload = nines(mem, BufferUsage::DOWNLOAD);
+    let claims_upload = BufferHandle::__backend_new(
+        no_upload.__backend_generation(),
+        no_upload.__backend_id(),
+        no_upload.__backend_device_id(),
+        no_upload.size(),
+        usage(),
+    );
+    let both = |dst: &BufferHandle, offset: u64, len: u64| {
+        let first = mem.write_buffer_with(dst, offset, len).map(drop);
+        if let Ok(region) = __BackendStagingRegion::new(len) {
+            assert_eq!(mem.finish_buffer_write(dst, offset, region), first);
+        }
+        first
+    };
+    // 長さ 0 でも照らす。
+    for len in [0, 4] {
+        assert_eq!(both(&foreign, 0, len), Err(ContractError::DeviceMismatch));
+        for dst in [
+            &freed_copy,
+            &forge(&h, generation + 1, id, device_id, 16),
+            &forge(&h, generation, id, device_id, 32),
+            &no_upload,
+            &claims_upload,
+        ] {
+            assert!(is_invalid(both(dst, 0, len)), "{dst:?}");
+        }
+        assert!(is_invalid(both(&h, 20, len)));
+        assert!(is_invalid(both(&h, 2, len)));
+    }
+    for (offset, len) in [
+        (0, 20),
+        (16, 4),
+        (u64::MAX, 4),
+        (4, u64::MAX),
+        (0, 2),
+        (0, 6),
+    ] {
+        assert!(is_invalid(both(&h, offset, len)), "{offset} {len}");
+    }
+    for h in [&h, &no_upload] {
+        assert_eq!(download(mem, h, 0, 16).1, Ok(vec![9; 16]));
+    }
+    assert_eq!(both(&h, 16, 0), Ok(()));
+    // 同じ照らしを通る引数なら、直に呼んだ確定も書く。
+    let region = __BackendStagingRegion::new(16).expect("region");
+    assert_eq!(mem.finish_buffer_write(&h, 0, region), Ok(()));
+    assert_eq!(download(mem, &h, 0, 16).1, Ok(vec![0; 16]));
+}
+
+// TASK-2965 のポインタ。
+#[test]
+fn finishing_checks_what_changed_after_the_staging_write_was_made() {
+    let d = device();
+    let mem = d.memory();
+    let h = nines(mem, usage());
+    let write = mem.write_buffer_with(&h, 0, 16).expect("write");
+    mem.free(dup(&h));
+    assert!(is_invalid(write.finish()));
+
+    let mut h = nines(mem, usage() | BufferUsage::MAP_WRITE);
+    let write = mem.write_buffer_with(&h, 0, 16).expect("write");
+    mem.map_async(
+        &h,
+        MapMode::Write,
+        0,
+        8,
+        Box::new(|r| assert_eq!(r, Ok(()))),
+    );
+    assert!(is_invalid(mem.write_buffer_with(&h, 0, 16).map(drop)));
+    assert!(is_invalid(write.finish()));
+    mem.unmap(&mut h).expect("unmap");
+    assert_eq!(download(mem, &h, 0, 16).1, Ok(vec![9; 16]));
 }

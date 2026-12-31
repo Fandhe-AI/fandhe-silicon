@@ -50,7 +50,7 @@ TASK-1796 の続き。上の「所在」「現状の振る舞い」は記録時�
 | 役割 | 対象の操作 | 要る用途 | 文言の役割の名前 |
 | ---- | ---------- | -------- | ---------------- |
 | `ReadbackSource` | `download_blocking`・`download_async` の読み出し元のバッファ | `DOWNLOAD` | `readback-source` |
-| `UploadDestination` | `upload` の宛先のバッファ | `UPLOAD` | `upload-destination` |
+| `UploadDestination` | `upload`・`write_buffer_with` の宛先のバッファ | `UPLOAD` | `upload-destination` |
 | `CopyTargetToBufferDestination` | `copy_target_to_buffer` の書き込み先のバッファ | `UPLOAD` | `copy-target-to-buffer-destination` |
 
 - 判定の規則（包含で `Ok`、欠けると `InvalidArgument`、過申告は通す、空の申告は拒否）は既存の役割と同じ

@@ -415,27 +415,52 @@ impl<'a> MappedRangeMut<'a> {
     /// ```
     pub fn iter_mut(&mut self) -> MappedRangeMutIter<'_> {
         MappedRangeMutIter {
-            inner: self.bytes.iter_mut(),
+            inner: IterInner::Mapped(self.bytes.iter_mut()),
         }
     }
 }
 
-/// [`MappedRangeMut::iter_mut`] が返す、1 バイトずつの書き口の列。
+/// [`MappedRangeMut::iter_mut`] と [`StagingSlice::iter_mut`](super::StagingSlice::iter_mut) が返す、
+/// 1 バイトずつの書き口の列。
 ///
 /// 要素は [`MappedByteMut`]。残りの数は [`ExactSizeIterator::len`] で分かる。
 pub struct MappedRangeMutIter<'a> {
-    inner: slice::IterMut<'a, MaybeUninit<u8>>,
+    inner: IterInner<'a>,
+}
+
+/// 列の元の領域。`&mut [u8]` は safe のまま `MaybeUninit<u8>` の借用に変えられないので、2 通りを持つ。
+enum IterInner<'a> {
+    /// 対応付けの領域。初期化済みとは限らない。
+    Mapped(slice::IterMut<'a, MaybeUninit<u8>>),
+    /// 初期化済みのホストの領域。
+    Init(slice::IterMut<'a, u8>),
+}
+
+impl<'a> MappedRangeMutIter<'a> {
+    /// 初期化済みの領域の列を作る。`memory` の中の書き込み専用の値が使う。
+    pub(super) fn from_init(bytes: &'a mut [u8]) -> Self {
+        Self {
+            inner: IterInner::Init(bytes.iter_mut()),
+        }
+    }
 }
 
 impl<'a> Iterator for MappedRangeMutIter<'a> {
     type Item = MappedByteMut<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|byte| MappedByteMut { byte })
+        let byte = match &mut self.inner {
+            IterInner::Mapped(it) => ByteInner::Mapped(it.next()?),
+            IterInner::Init(it) => ByteInner::Init(it.next()?),
+        };
+        Some(MappedByteMut { byte })
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.inner.size_hint()
+        match &self.inner {
+            IterInner::Mapped(it) => it.size_hint(),
+            IterInner::Init(it) => it.size_hint(),
+        }
     }
 }
 
@@ -444,20 +469,31 @@ impl ExactSizeIterator for MappedRangeMutIter<'_> {}
 impl fmt::Debug for MappedRangeMutIter<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MappedRangeMutIter")
-            .field("remaining", &self.inner.len())
+            .field("remaining", &self.len())
             .finish()
     }
 }
 
 /// ビューの 1 バイトへ書く口。書く以外の口を持たない。
 pub struct MappedByteMut<'a> {
-    byte: &'a mut MaybeUninit<u8>,
+    byte: ByteInner<'a>,
+}
+
+/// 書き先の 1 バイト。区分は [`IterInner`] と同じ。
+enum ByteInner<'a> {
+    Mapped(&'a mut MaybeUninit<u8>),
+    Init(&'a mut u8),
 }
 
 impl MappedByteMut<'_> {
     /// このバイトへ `value` を書く。
     pub fn write(self, value: u8) {
-        self.byte.write(value);
+        match self.byte {
+            ByteInner::Mapped(byte) => {
+                byte.write(value);
+            }
+            ByteInner::Init(byte) => *byte = value,
+        }
     }
 }
 

@@ -12,7 +12,7 @@
 // （方針: docs/unsafe-policy.md、spec TASK-9 のポインタ）。
 #![deny(unsafe_code)]
 
-// 置き場つきの確保と続く操作・ヒープの操作を扱わない背後実装の返しのマクロ（TASK-1814・TASK-1817 のポインタ）。
+// 置き場つきの確保と続く操作・ヒープの操作・確定で書く値の操作を扱わない背後実装の返しのマクロ。
 #[cfg(any(
     feature = "backend-metal",
     all(
@@ -53,7 +53,7 @@ mod memory_report_ops_stub;
 #[path = "../../core/tests/common/placement_ops.rs"]
 mod placement_ops;
 
-// 対応付けの操作を `MemoryOps` の試験用の実装に足すマクロ（TASK-2959 のポインタ）。
+// 対応付けの操作と、確定で書く値の操作を `MemoryOps` の試験用の実装に足すマクロ。
 #[cfg(all(
     test,
     any(

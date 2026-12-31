@@ -4,9 +4,10 @@
 //! 引数の範囲の検査には `validate_buffer_range`・`validate_allocation_size`（TASK-309）を使える。
 
 use super::{
-    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
-    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
-    MemoryLocation, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
+    __BackendStagingRegion, AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage,
+    DedicatedRequirement, HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut,
+    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryReport, PurgeableState, ResidencyPriority,
+    ResidencySetHandle, StagingWrite,
 };
 use crate::error::ContractError;
 use crate::execution::CommandEncoder;
@@ -60,6 +61,86 @@ pub trait MemoryOps {
         dst: &BufferHandle,
         dst_offset: u64,
         bytes: &[u8],
+    ) -> Result<(), ContractError>;
+
+    /// `dst` の `dst_offset` から `size` バイトへ書く値を返す。宛先へは [`StagingWrite::finish`] を呼んだときだけ書く。
+    ///
+    /// 値は、確定するか手放すまで、`size` バイトのホストのメモリを持つ。領域は 0 で始まる。
+    /// この操作を持たない実装は `Unsupported`（`op` は `"write_buffer_with"`）を返す。
+    ///
+    /// この操作を持つ実装は次の順に照らし、最初に当たった拒否を返す。長さ 0 でも照らし、確定のときにも照らし直す。
+    ///
+    /// 1. 別の device のハンドルは `DeviceMismatch`。払い出していない・手放したハンドルは `InvalidArgument`。
+    /// 2. 用途に `UPLOAD` の申告が無ければ `InvalidArgument`。
+    /// 3. 問合せの解決先で中身がまだ確かでないか、対応付け中なら `InvalidArgument`。
+    /// 4. 範囲がバッファの外なら `InvalidArgument`。続けて `validate_copy_alignment` の整列に照らす。
+    ///
+    /// 通った後にホストのメモリを確保できなければ `AllocationFailed`。
+    ///
+    /// 値は、この口の持ち主とハンドルの両方を借りる。値が生きている間にハンドルを手放すコードと、device を手放すコードは、
+    /// コンパイルが通らない。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: BufferHandle) {
+    ///     let write = ops.write_buffer_with(&buffer, 0, 4).unwrap();
+    ///     ops.free(buffer);
+    ///     let _ = write.finish();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+    ///
+    /// fn f(ops: &dyn MemoryOps, buffer: BufferHandle) {
+    ///     let write = ops.write_buffer_with(&buffer, 0, 4).unwrap();
+    ///     ops.destroy(buffer);
+    ///     let _ = write.finish();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    ///
+    /// fn f(device: Box<dyn Device>, buffer: &BufferHandle) {
+    ///     let write = device.memory().write_buffer_with(buffer, 0, 4).unwrap();
+    ///     device.destroy();
+    ///     let _ = write.finish();
+    /// }
+    /// ```
+    ///
+    /// 確定した後は手放せる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    ///
+    /// fn f(device: Box<dyn Device>, buffer: BufferHandle) {
+    ///     let write = device.memory().write_buffer_with(&buffer, 0, 4).unwrap();
+    ///     let _ = write.finish();
+    ///     device.memory().free(buffer);
+    ///     device.destroy();
+    /// }
+    /// ```
+    fn write_buffer_with<'a>(
+        &'a self,
+        dst: &'a BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<StagingWrite<'a>, ContractError>;
+
+    /// [`StagingWrite::finish`] が呼ぶ、`region` の全体を `dst` の `dst_offset` から書く口。
+    ///
+    /// 値を作らずに直に呼べるので、実装は引数を信じず、[`write_buffer_with`](Self::write_buffer_with) と同じ照らしを
+    /// `region` の大きさで全部やり直す。失敗のとき宛先を変えない。操作を持たない実装の返しも同じにする。
+    #[doc(hidden)]
+    fn finish_buffer_write(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        region: __BackendStagingRegion,
     ) -> Result<(), ContractError>;
 
     /// `src` の `src_offset` から `byte_len` バイトを、完了まで待って読み出す。native 向けで feature `native-blocking-wait` の裏にある。

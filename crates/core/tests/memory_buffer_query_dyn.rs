@@ -106,6 +106,7 @@ impl MemoryOps for PassThroughOps {
     placement_ops_stub!();
 
     map_ops_stub!();
+    staging_ops_stub!();
 }
 
 /// 陽性対照用。わざと大きさと用途をずらして渡す。
@@ -199,6 +200,7 @@ impl MemoryOps for SkewedOps {
     placement_ops_stub!();
 
     map_ops_stub!();
+    staging_ops_stub!();
 }
 
 const LENS: [u64; 5] = [0, 1, 16, 4096, u64::MAX];

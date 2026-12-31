@@ -5096,6 +5096,8 @@ impl MemoryOps for VulkanDevice {
 
     refuse_heap_ops!(BACKEND);
 
+    refuse_staging_write!(BACKEND);
+
     /// 対応付けを持たないので、呼び出しの中で callback を 1 回呼んで拒む。値は `map_unsupported` が決める。
     fn map_async(
         &self,

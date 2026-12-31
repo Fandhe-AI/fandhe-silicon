@@ -16,8 +16,8 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue};
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut, MemoryOps, UsageRole,
-    validate_usage_for_role,
+    __BackendStagingRegion, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+    MemoryOps, StagingWrite, UsageRole, validate_usage_for_role,
 };
 use fandhe_silicon_core::stub_device::StubDevice;
 use std::cell::{Cell, RefCell};
@@ -125,7 +125,7 @@ impl MemoryProbe {
     }
 }
 
-/// 対応付けを持たない試験用の型が返す `Unsupported`。
+/// 対応付けと、確定で書く値の操作を持たない試験用の型が返す `Unsupported`。
 fn map_unsupported(op: &'static str) -> ContractError {
     ContractError::Unsupported {
         op,
@@ -362,6 +362,26 @@ impl MemoryOps for MemoryProbe {
     ) {
         let entered = self.enter(MemCall::Other("map_async"));
         callback(entered.and(Err(map_unsupported("map_async"))));
+    }
+
+    fn write_buffer_with<'a>(
+        &'a self,
+        _: &'a BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        self.enter(MemCall::Other("write_buffer_with"))?;
+        Err(map_unsupported("write_buffer_with"))
+    }
+
+    fn finish_buffer_write(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: __BackendStagingRegion,
+    ) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("finish_buffer_write"))?;
+        Err(map_unsupported("write_buffer_with"))
     }
 
     fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {

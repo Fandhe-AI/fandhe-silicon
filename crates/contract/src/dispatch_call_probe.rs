@@ -40,8 +40,8 @@ use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryAdvice, MemoryLocation, MemoryOps,
+    __BackendStagingRegion, AllocationDescriptor, BufferHandle, BufferUsage, MapMode, MappedRange,
+    MappedRangeMut, MemoryAdvice, MemoryLocation, MemoryOps, StagingWrite,
 };
 use fandhe_silicon_core::pipeline_input_kind::PipelineInputKinds;
 use fandhe_silicon_core::test_frame::Verdict;
@@ -540,6 +540,31 @@ impl MemoryOps for CallProbe {
         bytes: &[u8],
     ) -> Result<(), ContractError> {
         self.inner.memory().upload(dst, dst_offset, bytes)
+    }
+
+    /// 返す値の確定も、この包みの `finish_buffer_write` を通す。
+    fn write_buffer_with<'a>(
+        &'a self,
+        dst: &'a BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        let write = self
+            .inner
+            .memory()
+            .write_buffer_with(dst, dst_offset, size)?;
+        Ok(write.__backend_rebind(self))
+    }
+
+    fn finish_buffer_write(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        region: __BackendStagingRegion,
+    ) -> Result<(), ContractError> {
+        self.inner
+            .memory()
+            .finish_buffer_write(dst, dst_offset, region)
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -1983,6 +2008,32 @@ mod pure_tests {
                 assert!(body.contains(&want), "{name}::{method}");
             }
         }
+    }
+
+    /// 確定は中の device と同じ値を返すので、包みを通ったかは振る舞いでは見分けられない。付け替えはソースで照らす。
+    #[test]
+    fn a_staging_write_is_rebound_to_the_probe_and_reaches_the_inner_device() {
+        let body = block(
+            include_str!("dispatch_call_probe.rs"),
+            "impl MemoryOps for CallProbe",
+        )
+        .into_iter()
+        .skip_while(|line| fn_name(line) != Some("write_buffer_with"))
+        .take_while(|line| *line != "    }")
+        .collect::<String>()
+        .replace(' ', "");
+        assert!(body.ends_with("Ok(write.__backend_rebind(self))"), "{body}");
+
+        let probe = probe();
+        let memory = probe.memory();
+        let buffer = memory.allocate(8, BufferUsage::UPLOAD).expect("allocate");
+        let mut write = memory.write_buffer_with(&buffer, 4, 4).expect("write");
+        write.copy_from_slice(&[1, 2, 3, 4]).expect("same length");
+        assert_eq!(write.finish(), Ok(()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let callback = Box::new(move |read| sender.send(read).expect("send"));
+        memory.download_async(&buffer, 0, 8, callback);
+        assert_eq!(receiver.recv(), Ok(Ok(vec![0, 0, 0, 0, 1, 2, 3, 4])));
     }
 
     /// 行が関数の宣言で始まれば、名前からの部分を返す。可視性と `unsafe`・`const`・`async`・`extern` の修飾を読み飛ばす。

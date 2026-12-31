@@ -148,6 +148,7 @@ impl MemoryOps for NoMemory {
     placement_ops_stub!();
 
     map_ops_stub!();
+    staging_ops_stub!();
 }
 
 #[derive(Default)]

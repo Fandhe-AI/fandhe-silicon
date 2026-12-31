@@ -19,7 +19,8 @@ use fandhe_silicon_core::interop::{
     import_semaphore_checked, import_semaphore_timeline_checked,
 };
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+    __BackendStagingRegion, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
+    StagingWrite,
 };
 
 /// 8 操作それぞれの呼び出しを数え、数えるだけの `Err` を返すスタブ。
@@ -343,6 +344,26 @@ impl fandhe_silicon_core::memory::MemoryOps for CountingBackend {
     ) {
         bump(&self.memory_calls);
         callback(Err(unsupported("map_async")));
+    }
+
+    fn write_buffer_with<'a>(
+        &'a self,
+        _: &'a BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("write_buffer_with"))
+    }
+
+    fn finish_buffer_write(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: __BackendStagingRegion,
+    ) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Err(unsupported("write_buffer_with"))
     }
 
     fn unmap(&self, _: &mut BufferHandle) -> Result<(), ContractError> {

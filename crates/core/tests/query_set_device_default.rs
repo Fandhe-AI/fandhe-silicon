@@ -121,6 +121,7 @@ impl MemoryOps for NoMemory {
     placement_ops_stub!();
 
     map_ops_stub!();
+    staging_ops_stub!();
 }
 
 /// 何も投入しない最小の投入の窓口。

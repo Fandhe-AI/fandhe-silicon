@@ -5,7 +5,7 @@
 //! `BufferHandle::usage` の値は判定の正にしない（呼び手が `__backend_new` で作れるため）。
 //! 背後実装の API は呼ばず、確保もせず、バッファの内容にも触れない（エラーの文字列を除く）。
 //! 検査の順（device のロスト・未提供・別 device の確認との前後）は背後実装の呼び出し側が決める。
-//! 読み戻しの元・`upload` の宛先・描画先からバッファへの写しの先は、
+//! 読み戻しの元・`upload`・`write_buffer_with` の宛先・描画先からバッファへの写しの先は、
 //! それぞれ [`UsageRole::ReadbackSource`]・[`UsageRole::UploadDestination`]・
 //! [`UsageRole::CopyTargetToBufferDestination`] で検査する。
 
@@ -48,7 +48,7 @@ pub enum UsageRole {
     Export,
     /// 読み戻し（`download_blocking`・`download_async`）の読み出し元のバッファ。
     ReadbackSource,
-    /// `upload` の宛先のバッファ。
+    /// `upload`・`write_buffer_with` の宛先のバッファ。
     UploadDestination,
     /// 描画先からバッファへの写し（`copy_target_to_buffer`）の書き込み先のバッファ。
     CopyTargetToBufferDestination,

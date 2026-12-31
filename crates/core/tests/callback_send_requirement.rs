@@ -114,6 +114,7 @@ impl MemoryOps for Stub {
     placement_ops_stub!();
 
     map_ops_stub!();
+    staging_ops_stub!();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
