@@ -132,6 +132,39 @@ fn success_copies_nothing() {
     assert_eq!(device.errors().take_uncaptured_errors(), (vec![], 0));
 }
 
+/// TASK-2965 のポインタ。
+#[test]
+fn a_failed_finish_of_a_staging_write_is_copied_once() {
+    let (inner, ops, _) = Counted::new(None);
+    let finish_fail = std::rc::Rc::clone(&inner.finish_fail);
+    let device = __backend_scoped(Box::new(inner));
+    let buffer = BufferHandle::__backend_new(1, 21, 1, 64, BufferUsage::UPLOAD);
+    let memory = device.memory();
+    let scope = device.errors().push_error_scope(ErrorFilter::Validation);
+    let write = memory.write_buffer_with(&buffer, 0, 4).expect("write");
+    assert_eq!(scope.pop(), Ok(None));
+
+    let error = ContractError::InvalidArgument("x".into());
+    *finish_fail.borrow_mut() = Some(error.clone());
+    let scope = device.errors().push_error_scope(ErrorFilter::Validation);
+    assert_eq!(write.finish(), Err(error.clone()));
+    assert_eq!(scope.suppressed_count(), 0);
+    assert_eq!(scope.pop(), Ok(Some(error)));
+    assert_eq!(device.errors().take_uncaptured_errors(), (vec![], 0));
+
+    *finish_fail.borrow_mut() = None;
+    let write = memory.write_buffer_with(&buffer, 0, 4).expect("write");
+    let scopes = open_all(device.errors());
+    assert_eq!(write.finish(), Ok(()));
+    assert_eq!(pop_all(scopes), [None, None, None]);
+    assert_eq!(device.errors().take_uncaptured_errors(), (vec![], 0));
+
+    // 手放した値は、確定の口を呼ばない。
+    drop(memory.write_buffer_with(&buffer, 0, 4).expect("write"));
+    let finished = |name: &&&str| **name == "finish_buffer_write";
+    assert_eq!(ops.borrow().iter().filter(finished).count(), 2);
+}
+
 // DEV-174
 #[test]
 fn kinds_follow_the_filter() {

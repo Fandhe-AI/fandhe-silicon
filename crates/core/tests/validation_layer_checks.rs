@@ -26,6 +26,7 @@ use fandhe_silicon_core::memory::{
     MemoryOps, StagingWrite,
 };
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
+use fandhe_silicon_core::scoped_device::__backend_scoped;
 use fandhe_silicon_core::validation_layer::ValidationLayer;
 
 use scoped_device::{Counted, Log};
@@ -572,6 +573,31 @@ fn finishing_a_staging_write_goes_through_the_layer() {
     switches.lost.set(false);
     assert_eq!(map(&layer, &buffer, MapMode::Read), Ok(()));
     assert_eq!(count(&ops, "finish_buffer_write"), 0);
+}
+
+/// 層と `ScopedDevice` を重ねても、断りと確定の失敗は範囲へ 1 回だけ入る。
+#[test]
+fn a_staging_write_through_two_wrappers_copies_each_failure_once() {
+    let (inner, ops, _) = Counted::new(None);
+    let finish_fail = Rc::clone(&inner.finish_fail);
+    let layer = ValidationLayer::new(__backend_scoped(Box::new(inner)));
+
+    let buffer = alloc(&layer, BufferUsage::VERTEX);
+    let scope = layer.errors().push_error_scope(ErrorFilter::Validation);
+    let rejected = layer.memory().write_buffer_with(&buffer, 0, 4).unwrap_err();
+    assert_eq!(count(&ops, "write_buffer_with"), 0);
+    assert_eq!(scope.suppressed_count(), 0);
+    assert_eq!(scope.pop(), Ok(Some(rejected)));
+
+    let buffer = alloc(&layer, BufferUsage::UPLOAD);
+    let write = layer.memory().write_buffer_with(&buffer, 0, 4).unwrap();
+    let error = ContractError::InvalidArgument("x".into());
+    *finish_fail.borrow_mut() = Some(error.clone());
+    let scope = layer.errors().push_error_scope(ErrorFilter::Validation);
+    assert_eq!(write.finish(), Err(error.clone()));
+    assert_eq!(count(&ops, "finish_buffer_write"), 1);
+    assert_eq!(scope.suppressed_count(), 0);
+    assert_eq!(scope.pop(), Ok(Some(error)));
 }
 
 /// 中へ渡ったかを見るため、用途が食い違う `download_async` を 1 回呼び、中の呼び出しの数を返す。

@@ -297,6 +297,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/memory-pool-ranges.md` | 割り当ての方針の値と範囲の表の所在（TASK-1799）・位置を指定して置く口と続いた空き（TASK-1817） |
 | `docs/memory-usage-report.md` | device のメモリの使用量・予算・上限の報告（TASK-1827）の型・操作・数え方・試験・確かめ（8/8） |
 | `docs/buffer-map-ports.md` | バッファの対応付けの操作（TASK-2959）の所在・操作の形・実装ごとの返し・Metal の背後実装の動き・CUDA の背後実装の動き・試験用の device の動き・`STRICT_WEBGPU_COMPLIANCE` を持たせた device・試験・確かめ方・完了の条件の確かめ（4/4） |
+| `docs/buffer-staging-write.md` | 確定したときだけバッファへ書く値（`MemoryOps::write_buffer_with`）の所在・操作の形・実装ごとの返し・試験用の device の動き・包む型・試験・確かめ方（TASK-2965） |
 | `docs/collective-group.md` | 名前を付けた group と rank の型・集合通信の完了の値と模擬の参加者の所在・完了の条件の確かめ（4/4）（TASK-1801） |
 | `docs/collective-ops.md` | 集合通信の要求の型と検査・投入の突き合わせの所在・拒否・試験・完了の条件の確かめ（5/5）（TASK-1802） |
 | `docs/unsafe-policy.md` | `unsafe` の局所化・不変条件の書式・個数テストの枠の形・個数が変わるときの扱い（TASK-9） |

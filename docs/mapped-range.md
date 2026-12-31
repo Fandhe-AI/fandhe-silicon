@@ -118,6 +118,8 @@ cargo test -p fandhe-silicon-core --test memory_mapped_range
 | `MappedRangeMut::iter_mut()` | `MappedRangeMutIter` を返す。`ExactSizeIterator` で残りの数が分かる |
 | `MappedByteMut::write(value)` | 1 バイトへ書く。これ以外の口は無い |
 
+`MappedRangeMutIter`・`MappedByteMut` は、バッファへ書く値の `iter_mut` も返す（[buffer-staging-write](buffer-staging-write.md)）。
+
 - ビューと列と要素のどれも、中身を返す口（`Deref`・`Index`・`AsRef` など）を持たない。`view[0]`・`&view[..]`・`*view`・`view.as_ref()`・`&[u8]` への代入・列の要素の `*b` は、型の段階で落ちる `compile_fail` の doctest で確かめる。
 - `Debug` は長さ（列は残りの数）だけを出し、バイトの中身を出さない。
 - 確かめ方: `cargo test -p fandhe-silicon-core --doc mapped_range`

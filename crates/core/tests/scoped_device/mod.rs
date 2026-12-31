@@ -156,6 +156,8 @@ pub struct Counted {
     pub reports: RefCell<Vec<ContractError>>,
     /// `upload` だけが返す失敗。呼び出しの途中で差し替えられる。
     pub upload_fail: Rc<RefCell<Option<ContractError>>>,
+    /// `finish_buffer_write` だけが返す失敗。呼び出しの途中で差し替えられる。
+    pub finish_fail: Rc<RefCell<Option<ContractError>>>,
     /// `generation` が返す値。呼び出しの途中で差し替えられる。
     pub generation_now: Rc<Cell<u64>>,
 }
@@ -182,6 +184,7 @@ impl Counted {
             hooks: false,
             reports: RefCell::default(),
             upload_fail: Rc::default(),
+            finish_fail: Rc::default(),
             generation_now: Rc::new(Cell::new(7)),
         };
         (device, ops, gets)
@@ -345,6 +348,9 @@ impl MemoryOps for Counted {
         region: __BackendStagingRegion,
     ) -> Result<(), ContractError> {
         self.op("finish_buffer_write");
+        if let Some(e) = self.finish_fail.borrow().clone() {
+            return Err(e);
+        }
         let mut args = self.args.borrow_mut();
         args.extend([dst.__backend_id(), dst_offset]);
         args.extend(region.as_slice().iter().map(|&b| u64::from(b)));
