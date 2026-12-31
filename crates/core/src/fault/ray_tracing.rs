@@ -227,18 +227,38 @@ impl StubRayTracing {
         state.blases.len() + state.tlas_count
     }
 
+    /// 引数の照らしの無い [`Self::submit_build_with`]。
+    ///
+    /// # Errors
+    ///
+    /// [`Self::submit_build_with`] と同じ。
+    pub fn submit_build(&self, blas: &BlasHandle) -> Result<(), ContractError> {
+        self.submit_build_with(blas, || Ok(()))
+    }
+
     /// BLAS の構築を含む投入が立ったことを模擬する。
     ///
-    /// 前の構築の結果と準備は消える。この BLAS の準備を待っていた callback には、この呼び出しの中で
+    /// `check_arguments` は引数の照らしの代わりで、多くて 1 回、錠の外で呼ぶ。呼んで通った後は、
+    /// 模擬のロストと handle を照らし直す。
+    ///
+    /// 通ると、前の構築の結果と準備は消える。この BLAS の準備を待っていた callback には、この呼び出しの中で
     /// `InvalidArgument` を渡す。続けて [`Self::poll`] と同じ駆動をし、`Err` を返すときも同じ。
     ///
     /// # Errors
     ///
-    /// 模擬のロストの後は `DeviceLost`、`NotSupported`・`NotEnabled`・`SameGpuVulkan` は
-    /// `Unsupported`、別の device の handle は `DeviceMismatch`、知らない handle は
-    /// `InvalidArgument`。構築の番号が尽きたら `BackendFailure`。
-    pub fn submit_build(&self, blas: &BlasHandle) -> Result<(), ContractError> {
-        let result = self.record_build(blas).map(deliver);
+    /// 上から順に照らす。失敗のときは構築を記録せず、前の結果と準備を消さない。
+    /// - 模擬のロストの後は `DeviceLost`
+    /// - `NotSupported`・`NotEnabled`・`SameGpuVulkan` は `Unsupported`
+    /// - 別の device の handle は `DeviceMismatch`、知らない handle は `InvalidArgument`
+    /// - `check_arguments` の `Err` はそのまま
+    /// - `check_arguments` の間に起きた模擬のロストは `DeviceLost`
+    /// - 構築の番号が尽きたら `BackendFailure`
+    pub fn submit_build_with(
+        &self,
+        blas: &BlasHandle,
+        check_arguments: impl FnOnce() -> Result<(), ContractError>,
+    ) -> Result<(), ContractError> {
+        let result = self.record_build(blas, check_arguments).map(deliver);
         self.drive();
         result
     }
@@ -276,7 +296,8 @@ impl StubRayTracing {
     ///
     /// 断るときと構築が終わっているときは、この呼び出しの中で呼ぶ。ほかは、駆動する口
     /// （[`Self::poll`]・[`Self::poll_ex`]・[`Self::submit`]・[`Self::allocate`]・`wait_blocking`・
-    /// [`Self::submit_build`]）、[`Self::free_blas`]、[`Self::destroy`]、`Drop` の中で呼ぶ。
+    /// [`Self::submit_build`]・[`Self::submit_build_with`]）、[`Self::free_blas`]、[`Self::destroy`]、
+    /// `Drop` の中で呼ぶ。
     /// どの口でも、錠を放して 1 度呼ぶ。
     ///
     /// 渡す値は、成功が `Ok(())`、構築の失敗がそのエラー。断りと取り消しは `DeviceLost`・
@@ -367,8 +388,16 @@ impl StubRayTracing {
     }
 
     /// 構築の投入を記録し、取り消された callback があれば返す。
-    fn record_build(&self, blas: &BlasHandle) -> Result<Option<Answer>, ContractError> {
+    fn record_build(
+        &self,
+        blas: &BlasHandle,
+        check_arguments: impl FnOnce() -> Result<(), ContractError>,
+    ) -> Result<Option<Answer>, ContractError> {
         let op = "submit_build";
+        self.admit(op)?;
+        self.record(&mut self.lock(), blas)?;
+        check_arguments()?;
+        // 照らしの中でロストが起き得るので、状態を変える前に入口を通し直す。
         self.admit(op)?;
         let mut state = self.lock();
         let record = self.record(&mut state, blas)?;
@@ -610,6 +639,31 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    #[test]
+    fn a_loss_during_the_argument_check_keeps_the_record() {
+        for result in [None, Some(Ok(64))] {
+            let stub = StubRayTracing::new(BackendKind::Metal, RayTracingSupport::Available, 7);
+            let blas = stub.create_blas(false, || Ok(())).unwrap();
+            stub.submit_build(&blas).unwrap();
+            if let Some(size) = result.clone() {
+                stub.end_build(&blas, size).unwrap();
+            }
+            let refused = stub.submit_build_with(&blas, || {
+                stub.simulate_device_lost(DeviceLostReason::Unknown)
+            });
+            assert_eq!(
+                refused,
+                Err(ContractError::DeviceLost {
+                    generation: GENERATION
+                })
+            );
+            let state = stub.lock();
+            let record = &state.blases[&blas.__backend_id()];
+            assert_eq!(record.build, Some(1));
+            assert_eq!(record.result, result);
+        }
+    }
 
     fn stub() -> StubRayTracing {
         StubRayTracing::new(BackendKind::Metal, RayTracingSupport::Available, 7)

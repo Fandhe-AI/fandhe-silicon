@@ -23,11 +23,12 @@
 
 ### 圧縮の準備
 
-構築の投入と GPU の終わりは、呼ぶ側が `submit_build`・`end_build` で起こして模擬する。
+構築の投入と GPU の終わりは、呼ぶ側が `submit_build`（または `submit_build_with`）・`end_build` で起こして模擬する。
 
 | 口 | 動き |
 | ---- | ---- |
 | `submit_build` | 前の構築の結果と準備を消す。その BLAS の準備を待つ callback には、この呼び出しの中で `InvalidArgument` を渡す。続けて、ほかの BLAS の待ちを駆動する。`Err` を返すときも駆動する |
+| `submit_build_with` | 引数の照らしの代わりの `check_arguments` を受ける `submit_build`。照らす順は、模擬のロスト、種類による不在、handle、`check_arguments`、模擬のロストの照らし直し、記録。`check_arguments` は handle の照らしまで通ったときだけ、錠の外で 1 回呼び、通った後に模擬のロストと handle を照らし直す。`Err` はそのまま返す。`check_arguments` の間にロストが起きて通ったときは `DeviceLost` を返し、待つ callback にも `DeviceLost` を渡す。どちらの断りも構築を記録せず、前の結果と圧縮の準備を消さない。駆動は `submit_build` と同じで、`submit_build` はこれを常に `Ok` の関数で呼ぶ |
 | `end_build` | 最後の構築の結果（圧縮後の大きさかエラー）を覚える。callback は呼ばない。終わっていない構築が無ければ `InvalidArgument` |
 | `prepare_compaction` | 断るときと、構築が終わっているときは、その場で callback を呼ぶ。ほかは、駆動・取り消し・手放しの口を待つ |
 | `ready_for_compaction` | 準備が完了したときだけ `Ok(true)`。状態を変えず、callback も呼ばない。`Ok(())` を受けた callback が同じ BLAS をすぐに問い合わせた場合も、それまでにその BLAS の作り直し・解放と模擬のロストが無ければ `Ok(true)` |
@@ -35,7 +36,7 @@
 | `compact` | 準備が完了した BLAS から、新しい BLAS を返す。元は変えない。完了していなければ `InvalidArgument` |
 
 - `wait_blocking` は feature `native-blocking-wait` を有効にしたビルドだけにある。`submit` は加速構造の構築を含まない投入の模擬で、`allocate` は何も確保しない。
-- `prepare_compaction` に渡した callback は、`prepare_compaction`・駆動する口（`submit_build` を含む）・`free_blas`・`destroy`・`Drop` のどれかから呼ばれる場合、実行が 1 度になる。その時点でスタブは内部の錠を持たないので、callback からスタブの口を呼べる。
+- `prepare_compaction` に渡した callback は、`prepare_compaction`・駆動する口（`submit_build`・`submit_build_with` を含む）・`free_blas`・`destroy`・`Drop` のどれかから呼ばれる場合、実行が 1 度になる。その時点でスタブは内部の錠を持たないので、callback からスタブの口を呼べる。
 - 照らす順は、模擬のロスト（`DeviceLost`）、種類による不在（`Unsupported`）、handle（別の device は `DeviceMismatch`、知らない識別子と別の世代は `InvalidArgument`）、段階の不足（`CapabilityInsufficient`）、状態。段階を照らすのは `prepare_compaction` と `ready_for_compaction` だけ。`QueryFailed` は BLAS を払い出さないので、公開の口から呼ぶと handle のエラーが先に返る。
 - `WithoutCompaction`・`NotSupported`・`NotEnabled`・`SameGpuVulkan` では、圧縮の口が `Unsupported` を返す。`submit_build`・`end_build` は、種類による不在（`NotSupported`・`NotEnabled`・`SameGpuVulkan`）を断る。
 - `prepare_compaction` が受け付けるのは、準備を始めていない BLAS のうち、圧縮を許して作り、構築を投入したものに限る。ほか（`compact` で作った BLAS を含む）は `InvalidArgument`。
@@ -77,13 +78,15 @@
 | -------- | ---- |
 | `crates/core/tests/ray_tracing_stub.rs` | 作成と解放・スタブの BLAS を指すインスタンス・種類ごとの問合せの値・作れない種類の返し・照らしの順・`QueryFailed` の問合せの値と断り |
 | `crates/core/tests/ray_tracing_stub_compaction.rs` | 圧縮の準備の順・callback の回数と値・問合せの値・handle の照らし・模擬のロスト・圧縮できない種類・圧縮・駆動する口と呼ぶスレッド・`destroy` と `Drop` |
-| `crates/core/src/fault/ray_tracing.rs`（単体試験） | 識別子と構築の番号が尽きたときの返し・圧縮を許すかの値の保持・`QueryFailed` の圧縮の準備と問合せの断り、識別子を進めないこと |
+| `crates/core/tests/ray_tracing_stub_descriptors.rs` | 作成と構築の記述の検査（TASK-2085）をつないだ断りと状態の不変・`submit_build_with` の照らす順と呼び出し・引数の照らしの間のロスト・圧縮を許さない BLAS の準備の断り・最大数の位置の槽・スタブの BLAS を指すインスタンスの照らし |
+| `crates/core/src/fault/ray_tracing.rs`（単体試験） | 識別子と構築の番号が尽きたときの返し・引数の照らしの間のロストで記録が変わらないこと・圧縮を許すかの値の保持・`QueryFailed` の圧縮の準備と問合せの断り、識別子を進めないこと |
 
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-core --features fault-injection --test ray_tracing_stub
 cargo test -p fandhe-silicon-core --features fault-injection --test ray_tracing_stub_compaction
+cargo test -p fandhe-silicon-core --features fault-injection --test ray_tracing_stub_descriptors
 cargo test -p fandhe-silicon-core --features fault-injection --lib fault::ray_tracing
 cargo test -p fandhe-silicon-core --features fault-injection,native-blocking-wait --test ray_tracing_stub_compaction
 make verify
