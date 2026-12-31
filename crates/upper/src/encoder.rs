@@ -6,14 +6,14 @@
 use core::fmt;
 use core::marker::PhantomData;
 
-use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::execution::{CommandEncoder as ContractEncoder, SubmitToken};
+use fandhe_silicon_core::{device::Device, error::ContractError};
 
-use crate::pass::ComputePass;
+use crate::{buffer::Buffer, pass::ComputePass};
 
 /// 契約の記録先と、それを作った device の借用の組。`CommandEncoder` と `pass.rs` のパスの型の間で値のまま移す。
 ///
-/// device は `ComputePassReady::dispatch_workgroups` が契約の queue を得るために持つ。
+/// device は、契約の queue と memory を得るために持つ。
 pub(crate) struct Recording<'d> {
     pub(crate) device: &'d dyn Device,
     pub(crate) inner: ContractEncoder,
@@ -94,6 +94,48 @@ impl<'d> CommandEncoder<'d> {
     /// compute のパスを始める。中の契約の記録先をパスへ移すだけで、契約の操作は呼ばず、失敗しない。
     pub fn begin_compute_pass(self) -> ComputePass<'d> {
         ComputePass::from_recording(self.recording)
+    }
+
+    /// 契約の `copy_buffer_to_buffer` を 1 回呼び、結果を値のまま返す。
+    ///
+    /// # Errors
+    ///
+    /// 契約の操作が返した値。
+    pub fn copy_buffer_to_buffer(
+        &mut self,
+        src: &Buffer,
+        src_offset: u64,
+        dst: &Buffer,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.recording.device.memory().copy_buffer_to_buffer(
+            &mut self.recording.inner,
+            src.handle(),
+            src_offset,
+            dst.handle(),
+            dst_offset,
+            size,
+        )
+    }
+
+    /// 契約の `clear_buffer` を 1 回呼び、結果を値のまま返す。
+    ///
+    /// # Errors
+    ///
+    /// 契約の操作が返した値。
+    pub fn clear_buffer(
+        &mut self,
+        buffer: &Buffer,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.recording.device.memory().clear_buffer(
+            &mut self.recording.inner,
+            buffer.handle(),
+            offset,
+            size,
+        )
     }
 
     /// 記録を終え、投入前の値を返す。中の値を移すだけで、契約の操作は呼ばず、失敗しない。
