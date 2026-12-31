@@ -141,7 +141,7 @@ Metal の device のある環境での流し方。下の確かめでは流して
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics,native-blocking-wait,fault-injection --lib render_submit_device_tests -- --ignored --nocapture --test-threads=1
 ```
 
-このコマンドは、`target_copies` の 12 本と `pixels` の 7 本も一緒に流す（合わせて 39 本）。`test-support` を含まないので、`color_formats`（TASK-849）は流さない。
+このコマンドは、`target_copies` の 12 本と `pixels` の 7 本も一緒に流す（合わせて 39 本）。`test-support` を含まないので、`color_formats`（TASK-849）は流さない。`color_formats` を流すコマンドは [metal-color-format](./metal-color-format.md) にある。
 
 ## 確かめ（4/4）
 
