@@ -330,6 +330,13 @@ pub(super) fn gpu_ns(start_seconds: f64, end_seconds: f64) -> Option<u64> {
     (ns.is_finite() && (0.0..1e18).contains(&ns)).then_some(ns as u64)
 }
 
+/// 完了した投入の並びに、GPU の時間が 1 つでもあるか。
+///
+/// 一部だけ取れないのは `null` で残す。1 つも無ければ測り方の誤りとみなし、結果の行を出さない。
+pub(super) fn has_gpu_time(submissions: &[Submission]) -> bool {
+    submissions.iter().any(|s| s.gpu.is_some())
+}
+
 /// 1 つの子の結果。`Display` は 1 行の JSON で、キーの順は固定。
 ///
 /// 出力が CPU の参照と一致した子だけが作る。
@@ -615,6 +622,22 @@ mod tests {
         assert_eq!(gpu_ns(2.0, 1.0), None);
         assert_eq!(gpu_ns(f64::NAN, 1.0), None);
         assert_eq!(gpu_ns(0.0, f64::INFINITY), None);
+    }
+
+    #[test]
+    fn a_child_without_any_gpu_time_is_refused() {
+        let submissions = |gpu: &[Option<u64>]| -> Vec<Submission> {
+            let submission = |gpu| Submission {
+                submit_complete: 10,
+                gpu,
+            };
+            gpu.iter().copied().map(submission).collect()
+        };
+        assert!(!has_gpu_time(&submissions(&[])));
+        assert!(!has_gpu_time(&submissions(&[None, None, None])));
+        // 一部だけ取れない子は、`null` のまま通す。0 も取れた時間。
+        assert!(has_gpu_time(&submissions(&[None, Some(0), None])));
+        assert!(has_gpu_time(&submissions(&[Some(1), Some(2)])));
     }
 
     #[test]

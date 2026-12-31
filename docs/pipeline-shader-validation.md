@@ -13,6 +13,7 @@ feature `shader-validation`（テスト・診断専用。既定は無効）の�
 | Metal の作成と報告の読み取り | `crates/contract/src/backend_metal/imp/pipeline_validation.rs`・`pipeline_validation_report.rs` |
 | 報告の判定と説明の組み立て | `crates/contract/src/backend_metal/validation_report.rs` |
 | 不正なカーネルの種類ごとに報告を調べる試験 | `crates/contract/src/backend_metal/imp/pipeline_validation_kinds.rs`（子プロセスの枠は `crates/contract/src/backend_metal/validation_child.rs`） |
+| 検証の有無で時間を比べる試験 | [pipeline-shader-validation-cost](pipeline-shader-validation-cost.md) の「所在」。上の子プロセスの枠を使う |
 | Vulkan・CUDA の断り | `crates/contract/src/no_pipeline_shader_validation.rs` |
 
 - 値は `Default`（既定）と `Enabled`。型は `#[non_exhaustive]`
@@ -113,7 +114,7 @@ device の列の「要」は、`#[ignore]` 付きで対応する device が要�
 | `backend_vulkan` の `the_shader_validation_key_is_unsupported_outside_every_table` | Vulkan の鍵 | 不要 |
 | `backend_cuda` の `the_shader_validation_key_answers_no_api_for_every_capture_and_probe` | CUDA の鍵 | 不要 |
 | `no_pipeline_shader_validation` の `default_passes_without_checking_the_loss`・`enabled_is_refused_after_the_loss_check` | 断りの順 | 不要 |
-| `backend_metal_pipeline_validation_source` の `only_enabled_takes_the_validated_path`・`the_capability_is_checked_before_the_creation_and_the_state_is_read_before_use`・`the_state_is_read_back_in_one_place_and_judged`・`the_validated_path_does_not_disable_nor_use_an_archive_nor_the_environment`・`the_device_value_comes_from_one_probe_at_creation` | Metal のつなぎの字句 | 不要 |
+| `backend_metal_pipeline_validation_source` の `only_enabled_takes_the_validated_path`・`the_capability_is_checked_before_the_creation_and_the_state_is_read_before_use`・`the_state_is_read_back_in_one_place_and_judged`・`the_validated_path_does_not_disable_nor_use_an_archive_nor_the_environment`・`the_device_value_comes_from_one_probe_at_creation` | Metal のつなぎの字句（同じファイルにある、時間を測る試験の字句の照らしは [pipeline-shader-validation-cost](pipeline-shader-validation-cost.md) の「試験」） | 不要 |
 | `backend_metal_pipeline_validation` の `the_key_follows_the_validation_variable_of_the_process` | 環境変数の有無による鍵の値 | 要（Apple6 以上・macOS 15 以降） |
 | 同 `metal_creates_validated_pipelines_where_the_key_is_available` | 鍵の値と作成の結果が合う | 要 |
 | `imp/pipeline_validation/disabled_tests.rs` の `a_pipeline_disabled_by_label_is_rejected` | 記述子にラベルを足して打ち消しの変数の対象にしたパイプラインは、読み戻しの照らしで `BackendFailure` | 要（Apple6 以上・macOS 15 以降） |
@@ -198,7 +199,7 @@ validation-kind: kind=<種類> msl=<言語の版> compiled=<yes|no> control=<ok�
 - 報告が出ずに `Ok` が返ったことは、その使い方が正しいことを意味しない。この 4 つの `Ok` を期待として固定する試験は無い
 - コンパイルできなかった 4 つは、検証が報告するかを確かめられていない。コンパイラが誤用を見分けたかどうかも、この結果からは言えない。`cast` のうち 2 つは総称のポインタの書き方そのものが通らず、`mpp/simdgroup-row-stride` はヘッダーのどの条件の `static_assert` で止まったかが分からない
 
-枠の試験は `validation_child.rs` にあり、device は要らない。
+枠の試験は `validation_child.rs` にあり、device は要らない。枠は、子に Metal の変数を 1 つも渡さない指定も持つ（使うのは時間を測る試験だけ）。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -206,7 +207,7 @@ validation-kind: kind=<種類> msl=<言語の版> compiled=<yes|no> control=<ok�
 | `a_child_leaves_when_its_parent_is_killed`・`a_child_ends_at_its_own_limit` | 親が消えた子と、自分の期限を過ぎた子は終わる |
 | `a_finished_child_returns_its_result_line`・`a_failed_child_keeps_its_code_and_output`・`a_child_that_writes_more_than_the_kept_output_still_finishes`・`a_piped_stderr_is_returned_and_stays_out_of_the_judgement` | 終わり方と、標準出力・標準エラー |
 | `the_kinds_run_only_on_request` | 流すことを求める変数の判定 |
-| `only_the_two_validation_variables_reach_the_child`・`the_child_refuses_any_other_metal_variable` | 子の環境 |
+| `only_the_two_validation_variables_reach_the_child`・`the_child_refuses_any_other_metal_variable` | 子の環境（変数を渡さない指定も含む） |
 | `only_a_counted_message_is_a_report`・`the_result_line_has_one_form_and_hides_unprocessed_texts`・`a_compile_reason_is_one_line_without_names_and_paths`・`only_an_expired_submission_is_a_timeout`・`the_guards_need_one_result_and_the_done_line` | 報告の読み取り・出力の行・守りの判定 |
 | `a_reported_kind_needs_one_report_with_its_words`・`a_kind_without_an_expectation_passes_with_any_result` | 期待を持つ種類の照らしと、持たない種類 |
 

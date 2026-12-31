@@ -35,8 +35,13 @@
 | 測る時間 | 区間 |
 | -------- | ---- |
 | パイプラインを作る時間（21 回） | `create_pipeline_with_validation` の呼び出し。前に作った物の写しを使わせないよう、毎回ソースの定数を変える |
-| 投入から完了まで | `submit` の直前から、`wait_blocking` の戻りまで。コマンドの記録は含まない |
+| 投入から完了まで | `submit` の直前から、期限なしの `wait_blocking` の戻りまで。コマンドの記録は含まない |
 | GPU の時間 | `gpu_timing` の開始と終了の差。取れなければ `null` で、0 で埋めない |
+
+期限つきの `wait_blocking` は使わない。1 ms 間隔で完了を確かめるので区間がその刻みになり、`gpu_timing` の時刻も残さないため。
+
+`enabled` の投入の待ちは、検証の報告を読む完了の通知が結果を書くまで戻らないので、報告を読む時間も「投入から完了まで」に入る。
+完了の後に結果がまだ無ければ 1 ms 間隔で確かめ、その分も入る。10 秒を過ぎれば投入は失敗になり、子は結果の行を出さない。ほかの 2 つの腕は通知を登録しないので、この待ちは無い。
 
 ## 守り
 
@@ -45,7 +50,8 @@
 - 子は、受けた Metal の変数が腕のとおりで、device で検証が使えるか（鍵 `cap:PIPELINE_SHADER_VALIDATION` の判定に使う値）も腕のとおりのときだけ測る
 - device の名前が、記録の道具の受ける綴り（英数字・空白・`._()+,-`、128 文字まで。前後が空白でなく `_` で始まらない）でなければ、測る前に失敗にする
 - 最後の投入の出力が CPU の参照とバイトで一致しなければ、結果の行を出さずに失敗にする。計算は整数だけで、許容差は無い
-- 親は、60 秒に投入 1 回あたり 200 ms を足した時間を過ぎた子を止める。落ちた子があれば、残りを流さない
+- 投入が全部完了しても、GPU の時間が 1 つも取れなければ、結果の行を出さずに失敗にする。一部だけ取れないときは `null` のまま出す
+- 親は、60 秒に投入 1 回あたり 200 ms を足した時間を過ぎた子を止める。子も、その 60 秒後に自分で終わる。終わらない投入を止めるのはこの 2 つで、投入ごとの期限は無い。落ちた子があれば、残りを流さない
 
 時間の大きさは合否にしない。
 
@@ -73,6 +79,8 @@
 | `a_complete_request_is_accepted_in_a_release_build_only`・`a_debug_build_is_told_from_a_release_build`・`a_missing_or_malformed_request_is_refused_without_its_value` | 流す人の指定と、release のビルド | 不要 |
 | `the_plan_folds_the_arms_and_gives_each_six_runs`・`only_the_plain_arm_runs_without_the_variables` | 流す順と、腕の環境 | 不要 |
 | `the_references_match_hand_computed_words`・`a_source_changes_only_in_its_constant` | CPU の参照とソース | 不要 |
+| `a_child_without_any_gpu_time_is_refused` | GPU の時間が 1 つも無い子を断る判定 | 不要 |
+| `backend_metal_pipeline_validation_source` の `the_measured_submission_is_waited_for_without_a_timeout` | 期限なしの待ちと、上の判定のつなぎの字句 | 不要 |
 | `a_gpu_time_is_never_filled_in`・`a_device_name_follows_the_shared_examples`・`the_line_is_the_documented_example` | 結果の 1 行 | 不要 |
 | `the_limits_grow_with_the_counts` | 子の上限 | 不要 |
 
@@ -168,6 +176,7 @@ device の要らない試験。
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,shader-validation --lib -- backend_metal::validation_cost backend_metal::validation_child
+cargo test -p fandhe-silicon-contract --features backend-metal,shader-validation --test backend_metal_pipeline_validation_source
 ```
 
 道具の試験。
