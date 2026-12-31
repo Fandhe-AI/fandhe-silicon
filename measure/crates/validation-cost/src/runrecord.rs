@@ -12,15 +12,15 @@ use std::path::{Path, PathBuf};
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_perf::probe::env_snapshot_from_probe;
 use measure_perf::record::{
-    AdapterBackend, BackendEnv, Body, BuildProfile, DeviceName, EnvSnapshot, Envelope, Environment,
-    Evidence, HashTable, Id, Label, Machine, MachineCombination, Name, OptionToken, OsName,
-    OutputHash, PerfSamplesBody, RefId, RunRecord, SessionRef, Sha256, ValidationLayers,
-    VersionText, write_new,
+    AdapterBackend, BackendEnv, Body, BuildProfile, CommitSha, DeviceName, EnvSnapshot, Envelope,
+    Environment, Evidence, HashTable, Id, Label, Machine, MachineCombination, Name, OptionToken,
+    OsName, OutputHash, PerfSamplesBody, RefId, RunRecord, SessionRef, Sha256, UtcTime,
+    ValidationLayers, VersionText, write_new,
 };
 use measure_perf::sample::{PhaseSamples, SampleCounts, SubmissionSample};
 
 use crate::error::ToolError;
-use crate::line::{Arm, Kernel, Line};
+use crate::line::{Arm, CREATIONS, Kernel, Line};
 use crate::{log, read_bounded};
 
 /// 記録に書くタスクの ID。
@@ -87,15 +87,43 @@ pub(crate) fn run_id_tail(kernel: Kernel, arm: Arm, run: u64, metric: Metric) ->
 }
 
 /// 全部の記録で同じ値。
-struct Shared {
-    session_ref: Id,
-    cpu: DeviceName,
-    rustc_version: VersionText,
-    metal_toolchain: VersionText,
-    lockfile: Sha256,
-    features: Vec<OptionToken>,
-    before: EnvSnapshot,
-    after: EnvSnapshot,
+pub(crate) struct Shared {
+    pub(crate) session_ref: Id,
+    pub(crate) cpu: DeviceName,
+    pub(crate) rustc_version: VersionText,
+    pub(crate) metal_toolchain: VersionText,
+    pub(crate) lockfile: Sha256,
+    pub(crate) features: Vec<OptionToken>,
+    pub(crate) before: EnvSnapshot,
+    pub(crate) after: EnvSnapshot,
+}
+
+/// 1 つの記録に固有の値。[`Shared`] とこれに無い欄は、[`build`] が決まった値か計算した値を書く。
+pub(crate) struct Run {
+    pub(crate) run_id: Id,
+    pub(crate) kernel: Kernel,
+    pub(crate) arm: Arm,
+    pub(crate) started: UtcTime,
+    pub(crate) ended: UtcTime,
+    pub(crate) device_name: DeviceName,
+    pub(crate) os_version: VersionText,
+    pub(crate) repo_commit: CommitSha,
+    pub(crate) xcode_version: VersionText,
+    pub(crate) kernel_sha256: Sha256,
+    pub(crate) program_sha256: Sha256,
+    pub(crate) measured: Measured,
+}
+
+/// 測った時間と、時間の種類ごとの値。
+pub(crate) enum Measured {
+    /// 投入の時間。
+    Submit {
+        samples: PhaseSamples,
+        input: Sha256,
+        output: Sha256,
+    },
+    /// パイプラインを作る時間（ns）。流した順。
+    Create(Vec<u64>),
 }
 
 /// 腕ごとの、シェーダーのコンパイルの指定の綴り。記録から腕を読み戻すときにも使う。
@@ -166,28 +194,31 @@ fn table(entries: &[(&str, &Sha256)]) -> Result<HashTable, ToolError> {
         .collect()
 }
 
-/// 投入の時間の本体。
-fn submit_body(line: &Line) -> Result<Body, ToolError> {
-    let mut samples = line.submissions.iter().copied();
-    let phases = PhaseSamples {
-        cold: samples.by_ref().take(line.counts.cold).collect(),
-        warmup: samples.by_ref().take(line.counts.warmup).collect(),
-        measured: samples.collect(),
+/// 投入の時間の本体。投入の数は標本の数、語数はカーネルで決まる。
+fn submit_body(kernel: Kernel, samples: &PhaseSamples) -> Result<Body, ToolError> {
+    let counts = SampleCounts {
+        cold: samples.cold.len(),
+        warmup: samples.warmup.len(),
+        measured: samples.measured.len(),
     };
-    let total = u64::try_from(line.submissions.len()).map_err(|_| INVALID)?;
-    let body = PerfSamplesBody::new(line.counts, phases, total, total).map_err(|_| INVALID)?;
+    let total = counts.cold + counts.warmup + counts.measured;
+    let total = u64::try_from(total).map_err(|_| INVALID)?;
+    let body = PerfSamplesBody::new(counts, samples.clone(), total, total).map_err(|_| INVALID)?;
     Ok(Body::PerfSamples(
-        body.with_processed_count(Some(line.elements)),
+        body.with_processed_count(Some(kernel.elements())),
     ))
 }
 
-/// パイプラインを作る時間の本体。最初の 1 回を cold とし、投入の数は 0。
-fn create_body(line: &Line) -> Result<Body, ToolError> {
+/// パイプラインを作る時間の本体。[`CREATIONS`] 回の最初の 1 回を cold とし、投入の数は 0。
+fn create_body(creation_ns: &[u64]) -> Result<Body, ToolError> {
+    if creation_ns.len() != CREATIONS {
+        return Err(INVALID);
+    }
     let sample = |ns: &u64| SubmissionSample {
         cpu_ns: *ns,
         gpu_ns: None,
     };
-    let (cold, measured) = line.creation_ns.split_at_checked(1).ok_or(INVALID)?;
+    let (cold, measured) = creation_ns.split_at_checked(1).ok_or(INVALID)?;
     let phases = PhaseSamples {
         cold: cold.iter().map(sample).collect(),
         warmup: Vec::new(),
@@ -203,65 +234,118 @@ fn create_body(line: &Line) -> Result<Body, ToolError> {
         .map_err(|_| INVALID)
 }
 
-fn record(
-    config: &RecordConfig,
-    shared: &Shared,
-    line: &Line,
-    metric: Metric,
-    body: Body,
-    (input, output): (HashTable, OutputHash),
-) -> Result<(PathBuf, RunRecord), ToolError> {
-    let run_id = format!(
-        "{}{}",
-        config.run_prefix,
-        run_id_tail(line.kernel, line.arm, line.run, metric),
-    );
+/// 記録を 1 つ組み立てる。固定の値と、値の間の関係の置き場はここだけ。
+///
+/// 書くときと、読んだ記録を照らすとき（`rebuild`）の両方が呼ぶ。
+pub(crate) fn build(shared: &Shared, run: &Run) -> Result<RunRecord, ToolError> {
+    let (body, input, output) = match &run.measured {
+        Measured::Submit {
+            samples,
+            input,
+            output,
+        } => (
+            submit_body(run.kernel, samples)?,
+            table(&[("src", input)])?,
+            OutputHash::Sha256(output.clone()),
+        ),
+        Measured::Create(creation_ns) => (
+            create_body(creation_ns)?,
+            HashTable::new(),
+            OutputHash::NoOutput,
+        ),
+    };
     let environment = Environment {
-        gpu: Some(line.device_name.clone()),
+        gpu: Some(run.device_name.clone()),
         cpu: Some(shared.cpu.clone()),
         os_name: Some(OsName::Macos),
-        os_version: Some(line.os_version.clone()),
+        os_version: Some(run.os_version.clone()),
         rustc_version: Some(shared.rustc_version.clone()),
-        repo_commit: Some(line.repo_commit.clone()),
+        repo_commit: Some(run.repo_commit.clone()),
         cargo_lock_sha256: Some(shared.lockfile.clone()),
         build_profile: Some(BuildProfile::Release),
         feature_set: Some(shared.features.clone()),
         target_features: Some(Vec::new()),
-        shader_compile_options: Some(options(arm_options(line.arm)).ok_or(INVALID)?),
+        shader_compile_options: Some(options(arm_options(run.arm)).ok_or(INVALID)?),
         library_versions: Some(BTreeMap::new()),
-        validation_layers: Some(arm_layers(line.arm)),
+        validation_layers: Some(arm_layers(run.arm)),
         backend_env: BackendEnv::Metal {
-            xcode_version: Some(line.xcode_version.clone()),
+            xcode_version: Some(run.xcode_version.clone()),
             metal_toolchain: Some(shared.metal_toolchain.clone()),
         },
         before: shared.before.clone(),
         after: shared.after.clone(),
     };
     let envelope = Envelope {
-        run_id: Id::parse(&run_id).map_err(|_| BAD_VALUE)?,
+        run_id: run.run_id.clone(),
         task_ids: vec![RefId::parse(TASK_ID).map_err(|_| INVALID)?],
         behavior_ids: Vec::new(),
         machine_combination: MachineCombination::MetalMacMini,
         machine: Machine::MacMini,
         label: Label::Pending,
-        started_utc: line.started.clone(),
-        ended_utc: line.ended.clone(),
+        started_utc: run.started.clone(),
+        ended_utc: run.ended.clone(),
         session_ref: SessionRef::Session(shared.session_ref.clone()),
         evidence: Evidence {
             adapter_backend: Some(AdapterBackend::Metal),
-            adapter_name: Some(line.device_name.clone()),
-            kernel_sha256: Some(table(&[(line.kernel.name(), &line.kernel_sha256)])?),
-            artifact_sha256: Some(table(&[("program", &line.program_sha256)])?),
+            adapter_name: Some(run.device_name.clone()),
+            kernel_sha256: Some(table(&[(run.kernel.name(), &run.kernel_sha256)])?),
+            artifact_sha256: Some(table(&[("program", &run.program_sha256)])?),
             input_sha256: Some(input),
             output_sha256: output,
         },
         environment,
         wgpu_baseline: None,
     };
-    let record = RunRecord::new(envelope, body).map_err(|_| INVALID)?;
-    // 書き出せない値は、1 件も書く前に見つける。
-    record.to_json().map_err(|_| INVALID)?;
-    Ok((config.runs_dir.join(format!("{run_id}.json")), record))
+    RunRecord::new(envelope, body).map_err(|_| INVALID)
+}
+
+/// 測る前と後の断面の時刻が、run を挟んでいること。
+pub(crate) fn check_probes(shared: &Shared, run: &Run) -> Result<(), ToolError> {
+    let before = shared
+        .before
+        .utc
+        .as_ref()
+        .is_some_and(|t| *t <= run.started);
+    let after = shared.after.utc.as_ref().is_some_and(|t| run.ended <= *t);
+    if before && after {
+        Ok(())
+    } else {
+        Err(ToolError::Record("the probes do not surround the runs"))
+    }
+}
+
+/// 測定の 1 行から作る、時間の種類 `metric` の記録の値。
+fn run_of(prefix: &str, line: &Line, metric: Metric) -> Result<Run, ToolError> {
+    let tail = run_id_tail(line.kernel, line.arm, line.run, metric);
+    let measured = match metric {
+        Metric::Submit => {
+            let mut samples = line.submissions.iter().copied();
+            Measured::Submit {
+                samples: PhaseSamples {
+                    cold: samples.by_ref().take(line.counts.cold).collect(),
+                    warmup: samples.by_ref().take(line.counts.warmup).collect(),
+                    measured: samples.collect(),
+                },
+                input: line.input_sha256.clone(),
+                output: line.output_sha256.clone(),
+            }
+        }
+        Metric::Create => Measured::Create(line.creation_ns.clone()),
+    };
+    Ok(Run {
+        run_id: Id::parse(&format!("{prefix}{tail}")).map_err(|_| BAD_VALUE)?,
+        kernel: line.kernel,
+        arm: line.arm,
+        started: line.started.clone(),
+        ended: line.ended.clone(),
+        device_name: line.device_name.clone(),
+        os_version: line.os_version.clone(),
+        repo_commit: line.repo_commit.clone(),
+        xcode_version: line.xcode_version.clone(),
+        kernel_sha256: line.kernel_sha256.clone(),
+        program_sha256: line.program_sha256.clone(),
+        measured,
+    })
 }
 
 /// 測定の行を確かめて記録を書き、書いた数を返す。
@@ -269,29 +353,17 @@ fn record(
 /// 測る前と後の断面の時刻が、全部の run を挟んでいなければ断る。
 pub fn write_run_records(config: &RecordConfig) -> Result<usize, ToolError> {
     let shared = shared(config)?;
-    let lines = log::read(&config.log)?;
-    let around = |line: &Line| {
-        let before = shared
-            .before
-            .utc
-            .as_ref()
-            .is_some_and(|t| *t <= line.started);
-        before && shared.after.utc.as_ref().is_some_and(|t| line.ended <= *t)
-    };
-    if !lines.iter().all(around) {
-        return Err(ToolError::Record("the probes do not surround the runs"));
-    }
     let mut records = Vec::new();
-    for line in &lines {
-        let used = (
-            table(&[("src", &line.input_sha256)])?,
-            OutputHash::Sha256(line.output_sha256.clone()),
-        );
-        let body = submit_body(line)?;
-        records.push(record(config, &shared, line, Metric::Submit, body, used)?);
-        let unused = (HashTable::new(), OutputHash::NoOutput);
-        let body = create_body(line)?;
-        records.push(record(config, &shared, line, Metric::Create, body, unused)?);
+    for line in &log::read(&config.log)? {
+        for metric in Metric::ALL {
+            let run = run_of(&config.run_prefix, line, metric)?;
+            check_probes(&shared, &run)?;
+            let record = build(&shared, &run)?;
+            // 書き出せない値は、1 件も書く前に見つける。
+            record.to_json().map_err(|_| INVALID)?;
+            let name = format!("{}.json", run.run_id.as_str());
+            records.push((config.runs_dir.join(name), record));
+        }
     }
     for (path, _) in &records {
         match fs::symlink_metadata(path) {

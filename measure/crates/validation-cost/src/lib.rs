@@ -14,6 +14,7 @@ pub mod compare;
 pub mod error;
 pub mod line;
 pub mod log;
+mod rebuild;
 pub mod runrecord;
 
 use error::ToolError;

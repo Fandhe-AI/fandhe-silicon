@@ -127,9 +127,15 @@ device の名前・OS の版・Xcode の版・commit は引数で受けず、測
 次は値を出さずに断る。
 
 - `<ディレクトリ>` の直下に、読める記録でない物が 1 つでもある（`.DS_Store` のような、記録と関係の無いファイルやディレクトリも含む）
-- 記録の欄とその順が、`record` の書く形と違う（知らない欄がある、欄が欠けている）。`evidence`・`environment` に取得不能の値がある
-- release でない、`shader_compile_options` と `validation_layers` の組がどの腕とも合わない
-- 投入の記録の `processed_count` がカーネルの語数でない。作る時間の記録の `sample_counts` が cold 1・warmup 0・計測 20 でない
+- 記録から値を読んで `record` と同じ組み立てで書き直した字句が、元のファイルとバイトで一致しない。全部の記録で同じように違っていても断る。次はどれもこれに当たる
+    - 知らない欄がある、欄が欠けている、欄の順や空白が違う
+    - 値が欄の書式に合わない（sha256・commit・UTC の時刻・版・名前・列挙の語など）か、取得不能（投入の記録の `gpu_ns` の `null` は受ける）
+    - `record` が決まった値を書く欄（`schema_version`・`task_ids`・`behavior_ids`・`machine`・`machine_combination`・`label`・`label_reason`・`body_kind`・`adapter_backend`・`os_name`・`build_profile`・`target_features`・`library_versions`・`instructions_found`）が、その値でない
+    - `kernel_sha256`・`artifact_sha256`・`input_sha256` の表の名前が、`record` の書く 1 つ（作る時間の記録の `input_sha256` は空）でない
+    - `shader_compile_options` と `validation_layers` の組がどの腕とも合わない、`adapter_name` と `gpu` が違う、終了が開始より前
+    - `sample_counts`・`submission_count`・`dispatch_count`・`stats` が、標本から数えた値や計算した値と違う
+    - 投入の記録の `processed_count` がカーネルの語数でない。作る時間の記録の標本が cold 1・warmup 0・計測 20 でない、投入の数が 0 でない、`gpu_ns` に `null` でない値がある
+- 測る前と後の断面の時刻が、run を挟んでいない
 - 測る前か後の断面が、電源（`power_source`）が `ac`・`low_power_mode` が `false`・`thermal_warning` が `false` でない
 - run の ID が、ただ 1 つの先頭の r1〜r6 と、カーネル（記録にある物の全部）・腕・2 つの時間ごとにちょうど一致しない。ID のカーネル・腕・時間が記録の中身と違う。ID が重なる
 - 次の「違ってよい欄」に無い欄が、記録の間で違う
@@ -143,7 +149,7 @@ device の名前・OS の版・Xcode の版・commit は引数で受けず、測
 
 断面の時刻と負荷平均も同じでなければならないので、比べられるのは 1 組の断面で書いた記録だけ。
 
-違う欄の名前をエラーに出すのは最後の項目だけ。電源の状態は `power-not-ac`・`low-power-mode`・`thermal-warning` を出す。ほかは「記録が読めない」「run の組がそろわない」「ID が重なる」という固定の文で、どの記録のどの欄かは出さない。
+違う欄の名前をエラーに出すのは最後の項目だけ。電源の状態は `power-not-ac`・`low-power-mode`・`thermal-warning` を出し、run を挟まない断面は `record` と同じ文を出す。ほかは「記録が読めない」「run の組がそろわない」「ID が重なる」という固定の文で、どの記録のどの欄かは出さない。
 
 | 振る舞い | 対応する試験 |
 | -------- | ------------ |
@@ -152,7 +158,7 @@ device の名前・OS の版・Xcode の版・commit は引数で受けず、測
 | 記録 | `every_run_becomes_two_records`・`the_arm_is_written_in_the_options_and_the_layers`・`the_two_records_hold_the_two_times`・`the_records_pass_the_shape_check`・`nothing_is_written_when_a_record_exists`・`the_probes_must_surround_the_runs`・`a_malformed_argument_value_is_a_usage_error` |
 | 比べの値 | `complete_records_give_the_medians_and_the_ratios`・`a_ratio_to_zero_is_null`・`a_missing_gpu_time_leaves_the_gpu_comparison_out` |
 | 比べの条件 | `every_condition_must_be_the_same_in_all_records`・`a_condition_that_differs_between_whole_arms_is_rejected`・`the_two_times_must_come_from_the_same_kernel`・`the_kernels_must_have_the_same_submission_counts`・`a_condition_that_differs_between_kernels_is_rejected`・`unplanned_elements_or_creations_are_rejected`・`a_run_outside_the_power_state_is_rejected` |
-| 記録の形 | `a_record_with_other_fields_is_rejected`・`a_record_with_a_mixed_up_arm_is_rejected`・`an_unavailable_condition_is_rejected` |
+| 記録の形 | `the_same_bad_value_in_every_record_is_rejected_for_every_field`・`fields_that_contradict_each_other_are_rejected`・`another_number_of_creations_is_rejected`・`probes_that_do_not_surround_the_run_are_rejected`・`a_record_written_in_another_way_is_rejected`・`a_record_with_other_fields_is_rejected`・`a_record_with_a_mixed_up_arm_is_rejected`・`an_unavailable_condition_is_rejected` |
 | run の組 | `a_missing_run_arm_or_time_is_rejected`・`a_repeated_run_is_rejected`・`a_run_id_outside_the_plan_is_rejected` |
 | コマンド | `the_command_records_and_compares` |
 

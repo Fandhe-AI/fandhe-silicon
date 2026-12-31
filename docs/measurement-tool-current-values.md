@@ -158,7 +158,7 @@
 
 | 項目 | 振る舞い | 試験 |
 | ---- | -------- | ---- |
-| 公開面 | `env_snapshot_from_probe(&[u8]) -> Result<EnvSnapshot, ProbeError>`。`ProbeError` は `Json`・`Missing`・`WrongType`・`InvalidValue`・`Unavailable` の固定の種類で、値を含まない | `tests/probe.rs` の `errors_do_not_echo_values` |
+| 公開面 | `env_snapshot_from_probe(&[u8]) -> Result<EnvSnapshot, ProbeError>` と、読んだ JSON の object から同じ 5 つの値を作る `env_snapshot_from_value(&Value) -> Result<EnvSnapshot, ProbeError>`（`unavailable` は見ない）。`ProbeError` は `Json`・`Missing`・`WrongType`・`InvalidValue`・`Unavailable` の固定の種類で、値を含まない | `tests/probe.rs` の `errors_do_not_echo_values` |
 | 読むキー | `utc`・`power_source`・`low_power_mode`・`thermal_warning`・`loadavg`。`unavailable` を先に調べ、空の配列のときだけ読む（probe が取れなかった欄は null で `unavailable` に載るので `Unavailable` になる）。5 欄とも `Some` で返す。`unavailable` が空のときの欠け・null は `Missing`、型の誤りは `WrongType`、時刻・電源の綴り・負荷平均の字句の誤りは `InvalidValue` | `missing_keys_fail`・`null_values_fail`・`wrong_types_fail`・`malformed_values_fail` |
 | `loadavg` | 数 3 つの配列。字句を空白 1 つで連結して `LoadAvg::parse` に渡す（`f64` を経由しない）。長さが 3 でない・数でない要素は失敗 | `loadavg_keeps_lexemes` |
 | `unavailable` | 空の配列のときだけ通す。非空・欠け・null・配列でない値は `Unavailable`。`reference.*` だけが原因で 5 値が有効な出力（probe は終了コード 1）も失敗 | `unavailable_must_be_an_empty_array` |

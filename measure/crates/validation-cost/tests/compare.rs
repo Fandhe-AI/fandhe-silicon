@@ -115,23 +115,14 @@ fn a_ratio_to_zero_is_null() {
     );
 }
 
-/// 比べる条件ごとに、1 つの記録だけを変えた集まりを断る。
+/// 比べる条件ごとに、1 つの記録だけを、正しい形のまま変えた集まりを断る。
 #[test]
 fn every_condition_must_be_the_same_in_all_records() {
     let found = records("cost-differs", &kernel_lines("memory", 0)).unwrap();
     for (from, to, condition) in [
-        ("\"mac-mini\"", "\"node-a\"", "machine"),
         ("example-session", "other-session", "session_ref"),
-        (
-            "\"gpu\":\"Example GPU\"",
-            "\"gpu\":\"Other GPU\"",
-            "environment.gpu",
-        ),
-        (
-            "\"adapter_name\":\"Example GPU\"",
-            "\"adapter_name\":\"Other GPU\"",
-            "evidence.adapter_name",
-        ),
+        // `evidence` と `environment` の両方の名前。
+        ("\"Example GPU\"", "\"Other GPU\"", "evidence.adapter_name"),
         ("Example CPU", "Other CPU", "environment.cpu"),
         (
             "\"os_version\":\"0.0.0\"",
@@ -164,17 +155,6 @@ fn every_condition_must_be_the_same_in_all_records() {
             "evidence.output_sha256",
         ),
         (
-            "\"behavior_ids\":[]",
-            "\"behavior_ids\":[\"X-1\"]",
-            "behavior_ids",
-        ),
-        ("\"label\":\"pending\"", "\"label\":\"ok\"", "label"),
-        (
-            "\"instructions_found\":{}",
-            "\"instructions_found\":{\"x\":1}",
-            "body.instructions_found",
-        ),
-        (
             "T00:02:00Z\",\"power_source\"",
             "T00:01:59Z\",\"power_source\"",
             "environment.before.utc",
@@ -185,42 +165,15 @@ fn every_condition_must_be_the_same_in_all_records() {
             "environment.after.utc",
         ),
         (
-            "\"submission_count\":5",
-            "\"submission_count\":6",
-            "body.submission_count",
+            "\"loadavg\":[0.500,",
+            "\"loadavg\":[0.501,",
+            "environment.before.loadavg",
         ),
+        // 作り物の lockfile の sha256 の先頭。
         (
-            "\"dispatch_count\":5",
-            "\"dispatch_count\":6",
-            "body.dispatch_count",
-        ),
-        (
-            "\"cold\":1,\"warmup\":1",
-            "\"cold\":2,\"warmup\":0",
-            "body.sample_counts",
-        ),
-        ("metal-mac-mini", "vulkan-node-b", "machine_combination"),
-        ("TASK-1571", "TASK-1570", "task_ids"),
-        (
-            "\"adapter_backend\":\"metal\"",
-            "\"adapter_backend\":\"vulkan\"",
-            "evidence.adapter_backend",
-        ),
-        ("\"macos\"", "\"linux\"", "environment.os_name"),
-        (
-            "\"cargo_lock_sha256\":\"",
-            "\"cargo_lock_sha256\":\"0",
+            "\"cargo_lock_sha256\":\"5",
+            "\"cargo_lock_sha256\":\"6",
             "environment.cargo_lock_sha256",
-        ),
-        (
-            "\"target_features\":[]",
-            "\"target_features\":[\"x\"]",
-            "environment.target_features",
-        ),
-        (
-            "\"library_versions\":{}",
-            "\"library_versions\":{\"x\":\"1\"}",
-            "environment.library_versions",
         ),
     ] {
         let mut changed = found.clone();
@@ -231,18 +184,6 @@ fn every_condition_must_be_the_same_in_all_records() {
             "{to}"
         );
     }
-    // 投入の記録の語数は決めた値と照らすので、ここで照らすのは作る時間の記録の `null`。
-    let mut changed = found;
-    change(
-        &mut changed,
-        "enabled-r4-create.json",
-        "\"processed_count\":null",
-        "\"processed_count\":1",
-    );
-    assert_eq!(
-        compared(&changed),
-        Err(ToolError::Differs("body.processed_count"))
-    );
 }
 
 /// 1 つの腕の記録が全部そろって違うときも断る。腕の中だけを照らしても見つからない。
@@ -250,10 +191,7 @@ fn every_condition_must_be_the_same_in_all_records() {
 fn a_condition_that_differs_between_whole_arms_is_rejected() {
     let found = records("cost-arm", &kernel_lines("memory", 0)).unwrap();
     for (from, to, condition) in [
-        ("metal-mac-mini", "vulkan-node-b", "machine_combination"),
-        ("\"mac-mini\"", "\"node-a\"", "machine"),
         ("example-session", "other-session", "session_ref"),
-        ("TASK-1571", "TASK-1570", "task_ids"),
         (
             "\"os_version\":\"0.0.0\"",
             "\"os_version\":\"0.0.1\"",
@@ -293,13 +231,13 @@ fn the_two_times_must_come_from_the_same_kernel() {
 
 #[test]
 fn the_kernels_must_have_the_same_submission_counts() {
-    let mut found = records("cost-counts", &two_kernels()).unwrap();
-    assert!(compared(&found).is_ok());
-    for (name, text) in &mut found {
-        if name.contains("-arithmetic-") && name.ends_with("-submit.json") {
-            *text = replaced(text, "\"cold\":1,\"warmup\":1", "\"cold\":2,\"warmup\":0");
-        }
-    }
+    let mut found = records("cost-counts-1", &kernel_lines("memory", 0)).unwrap();
+    // 投入の合計は同じで、区切りだけが違う。
+    let other: Vec<String> = kernel_lines("arithmetic", 18)
+        .iter()
+        .map(|line| replaced(line, "\"cold\":1,\"warmup\":1", "\"cold\":2,\"warmup\":0"))
+        .collect();
+    found.extend(records("cost-counts-2", &other).unwrap());
     assert_eq!(
         compared(&found),
         Err(ToolError::Differs("body.sample_counts"))

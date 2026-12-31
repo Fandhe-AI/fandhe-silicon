@@ -1,23 +1,24 @@
 //! run の記録を腕の間で比べ、run 間の中央値と比を 1 行の JSON にする。spec TASK-1571 のポインタ。
 //!
-//! 記録は信頼しない入力として扱う。違ってよい欄だけを名指しし（`PER_RUN`・`PER_METRIC`・`PER_KERNEL`）、残りの
-//! 欄が 1 つでも違うか、取得不能なら、値を出さずに断る。知らない欄のある記録も断る。
-//! run ごとの検証と run 間の中央値は `measure_perf::runs` を使う。合否の閾値は持たない。
+//! 記録は信頼しない入力として扱う。1 つずつの記録は、`record` の書く形のままであることを `rebuild` が確かめる。
+//! 記録の間では、違ってよい欄だけを名指しし（`PER_RUN`・`PER_METRIC`・`PER_KERNEL`）、残りの欄が 1 つでも違えば、
+//! 値を出さずに断る。
+//! run 間の中央値は `measure_perf::runs` を使う。合否の閾値は持たない。
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use measure_perf::evidence::UNAVAILABLE;
 use measure_perf::json;
 use measure_perf::jsonread::{self, Value};
 use measure_perf::runs::{AcrossOutput, Band, RunInput, aggregate, run_input};
 
 use crate::error::ToolError;
-use crate::line::{Arm, CREATIONS, Kernel};
+use crate::line::{Arm, Kernel};
 use crate::log::RUNS;
 use crate::read_bounded;
-use crate::runrecord::{Metric, arm_layers, arm_options, run_id_tail};
+use crate::rebuild::{self, Cell};
+use crate::runrecord::{Metric, run_id_tail};
 
 /// 読む記録の数の上限。
 const MAX_RECORDS: usize = 4096;
@@ -151,70 +152,22 @@ fn flatten(value: &Value, prefix: &str, out: &mut Vec<(String, Value)>) -> Optio
     Some(())
 }
 
-/// 取得不能の値を含むか。
-fn unavailable(value: &Value) -> bool {
-    match value {
-        Value::Null => true,
-        Value::Str(text) => text == UNAVAILABLE,
-        Value::Array(items) => items.iter().any(unavailable),
-        Value::Object(entries) => entries.iter().any(|(_, v)| unavailable(v)),
-        _ => false,
-    }
-}
-
-/// 作る時間の記録の `sample_counts` が、最初の 1 回を cold とした [`CREATIONS`] 回か。
-fn planned_creations(counts: &Value) -> Option<bool> {
-    let count = |key| counts.get(key)?.as_u64();
-    let found = [count("cold")?, count("warmup")?, count("measured")?];
-    Some(found == [1, 0, CREATIONS as u64 - 1])
-}
-
-fn read_record(bytes: &[u8]) -> Option<Record> {
-    let root = jsonread::parse(bytes).ok()?;
-    let input = run_input(&root).ok()?;
+fn read_record(bytes: &[u8]) -> Result<Record, ToolError> {
+    let root = jsonread::parse(bytes).map_err(|_| INVALID)?;
+    let Cell {
+        kernel,
+        arm,
+        metric,
+    } = rebuild::check(bytes, &root)?;
     let mut entries = Vec::new();
-    flatten(&root, "", &mut entries)?;
-    let complete = entries.iter().map(|(name, _)| name.as_str()).eq(FIELDS);
-    let missing = entries
-        .iter()
-        .any(|(name, value)| !name.starts_with("body.") && unavailable(value));
-    if !complete || missing {
-        return None;
+    flatten(&root, "", &mut entries).ok_or(INVALID)?;
+    // `record` の書く欄が増えたら、違ってよい欄かを決めるまで、どの記録も受けない。
+    if !entries.iter().map(|(name, _)| name.as_str()).eq(FIELDS) {
+        return Err(INVALID);
     }
-    let values: Vec<Value> = entries.into_iter().map(|(_, value)| value).collect();
-
-    let Value::Object(kernels) = get(&values, "evidence.kernel_sha256")? else {
-        return None;
-    };
-    let [(name, _)] = &kernels[..] else {
-        return None;
-    };
-    let kernel = Kernel::ALL.into_iter().find(|k| k.name() == name)?;
-    let options: Vec<&str> = get(&values, "environment.shader_compile_options")?
-        .as_array()?
-        .iter()
-        .map(Value::as_str)
-        .collect::<Option<_>>()?;
-    let arm = Arm::ALL
-        .into_iter()
-        .find(|arm| arm_options(*arm) == options)?;
-    let layers = get(&values, "environment.validation_layers")?.as_str()?;
-    if layers != arm_layers(arm).name()
-        || get(&values, "environment.build_profile")?.as_str()? != "release"
-    {
-        return None;
-    }
-    let metric = match get(&values, "body.submission_count")?.as_u64()? {
-        0 => Metric::Create,
-        _ => Metric::Submit,
-    };
-    let planned = match metric {
-        Metric::Create => planned_creations(get(&values, "body.sample_counts")?)?,
-        Metric::Submit => get(&values, "body.processed_count")?.as_u64() == Some(kernel.elements()),
-    };
-    planned.then_some(Record {
-        values,
-        input,
+    Ok(Record {
+        values: entries.into_iter().map(|(_, value)| value).collect(),
+        input: run_input(&root).map_err(|_| INVALID)?,
         kernel,
         arm,
         metric,
@@ -341,7 +294,7 @@ fn push_times(out: &mut String, key: &str, bands: Option<[Band; 3]>) {
 pub fn compare(files: &[Vec<u8>]) -> Result<String, ToolError> {
     let records = files
         .iter()
-        .map(|bytes| read_record(bytes).ok_or(INVALID))
+        .map(|bytes| read_record(bytes))
         .collect::<Result<Vec<_>, _>>()?;
     let all: Vec<&Record> = records.iter().collect();
     if all.is_empty() {

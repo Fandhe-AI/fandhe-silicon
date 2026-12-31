@@ -88,15 +88,22 @@ pub fn env_snapshot_from_probe(json: &[u8]) -> Result<EnvSnapshot, ProbeError> {
         Some([]) => {}
         _ => return Err(ProbeError::Unavailable),
     }
-    let utc = required(&root, "utc")?
+    env_snapshot_from_value(&root)
+}
+
+/// 読んだ JSON の object から、断面の 5 つの値を作る。記録の `environment` の `before`・`after` にも使える。
+///
+/// 5 つとも要る。欄の順とほかの欄は見ない。
+pub fn env_snapshot_from_value(root: &Value) -> Result<EnvSnapshot, ProbeError> {
+    let utc = required(root, "utc")?
         .as_str()
         .ok_or(ProbeError::WrongType)?;
-    let power = required(&root, "power_source")?
+    let power = required(root, "power_source")?
         .as_str()
         .ok_or(ProbeError::WrongType)?;
-    let low_power_mode = required_bool(&root, "low_power_mode")?;
-    let thermal_warning = required_bool(&root, "thermal_warning")?;
-    let loadavg = load_avg(required(&root, "loadavg")?)?;
+    let low_power_mode = required_bool(root, "low_power_mode")?;
+    let thermal_warning = required_bool(root, "thermal_warning")?;
+    let loadavg = load_avg(required(root, "loadavg")?)?;
     Ok(EnvSnapshot {
         utc: Some(UtcTime::parse(utc).map_err(|_| ProbeError::InvalidValue)?),
         power_source: Some(
