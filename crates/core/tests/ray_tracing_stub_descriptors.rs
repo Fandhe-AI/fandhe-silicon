@@ -373,3 +373,22 @@ fn a_refused_submission_keeps_the_wait_and_drives_the_others() {
     stub.poll();
     assert_eq!(first_answer.try_recv(), Ok(Ok(())));
 }
+
+#[test]
+fn a_loss_during_the_argument_check_refuses_the_build() {
+    let stub = available();
+    let blas = stub.create_blas(true, || Ok(())).unwrap();
+    stub.submit_build(&blas).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    stub.prepare_compaction(&blas, Box::new(move |result| send.send(result).unwrap()));
+    let lost = ContractError::DeviceLost { generation: 1 };
+
+    let result = stub.submit_build_with(&blas, || {
+        lose(&stub);
+        Ok(())
+    });
+    assert_eq!(result, Err(lost.clone()));
+    assert_eq!(receive.try_recv(), Ok(Err(lost)));
+    stub.poll();
+    assert!(receive.try_recv().is_err());
+}

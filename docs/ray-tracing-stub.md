@@ -28,7 +28,7 @@
 | 口 | 動き |
 | ---- | ---- |
 | `submit_build` | 前の構築の結果と準備を消す。その BLAS の準備を待つ callback には、この呼び出しの中で `InvalidArgument` を渡す。続けて、ほかの BLAS の待ちを駆動する。`Err` を返すときも駆動する |
-| `submit_build_with` | 引数の照らしの代わりの `check_arguments` を受ける `submit_build`。照らす順は、模擬のロスト、種類による不在、handle、`check_arguments`、記録。`check_arguments` は handle の照らしまで通ったときだけ、錠の外で 1 回呼び、その後に handle を照らし直す。`Err` はそのまま返し、構築を記録せず、前の結果と圧縮の準備を消さない。駆動は `submit_build` と同じで、`submit_build` はこれを常に `Ok` の関数で呼ぶ |
+| `submit_build_with` | 引数の照らしの代わりの `check_arguments` を受ける `submit_build`。照らす順は、模擬のロスト、種類による不在、handle、`check_arguments`、模擬のロストの照らし直し、記録。`check_arguments` は handle の照らしまで通ったときだけ、錠の外で 1 回呼び、通った後に模擬のロストと handle を照らし直す。`Err` はそのまま返す。`check_arguments` の間にロストが起きて通ったときは `DeviceLost` を返し、待つ callback にも `DeviceLost` を渡す。どちらの断りも構築を記録せず、前の結果と圧縮の準備を消さない。駆動は `submit_build` と同じで、`submit_build` はこれを常に `Ok` の関数で呼ぶ |
 | `end_build` | 最後の構築の結果（圧縮後の大きさかエラー）を覚える。callback は呼ばない。終わっていない構築が無ければ `InvalidArgument` |
 | `prepare_compaction` | 断るときと、構築が終わっているときは、その場で callback を呼ぶ。ほかは、駆動・取り消し・手放しの口を待つ |
 | `ready_for_compaction` | 準備が完了したときだけ `Ok(true)`。状態を変えず、callback も呼ばない。`Ok(())` を受けた callback が同じ BLAS をすぐに問い合わせた場合も、それまでにその BLAS の作り直し・解放と模擬のロストが無ければ `Ok(true)` |
@@ -78,8 +78,8 @@
 | -------- | ---- |
 | `crates/core/tests/ray_tracing_stub.rs` | 作成と解放・スタブの BLAS を指すインスタンス・種類ごとの問合せの値・作れない種類の返し・照らしの順・`QueryFailed` の問合せの値と断り |
 | `crates/core/tests/ray_tracing_stub_compaction.rs` | 圧縮の準備の順・callback の回数と値・問合せの値・handle の照らし・模擬のロスト・圧縮できない種類・圧縮・駆動する口と呼ぶスレッド・`destroy` と `Drop` |
-| `crates/core/tests/ray_tracing_stub_descriptors.rs` | 作成と構築の記述の検査（TASK-2085）をつないだ断りと状態の不変・`submit_build_with` の照らす順と呼び出し・圧縮を許さない BLAS の準備の断り・最大数の位置の槽・スタブの BLAS を指すインスタンスの照らし |
-| `crates/core/src/fault/ray_tracing.rs`（単体試験） | 識別子と構築の番号が尽きたときの返し・圧縮を許すかの値の保持・`QueryFailed` の圧縮の準備と問合せの断り、識別子を進めないこと |
+| `crates/core/tests/ray_tracing_stub_descriptors.rs` | 作成と構築の記述の検査（TASK-2085）をつないだ断りと状態の不変・`submit_build_with` の照らす順と呼び出し・引数の照らしの間のロスト・圧縮を許さない BLAS の準備の断り・最大数の位置の槽・スタブの BLAS を指すインスタンスの照らし |
+| `crates/core/src/fault/ray_tracing.rs`（単体試験） | 識別子と構築の番号が尽きたときの返し・引数の照らしの間のロストで記録が変わらないこと・圧縮を許すかの値の保持・`QueryFailed` の圧縮の準備と問合せの断り、識別子を進めないこと |
 
 ## 確かめ方
 
