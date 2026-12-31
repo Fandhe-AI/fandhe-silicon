@@ -7670,6 +7670,9 @@ impl CudaDevice {
         // 投入の時に識別子と世代が記録と同じであることを確かめたので、ポインタから長さの分はその確保か場所の中に収まる。
         // 総数は、この起動に渡す `grid` と `launch.block` の軸ごとの積で、`set_thread_totals` が入れる。`dispatch_ex` の引数に総数は無い。値で渡す整数なので、
         // 上のポインタと長さの条件には関わらない。
+        // `check_kernel_params` は数と大きさだけを見て、並びの順は照らさない。どれも 8 バイトのポインタ・長さ・総数の順が仮引数と合うのは、
+        // core の変換が書く入口の宣言と `check_dispatch_record` の並べ方が同じ順（番号の昇順のポインタ、同じ順の長さ、x・y・z の総数）だからで、
+        // 宣言は `the_translated_kernel_takes_the_pointers_and_then_the_lengths`、記録は `dispatch_record_tests` の試験が照らす。
         // カーネルが束縛の先のどこに触れるか（渡した長さと総数を守るか）は照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
         // 一時資源の束縛は領域の中の場所を指す。場所は使った投入の完了を確かめ、0 で埋める仕事の完了も確かめた後にだけ次へ渡り、
         // 領域は中の場所が全部空きに戻った後にだけ `release_slice` に渡る。
@@ -10794,7 +10797,7 @@ impl ComputeOps for CudaDevice {
     /// NVRTC を呼ぶ前に、保持した driver の版が仮引数の情報の問合せの下限より前なら `Unsupported`
     /// （`op` は `create_pipeline_checked(C2)`）。関数の取得の後に、仮引数の数と大きさを宣言と照らし（C2。
     /// `check_declared_params`）、食い違えば先頭が `C2:` の `InvalidArgument` を返して表に何も足さない。
-    /// `Wgsl` から作るときは、バッファの番号の宣言と、後に続く長さの仮引数を照らす（`check_translated_params`）。
+    /// `Wgsl` から作るときは、バッファの番号の宣言と、後に続く長さと総数の仮引数を照らす（`check_translated_params`）。
     fn create_pipeline_checked(
         &self,
         input: PipelineInput<'_>,
@@ -10950,7 +10953,7 @@ impl CudaDevice {
     /// `check_declared_params` を照らす。モジュールの読み込みの後、関数の取り出しの前に入口名を判定し、
     /// 宣言に無いと確定したら `kind: "function"` で拒む（`load_entry_in_order`）。`origin` は表の項目に置く。
     /// `Wgsl`・`WgslWithOptions` は `translate_wgsl`、ほかの入力は `accept_pipeline_request` で、要求・`slots`・能力を 1 回だけ照らしてから `build_pipeline` へ渡す。
-    /// WGSL の入力の C2 は、バッファの番号の宣言と、後に続く長さの仮引数を照らす（`check_translated_params`）。`group_memory` は動的な共有メモリの上限の宣言。
+    /// WGSL の入力の C2 は、バッファの番号の宣言と、後に続く長さと総数の仮引数を照らす（`check_translated_params`）。`group_memory` は動的な共有メモリの上限の宣言。
     #[allow(clippy::too_many_arguments)]
     fn create_pipeline_requiring(
         &self,
