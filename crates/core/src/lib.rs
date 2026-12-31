@@ -40,6 +40,7 @@
 //! テクスチャまわりの拡張の能力の鍵の定数と一覧（`texture_extension_key` モジュール）も feature の条件なしで公開される。
 //! 能力の拡張の鍵の定数と一覧（`capability_extension_key` モジュール）も feature の条件なしで公開される。
 //! 外部と共有する同期の種類の能力の鍵の定数と一覧（`external_sync_key` モジュール）も feature の条件なしで公開される。
+//! 表示の拡張の能力の鍵の定数と一覧、鍵ごとの問合せの答えを決める関数（`surface_extension_key` モジュール）も feature の条件なしで公開される。
 //! 表を返す能力の問合せの型（`capability_entries` モジュール）も feature の条件なしで公開される。
 //! CUDA Tile の成果物の入口の種類と、入口の有無の問合せの行の型（`cuda_tile` モジュール）も feature の条件なしで公開される。
 //! 問合せの組の型・操作の集まりの trait・解決先の完了を確かめた状態の台帳（`query_set` モジュール）も feature の条件なしで公開される。
@@ -202,6 +203,7 @@ pub mod cuda_tile;
 pub mod debug_capability_key;
 pub mod external_sync_key;
 pub mod pipeline_input_kind;
+pub mod surface_extension_key;
 pub mod texture_extension_key;
 
 pub mod pipeline_build;
