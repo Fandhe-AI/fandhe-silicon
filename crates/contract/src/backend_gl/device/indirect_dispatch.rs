@@ -138,6 +138,8 @@ impl GlDevice {
     }
 
     /// `ensure_indirect_check` の、順番を取った後の部分。順番を待つ間に別のスレッドが作ることがあるので、見直してから作る。
+    ///
+    /// `gl` は、この device の `in_compile_turn` が渡した印。
     pub(super) fn fill_indirect_check(&self, gl: &Current<'_>) -> Result<(), ContractError> {
         let mut check = self.lock_indirect_check();
         if check.is_none() {
@@ -359,6 +361,17 @@ mod tests {
     use super::super::compute_pipelines::ComputeRequest;
     use super::*;
 
+    /// `MARK` に加えて、引数のバッファ（番号 1）の数を `u32::MAX` に書き換える。
+    const MARK_AND_REWRITE: &str =
+        "@group(0) @binding(0) var<storage, read_write> data: array<u32, 4>;
+@group(0) @binding(1) var<storage, read_write> counts: array<u32, 4>;
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    data[id.x] = 1u;
+    counts[0] = 4294967295u;
+    counts[1] = 4294967295u;
+    counts[2] = 4294967295u;
+}";
+
     /// `data` の、workgroup の番号の要素に 1 を書く。
     const MARK: &str = "@group(0) @binding(0) var<storage, read_write> data: array<u32, 4>;
 @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3<u32>) { data[id.x] = 1u; }";
@@ -487,6 +500,26 @@ mod tests {
             std::array::from_fn(|_| allocate(16, BufferUsage::STORAGE | BufferUsage::DOWNLOAD));
         let mut read = allocate(LEN, BufferUsage::UPLOAD | BufferUsage::MAP_READ);
 
+        // 利用者のシェーダーが書き換える引数のバッファ。上限の内の組を入れ、2 回続けて間接の dispatch に使う。
+        let rewriting_layout = BindingLayout::new(vec![0, 1]);
+        let rewriting = device
+            .create_compute_pipeline(ComputeRequest {
+                input: PipelineInput::Wgsl {
+                    source: MARK_AND_REWRITE,
+                    entry_point: "main",
+                },
+                layout: &rewriting_layout,
+                constants: &[],
+                shading_language,
+                capabilities: &Caps,
+            })
+            .expect("pipeline");
+        let shared = BufferUsage::INDIRECT | BufferUsage::STORAGE;
+        let shared = allocate(16, shared | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD);
+        let shared_marks: [_; 2] =
+            std::array::from_fn(|_| allocate(16, BufferUsage::STORAGE | BufferUsage::DOWNLOAD));
+        let mut shared_read = allocate(48, BufferUsage::UPLOAD | BufferUsage::MAP_READ);
+
         let queue = device.queue();
         let mut encoder = queue.create_encoder();
         memory
@@ -507,6 +540,31 @@ mod tests {
                     &Caps,
                 )
                 .expect("record");
+        }
+        memory
+            .copy_buffer_to_buffer(&mut encoder, &source, 0, &shared, 0, 16)
+            .expect("copy the shared counts");
+        for mark in &shared_marks {
+            device
+                .record_compute_dispatch_indirect(
+                    &mut encoder,
+                    &rewriting,
+                    &[Binding::new(0, mark, 0), Binding::new(1, &shared, 0)],
+                    &[],
+                    &shared,
+                    0,
+                    [1; 3],
+                    &[],
+                    &DispatchOptions::new(),
+                    &Caps,
+                )
+                .expect("record");
+        }
+        let results = [&shared_marks[0], &shared_marks[1], &shared];
+        for (result, at) in results.into_iter().zip((0..).step_by(16)) {
+            memory
+                .copy_buffer_to_buffer(&mut encoder, result, 0, &shared_read, at, 16)
+                .expect("copy the shared results");
         }
         for (mark, at) in marks.iter().zip((0..).step_by(16)) {
             memory
@@ -530,5 +588,17 @@ mod tests {
             expected.as_slice()
         );
         memory.unmap(&mut read).expect("unmap");
+        // 先の dispatch は書き換える前の数（2）だけ走り、書き換えた後の数を読む後の dispatch は何も走らない。
+        map(&device, &shared_read, MapMode::Read, 48);
+        let max = u32::MAX;
+        let expected: Vec<u8> = [1, 1, 0, 0, 0, 0, 0, 0, max, max, max, 0]
+            .iter()
+            .flat_map(|word: &u32| word.to_ne_bytes())
+            .collect();
+        assert_eq!(
+            &*memory.mapped_range(&shared_read, 0, 48).expect("read view"),
+            expected.as_slice()
+        );
+        memory.unmap(&mut shared_read).expect("unmap");
     }
 }

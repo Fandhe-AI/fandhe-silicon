@@ -161,7 +161,7 @@ fn an_indirect_dispatch_checks_the_counts_then_dispatches_from_the_copy() {
             BOUND[3],
             BOUND[4],
             "glBindBuffer 0x90EE 65",
-            "glMemoryBarrier 0x0040",
+            "glMemoryBarrier 0x2040",
             "glDispatchComputeIndirect 0",
             "glBindBuffer 0x90EE 0",
             "glUseProgram 0",
@@ -479,4 +479,30 @@ fn the_check_program_is_not_used_on_another_context() {
     let all = calls(&logged);
     assert_eq!(count(&all, "glUseProgram"), 0, "{all:?}");
     assert_eq!(count(&all, "glDispatchCompute"), 0, "{all:?}");
+}
+
+#[test]
+fn an_args_buffer_bound_as_storage_gets_both_barrier_bits_before_the_indirect_dispatch() {
+    let fixture = Fixture::new();
+    let [_, b, unused] = fixture.buffers();
+    let both = BufferUsage::INDIRECT | BufferUsage::STORAGE;
+    let shared = fixture.device.allocate(512, both).unwrap();
+    let buffers = [shared, b, unused];
+    let encoder = recorded_at(&fixture, &buffers, &buffers[0], 0);
+    let (result, all) = fixture.submit(encoder);
+    assert_eq!(fixture.failure(result.unwrap()), None);
+    // 引数のバッファ（名前は 64）を、照らしが読み、利用者の storage の番号 0 にも束縛する。
+    let order = [
+        "glBindBufferRange 0x90D2 0 64 0 12",
+        "glDispatchCompute 1 1 1",
+        "glBindBufferRange 0x90D2 0 64 256 256",
+        "glMemoryBarrier 0x2040",
+        "glDispatchComputeIndirect 0",
+    ];
+    let at = order.map(|call| {
+        let found = position(&all, call);
+        assert_eq!(found.len(), 1, "{call}: {all:?}");
+        found[0]
+    });
+    assert!(at.is_sorted(), "{all:?}");
 }

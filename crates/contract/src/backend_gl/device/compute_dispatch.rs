@@ -374,7 +374,11 @@ impl GlDevice {
                 Checked::Indirect(scratch) => {
                     // barrier の対象はこの束縛から決まるので、先に束縛する。
                     gl.bind_buffer(Target::DispatchIndirect, Some(scratch));
-                    let sent = gl.memory_barrier(buffer_barrier_bits(BufferUses::INDIRECT));
+                    // COMMAND は、数を読む呼び出しを照らしの書き込みの後にする。storage の旗は、利用者のシェーダーの
+                    // storage への代入を、照らしが引数のバッファを読み終わった後にする（利用者は同じバッファを束縛できる）。
+                    // 束縛の中に在るかで分けず、いつも送る。
+                    let barriers = BufferUses::INDIRECT | BufferUses::STORAGE_READ_WRITE;
+                    let sent = gl.memory_barrier(buffer_barrier_bits(barriers));
                     let errors = read_errors(gl);
                     let dispatched = if sent.is_ok() && errors.is_empty() {
                         // SAFETY: `dispatch_compute_indirect` の条件を、順に次が満たす。`gl` は、`run_groups` が `context_id` を
@@ -387,8 +391,9 @@ impl GlDevice {
                         //    context から引いた上限以下。ほかの命令は書かない。`check_counts` が番号 1 を引数の範囲へ
                         //    置き換えて、このバッファを外してある。置き換えのエラーは 9 の読みに入るので、外せなければ
                         //    ここに来ない。削除は呼び出しを出した後で、GL は同じ context の命令を受けた順に処理する。
-                        // 8. barrier: 照らしの dispatch の後、このバッファを束縛してから `GL_COMMAND_BARRIER_BIT` を
-                        //    送った（送れなければ、ここに来ない）。
+                        // 8. barrier: 照らしの dispatch の後、このバッファを束縛してから `GL_COMMAND_BARRIER_BIT` と
+                        //    `GL_SHADER_STORAGE_BARRIER_BIT` を送った（送れなければ、ここに来ない）。後者があるので、
+                        //    この呼び出しの storage への代入は、照らしが引数のバッファを読んでいる間には実行されない。
                         // 9. エラーが無い: 前から溜まっていた分は `run_groups` が読み切り、利用者の束縛と uniform の後と、
                         //    この束縛と barrier の後に読んで 0 件。照らしの dispatch のエラーは、前者の読みに入る。
                         unsafe { gl.dispatch_compute_indirect(0) }.map_err(|MissingFunction| RUN_OP)
