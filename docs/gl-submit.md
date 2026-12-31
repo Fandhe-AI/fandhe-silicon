@@ -11,7 +11,7 @@ GL の背後実装が、記録した命令を実行して投入の印を返す�
 | 待ちと周期 | 同じファイルの `wait_submission`・`wait_idle`・`timestamp_period` | 同ファイル |
 | 呼ぶ所 | 公開の `CommandQueue` の `submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`wait_blocking` と、`Device` の `poll_device`・`wait_device`（[device 全体の確かめと待ち](#device-全体の確かめと待ち)）。`wait_idle` と `timestamp_period` を呼ぶのは試験だけで、`query_sets()` は `None` のまま | `grep -rnE '\.(submit_recorded\|submission_state\|wait_to_the_end\|device_state\|wait_for_device\|wait_idle\|timestamp_period)\(' crates/contract/src/backend_gl` |
 | 投入の表 | `Submissions`。番号・完了を確かめた番号・fence（[gl-fence](gl-fence.md)）・失敗を控えた投入を持つ | 同ファイル |
-| 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）、問合せの 4 つ（[gl-query-set](gl-query-set.md)）、用途の遷移の barrier の 2 つ（[gl-transition](gl-transition.md)）、バッファの 0 クリアとコピーの命令（[gl-buffer-transfer](gl-buffer-transfer.md)）、直接の dispatch の `Dispatch` と使ったことだけを残す `Use`（[gl-pipeline-input](gl-pipeline-input.md)）。`Bind` を含む投入は断る。動きは、問合せの命令、`Use`、試験の命令（バッファを束縛する命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
+| 命令 | 製品の命令は、束縛の組の資源を束縛する `Bind`（[gl-bind-group](gl-bind-group.md)）、問合せの 4 つ（[gl-query-set](gl-query-set.md)）、用途の遷移の barrier の 2 つ（[gl-transition](gl-transition.md)）、バッファの 0 クリアとコピーの命令（[gl-buffer-transfer](gl-buffer-transfer.md)）、直接と間接の dispatch の `Dispatch`・`DispatchIndirect` と使ったことだけを残す `Use`（[gl-pipeline-input](gl-pipeline-input.md)）。`Bind` を含む投入は断る。動きは、問合せの命令、`Use`、試験の命令（バッファを束縛する命令）で確かめる | `crates/contract/src/backend_gl/encoder.rs` の `Command` |
 
 ## 投入
 

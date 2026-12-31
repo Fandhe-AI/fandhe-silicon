@@ -52,6 +52,14 @@ pub(super) enum Command {
         ranges: Vec<CheckedRange>,
         groups: [u32; 3],
     },
+    /// `Dispatch` の、workgroup の数を `buffer` の `offset` バイト目から読む形。使う物の扱いは同じで、`buffer` の
+    /// `Use` も一緒に足す。
+    DispatchIndirect {
+        pipeline: u64,
+        ranges: Vec<CheckedRange>,
+        buffer: u64,
+        offset: u64,
+    },
     /// `set` の組の `first` 番から `count` 個の結果を、`buffer` の `offset` から 8 バイトずつ書く。
     ResolveQuerySet {
         set: u64,
@@ -110,7 +118,9 @@ impl Command {
             Self::ClearBuffer { buffer, .. } | Self::BufferBarrier { buffer, .. } => {
                 Some(Used::Buffer(buffer))
             }
-            Self::TextureBarrier { .. } | Self::Dispatch { .. } => None,
+            Self::TextureBarrier { .. } | Self::Dispatch { .. } | Self::DispatchIndirect { .. } => {
+                None
+            }
             Self::CopyBuffer { src, dst, .. } => {
                 return [Some(Used::Buffer(src)), Some(Used::Buffer(dst))];
             }

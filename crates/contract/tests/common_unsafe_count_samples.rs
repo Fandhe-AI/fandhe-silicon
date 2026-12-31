@@ -640,7 +640,7 @@ const METAL_EXTRA: [ExpectedFile; 24] = [
 ];
 
 /// GL の背後実装の持ち場にある、ずらさない行。
-const GL_EXTRA: [ExpectedFile; 52] = [
+const GL_EXTRA: [ExpectedFile; 54] = [
     ExpectedFile {
         path: "src/backend_gl/egl/creation.rs",
         source: include_str!("../src/backend_gl/egl/creation.rs"),
@@ -715,9 +715,14 @@ const GL_EXTRA: [ExpectedFile; 52] = [
         path: "src/backend_gl/device/compute_dispatch.rs",
         source: include_str!("../src/backend_gl/device/compute_dispatch.rs"),
         expected: UnsafeCounts {
-            block: 1,
+            block: 2,
             ..UnsafeCounts::ZERO
         },
+    },
+    ExpectedFile {
+        path: "src/backend_gl/device/compute_dispatch/tests/indirect.rs",
+        source: include_str!("../src/backend_gl/device/compute_dispatch/tests/indirect.rs"),
+        expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
         path: "src/backend_gl/device/compute_pipelines.rs",
@@ -733,6 +738,14 @@ const GL_EXTRA: [ExpectedFile; 52] = [
         path: "src/backend_gl/device/compute_shaders.rs",
         source: include_str!("../src/backend_gl/device/compute_shaders.rs"),
         expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_gl/device/indirect_dispatch.rs",
+        source: include_str!("../src/backend_gl/device/indirect_dispatch.rs"),
+        expected: UnsafeCounts {
+            block: 1,
+            ..UnsafeCounts::ZERO
+        },
     },
     ExpectedFile {
         path: "src/backend_gl/device/map_copy.rs",
