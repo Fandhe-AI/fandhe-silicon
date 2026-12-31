@@ -1,7 +1,8 @@
-//! GL の device の、直接の dispatch の記録と実行（TASK-2665）。
+//! GL の device の、dispatch の記録と実行（TASK-2665）。
 //!
-//! 記録を呼ぶのは試験だけで、公開の `dispatch_ex` は断ったまま。実行は投入の中で、順番を持って行う。
-//! 範囲は `check_storage_ranges` を通ったものだけを命令に持つ。dispatch と後ろの barrier は、まとめて記録する。
+//! 記録を呼ぶのは試験だけで、公開の `dispatch_ex`・`dispatch_indirect_ex` は断ったまま。実行は投入の中で、順番を
+//! 持って行う。範囲は `check_storage_ranges` を通ったものだけを命令に持つ。dispatch と後ろの barrier は、まとめて記録する。
+//! 直接と間接は、記録の本体と、利用者のプログラムを走らせる所を共有する。間接の数の照らしは `indirect_dispatch`。
 
 #![deny(unsafe_code)]
 #![cfg_attr(
@@ -9,6 +10,8 @@
     expect(dead_code, reason = "no product code records a GL dispatch yet")
 )]
 
+use fandhe_silicon_core::capability_requirement::satisfies;
+use fandhe_silicon_core::downlevel_key::DOWNLEVEL_INDIRECT_EXECUTION;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
     Binding, CommandEncoder, ConstantBinding, DispatchOptions, PipelineHandle, ThreadgroupMemory,
@@ -17,11 +20,13 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::memory::{UsageRole, validate_usage_for_role};
 use fandhe_silicon_core::query_set::QueryType;
 
+use super::super::buffer::Target;
 use super::super::encoder::{Command, Used};
-use super::super::gl::Current;
-use super::super::transition::declared_buffer_uses;
+use super::super::gl::{Buffer, Current};
+use super::super::transition::{BufferUses, buffer_barrier_bits, declared_buffer_uses};
 use super::compute_pipelines::ComputePipeline;
 use super::compute_ranges::{CheckedRange, check_storage_ranges};
+use super::indirect_dispatch::INDIRECT_OP;
 use super::transfers::check_operand;
 use super::*;
 
@@ -29,7 +34,35 @@ use super::*;
 const RECORD_OP: &str = "dispatch_ex";
 
 /// 実行しなかったときに `run` が返し、投入の失敗に載る名前。
-const RUN_OP: &str = "dispatch";
+pub(super) const RUN_OP: &str = "dispatch";
+
+/// 記録に渡す、workgroup の数の与え方。
+#[derive(Clone, Copy)]
+enum DispatchSize<'a> {
+    Direct([u32; 3]),
+    /// `buffer` の `offset` バイト目からの 3 つの `u32`。
+    Indirect {
+        buffer: &'a BufferHandle,
+        offset: u64,
+    },
+}
+
+/// 実行するときの、workgroup の数の与え方。
+#[derive(Clone, Copy)]
+enum Groups {
+    Direct([u32; 3]),
+    /// 利用者の引数のバッファの識別子と、数の始まりの位置。
+    Indirect {
+        buffer: u64,
+        offset: u64,
+    },
+}
+
+/// 呼び出しの直前に持つ数。`Indirect` は、この投入のために作って数を照らした、基盤のバッファ。
+enum Checked {
+    Direct([u32; 3]),
+    Indirect(Buffer),
+}
 
 impl GlDevice {
     /// `encoder` の記録に、`dims` の数の workgroup の dispatch と、束縛したバッファの barrier を足す。
@@ -52,6 +85,82 @@ impl GlDevice {
         memory: &[ThreadgroupMemory],
         options: &DispatchOptions<'_>,
     ) -> Result<(), ContractError> {
+        self.record_dispatch(
+            encoder,
+            pipeline,
+            bindings,
+            constants,
+            DispatchSize::Direct(dims),
+            threads,
+            memory,
+            options,
+        )
+    }
+
+    /// `record_compute_dispatch` の、workgroup の数を `indirect` の `offset` バイト目から読む形。
+    ///
+    /// 3 つの数のどれかが context の上限を超えるときは、何も走らない（照らすのは実行のとき）。
+    ///
+    /// - 断る順: ロスト、能力（`DOWNLEVEL_INDIRECT_EXECUTION`）、直接の形と同じ照らし、引数のバッファ（この device の
+    ///   生きているハンドル、用途 `INDIRECT`、GL のバッファを持つ、開始位置が 4 の倍数で 12 バイトが収まる）、時刻の指定。
+    /// - 初回は、全部の照らしの後で、数を照らすプログラムを作る。作れなければ記録を変えず、次の呼び出しで作り直す。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are those of the contract indirect dispatch operation"
+    )]
+    pub(super) fn record_compute_dispatch_indirect<C: Capabilities + ?Sized>(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        constants: &[ConstantBinding<'_>],
+        indirect: &BufferHandle,
+        offset: u64,
+        threads: [u32; 3],
+        memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+        capabilities: &C,
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        let level = capabilities.query(DOWNLEVEL_INDIRECT_EXECUTION);
+        if !satisfies(level, CapabilityLevel::S1) {
+            return Err(unsupported(INDIRECT_OP));
+        }
+        self.record_dispatch(
+            encoder,
+            pipeline,
+            bindings,
+            constants,
+            DispatchSize::Indirect {
+                buffer: indirect,
+                offset,
+            },
+            threads,
+            memory,
+            options,
+        )
+    }
+
+    /// 直接と間接の記録の本体。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments are those of the contract dispatch operations"
+    )]
+    fn record_dispatch(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        constants: &[ConstantBinding<'_>],
+        size: DispatchSize<'_>,
+        threads: [u32; 3],
+        memory: &[ThreadgroupMemory],
+        options: &DispatchOptions<'_>,
+    ) -> Result<(), ContractError> {
+        let op = match size {
+            DispatchSize::Direct(_) => RECORD_OP,
+            DispatchSize::Indirect { .. } => INDIRECT_OP,
+        };
         let invalid = |msg: String| ContractError::InvalidArgument(msg);
         self.check_not_lost()?;
         self.encoders.check_open(encoder.__backend_id())?;
@@ -69,7 +178,7 @@ impl GlDevice {
             ));
         }
         if !constants.is_empty() {
-            return Err(unsupported(RECORD_OP));
+            return Err(unsupported(op));
         }
         check_slots(&pipeline.slots, bindings)?;
 
@@ -80,7 +189,7 @@ impl GlDevice {
             let operand = self.operand(&self.lock_buffers(), binding.buffer);
             let entry = check_operand(operand)?;
             validate_usage_for_role(entry.usage, UsageRole::StorageBinding)?;
-            self.require_gl_buffer(binding.buffer, RECORD_OP)?;
+            self.require_gl_buffer(binding.buffer, op)?;
             if binding.offset > entry.byte_len {
                 return Err(invalid(format!(
                     "binding slot {} offset exceeds the buffer length",
@@ -91,20 +200,42 @@ impl GlDevice {
             uses.push((entry.id, declared_buffer_uses(entry.usage)));
         }
         let ranges = check_storage_ranges(&pipeline.buffers, &bound)?;
+        let groups = match size {
+            DispatchSize::Direct(dims) => Groups::Direct(dims),
+            DispatchSize::Indirect { buffer, offset } => Groups::Indirect {
+                buffer: self.check_indirect_args(buffer, offset)?,
+                offset,
+            },
+        };
         let [beginning, end] = self.timestamp_commands(options)?;
+        if matches!(groups, Groups::Indirect { .. }) {
+            self.ensure_indirect_check()?;
+        }
 
-        let runs = !dims.contains(&0);
+        // 間接の数は記録のときに見えないので、いつも走らせる。
+        let runs = !matches!(groups, Groups::Direct(dims) if dims.contains(&0));
         let mut commands: Vec<Command> = Vec::new();
         if runs {
             let used = uses.iter().map(|&(id, _)| Command::Use(Used::Buffer(id)));
             commands.extend(used);
+            if let Groups::Indirect { buffer, .. } = groups {
+                commands.push(Command::Use(Used::Buffer(buffer)));
+            }
         }
         commands.extend(beginning);
         if runs {
-            commands.push(Command::Dispatch {
-                pipeline: pipeline_id,
-                ranges,
-                groups: dims,
+            commands.push(match groups {
+                Groups::Direct(groups) => Command::Dispatch {
+                    pipeline: pipeline_id,
+                    ranges,
+                    groups,
+                },
+                Groups::Indirect { buffer, offset } => Command::DispatchIndirect {
+                    pipeline: pipeline_id,
+                    ranges,
+                    buffer,
+                    offset,
+                },
             });
             // barrier は束縛の全部に足し、dispatch との間に何も挟まない。
             commands.extend(
@@ -144,13 +275,35 @@ impl GlDevice {
     /// `Dispatch` の実行。`Err` は、dispatch を呼ばなかったときの操作の名前。
     ///
     /// 戻った後も、storage の番号の束縛は残る。
-    #[allow(unsafe_code)]
     pub(super) fn run_dispatch(
         &self,
         gl: &Current<'_>,
         pipeline: u64,
         ranges: &[CheckedRange],
         groups: [u32; 3],
+    ) -> Result<(), &'static str> {
+        self.run_groups(gl, pipeline, ranges, Groups::Direct(groups))
+    }
+
+    /// `DispatchIndirect` の実行。戻り値と束縛の扱いは `run_dispatch` と同じ。
+    pub(super) fn run_dispatch_indirect(
+        &self,
+        gl: &Current<'_>,
+        pipeline: u64,
+        ranges: &[CheckedRange],
+        buffer: u64,
+        offset: u64,
+    ) -> Result<(), &'static str> {
+        self.run_groups(gl, pipeline, ranges, Groups::Indirect { buffer, offset })
+    }
+
+    /// 照らしてから、直接の数か、照らした数のバッファを用意して、利用者のプログラムを走らせる。
+    fn run_groups(
+        &self,
+        gl: &Current<'_>,
+        pipeline: u64,
+        ranges: &[CheckedRange],
+        groups: Groups,
     ) -> Result<(), &'static str> {
         // 同じ投入の前の命令でロストしていれば、呼ばない。
         self.check_not_lost().map_err(|_| RUN_OP)?;
@@ -162,41 +315,121 @@ impl GlDevice {
         }
         // 前から溜まっていたエラーを、下の読みから分ける。
         self.keep_earlier_errors(RUN_OP, gl).map_err(|_| RUN_OP)?;
+        // 利用者の物に触る最初の dispatch の前に送る。shader の書きは、ほかの GL の操作と自動では順が付かない。この旗は、
+        // 後の storage への代入を前に始まったアクセスの後にし、後の storage の読みに前の shader の書きを見せる。
+        // barrier のエラーは、束縛か基盤のバッファの確保の後の読みに入り、dispatch を呼ばない。
+        let barrier = buffer_barrier_bits(BufferUses::STORAGE_READ_WRITE);
+        gl.memory_barrier(barrier)
+            .map_err(|MissingFunction| RUN_OP)?;
+        // 数の照らしは、利用者のプログラムと番号を束縛する前に済ませる。
+        let checked = match groups {
+            Groups::Direct(groups) => Checked::Direct(groups),
+            Groups::Indirect { buffer, offset } => {
+                Checked::Indirect(self.prepare_indirect(gl, buffer, offset)?)
+            }
+        };
+        let dispatched = self.bind_and_dispatch(gl, &pipeline, ranges, &checked);
+        if let Checked::Indirect(scratch) = checked {
+            gl.delete_buffer(scratch);
+        }
+        dispatched
+    }
+
+    /// 利用者のプログラムと範囲を束縛して、`checked` の数で走らせる。
+    ///
+    /// 前提（呼び手は `run_groups` だけ）は、`gl` がパイプラインを作った context の印であることを照らし、前から溜まって
+    /// いたエラーを読み切ってあること。読み切った後の分（直接では最初の barrier、間接では照らしの dispatch と後の束縛の
+    /// エラー）は残っていてよく、束縛の後の最初の読みで拾って dispatch しない。`Checked::Indirect` は、この投入で
+    /// `prepare_indirect` が返した物。
+    #[allow(unsafe_code)]
+    fn bind_and_dispatch(
+        &self,
+        gl: &Current<'_>,
+        pipeline: &ComputePipeline,
+        ranges: &[CheckedRange],
+        checked: &Checked,
+    ) -> Result<(), &'static str> {
         self.with_program(RUN_OP, gl, pipeline.program, |program| {
             gl.use_program(Some(program));
         })
         .map_err(|_| RUN_OP)?;
-        let bound = self.bind_ranges(gl, &pipeline, ranges);
+        let bound = self.bind_ranges(gl, pipeline, ranges);
         let errors = read_errors(gl);
-        let dispatched = if bound.is_ok() && errors.is_empty() {
-            // SAFETY: `dispatch_compute` の条件を、順に次が満たす。`gl` は、上で `context_id` を照らした、
-            // パイプラインを作った context の印。印が在る間は、この context の順番を持つ。
-            // 1. 範囲の内だけの読み書き: プログラムは `create_compute_pipeline` が WGSL の変換の出力から作ったもの
-            //    だけで、変換は実行時の添字を長さの uniform と比べる検査をいつも入れる。固定の位置は block の最小の
-            //    大きさに収まる（範囲がそれ以上なのは 3）。
-            // 2. ほかの資源を使わない: 変換は storage 以外のモジュールの資源を断り、出す宣言は storage block と
-            //    長さの uniform だけ。
-            // 3. 番号ごとの束縛: `bind_ranges` は、束縛の前に表の錠の中で、`ranges` が `pipeline.buffers` と 1 対 1 で、
-            //    どれも block の最小の大きさ以上、終わりが今のバッファの長さ以下、バッファが表にあることを照らし、
-            //    `Ok` なら全部を番号に束縛した。順番を持つ間、そのバッファは GL から消されない。番号は、GLES では
-            //    ソースに書き、デスクトップでは `set_block_numbers` が block の名前で引いて設定した。GL が番号を
-            //    返さない名前の block は、プログラムが使わないものとする。
-            // 4. 長さの uniform: `bind_ranges` が、位置のある全部に `length` を入れた。`CheckedRange` を作るのは
-            //    `check_storage_ranges` だけで、`length` は束縛した範囲のバイト数と同じ。
-            // 5. 対応付け: この crate の `glMapBufferRange` は、同じ順番の中で外してから戻る。
-            // 6. エラーが無い: `use_program` の前に溜まっていた分を読み切り、束縛と uniform の後に読んで 0 件。
-            unsafe { gl.dispatch_compute(groups) }.map_err(|MissingFunction| RUN_OP)
-        } else {
-            // 読んだエラーは捨てない。続けられないものはロストにし、ほかは投入の失敗に載せる。
-            if is_fatal(&errors) {
-                let _ = self.allocation_failure(RUN_OP, &errors);
-            } else {
-                self.part.context.keep_errors(&errors);
-            }
+        let dispatched = if bound.is_err() || !errors.is_empty() {
+            self.note_dispatch_errors(&errors);
             Err(RUN_OP)
+        } else {
+            match checked {
+                Checked::Direct(groups) => {
+                    // SAFETY: `dispatch_compute` の条件を、順に次が満たす。`gl` は、`run_groups` が `context_id` を照らした、
+                    // パイプラインを作った context の印。印が在る間は、この context の順番を持つ。
+                    // 1. 範囲の内だけの読み書き: プログラムは `create_compute_pipeline` が WGSL の変換の出力から作ったもの
+                    //    だけで、変換は実行時の添字を長さの uniform と比べる検査をいつも入れる。固定の位置は block の最小の
+                    //    大きさに収まる（範囲がそれ以上なのは 3）。
+                    // 2. ほかの資源を使わない: 変換は storage 以外のモジュールの資源を断り、出す宣言は storage block と
+                    //    長さの uniform だけ。
+                    // 3. 番号ごとの束縛: `bind_ranges` は、束縛の前に表の錠の中で、`ranges` が `pipeline.buffers` と 1 対 1 で、
+                    //    どれも block の最小の大きさ以上、終わりが今のバッファの長さ以下、バッファが表にあることを照らし、
+                    //    `Ok` なら全部を番号に束縛した。順番を持つ間、そのバッファは GL から消されない。番号は、GLES では
+                    //    ソースに書き、デスクトップでは `set_block_numbers` が block の名前で引いて設定した。GL が番号を
+                    //    返さない名前の block は、プログラムが使わないものとする。
+                    // 4. 長さの uniform: `bind_ranges` が、位置のある全部に `length` を入れた。`CheckedRange` を作るのは
+                    //    `check_storage_ranges` だけで、`length` は束縛した範囲のバイト数と同じ。
+                    // 5. 対応付け: この crate の `glMapBufferRange` は、同じ順番の中で外してから戻る。
+                    // 6. エラーが無い: 前から溜まっていた分は `run_groups` が読み切り、束縛と uniform の後に読んで 0 件。
+                    //    最初の barrier のエラーも、この読みに入る。
+                    unsafe { gl.dispatch_compute(*groups) }.map_err(|MissingFunction| RUN_OP)
+                }
+                Checked::Indirect(scratch) => {
+                    // barrier の対象はこの束縛から決まるので、先に束縛する。
+                    gl.bind_buffer(Target::DispatchIndirect, Some(scratch));
+                    // COMMAND は、数を読む呼び出しを照らしの書き込みの後にする。storage の旗は、利用者のシェーダーの
+                    // storage への代入を、照らしが引数のバッファを読み終わった後にする（利用者は同じバッファを束縛できる）。
+                    // 束縛の中に在るかで分けず、いつも送る。
+                    let barriers = BufferUses::INDIRECT | BufferUses::STORAGE_READ_WRITE;
+                    let sent = gl.memory_barrier(buffer_barrier_bits(barriers));
+                    let errors = read_errors(gl);
+                    let dispatched = if sent.is_ok() && errors.is_empty() {
+                        // SAFETY: `dispatch_compute_indirect` の条件を、順に次が満たす。`gl` は、`run_groups` が `context_id` を
+                        // 照らした、パイプラインを作った context の印。印が在る間は、この context の順番を持つ。
+                        // 1〜5. `dispatch_compute` の範囲・資源・番号・長さ・対応付けの条件は、直接の呼び出しと同じく、
+                        //    `create_compute_pipeline` の変換の出力と、上の `bind_ranges`（照らして束縛し、`Ok`）が満たす。
+                        // 6. 束縛したバッファと位置: `scratch` は `prepare_indirect` がこの投入のために作った 12 バイトの
+                        //    物で、名前は `run_groups` の外へ出ない。位置は 0。対応付けない。
+                        // 7. 数: 中身は、作ったときの 0 か、組み込みの照らしのシェーダーが書いた値だけで、どれもこの
+                        //    context から引いた上限以下。これは照らしが読む間に引数が書き換わらないことに依る。前の
+                        //    シェーダーの書きは、`run_groups` が照らしの前に送る `GL_SHADER_STORAGE_BARRIER_BIT` で照らしの
+                        //    読みより前になり、この dispatch の代入は 8 の barrier で読みより後になる。
+                        //    ほかの命令は基盤のバッファに書かない。`check_counts` が番号 1 を引数の範囲へ
+                        //    置き換えて、このバッファを外してある。置き換えのエラーは 9 の読みに入るので、外せなければ
+                        //    ここに来ない。削除は呼び出しを出した後で、GL は同じ context の命令を受けた順に処理する。
+                        // 8. barrier: 照らしの dispatch の後、このバッファを束縛してから `GL_COMMAND_BARRIER_BIT` と
+                        //    `GL_SHADER_STORAGE_BARRIER_BIT` を送った（送れなければ、ここに来ない）。後者があるので、
+                        //    この呼び出しの storage への代入は、照らしが引数のバッファを読んでいる間には実行されない。
+                        // 9. エラーが無い: 前から溜まっていた分は `run_groups` が読み切り、利用者の束縛と uniform の後と、
+                        //    この束縛と barrier の後に読んで 0 件。照らしの dispatch のエラーは、前者の読みに入る。
+                        //    最初の barrier のエラーは `prepare_indirect` の読みに入り、在ればここに来ない。
+                        unsafe { gl.dispatch_compute_indirect(0) }.map_err(|MissingFunction| RUN_OP)
+                    } else {
+                        self.note_dispatch_errors(&errors);
+                        Err(RUN_OP)
+                    };
+                    gl.bind_buffer(Target::DispatchIndirect, None);
+                    dispatched
+                }
+            }
         };
         gl.use_program(None);
         dispatched
+    }
+
+    /// dispatch の途中で読んだエラーは捨てない。続けられないものはロストにし、ほかは投入の失敗に載せる。
+    pub(super) fn note_dispatch_errors(&self, errors: &[u32]) {
+        if is_fatal(errors) {
+            let _ = self.allocation_failure(RUN_OP, errors);
+        } else {
+            self.part.context.keep_errors(errors);
+        }
     }
 
     /// `ranges` を `pipeline` の宣言と今のバッファに照らし、全部が通れば番号に束縛して長さの uniform を入れる。
@@ -294,6 +527,8 @@ mod tests {
     use super::super::compute_pipelines::ComputeRequest;
     use super::super::compute_shaders::TranslatedBuffer;
     use super::*;
+
+    mod indirect;
 
     const GET_ERROR: Call = Call::Gl(GlCall::GetError);
     const GET_SYNC: Call = Call::Gl(GlCall::GetSynciv);
@@ -616,7 +851,12 @@ mod tests {
             .map(|entry| format!("{} {}", entry.call.function(), entry.args))
             .collect();
         // 束縛の前と後にエラーを読み、間に dispatch までほかの呼び出しを挟まない。
-        let mut expected = vec!["glBindVertexArray 11", "glGetError ", BOUND[0]];
+        let mut expected = vec![
+            "glBindVertexArray 11",
+            "glGetError ",
+            "glMemoryBarrier 0x2000",
+            BOUND[0],
+        ];
         expected.extend_from_slice(&BOUND[1..5]);
         expected.extend(["glGetError ", BOUND[5], "glUseProgram 0"]);
         assert_eq!(all[..expected.len()], expected);
@@ -624,11 +864,13 @@ mod tests {
         assert_eq!(position(&all, "glMemoryBarrier 0x2280").len(), 3, "{all:?}");
         let dispatch = position(&all, "glDispatchCompute")[0];
         let fence = position(&all, "glFenceSync")[0];
-        assert!(
-            position(&all, "glMemoryBarrier")
-                .iter()
-                .all(|&barrier| dispatch < barrier && barrier < fence)
-        );
+        // dispatch の前の barrier は 1 回だけで、ほかは dispatch の後。
+        let (before, after): (Vec<usize>, Vec<usize>) = position(&all, "glMemoryBarrier")
+            .into_iter()
+            .partition(|&barrier| barrier < dispatch);
+        assert_eq!(before, position(&all, "glMemoryBarrier 0x2000"), "{all:?}");
+        assert_eq!(before.len(), 1, "{all:?}");
+        assert!(after.iter().all(|&barrier| barrier < fence), "{all:?}");
         assert_eq!(fixture.failure(token), None);
     }
 
@@ -857,7 +1099,7 @@ mod tests {
             assert_eq!(written, expected);
             let program = position(&calls, "glUseProgram 53")[0];
             let dispatch = position(&calls, "glDispatchCompute")[0];
-            let barrier = position(&calls, "glMemoryBarrier")[2];
+            let barrier = position(&calls, "glMemoryBarrier")[3];
             let fence = position(&calls, "glFenceSync")[0];
             assert!(program < dispatch && dispatch < barrier, "{calls:?}");
             if beginning.is_some() {
@@ -959,7 +1201,7 @@ mod tests {
         assert_eq!((push.len(), pop.len()), (1, 1), "{calls:?}");
         let times = position(&calls, "glQueryCounter");
         let dispatch = position(&calls, "glDispatchCompute")[0];
-        let barrier = position(&calls, "glMemoryBarrier")[2];
+        let barrier = position(&calls, "glMemoryBarrier")[3];
         let order = [push[0], times[0], dispatch, barrier, times[1], pop[0]];
         assert!(order.is_sorted(), "{calls:?}");
     }
@@ -1021,7 +1263,10 @@ mod tests {
         result.unwrap();
         let dispatches = position(&calls, "glDispatchCompute");
         let copy = position(&calls, "glCopyBufferSubData")[0];
-        let barriers = position(&calls, "glMemoryBarrier");
+        // どの dispatch の前にも送る 1 回は数えず、記録した barrier だけで見る。
+        let before = position(&calls, "glMemoryBarrier 0x2000");
+        let mut barriers = position(&calls, "glMemoryBarrier");
+        barriers.retain(|at| !before.contains(at));
         let between = |from: usize, to: usize| barriers.iter().any(|&b| from < b && b < to);
         assert!(between(dispatches[0], dispatches[1]), "{calls:?}");
         assert!(between(dispatches[1], copy), "{calls:?}");
@@ -1051,7 +1296,13 @@ mod tests {
             assert_eq!(position(&calls, "glDispatchCompute"), [], "{call:?}");
             // プログラムは外し、barrier は残る。
             assert_eq!(position(&calls, "glUseProgram 0").len(), 1, "{call:?}");
-            assert_eq!(position(&calls, "glMemoryBarrier").len(), 3, "{call:?}");
+            // dispatch の前の 1 回と、束縛したバッファの 3 回。
+            assert_eq!(
+                position(&calls, "glMemoryBarrier 0x2000").len(),
+                1,
+                "{call:?}"
+            );
+            assert_eq!(position(&calls, "glMemoryBarrier").len(), 4, "{call:?}");
             assert_eq!(
                 fixture.failure(token).as_deref(),
                 Some("the dispatch was not run (GL errors: [GL_INVALID_VALUE])"),

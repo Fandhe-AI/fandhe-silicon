@@ -257,3 +257,12 @@ make deny (cargo-deny): success
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | 「今の値の補い（base 26cd5acc）」の `Wgsl` の行 | 単体試験のほかのビルドは変換の口が無く `Unsupported` → `Wgsl` は変換の口を持ち、CUDA C に変換してから `CudaC` と同じ経路に入る。`WgslWithOptions` は `Unsupported { op: "create_pipeline", backend: Cuda }` | `outside_unit_tests_only_the_plain_wgsl_input_is_translated`・`a_wgsl_source_makes_a_pipeline_that_is_not_launched`（device の要る試験） |
+
+## 今の値の補い（base 868b4e6a）
+
+記録時点の表と既存の節は書き換えない。以下は base `868b4e6a` に対するこの変更の後の今の値（TASK-2070）。所在は `crates/contract/src/backend_cuda.rs` の `build_pipeline`。
+
+| 項目 | 今の値 | 照らす試験 |
+| ---- | ------ | ---------- |
+| `PipelineEntry::max_threads` | `build_pipeline` が `max_threads_per_block` を読み、`max_threads_from_attribute` で `workgroup_limits.invocations` を上限に切り詰めて入れる。`pipeline_max_threads` の戻り値 | `the_pipeline_thread_maximum_is_the_smaller_of_the_two_values`。`the_thread_maximum_query_checks_loss_first`（device の要る試験） |
+| `max_threads` を決められない読み（失敗・負・0） | `create_pipeline` は `BackendFailure` を返し、表は増えない | 上の 1 件目。`a_failed_thread_maximum_read_fails_the_creation`（device の要る試験） |

@@ -32,6 +32,8 @@ const STRICT: InstanceFlags = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
 const GATED_OPS: &[(&str, &str)] = &[
     ("pipeline_compile_info", "pipeline_compile_info"),
     ("pipeline_occupancy", "pipeline_occupancy"),
+    ("pipeline_max_threads", "pipeline_max_threads"),
+    ("dispatch_threads_ex", "dispatch_threads_ex"),
     ("create_cache", "create_cache"),
     ("pipeline_cache_data", "pipeline_cache_data"),
     (

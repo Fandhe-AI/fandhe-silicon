@@ -1570,7 +1570,7 @@ const fn preset_unsupported(reason: UnsupportedReason) -> CapabilityQuery {
     }
 }
 
-/// device から捕捉した値も能力の表も読まずに答える鍵の値（TASK-1705・TASK-1569 のポインタ）。`cuda_capability_of` が表を引く前に呼ぶ。
+/// device から捕捉した値も能力の表も読まずに答える鍵の値（TASK-1705・TASK-1569・TASK-2070 のポインタ）。`cuda_capability_of` が表を引く前に呼ぶ。
 ///
 /// 固定の値を持つ鍵ならその値、ほかの鍵は `None`。
 fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
@@ -1580,13 +1580,15 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
         PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES, PIPELINE_CREATION_REPORT,
         PIPELINE_FROM_IDENTIFIER,
     };
+    use fandhe_silicon_core::thread_dispatch_key::{DISPATCH_THREADS, PIPELINE_MAX_THREADS};
 
     match feature {
+        PIPELINE_MAX_THREADS => Some(fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE),
         PIPELINE_CACHE_HIT_REQUIRED
         | PIPELINE_FROM_IDENTIFIER
         | SHADER_LOG
         | PIPELINE_SHADER_VALIDATION => Some(preset_unsupported(UnsupportedReason::NoApi)),
-        PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES => {
+        PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES | DISPATCH_THREADS => {
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         }
         _ => None,
@@ -5777,6 +5779,8 @@ struct PipelineEntry {
     wgsl: Option<WgslKernelFacts>,
     /// 1 回の dispatch が渡せる動的な共有メモリの上限（バイト）。`None` なら照らさない。
     dynamic_memory_limit: Option<u64>,
+    /// 作成の時に読んだ、1 グループの最大のスレッド数。
+    max_threads: u32,
 }
 
 /// `request_device` が返す device。`Device`・`Capabilities`・`MemoryOps`・`ComputeOps`・`CommandQueue` を実装する。
@@ -10481,16 +10485,15 @@ impl ComputeOps for CudaDevice {
         self.pipeline_extension_values(&function, threads_per_threadgroup, bytes)
     }
 
-    /// 最大のスレッド数を返す口は無い。ロストの照らしの後、引数を読まずに `Unsupported` を返す。
+    /// パイプラインの作成の時に読んだ、1 グループの最大のスレッド数を返す（TASK-2070）。
+    ///
+    /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。driver は呼ばない。
     fn pipeline_max_threads(
         &self,
-        _: &fandhe_silicon_core::execution::PipelineHandle,
+        pipeline: &fandhe_silicon_core::execution::PipelineHandle,
     ) -> Result<u32, fandhe_silicon_core::error::ContractError> {
         self.check_not_lost()?;
-        Err(fandhe_silicon_core::error::ContractError::Unsupported {
-            op: "pipeline_max_threads",
-            backend: BACKEND,
-        })
+        self.with_pipeline_entry("pipeline_max_threads", pipeline, |entry| entry.max_threads)
     }
 
     /// パイプラインのコンパイル結果の情報を、実行単位 1 つで返す（TASK-1690）。
@@ -10901,6 +10904,10 @@ impl CudaDevice {
             },
         )?;
         let dynamic_memory_limit = self.settle_group_memory(&function, group_memory)?;
+        let max_threads = compute_extension::max_threads_from_attribute(
+            self.function_attribute(|| function.max_threads_per_block())?,
+            self.workgroup_limits.invocations,
+        )?;
         let mut pipelines = self
             .pipelines
             .lock()
@@ -10924,6 +10931,7 @@ impl CudaDevice {
                 origin,
                 wgsl: wgsl.map(|w| w.facts.clone()),
                 dynamic_memory_limit,
+                max_threads,
             },
         );
         Ok(PipelineHandle::__backend_new_with_requirements(
@@ -11019,14 +11027,15 @@ impl CudaDevice {
         collect_kernel_params(|index| kernel_param_info(function, index, failure))
     }
 
-    /// 表からモジュール・関数・入口名の写しを取り、錠を外してから返す。
+    /// 表の 1 件から `read` で値を写し、錠を外してから返す。
     ///
     /// 別の device のハンドルは `DeviceMismatch`、表に無ければ `InvalidArgument`。
-    fn pipeline_parts(
+    fn with_pipeline_entry<T>(
         &self,
         op: &'static str,
         pipeline: &PipelineHandle,
-    ) -> Result<(Arc<CudaModule>, CudaFunction, String), ContractError> {
+        read: impl FnOnce(&PipelineEntry) -> T,
+    ) -> Result<T, ContractError> {
         if pipeline.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
@@ -11037,14 +11046,25 @@ impl CudaDevice {
         pipelines
             .map
             .get(&pipeline.__backend_id())
-            .map(|entry| {
-                (
-                    Arc::clone(&entry._module),
-                    entry._function.clone(),
-                    entry.entry_point.clone(),
-                )
-            })
+            .map(read)
             .ok_or_else(|| ContractError::InvalidArgument(format!("{op}: unknown pipeline")))
+    }
+
+    /// 表からモジュール・関数・入口名の写しを取り、錠を外してから返す。
+    ///
+    /// 照らしと返すエラーは `with_pipeline_entry` と同じ。
+    fn pipeline_parts(
+        &self,
+        op: &'static str,
+        pipeline: &PipelineHandle,
+    ) -> Result<(Arc<CudaModule>, CudaFunction, String), ContractError> {
+        self.with_pipeline_entry(op, pipeline, |entry| {
+            (
+                Arc::clone(&entry._module),
+                entry._function.clone(),
+                entry.entry_point.clone(),
+            )
+        })
     }
 
     /// device の context を今のスレッドに結ぶ。コンパイル結果の情報と occupancy の操作が使う。
@@ -11078,6 +11098,7 @@ impl CudaDevice {
     /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
     /// 定数の長さの整列（`check_constant_alignment`）、`offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリの合計と、
     /// `Wgsl` から作ったパイプラインだけスレッド数・共有メモリ・束縛の整列と大きさ（`check_dispatch_record`・`check_wgsl_dispatch`）、
+    /// 1 グループのスレッド数の積とパイプラインの最大（`check_threads_per_group`）、
     /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`）、最後にパイプラインの印が持つ能力の要求の当て直し
     /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
     /// `size` がバッファを指すときは、その存在（device・世代・表・大きさ）を束縛の存在の後に、用途（`INDIRECT`）を束縛の用途の後に照らし、
@@ -11099,7 +11120,7 @@ impl CudaDevice {
         if pipeline.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        let (layout_slots, wgsl, dynamic_memory_limit) = {
+        let (layout_slots, wgsl, dynamic_memory_limit, max_threads) = {
             let pipelines = self
                 .pipelines
                 .lock()
@@ -11112,6 +11133,7 @@ impl CudaDevice {
                         entry._layout.slots.clone(),
                         entry.wgsl.clone(),
                         entry.dynamic_memory_limit,
+                        entry.max_threads,
                     )
                 })
                 .ok_or_else(|| {
@@ -11183,6 +11205,7 @@ impl CudaDevice {
             threads_per_threadgroup,
             &memory,
         )?;
+        compute_extension::check_threads_per_group(threads_per_threadgroup, max_threads)?;
         compute_extension::check_dynamic_memory(record.shared_mem_bytes, dynamic_memory_limit)?;
         check_requirements(self, pipeline.__backend_requirements())?;
         if let DispatchSize::Direct { dims, attributes } = size
@@ -34502,6 +34525,43 @@ mod preset_query_tests {
         }
         for key in FEATURE_QUERY_KEYS {
             assert_eq!(preset_query(*key), None, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn the_thread_dispatch_keys_answer_the_same_for_every_capture_and_probe() {
+        use fandhe_silicon_core::thread_dispatch_key::{
+            DISPATCH_THREADS, PIPELINE_MAX_THREADS, THREAD_DISPATCH_KEYS,
+        };
+
+        assert_eq!(
+            THREAD_DISPATCH_KEYS,
+            [DISPATCH_THREADS, PIPELINE_MAX_THREADS]
+        );
+        let not_supported = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: None,
+        };
+        for_every_capture_and_probe(|snapshot, probe| {
+            for (key, expected) in [
+                (DISPATCH_THREADS, not_supported),
+                (
+                    PIPELINE_MAX_THREADS,
+                    fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE,
+                ),
+            ] {
+                assert_eq!(
+                    cuda_capability_with_probe(snapshot, probe, key),
+                    expected,
+                    "{key:?}"
+                );
+                assert_eq!(cuda_query_level(snapshot, probe, key), expected.level);
+            }
+        });
+        for &key in THREAD_DISPATCH_KEYS {
+            assert!(find_row(&CUDA_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(CUDA_PROBE_TABLE.iter().all(|row| row.feature != key));
         }
     }
 

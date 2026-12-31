@@ -18,7 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 記録の時点の照らしと投入の門（1/4）
 
-`dispatch_ex` は、slot・定数・共有メモリを `check_dispatch_record` で照らし、通れば記録を記録先に積む。
+`dispatch_ex` は、slot・定数・共有メモリを `check_dispatch_record` で照らし、通れば記録を記録先に積む。照らす順の今の値は [cuda-dispatch-usage](cuda-dispatch-usage.md)。
 
 `check_dispatch_record` が返す値と試験:
 

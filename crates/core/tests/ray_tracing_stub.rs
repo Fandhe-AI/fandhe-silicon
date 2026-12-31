@@ -127,7 +127,7 @@ fn instances_point_at_blases_of_the_stub() {
     let first = stub.create_blas(false, || Ok(())).unwrap();
     let second = stub.create_blas(false, || Ok(())).unwrap();
     let second_id = second.__backend_id();
-    let mut instance = TlasInstance::new(&first);
+    let mut instance = TlasInstance::new(&first, [0.0; 12], 0, 0xff);
     instance.set_blas(&second);
     let mut tlas = stub.create_tlas(1, || Ok(())).unwrap();
     *tlas.get_mut_single(0).unwrap() = Some(instance);

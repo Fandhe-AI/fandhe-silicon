@@ -15,7 +15,7 @@ const ERR_TLAS_FLAGS: &str = "TLAS does not accept the transform or compaction f
 const ERR_PREFERENCES: &str = "fast trace and fast build flags cannot be combined";
 const ERR_UPDATE_NOT_ALLOWED: &str = "acceleration structure was not created to allow update";
 const ERR_NO_GEOMETRY: &str = "BLAS requires at least one geometry";
-const ERR_ZERO_COUNT: &str = "BLAS geometry counts must not be zero";
+pub(super) const ERR_ZERO_COUNT: &str = "BLAS geometry counts must not be zero";
 const ERR_NOT_TRIANGLES: &str = "BLAS triangle vertex or index count must be a multiple of 3";
 const ERR_VERTEX_RETURN_FORMAT: &str = "vertex return requires the float32x3 vertex format";
 const ERR_GEOMETRY_LIMIT: &str = "BLAS geometry count exceeds the limit";
@@ -325,7 +325,10 @@ fn check_flags(
     }
 }
 
-fn check_triangle_size(size: &BlasTriangleSize, vertex_return: bool) -> Result<(), ContractError> {
+pub(super) fn check_triangle_size(
+    size: &BlasTriangleSize,
+    vertex_return: bool,
+) -> Result<(), ContractError> {
     if size.vertex_count == 0 || triangle_corners(size) == 0 {
         return Err(invalid(ERR_ZERO_COUNT));
     }
@@ -348,7 +351,7 @@ fn sum_primitives(counts: impl IntoIterator<Item = u64>) -> Option<u64> {
     counts.into_iter().try_fold(0, u64::checked_add)
 }
 
-fn invalid(message: &str) -> ContractError {
+pub(super) fn invalid(message: &str) -> ContractError {
     ContractError::InvalidArgument(message.to_string())
 }
 

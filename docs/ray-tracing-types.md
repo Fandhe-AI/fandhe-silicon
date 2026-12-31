@@ -5,7 +5,7 @@
 | 項目 | 内容 |
 | ---- | ---- |
 | 実装 | `crates/core/src/ray_tracing.rs`・`crates/core/src/ray_tracing/compaction.rs` |
-| 公開のパス | `fandhe_silicon_core::ray_tracing::{BlasHandle, AccelerationStructureVertexFormat, Tlas, TlasInstance, BlasCompaction}` |
+| 公開のパス | `fandhe_silicon_core::ray_tracing::{BlasHandle, AccelerationStructureVertexFormat, Tlas, TlasInstance, BlasCompaction, check_tlas_instances}` |
 | feature の条件 | 条件なし |
 
 ## 型の動き
@@ -24,7 +24,13 @@
 
 頂点の形式の拡張の機能の鍵の定数 `FEATURE_EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS` は `crates/core/src/feature_key.rs` にある。
 
-- `TlasInstance` は BLAS の識別（世代・識別子・device の識別子）の写しを持ち、BLAS を所有しない。`new` で作り、`set_blas` で差し替える。`Clone`・`PartialEq` を持つ。
+- `TlasInstance` は BLAS の識別（世代・識別子・device の識別子）の写しと、公開の欄 `transform`（行優先の 3×4、`[f32; 12]`）・`custom_data`（`u32`）・`mask`（`u8`）を持ち、BLAS を所有しない。`Clone`・`PartialEq` を持つ。
+  - `new(blas, transform, custom_data, mask)` で作る。`set_blas` は BLAS の識別だけを差し替える。
+  - `new` は値を検査しない。照らすのは `check_tlas_instances(flags, instances, blas_flags)`。
+- `check_tlas_instances` は TLAS の作成のフラグと槽の並びを受け、空の槽を飛ばす。`blas_flags` は指す BLAS の作成のフラグを返す閉包で、その `Err` はそのまま返る。次のときは `ContractError::InvalidArgument`。`mask` は照らさない。
+  - `custom_data` が 24 ビットに収まらない。
+  - `transform` に有限でない値がある。
+  - `flags` が `ALLOW_RAY_HIT_VERTEX_RETURN` を含み、指す BLAS のフラグが含まない。
 - `Tlas` は識別と槽の並びを持ち、`Clone`・`Copy` を持たない。欄は非公開で、背後実装向けの `__backend_new` は空の槽を `max_instances` 個並べる。上限は呼ぶ側が先に照らす。槽の中身は照らさない。
 - `__backend_new` は槽を確保できないとき `ContractError::AllocationFailed` を返す。
 
@@ -55,7 +61,8 @@
 | `crates/core/src/ray_tracing.rs`（doctest） | handle の往復・構造体式と `clone` と渡した後の使用の拒否・`match` の網羅・関数の値の例・インスタンスと `Tlas` の使用例と拒否の例 |
 | `crates/core/tests/ray_tracing_handle_types.rs` | handle の 3 つの値・6 値の全部のバイト長・成分のバイト長・`is_extended` |
 | `crates/core/src/ray_tracing.rs`（単体試験） | 槽を確保できないときの `AllocationFailed` |
-| `crates/core/tests/ray_tracing_tlas_instances.rs` | インスタンスの識別・`Tlas` の識別・空の槽・4 つの操作の端と槽の数を超える位置と範囲・逆向きの範囲・書いた値の読み出し |
+| `crates/core/tests/ray_tracing_instance_checks.rs` | カスタムデータの端・変換の 12 か所の有限でない値・頂点の返却のフラグの組・空の槽・後ろのインスタンスの外れ・BLAS のフラグを引く閉包の `Err`・マスク |
+| `crates/core/tests/ray_tracing_tlas_instances.rs` | インスタンスの識別と欄の値・`set_blas` がほかの欄を変えないこと・`Tlas` の識別・空の槽・4 つの操作の端と槽の数を超える位置と範囲・逆向きの範囲・書いた値の読み出し |
 | `crates/core/src/ray_tracing/compaction.rs`（doctest） | 準備の使用例・`clone` の拒否 |
 | `crates/core/tests/ray_tracing_compaction.rs` | 4 つの状態の `begin`・断る条件と callback の戻り・大きさが 0 か無い `finish`・違う構築の `finish`・`cancel`・大きさの読み出し・操作の列の全部で callback がちょうど 1 回戻ること |
 
@@ -65,6 +72,7 @@
 cargo test -p fandhe-silicon-core --test ray_tracing_handle_types
 cargo test -p fandhe-silicon-core --test ray_tracing_tlas_instances
 cargo test -p fandhe-silicon-core --test ray_tracing_compaction
+cargo test -p fandhe-silicon-core --test ray_tracing_instance_checks
 cargo test -p fandhe-silicon-core --lib ray_tracing
 cargo test -p fandhe-silicon-core --doc ray_tracing
 make public-api-check
