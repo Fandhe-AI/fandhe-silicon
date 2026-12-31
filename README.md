@@ -121,6 +121,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/upper-completion-errors.md` | 上の層の完了の受け渡しの口の所在・動き・確かめ方（TASK-2397） |
 | `docs/upper-instance.md` | 上の層の instance の窓口と操作の口の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2389） |
 | `docs/upper-buffer.md` | 上の層のバッファの操作の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2391） |
+| `docs/upper-recording-ports.md` | 上の層の追加の記録の口の名前と試験の名前（TASK-2394） |
 | `docs/sha256-hash.md` | SHA-256 の関数（TASK-471）の所在・振る舞い・対応するテスト・確かめ方 |
 | `docs/decision-table.md` | 決定表の純関数と型（TASK-141・TASK-143）の所在・公開名・対応するテスト・確かめ方 |
 | `docs/decision-policy-mocks.md` | 決定表の出力を受ける 2 つの利用コードの模擬（TASK-219）の所在と、本リポの現状の事実・利用コードの模擬と device に触らない試験（1/3）・Metal の request の失敗と能力の問合せの結果を利用コードの模擬へ流す試験（2/3）・完了の条件の確かめ（3/3） |
