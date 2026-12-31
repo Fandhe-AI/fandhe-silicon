@@ -1,6 +1,6 @@
 //! GL の device を開くときに作る物と落とすときの片付け（TASK-2607・TASK-2608 のポインタ）、バッファの確保と解放（TASK-2646 のポインタ）。
 //! 束縛の組は子の `bind_groups`、テクスチャは子の `textures`、サンプラーは子の `samplers`、問合せの組は子の `query_sets`、
-//! 組ごとに共有するプログラムは子の `programs`、計算のパイプラインは子の `compute_pipelines`、dispatch の記録と実行は子の `compute_dispatch`、
+//! 組ごとに共有するプログラムは子の `programs`、計算のパイプラインは子の `compute_pipelines`、dispatch の記録と実行は子の `compute_dispatch`、間接の数の照らしは子の `indirect_dispatch`、
 //! 投入は子の `submission`、CPU 側のメモリは子の `readback` にある。
 //!
 //! どれも、context の順番を取っている間にだけ GL を呼ぶ。作った物は 1 回だけ消す。
@@ -14,7 +14,7 @@
 //! 対応付けの写しの読みと書き戻し（子の `map_copy`）は、順番を取ったままバッファの表の錠を持ち、その中で GL を呼ぶ。
 //! そこでロストへ移すことがある。
 
-// `unsafe` を持つ子は `compute_dispatch` だけ。`forbid` は子で外せないので `deny` にし、ほかの子は各自が `forbid` する。
+// `unsafe` を持つ子は `compute_dispatch` と `indirect_dispatch` だけ。`forbid` は子で外せないので `deny` にし、ほかの子は各自が `forbid` する。
 #![deny(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -29,6 +29,7 @@ mod compute_dispatch;
 mod compute_pipelines;
 mod compute_ranges;
 mod compute_shaders;
+mod indirect_dispatch;
 mod map_copy;
 mod map_ops;
 mod programs;
@@ -416,6 +417,8 @@ pub(super) struct GlDevice {
     programs: Mutex<Programs>,
     /// 計算のパイプラインの表。
     compute_pipelines: Mutex<ComputePipelines>,
+    /// 間接の dispatch の数を照らすプログラム。最初の間接の記録で作る。
+    indirect_check: Mutex<Option<indirect_dispatch::CheckProgram>>,
     query_sets: Mutex<QuerySets>,
     submissions: Mutex<Submissions>,
     /// `on_complete` で預かった通知先。
@@ -492,6 +495,7 @@ impl GlDevice {
             samplers: Mutex::default(),
             programs: Mutex::default(),
             compute_pipelines: Mutex::default(),
+            indirect_check: Mutex::default(),
             query_sets: Mutex::default(),
             submissions: Mutex::default(),
             callbacks: Mutex::default(),
@@ -839,6 +843,11 @@ impl Drop for GlDevice {
                 .unwrap_or_else(PoisonError::into_inner),
         );
         let submissions = mem::take(&mut *self.lock_submissions());
+        let indirect_check = self
+            .indirect_check
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         // 順番も印も無しに GL は呼べない。得られなければ、物は context が終わるまで残る。
         if let Ok(gl) = self.part.context.enter() {
             submissions.finish(&gl);
@@ -846,6 +855,9 @@ impl Drop for GlDevice {
             samplers.delete_all(&gl);
             query_sets.delete_all(&gl);
             programs.delete_all(&gl);
+            if let Some(check) = indirect_check {
+                check.delete(&gl);
+            }
             let doomed = buffers.doomed.into_iter().filter_map(|d| d.buffer.name);
             let live = buffers.live.into_values().filter_map(|buffer| buffer.name);
             for name in doomed.chain(live) {

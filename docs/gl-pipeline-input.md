@@ -111,6 +111,30 @@ storage block の番号は、配置の slot から `storage_numbers` が決め�
 barrier の旗は `declared_buffer_uses` の値から決まる（`backend_gl::transition::tests` の `declared_usages_become_the_bits_of_every_later_use`）。
 試験は模擬の GL を使い、本物の GL では dispatch していない。
 
+## 間接の dispatch を記録して実行する内側の関数
+
+記録は `compute_dispatch.rs` の `record_compute_dispatch_indirect`、引数のバッファの照らしと数を照らすシェーダーは `crates/contract/src/backend_gl/device/indirect_dispatch.rs` にある（TASK-2665 のポインタ）。呼ぶのは試験だけで、公開の `dispatch_indirect_ex` は `UnsupportedExtensionDefault` のまま。
+
+- 投入の中で、組み込みの計算のシェーダーが 3 つの数を基盤の 12 バイトのバッファへ写し、どれかが次元ごとの上限（`GL_MAX_COMPUTE_WORK_GROUP_COUNT`）を超えたら 3 つとも 0 にする。`glDispatchComputeIndirect` はそのバッファからだけ読む（呼び出しの条件は `gl.rs` の `dispatch_compute_indirect` の `# Safety`）
+- 照らしのプログラムは、最初の間接の記録で、記録の照らしがすべて通った後に作り、device が落ちるときに消す。作れなければ何も記録せず、次の記録で作り直す
+- 基盤のバッファは dispatch ごとに作り、同じ投入の中で消す
+
+| 事実 | 確かめ方（試験。`backend_gl::device::compute_dispatch::tests::indirect`） |
+| --- | --- |
+| 照らしのシェーダーを走らせてから利用者のプログラムを束縛し、`GL_COMMAND_BARRIER_BIT` の後に基盤のバッファから dispatch して消す。引数の範囲は 256 の整列に切り下げて束縛する | `an_indirect_dispatch_checks_the_counts_then_dispatches_from_the_copy` |
+| 使ったこと（引数のバッファを含む）、dispatch、束縛の barrier の順に記録する | `an_indirect_dispatch_records_the_uses_the_dispatch_and_the_barriers_of_the_bindings` |
+| 1 回の投入の 2 つの間接の dispatch は、照らしのプログラムを 1 つ使い、基盤のバッファを別に持つ | `two_indirect_dispatches_use_one_check_program_and_separate_copies` |
+| 引数のバッファが CPU 側のメモリなら `Unsupported`、別の device は `DeviceMismatch`、解放済み・用途に `INDIRECT` が無い・開始位置が 4 の倍数でないか 12 バイトが収まらないときは `InvalidArgument`。何も記録せず、GL を呼ばない | `each_indirect_record_check_refuses_without_a_command_or_a_gl_call` |
+| 間接の実行の能力が無ければ `Unsupported` | `an_indirect_dispatch_needs_the_indirect_execution_capability` |
+| 照らしのプログラムのコンパイル・リンク・uniform の位置・上限の引き出しの失敗は、何も記録せず、作った物を消す | `a_failure_to_create_the_check_program_records_nothing_and_is_retried` |
+| 基盤のバッファの確保・照らしの束縛・照らしの dispatch・barrier の後のエラーは、利用者の dispatch を呼ばず、基盤のバッファを消して、投入の失敗にする。名前を作れなければ device はロスト | `a_gl_error_on_the_way_skips_the_dispatch_and_deletes_the_copy`・`a_copy_that_cannot_be_created_loses_the_device_without_a_dispatch` |
+| 順番を取った後に照らしのプログラムが在れば、作らない。作った context と違う印では使わない | `filling_the_check_program_again_creates_nothing`・`the_check_program_is_not_used_on_another_context` |
+| device が落ちるとき、照らしのプログラムを消す | `dropping_the_device_deletes_the_check_program` |
+| 照らしのシェーダーは、GLES とデスクトップで版の行だけが違う | `the_check_shader_differs_only_in_the_version_lines_between_the_context_kinds` |
+| 公開の `dispatch_indirect_ex` は断る | `the_public_indirect_dispatch_is_still_refused` |
+
+上限を超える数で何も走らないことは、シェーダーが走らない模擬の GL では確かめられない。本物の EGL と GL を開く `backend_gl::device::indirect_dispatch::tests::counts_over_the_limit_run_nothing_on_a_real_context`（`#[ignore]`）で確かめる。この試験は CI では流さない。
+
 ## 計算の分の確かめ（TASK-2657 の 8/8）
 
 private spec 側の記録に従う（ポインタのみ）。
