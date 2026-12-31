@@ -5,10 +5,12 @@
 //! dispatch の記録はためず、呼び出しのたびに契約の `CommandQueue::dispatch_checked` へ渡す。
 
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::query_set::QuerySetOps;
 
 use crate::bind_group::BindGroup;
 use crate::encoder::{CommandEncoder, Recording};
 use crate::pipeline::ComputePipeline;
+use crate::query_set::QuerySet;
 
 /// `CommandEncoder::begin_compute_pass` で始めた compute のパス。契約の記録先を値で持つ。
 ///
@@ -73,6 +75,20 @@ impl<'d> ComputePass<'d> {
         }
     }
 
+    /// 契約の `write_timestamp` を 1 回呼び、結果を値のまま返す。
+    ///
+    /// # Errors
+    ///
+    /// 契約の操作が返した値。
+    pub fn write_timestamp(
+        &mut self,
+        query_sets: &dyn QuerySetOps,
+        set: &QuerySet,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        self.recording.write_timestamp(query_sets, set, index)
+    }
+
     /// パスを終え、記録先へ戻す。中の値を移すだけで、契約の操作は呼ばず、失敗しない。
     pub fn end(self) -> CommandEncoder<'d> {
         CommandEncoder::from_recording(self.recording)
@@ -116,6 +132,20 @@ impl<'d, 'p> ComputePassWithPipeline<'d, 'p> {
             pipeline: self.pipeline,
             bind_group,
         }
+    }
+
+    /// 契約の `write_timestamp` を 1 回呼び、結果を値のまま返す。
+    ///
+    /// # Errors
+    ///
+    /// 契約の操作が返した値。
+    pub fn write_timestamp(
+        &mut self,
+        query_sets: &dyn QuerySetOps,
+        set: &QuerySet,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        self.recording.write_timestamp(query_sets, set, index)
     }
 
     /// パスを終え、記録先へ戻す。中の値を移すだけで、契約の操作は呼ばず、失敗しない。
@@ -193,6 +223,20 @@ impl<'d, 'p, 'b> ComputePassReady<'d, 'p, 'b> {
             self.pipeline.threads_per_threadgroup,
             &self.pipeline.threadgroup_memory,
         )
+    }
+
+    /// 契約の `write_timestamp` を 1 回呼び、結果を値のまま返す。
+    ///
+    /// # Errors
+    ///
+    /// 契約の操作が返した値。
+    pub fn write_timestamp(
+        &mut self,
+        query_sets: &dyn QuerySetOps,
+        set: &QuerySet,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        self.recording.write_timestamp(query_sets, set, index)
     }
 
     /// パスを終え、記録先へ戻す。中の値を移すだけで、契約の操作は呼ばず、失敗しない。
