@@ -261,6 +261,8 @@ mod tests {
         );
         let mut view = device.lend_mapped_range_mut(&mut handle, 16, 8).unwrap();
         view.slice(0, 2).unwrap().copy_from_slice(&[1, 2]).unwrap();
+        // 1 バイトずつの書き口も、同じメモリへ届く。書かずに捨てた口のバイトは変わらない。
+        view.iter_mut().nth(3).unwrap().write(3);
         drop(view);
         let (result, calls) = fixture.during(|| device.unmap_buffer(&mut handle));
         assert_eq!(result, Ok(()));
@@ -274,7 +276,7 @@ mod tests {
                 Row::passes(MAP, "8 16 0x0052"),
                 Row::passes(
                     Call::Gl(GlCall::FlushMappedBufferRange),
-                    "0 16 [5, 5, 5, 5, 5, 5, 5, 5, 1, 2, 5, 5, 5, 5, 5, 5]",
+                    "0 16 [5, 5, 5, 5, 5, 5, 5, 5, 1, 2, 5, 3, 5, 5, 5, 5]",
                 ),
                 Row::passes(UNMAP, ""),
                 Row::passes(BIND, "0x8F36 0"),
