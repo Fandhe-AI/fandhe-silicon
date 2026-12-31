@@ -169,6 +169,24 @@ fn the_largest_index_restarts_a_strip() {
     assert_eq!(drawn(&target), ["#######.", "#####..."]);
 }
 
+// REND-121, REND-122
+#[test]
+fn the_largest_32_bit_index_restarts_a_triangle_strip() {
+    let mut triangles = state(PrimitiveTopology::TriangleStrip);
+    triangles.strip_index_format = Some(IndexFormat::Uint32);
+    triangles.cull_mode = Some(Face::Back);
+    let mut target = inputs((8, 2), triangles, &ZIGZAG);
+    target.indices = Some(RasterIndices::Uint32(&[0, 1, 2, 3, 0xFFFF_FFFF, 2, 3, 4]));
+    assert_eq!(drawn(&target), ["#######.", "#####..."]);
+    // 32 bit の 0xFFFF は区切りではなく、0xFFFF 番の頂点を指す。
+    let mut vertices = vec![[0.0, 0.0]; 0x1_0000];
+    vertices[..ZIGZAG.len()].copy_from_slice(&ZIGZAG);
+    vertices[0xFFFF] = ZIGZAG[2];
+    let mut target = inputs((8, 2), triangles, &vertices);
+    target.indices = Some(RasterIndices::Uint32(&[0, 1, 0xFFFF, 3]));
+    assert_eq!(drawn(&target), ["####....", "####...."]);
+}
+
 // REND-123, REND-124
 #[test]
 fn the_winding_and_the_cull_mode_choose_the_triangles() {
