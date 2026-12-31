@@ -38,6 +38,9 @@ fn allocate(
 }
 
 /// 解放は印の完了の後なので、同期してから回収の点を通す。下位の解放の失敗は context の記録にだけ残るので、それも照らす。
+///
+/// memory pool の無い device では、再利用の一覧にあるバッファの解放が先に記録を取り出すので、ホストの解放の失敗がここまで
+/// 残らないことがある。だから、解放のたびにも照らす（`free`）。
 fn settle(d: &CudaDevice) {
     d.stream.synchronize().expect("synchronize");
     d.release_cached_memory().expect("release");
@@ -160,19 +163,27 @@ fn an_allocation_past_a_page_is_used_to_its_last_byte() {
     }
 }
 
-/// context に前の失敗の記録が残り、context を結んでいないスレッドで落としても、解放は通り、前の記録も残る。
+/// context に前の失敗の記録が残り、context を結んでいないスレッドで落としても、context を結んでから解放し、前の記録も残る。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn a_drop_after_an_earlier_failure_frees_the_memory_and_keeps_the_record() {
+    use cudarc::driver::result::ctx::get_current;
     use cudarc::driver::sys::CUresult::CUDA_ERROR_NOT_FOUND;
     let d = open();
     let memory = host_memory::allocate_uninit(&d.stream, 4096, false).expect("allocate");
     let context = d.stream.context();
     let earlier = DriverError(CUDA_ERROR_NOT_FOUND);
     context.record_err::<()>(Err(earlier));
-    std::thread::scope(|scope| {
-        scope.spawn(move || drop(memory)).join().expect("drop");
+    let bound = std::thread::scope(|scope| {
+        let dropped = scope.spawn(move || {
+            let before = get_current().expect("context before").is_some();
+            drop(memory);
+            (before, get_current().expect("context after").is_some())
+        });
+        dropped.join().expect("drop")
     });
+    // 落とす前は結ばれておらず、同期が結ぶ。
+    assert_eq!(bound, (false, true));
     // 解放が失敗していれば、記録はその失敗に替わっている。
     assert_eq!(context.check_err(), Err(earlier));
     settle(&d);

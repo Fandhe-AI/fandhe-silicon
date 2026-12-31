@@ -14,11 +14,13 @@ use cudarc::driver::{
 
 /// ページロックしたホストの確保 1 つ。落とすと、`event` の同期を 1 回試してから解放する。
 ///
-/// 同期が失敗しても解放は行い、失敗は context の記録に残す。前の失敗の記録が context に残っていても同期は飛ばさず、
-/// その記録は同期の後に戻す。
+/// 同期が失敗しても解放は行い、失敗は context の記録に残す。同期を始める前から context に残っていた
+/// 記録では同期を飛ばさず、その記録は同期の後に戻す。記録を取り出してから同期するまでの間に別のスレッドが記録した失敗では、
+/// 同期は待たずに失敗しうる。
 ///
-/// `event` が知るのは、この module の view を通した転送だけで、番地を渡したカーネルの終わりは知らない。落とすのは、stream に
-/// 積んだ印の完了か同期を確かめた後に限る（`CudaDevice::settle_retiring`・`release_native`）。
+/// `event` が知るのは、この module の view を通した転送だけで、番地を渡したカーネルの終わりは知らない。device に載せた確保を
+/// 落とすのは、stream に積んだ印の完了か同期を確かめた後に限る（`CudaDevice::settle_retiring`・`release_native` と、device の
+/// `Drop`）。確保の途中の失敗では、GPU に番地を渡す前に `pinned` だけを落とす（`allocate_uninit`）。
 pub(super) struct HostMemory {
     pinned: PinnedHostSlice<u8>,
     /// `pinned` の先頭を指す device の番地。0 でない。ここから `pinned` の長さの分が確保の全体に当たることは、
@@ -107,10 +109,12 @@ impl Drop for HostMemory {
         // `pinned` の `Drop` が待つのは自分の event だけなので、転送を記録した `event` はここで待つ。
         let context = self.event.context();
         // 前の失敗の記録が残っていると、cudarc の同期は context をこのスレッドに結ばず、待たずに失敗を返す。先に取り出す。
+        // 取り出した後に別のスレッドが記録した失敗は防げない。
         let earlier = context.check_err();
         let synced = self.event.synchronize();
-        // 取り出した記録を戻す。同期も失敗したら、cudarc の記録と同じく新しい方を残す。この後の `pinned` の `Drop` は、
-        // 上の同期が結んだ context で解放する。
+        // 取り出した記録を戻す。同期も失敗したら、cudarc の記録と同じく新しい方を残す。上の同期が context を結べたときは、
+        // この後の `pinned` の `Drop` はその context で解放する。結べなかったときは解放が失敗しうる。固定したメモリが
+        // 残りうるが、落とす前に GPU の仕事の終わりを確かめてあるので、使用中の解放にはならない。
         context.record_err(earlier);
         context.record_err(synced);
     }
