@@ -1580,7 +1580,9 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
         PIPELINE_CACHE_HIT_REQUIRED, PIPELINE_COMPILED_BYTES, PIPELINE_CREATION_REPORT,
         PIPELINE_FROM_IDENTIFIER,
     };
-    use fandhe_silicon_core::thread_dispatch_key::{DISPATCH_THREADS, PIPELINE_MAX_THREADS};
+    use fandhe_silicon_core::thread_dispatch_key::{
+        DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE, PIPELINE_MAX_THREADS,
+    };
 
     match feature {
         PIPELINE_MAX_THREADS => Some(fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE),
@@ -1588,7 +1590,10 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
         | PIPELINE_FROM_IDENTIFIER
         | SHADER_LOG
         | PIPELINE_SHADER_VALIDATION => Some(preset_unsupported(UnsupportedReason::NoApi)),
-        PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES | DISPATCH_THREADS => {
+        PIPELINE_CREATION_REPORT
+        | PIPELINE_COMPILED_BYTES
+        | DISPATCH_THREADS
+        | DISPATCH_THREADS_NON_MULTIPLE => {
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         }
         _ => None,
@@ -34531,12 +34536,17 @@ mod preset_query_tests {
     #[test]
     fn the_thread_dispatch_keys_answer_the_same_for_every_capture_and_probe() {
         use fandhe_silicon_core::thread_dispatch_key::{
-            DISPATCH_THREADS, PIPELINE_MAX_THREADS, THREAD_DISPATCH_KEYS,
+            DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE, PIPELINE_MAX_THREADS,
+            THREAD_DISPATCH_KEYS,
         };
 
         assert_eq!(
             THREAD_DISPATCH_KEYS,
-            [DISPATCH_THREADS, PIPELINE_MAX_THREADS]
+            [
+                DISPATCH_THREADS,
+                PIPELINE_MAX_THREADS,
+                DISPATCH_THREADS_NON_MULTIPLE
+            ]
         );
         let not_supported = CapabilityQuery {
             level: CapabilityLevel::Unsupported,
@@ -34546,6 +34556,7 @@ mod preset_query_tests {
         for_every_capture_and_probe(|snapshot, probe| {
             for (key, expected) in [
                 (DISPATCH_THREADS, not_supported),
+                (DISPATCH_THREADS_NON_MULTIPLE, not_supported),
                 (
                     PIPELINE_MAX_THREADS,
                     fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE,
