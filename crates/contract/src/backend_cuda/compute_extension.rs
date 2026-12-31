@@ -6,7 +6,9 @@
 use std::ffi::c_char;
 
 use cudarc::driver::sys::{CUlaunchAttribute, CUlaunchAttributeID, CUlaunchAttributeValue};
-use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery, FeatureId};
+use fandhe_silicon_core::capability::{
+    CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+};
 use fandhe_silicon_core::capability_requirement::satisfies;
 use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
 use fandhe_silicon_core::compute_extension::{
@@ -18,16 +20,17 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::launch_attributes::{
     LaunchAttributes, check_cluster_size, check_cooperative_groups,
 };
+use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery};
 
 use super::{BACKEND, MIN_COMPUTE_CAPABILITY, backend_failure, runtime_decided};
 
 /// 1 ブロックの共有メモリの上限（バイト）。静的な分と動的な分の合計に当たる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SharedMemoryLimits {
-    /// 宣言しないパイプラインの上限。
+    /// 宣言しないか、0 バイトを宣言したパイプラインの上限。
     pub(super) default_bytes: u64,
-    /// 上限を宣言したパイプラインの上限。
-    pub(super) opt_in_bytes: u64,
+    /// 1 バイト以上の上限を宣言したパイプラインの上限。読み取りに失敗したか、値が使えないときは `None`。
+    pub(super) opt_in_bytes: Option<u64>,
 }
 
 /// 拡張の答えの材料。`open_device` が device を作るときに 1 回だけ読む。
@@ -35,27 +38,44 @@ pub(super) struct SharedMemoryLimits {
 pub(super) struct ExtensionSnapshot {
     /// device の compute capability（major, minor）。
     pub(super) compute_capability: (i32, i32),
-    /// 共有メモリの上限。読み取りに失敗したか、値が使えないときは `None`。
-    pub(super) shared_memory: Option<SharedMemoryLimits>,
+    /// 共有メモリの上限。
+    pub(super) shared_memory: SharedMemoryLimits,
 }
 
-/// 2 つの属性の値を写す。どちらかの読み取りの失敗、0 以下、宣言の上限が既定の上限より小さい組は `None`。
-pub(super) fn shared_memory_limits_of<E>(
+/// 1 グループの共有メモリの上限の鍵の答え。値は、宣言しないパイプラインの照らしに使う既定の上限。
+pub(super) fn storage_size_limit_of(limits: SharedMemoryLimits) -> LimitValueQuery {
+    LimitValueQuery::with_value(
+        CapabilityLevel::S2,
+        Some(CapabilityEvidence::RuntimeApi),
+        LimitValue::Integer(limits.default_bytes),
+    )
+    .unwrap_or(LimitValueQuery::capture_failed())
+}
+
+/// 2 つの属性の値を写す。既定の上限を読めないか 0 以下なら `DeviceUnavailable`。
+///
+/// 宣言つきの上限は、読めないか 0 以下か既定の上限より小さければ `None` にし、作成は失敗させない。
+pub(super) fn read_shared_memory_limits<E: std::fmt::Debug>(
     default_bytes: Result<i32, E>,
     opt_in_bytes: Result<i32, E>,
-) -> Option<SharedMemoryLimits> {
-    let positive = |value: Result<i32, E>| u64::try_from(value.ok()?).ok().filter(|v| *v > 0);
-    let limits = SharedMemoryLimits {
-        default_bytes: positive(default_bytes)?,
-        opt_in_bytes: positive(opt_in_bytes)?,
-    };
-    (limits.opt_in_bytes >= limits.default_bytes).then_some(limits)
+) -> Result<SharedMemoryLimits, ContractError> {
+    const NAME: &str = "CudaContext::attribute(MAX_SHARED_MEMORY_PER_BLOCK)";
+    let positive = |value: i32| u64::try_from(value).ok().filter(|v| *v > 0);
+    let read =
+        default_bytes.map_err(|e| ContractError::DeviceUnavailable(format!("{NAME}: {e:?}")))?;
+    let default_bytes = positive(read)
+        .ok_or_else(|| ContractError::DeviceUnavailable(format!("{NAME}: invalid value {read}")))?;
+    let opt_in_bytes = opt_in_bytes.ok().and_then(positive);
+    Ok(SharedMemoryLimits {
+        default_bytes,
+        opt_in_bytes: opt_in_bytes.filter(|v| *v >= default_bytes),
+    })
 }
 
 /// 拡張の表の行の規則。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExtensionRule {
-    /// 宣言した上限が既定の上限より大きければ使える。上限を読めていなければ `S0`。
+    /// 宣言した上限が既定の上限より大きければ使える。宣言つきの上限を読めていなければ `S0`。
     SharedMemoryOptIn,
     /// compute capability がこの値以上なら使える。
     MinComputeCapability { major: i32, minor: i32 },
@@ -113,8 +133,8 @@ pub(super) fn extension_query(
         return Some(runtime_decided(false));
     }
     Some(match row.rule {
-        ExtensionRule::SharedMemoryOptIn => match snapshot.shared_memory {
-            Some(limits) => runtime_decided(limits.opt_in_bytes > limits.default_bytes),
+        ExtensionRule::SharedMemoryOptIn => match snapshot.shared_memory.opt_in_bytes {
+            Some(bytes) => runtime_decided(bytes > snapshot.shared_memory.default_bytes),
             None => CapabilityQuery {
                 level: CapabilityLevel::S0,
                 unsupported_reason: None,
@@ -136,9 +156,9 @@ pub(super) fn is_usable(snapshot: &ExtensionSnapshot, feature: FeatureId) -> boo
 pub(super) fn extension_values(snapshot: &ExtensionSnapshot) -> ComputeExtensionValues {
     let mut values = ComputeExtensionValues::new();
     if is_usable(snapshot, DYNAMIC_SHARED_MEMORY_OPT_IN)
-        && let Some(limits) = snapshot.shared_memory
+        && let Some(bytes) = snapshot.shared_memory.opt_in_bytes
     {
-        values = values.with_max_opt_in_dynamic_shared_memory_bytes(limits.opt_in_bytes);
+        values = values.with_max_opt_in_dynamic_shared_memory_bytes(bytes);
     }
     let mut kinds = LaunchAttributeKinds::empty();
     if is_usable(snapshot, WORKGROUP_CLUSTER) {
@@ -212,45 +232,85 @@ pub(super) fn driver_attributes(attributes: &LaunchAttributes) -> Vec<CUlaunchAt
         .collect()
 }
 
-/// パイプラインが 1 回の dispatch で受ける、動的な共有メモリの上限（バイト）。
+/// パイプラインが 1 回の dispatch で受ける、動的な共有メモリの上限。作成のときに決め、記録の時点に照らす。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DynamicMemoryLimit {
+    /// この長さ（バイト）まで受ける。
+    Bytes(u64),
+    /// 関数が静的に使う量を読めていない。動的な共有メモリを求めない dispatch だけを受ける。
+    Unread,
+    /// 関数が静的に使う量だけで、既定の上限を超える。どの dispatch も受けない。
+    StaticOver { static_bytes: u64, limit: u64 },
+}
+
+/// パイプラインの動的な共有メモリの上限を決める。
 ///
-/// `static_bytes` は関数が静的に使う量の読み取りの結果で、上限からその分を引く。宣言がなければ既定の上限から決め、上限か
-/// 静的な量を読めていなければ `None`（照らさずに driver に任せる。作成は失敗させない）。ただし、読み取りの失敗が `DeviceLost`
-/// なら、宣言が無くてもそのまま返す。宣言があれば、静的な量の読み取りの失敗はそのまま返し、宣言が上限を超えれば `InvalidArgument`。
+/// `static_bytes` は関数が静的に使う量の読み取りの結果で、1 ブロックの上限からその分を引く。1 バイト以上の宣言は宣言つきの上限に
+/// 照らし、残りを超えれば `InvalidArgument`。宣言が無いときと 0 バイトの宣言は、関数の属性を設定しないので既定の上限に照らし、
+/// 静的な量だけで超えても作成は失敗させず、記録の時点に断る値を返す。
+///
+/// 静的な量の読み取りの失敗は、宣言があればそのまま返す。宣言が無ければ、`DeviceLost` のほかは記録の時点に照らす値にする。
 pub(super) fn dynamic_memory_limit(
     declared: Option<u64>,
     static_bytes: Result<i32, ContractError>,
-    limits: Option<SharedMemoryLimits>,
-) -> Result<Option<u64>, ContractError> {
+    limits: SharedMemoryLimits,
+) -> Result<DynamicMemoryLimit, ContractError> {
     let static_bytes = static_bytes.and_then(|bytes| {
         u64::try_from(bytes).map_err(|e| backend_failure("cuFuncGetAttribute", e))
     });
-    let Some(declared) = declared else {
-        let fixed = match static_bytes {
-            Err(lost @ ContractError::DeviceLost { .. }) => return Err(lost),
-            other => other.ok(),
-        };
-        let known = limits.zip(fixed);
-        return Ok(known.map(|(l, fixed)| l.default_bytes.saturating_sub(fixed)));
+    let static_bytes = match (declared, static_bytes) {
+        (None, Err(lost @ ContractError::DeviceLost { .. })) => return Err(lost),
+        (None, Err(_)) => return Ok(DynamicMemoryLimit::Unread),
+        (_, read) => read?,
     };
-    let static_bytes = static_bytes?;
-    let max = limits.map_or(0, |l| l.opt_in_bytes.saturating_sub(static_bytes));
+    let Some(declared) = declared.filter(|bytes| *bytes > 0) else {
+        let limit = limits.default_bytes;
+        return Ok(match limit.checked_sub(static_bytes) {
+            Some(rest) => DynamicMemoryLimit::Bytes(declared.unwrap_or(rest)),
+            None => DynamicMemoryLimit::StaticOver {
+                static_bytes,
+                limit,
+            },
+        });
+    };
+    let max = limits
+        .opt_in_bytes
+        .map_or(0, |bytes| bytes.saturating_sub(static_bytes));
     if declared > max {
         return Err(ContractError::InvalidArgument(format!(
             "create_pipeline_with_group_memory: {declared} bytes of dynamic group memory exceed the limit of {max}"
         )));
     }
-    Ok(Some(declared))
+    Ok(DynamicMemoryLimit::Bytes(declared))
 }
 
-/// dispatch が渡す動的な共有メモリの合計を、パイプラインの上限に照らす。
-pub(super) fn check_dynamic_memory(bytes: u32, limit: Option<u64>) -> Result<(), ContractError> {
-    match limit {
-        Some(limit) if u64::from(bytes) > limit => Err(ContractError::InvalidArgument(format!(
-            "dispatch_ex: threadgroup memory total of {bytes} bytes exceeds the pipeline limit of {limit}"
-        ))),
-        _ => Ok(()),
-    }
+/// dispatch が渡す動的な共有メモリの合計を、パイプラインの上限に照らす。拒否は `InvalidArgument`。
+///
+/// 静的な量だけで上限を超えるパイプラインは、`bytes` が 0 でも断る。
+pub(super) fn check_dynamic_memory(
+    bytes: u32,
+    limit: DynamicMemoryLimit,
+) -> Result<(), ContractError> {
+    let detail = match limit {
+        DynamicMemoryLimit::Bytes(limit) if u64::from(bytes) > limit => {
+            format!(
+                "threadgroup memory total of {bytes} bytes exceeds the pipeline limit of {limit}"
+            )
+        }
+        DynamicMemoryLimit::Unread if bytes > 0 => format!(
+            "threadgroup memory total of {bytes} bytes cannot be checked because the static usage could not be read"
+        ),
+        DynamicMemoryLimit::StaticOver {
+            static_bytes,
+            limit,
+        } => format!(
+            "the kernel uses {static_bytes} bytes of static threadgroup memory, over the limit of {limit}"
+        ),
+        DynamicMemoryLimit::Bytes(_) | DynamicMemoryLimit::Unread => return Ok(()),
+    };
+    Err(ContractError::InvalidArgument(format!(
+        "dispatch_ex: {detail}"
+    )))
 }
 
 /// `value`（`max_threads_per_block` の読み値）を `device_limit` で頭打ちにして返す。
@@ -324,10 +384,15 @@ mod tests {
     const KIB: u64 = 1024;
     const LIMITS: SharedMemoryLimits = SharedMemoryLimits {
         default_bytes: 48 * KIB,
-        opt_in_bytes: 227 * KIB,
+        opt_in_bytes: Some(227 * KIB),
+    };
+    /// 宣言つきの上限を読めなかった device の値。
+    const DEFAULT_ONLY: SharedMemoryLimits = SharedMemoryLimits {
+        opt_in_bytes: None,
+        ..LIMITS
     };
 
-    fn snapshot(cc: (i32, i32), shared_memory: Option<SharedMemoryLimits>) -> ExtensionSnapshot {
+    fn snapshot(cc: (i32, i32), shared_memory: SharedMemoryLimits) -> ExtensionSnapshot {
         ExtensionSnapshot {
             compute_capability: cc,
             shared_memory,
@@ -347,37 +412,49 @@ mod tests {
         matches!(result, Err(ContractError::InvalidArgument(_)))
     }
 
+    // TASK-2064 のポインタ。
     #[test]
-    fn shared_memory_limits_need_two_positive_ordered_values() {
-        let read = |a: Result<i32, ()>, b| shared_memory_limits_of(a, b);
-        assert_eq!(read(Ok(49_152), Ok(232_448)), Some(LIMITS));
-        assert!(read(Ok(49_152), Ok(49_152)).is_some());
-        for (a, b) in [
-            (Err(()), Ok(232_448)),
-            (Ok(49_152), Err(())),
-            (Ok(0), Ok(232_448)),
-            (Ok(-1), Ok(232_448)),
-            (Ok(49_152), Ok(0)),
-            (Ok(49_152), Ok(-1)),
-            (Ok(49_152), Ok(49_151)),
+    fn a_bad_default_limit_is_refused_and_a_bad_opt_in_limit_is_dropped() {
+        let read = |a: Result<i32, &str>, b| read_shared_memory_limits(a, b);
+        assert_eq!(read(Ok(49_152), Ok(232_448)), Ok(LIMITS));
+        let same = SharedMemoryLimits {
+            opt_in_bytes: Some(LIMITS.default_bytes),
+            ..LIMITS
+        };
+        assert_eq!(read(Ok(49_152), Ok(49_152)), Ok(same));
+        for opt_in in [Err("x"), Ok(0), Ok(-1), Ok(i32::MIN), Ok(49_151)] {
+            assert_eq!(read(Ok(49_152), opt_in), Ok(DEFAULT_ONLY), "{opt_in:?}");
+        }
+        for (default, detail) in [
+            (Err("x"), "\"x\""),
+            (Ok(0), "invalid value 0"),
+            (Ok(-1), "invalid value -1"),
         ] {
-            assert_eq!(read(a, b), None, "{a:?} {b:?}");
+            for opt_in in [Ok(232_448), Err("y")] {
+                assert_eq!(
+                    read(default, opt_in),
+                    Err(ContractError::DeviceUnavailable(format!(
+                        "CudaContext::attribute(MAX_SHARED_MEMORY_PER_BLOCK): {detail}"
+                    ))),
+                    "{default:?} {opt_in:?}"
+                );
+            }
         }
     }
 
     #[test]
     fn the_opt_in_row_follows_the_two_limits() {
         let same = SharedMemoryLimits {
-            opt_in_bytes: LIMITS.default_bytes,
+            opt_in_bytes: Some(LIMITS.default_bytes),
             ..LIMITS
         };
         for (cc, limits, level) in [
-            ((9, 0), Some(LIMITS), CapabilityLevel::S2),
-            ((7, 5), Some(LIMITS), CapabilityLevel::S2),
-            ((9, 0), Some(same), CapabilityLevel::Unsupported),
-            ((9, 0), None, CapabilityLevel::S0),
-            ((7, 4), Some(LIMITS), CapabilityLevel::Unsupported),
-            ((7, 4), None, CapabilityLevel::Unsupported),
+            ((9, 0), LIMITS, CapabilityLevel::S2),
+            ((7, 5), LIMITS, CapabilityLevel::S2),
+            ((9, 0), same, CapabilityLevel::Unsupported),
+            ((9, 0), DEFAULT_ONLY, CapabilityLevel::S0),
+            ((7, 4), LIMITS, CapabilityLevel::Unsupported),
+            ((7, 4), DEFAULT_ONLY, CapabilityLevel::Unsupported),
         ] {
             let snapshot = snapshot(cc, limits);
             assert_eq!(
@@ -388,7 +465,7 @@ mod tests {
             // 値を持つのは、行が使えるときだけ。
             assert_eq!(
                 extension_values(&snapshot).max_opt_in_dynamic_shared_memory_bytes(),
-                (level == CapabilityLevel::S2).then_some(LIMITS.opt_in_bytes),
+                LIMITS.opt_in_bytes.filter(|_| level == CapabilityLevel::S2),
                 "{cc:?} {limits:?}"
             );
         }
@@ -396,7 +473,7 @@ mod tests {
 
     #[test]
     fn keys_without_a_row_are_left_to_the_feature_table() {
-        let snapshot = snapshot((99, 9), Some(LIMITS));
+        let snapshot = snapshot((99, 9), LIMITS);
         let mut rows = 0;
         for &key in COMPUTE_EXTENSION_KEYS {
             match extension_query(&snapshot, key) {
@@ -412,50 +489,128 @@ mod tests {
 
     #[test]
     fn the_pipeline_limit_leaves_room_for_the_static_bytes() {
+        use DynamicMemoryLimit::{Bytes, StaticOver, Unread};
         const K: i32 = 1024;
-        let limit = |declared, fixed| dynamic_memory_limit(declared, Ok(fixed), Some(LIMITS));
-        assert_eq!(limit(None, 0).unwrap(), Some(48 * KIB));
-        assert_eq!(limit(None, K).unwrap(), Some(47 * KIB));
-        assert_eq!(limit(None, 49 * K).unwrap(), Some(0));
+        let limit = |declared, fixed| dynamic_memory_limit(declared, Ok(fixed), LIMITS);
+        assert_eq!(limit(None, 0).unwrap(), Bytes(48 * KIB));
+        assert_eq!(limit(None, K).unwrap(), Bytes(47 * KIB));
+        assert_eq!(limit(None, 48 * K).unwrap(), Bytes(0));
+        // 静的な量だけで既定の上限を超えるときは 0 と区別する。0 バイトの宣言は、宣言が無いときと同じ上限に照らす。
+        let over = |static_bytes| StaticOver {
+            static_bytes,
+            limit: 48 * KIB,
+        };
+        assert_eq!(limit(Some(0), 48 * K).unwrap(), Bytes(0));
+        for declared in [None, Some(0)] {
+            assert_eq!(limit(declared, 48 * K + 1).unwrap(), over(48 * KIB + 1));
+            assert_eq!(limit(declared, 227 * K).unwrap(), over(227 * KIB));
+        }
+        // 1 バイト以上の宣言は、静的な量が既定の上限を超えていても、宣言つきの上限の残りまで受ける。
+        assert_eq!(limit(Some(1), 48 * K + 1).unwrap(), Bytes(1));
+        assert_eq!(limit(Some(1), 227 * K - 1).unwrap(), Bytes(1));
+        assert!(is_invalid(limit(Some(1), 227 * K)));
         // 宣言は、既定の上限より小さくても、そのまま上限になる。
         for declared in [0, 1, 48 * KIB, 227 * KIB] {
-            assert_eq!(limit(Some(declared), 0).unwrap(), Some(declared));
+            assert_eq!(limit(Some(declared), 0).unwrap(), Bytes(declared));
         }
-        assert_eq!(limit(Some(226 * KIB), K).unwrap(), Some(226 * KIB));
+        assert_eq!(limit(Some(226 * KIB), K).unwrap(), Bytes(226 * KIB));
         assert!(is_invalid(limit(Some(226 * KIB + 1), K)));
         assert!(is_invalid(limit(Some(227 * KIB + 1), 0)));
         assert!(is_invalid(limit(Some(u64::MAX), 0)));
         assert!(is_invalid(limit(Some(1), 228 * K)));
-        // 上限を読めていない device では、宣言なしは照らさず、宣言は受けない。
-        assert_eq!(dynamic_memory_limit(None, Ok(0), None).unwrap(), None);
-        assert!(is_invalid(dynamic_memory_limit(Some(1), Ok(0), None)));
+        // 宣言つきの上限を読めていない device では、1 バイト以上の宣言を受けない。宣言なしは変わらない。
+        let default_only = |declared| dynamic_memory_limit(declared, Ok(0), DEFAULT_ONLY);
+        assert_eq!(default_only(None), Ok(Bytes(48 * KIB)));
+        assert!(is_invalid(default_only(Some(1))));
         // 静的な量を読めないとき、宣言なしの作成は通り、宣言つきの作成は読み取りの失敗を返す。
         let failure = backend_failure("cuFuncGetAttribute", "x");
-        let unread = |declared| dynamic_memory_limit(declared, Err(failure.clone()), Some(LIMITS));
-        assert_eq!(unread(None), Ok(None));
+        let unread = |declared| dynamic_memory_limit(declared, Err(failure.clone()), LIMITS);
+        assert_eq!(unread(None), Ok(Unread));
         assert_eq!(unread(Some(0)), Err(failure.clone()));
-        // device のロストは、宣言が無くても、上限を読めていなくても、作成の失敗として返す。
+        // device のロストは、宣言が無くても、作成の失敗として返す。
         let lost = ContractError::DeviceLost { generation: 7 };
-        for (declared, limits) in [(None, Some(LIMITS)), (None, None), (Some(0), Some(LIMITS))] {
+        for declared in [None, Some(0), Some(1)] {
             assert_eq!(
-                dynamic_memory_limit(declared, Err(lost.clone()), limits),
+                dynamic_memory_limit(declared, Err(lost.clone()), LIMITS),
                 Err(lost.clone())
             );
         }
-        assert_eq!(limit(None, -1), Ok(None));
+        assert_eq!(limit(None, -1), Ok(Unread));
         assert!(matches!(
             limit(Some(0), -1),
             Err(ContractError::BackendFailure { .. })
         ));
     }
 
+    // TASK-2064 のポインタ。
+    /// 鍵の答えと記録の照らしの境は同じ値になる。
+    #[test]
+    fn the_answered_storage_size_is_the_boundary_of_the_dispatch_check() {
+        for default_bytes in [4, 16 * KIB, 48 * KIB] {
+            let limits = SharedMemoryLimits {
+                default_bytes,
+                ..LIMITS
+            };
+            let Some(LimitValue::Integer(answered)) = storage_size_limit_of(limits).value() else {
+                panic!("no value for {default_bytes}");
+            };
+            let most = u32::try_from(answered).unwrap();
+            let check = |bytes, fixed| {
+                check_dynamic_memory(
+                    bytes,
+                    dynamic_memory_limit(None, Ok(fixed), limits).unwrap(),
+                )
+            };
+            // 動的な分だけ、静的な分だけ、両方の合計の境。
+            assert_eq!(check(most, 0), Ok(()));
+            assert!(is_invalid(check(most + 1, 0)));
+            let fixed = i32::try_from(most).unwrap();
+            assert_eq!(check(0, fixed), Ok(()));
+            assert!(is_invalid(check(0, fixed + 1)));
+            assert_eq!(check(most - 1, 1), Ok(()));
+            assert!(is_invalid(check(most, 1)));
+        }
+    }
+
     #[test]
     fn a_dispatch_must_stay_within_the_pipeline_limit() {
-        assert_eq!(check_dynamic_memory(49_152, Some(49_152)), Ok(()));
-        assert_eq!(check_dynamic_memory(u32::MAX, None), Ok(()));
-        assert_eq!(check_dynamic_memory(0, Some(0)), Ok(()));
-        assert!(is_invalid(check_dynamic_memory(49_153, Some(49_152))));
-        assert!(is_invalid(check_dynamic_memory(1, Some(0))));
+        use DynamicMemoryLimit::Bytes;
+        assert_eq!(check_dynamic_memory(49_152, Bytes(49_152)), Ok(()));
+        assert_eq!(check_dynamic_memory(0, Bytes(0)), Ok(()));
+        assert!(is_invalid(check_dynamic_memory(49_153, Bytes(49_152))));
+        assert!(is_invalid(check_dynamic_memory(1, Bytes(0))));
+    }
+
+    // TASK-2064 のポインタ。
+    #[test]
+    fn an_unread_limit_accepts_only_a_dispatch_without_dynamic_memory() {
+        assert_eq!(check_dynamic_memory(0, DynamicMemoryLimit::Unread), Ok(()));
+        for bytes in [1, 4, u32::MAX] {
+            assert_eq!(
+                check_dynamic_memory(bytes, DynamicMemoryLimit::Unread),
+                Err(ContractError::InvalidArgument(format!(
+                    "dispatch_ex: threadgroup memory total of {bytes} bytes cannot be checked because the static usage could not be read"
+                )))
+            );
+        }
+    }
+
+    // TASK-2064 のポインタ。
+    #[test]
+    fn static_memory_over_the_limit_rejects_every_dispatch() {
+        let over = DynamicMemoryLimit::StaticOver {
+            static_bytes: 49_153,
+            limit: 49_152,
+        };
+        for bytes in [0, 1, u32::MAX] {
+            assert_eq!(
+                check_dynamic_memory(bytes, over),
+                Err(ContractError::InvalidArgument(
+                    "dispatch_ex: the kernel uses 49153 bytes of static threadgroup memory, over the limit of 49152"
+                        .into()
+                ))
+            );
+        }
     }
 
     #[test]
@@ -599,7 +754,7 @@ mod tests {
             ((10, 0), true, true),
             ((12, 1), true, true),
         ] {
-            let snapshot = snapshot(cc, None);
+            let snapshot = snapshot(cc, DEFAULT_ONLY);
             let answer = |usable| Some(runtime_decided(usable));
             assert_eq!(
                 extension_query(&snapshot, WORKGROUP_CLUSTER),
@@ -634,7 +789,7 @@ mod tests {
             ((9, 0), true, true),
             ((12, 1), true, true),
         ] {
-            let snapshot = snapshot(cc, None);
+            let snapshot = snapshot(cc, DEFAULT_ONLY);
             for (key, usable) in [
                 (ASYNC_MEMORY_BARRIER, barrier),
                 (ASYNC_MEMORY_COPY, copy_and_store),
@@ -655,7 +810,7 @@ mod tests {
     /// 受ける種類の集合は、cluster の大きさのほかを含まない。
     #[test]
     fn no_other_kind_is_accepted() {
-        let kinds = extension_values(&snapshot((99, 9), Some(LIMITS))).launch_attribute_kinds();
+        let kinds = extension_values(&snapshot((99, 9), LIMITS)).launch_attribute_kinds();
         assert_eq!(
             kinds.iter().collect::<Vec<_>>(),
             [LaunchAttributeKind::ClusterSize]

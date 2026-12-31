@@ -309,7 +309,7 @@ use fandhe_silicon_core::surface_extension_key::{
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
-use fandhe_silicon_core::value_key::ValueKey;
+use fandhe_silicon_core::value_key::{LIMIT_MAX_COMPUTE_WORKGROUP_STORAGE_SIZE, ValueKey};
 use fandhe_silicon_core::wgsl::{
     ValidatedCompute, check_entry_point_name, compile_diagnostics_for_slots,
     validate_compute_for_slots,
@@ -892,11 +892,15 @@ fn map_offset_alignment_of(mappable: CapabilityQuery) -> LimitValueQuery {
 /// `mappable` は、同じ device の `FEATURE_MAPPABLE_PRIMARY_BUFFERS` の値を返す。その値が要る鍵のときだけ呼ぶ。
 fn listed_limit_of(
     limits: &WorkgroupLimits,
+    shared_memory: compute_extension::SharedMemoryLimits,
     mappable: impl FnOnce() -> CapabilityQuery,
     key: ValueKey,
 ) -> Option<LimitValueQuery> {
     if key == XLIMIT_MIN_MAP_OFFSET_ALIGNMENT {
         return Some(map_offset_alignment_of(mappable()));
+    }
+    if key == LIMIT_MAX_COMPUTE_WORKGROUP_STORAGE_SIZE {
+        return Some(compute_extension::storage_size_limit_of(shared_memory));
     }
     workgroup_limit_of(limits, key).or_else(|| residency_limit_of(key))
 }
@@ -1108,6 +1112,11 @@ fn open_device_with(
                 _ => Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Z,
             })
         })?;
+        // 宣言つきの上限の読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
+        let shared_memory = compute_extension::read_shared_memory_limits(
+            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
+            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN),
+        )?;
         let nvrtc_version = nvrtc();
         // 読み取りの失敗は device の作成を失敗させず、その機能の値だけを `S0` にする。
         let can_map_host_memory =
@@ -1128,11 +1137,6 @@ fn open_device_with(
         // 読めなければ、`Unified` の置き場の確保を `BackendFailure` にする。
         let managed_memory = flag_of(ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY).ok());
         let concurrent_managed_access = flag_of(concurrent_access);
-        // 読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
-        let shared_memory = compute_extension::shared_memory_limits_of(
-            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
-            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN),
-        );
         #[cfg(feature = "ext-interop")]
         let physical_gpu_id = read_physical_gpu_id(|| ctx.uuid().map(|u| u.bytes))?;
         let stream = ctx.new_stream().map_err(|e| {
@@ -5916,8 +5920,8 @@ struct PipelineEntry {
     origin: PipelineOrigin,
     /// `Wgsl` から作ったものだけ `Some`。投入の記録で照らす。
     wgsl: Option<WgslKernelFacts>,
-    /// 1 回の dispatch が渡せる動的な共有メモリの上限（バイト）。`None` なら照らさない。
-    dynamic_memory_limit: Option<u64>,
+    /// 1 回の dispatch が渡せる動的な共有メモリの上限。
+    dynamic_memory_limit: compute_extension::DynamicMemoryLimit,
     /// 作成の時に読んだ、1 グループの最大のスレッド数。
     max_threads: u32,
 }
@@ -9513,7 +9517,8 @@ impl CudaDevice {
         let feature = FEATURE_MAPPABLE_PRIMARY_BUFFERS;
         let mappable =
             || cuda_capability_with_probe(&self.capabilities, self.probe.as_ref(), feature);
-        listed_limit_of(&self.workgroup_limits, mappable, key)
+        let shared_memory = self.extensions.shared_memory;
+        listed_limit_of(&self.workgroup_limits, shared_memory, mappable, key)
     }
 }
 
@@ -11160,7 +11165,7 @@ impl CudaDevice {
         &self,
         function: &CudaFunction,
         declared: Option<u64>,
-    ) -> Result<Option<u64>, ContractError> {
+    ) -> Result<compute_extension::DynamicMemoryLimit, ContractError> {
         const OP: &str = "cuFuncSetAttribute";
         let limit = compute_extension::dynamic_memory_limit(
             declared,
@@ -11278,7 +11283,7 @@ impl CudaDevice {
     /// `Wgsl` から作ったパイプラインだけスレッド数・共有メモリ・束縛の整列と大きさ（`check_dispatch_record`・`check_wgsl_dispatch`）、
     /// 1 グループのスレッド数の積とパイプラインの最大（`check_threads_per_group`）、
     /// 1 グループの大きさの 0 と device の上限（`check_threadgroup_size`）、
-    /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`）、最後にパイプラインの印が持つ能力の要求の当て直し
+    /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`。静的な量を読めていないパイプラインと、静的な量だけで既定の上限を超えるパイプラインも照らす）、最後にパイプラインの印が持つ能力の要求の当て直し
     /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
     /// `size` がバッファを指すときは、その存在（device・世代・表・大きさ）を束縛の存在の後に、用途（`INDIRECT`）を束縛の用途の後に照らし、
     /// グループの数は読まずに記録する。属性の組が空でなければ、最後に属性の値をパイプラインの値に照らし、組の写しを記録に持たせる。
@@ -12554,10 +12559,19 @@ mod tests {
             invocations: 11,
             size: [12, 13, 14],
         };
+        let shared = super::compute_extension::SharedMemoryLimits {
+            default_bytes: 1,
+            opt_in_bytes: None,
+        };
         let answer = |cc, map| {
             let mappable = cuda_capability_of(&snapshot(cc, map), FEATURE_MAPPABLE_PRIMARY_BUFFERS);
-            let q = listed_limit_of(&limits, || mappable, XLIMIT_MIN_MAP_OFFSET_ALIGNMENT)
-                .expect("an answered key");
+            let q = listed_limit_of(
+                &limits,
+                shared,
+                || mappable,
+                XLIMIT_MIN_MAP_OFFSET_ALIGNMENT,
+            )
+            .expect("an answered key");
             assert_eq!(q.query(), mappable, "{cc:?} {map:?}");
             q
         };
@@ -28573,12 +28587,16 @@ mod residency_tests {
             invocations: 1024,
             size: [1024, 1024, 64],
         };
+        let shared = super::compute_extension::SharedMemoryLimits {
+            default_bytes: 1,
+            opt_in_bytes: None,
+        };
         let unread = || -> CapabilityQuery { panic!("the mapping support is not needed") };
         for key in [
             XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE,
             XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER,
         ] {
-            let q = listed_limit_of(&limits, unread, key).expect("an answered key");
+            let q = listed_limit_of(&limits, shared, unread, key).expect("an answered key");
             assert_eq!(q.level(), CapabilityLevel::Unsupported, "{key:?}");
             assert_eq!(q.unsupported_reason(), Some(UnsupportedReason::NoApi));
             assert_eq!(q.evidence(), None);
@@ -28586,7 +28604,10 @@ mod residency_tests {
             assert_ne!(q, LimitValueQuery::capture_failed());
             assert_ne!(q, UNLISTED_LIMIT_VALUE_QUERY);
         }
-        assert_eq!(listed_limit_of(&limits, unread, XLIMIT_MAX_FENCES), None);
+        assert_eq!(
+            listed_limit_of(&limits, shared, unread, XLIMIT_MAX_FENCES),
+            None
+        );
     }
 
     /// 捕捉した値だけから答える、device の代わり。
@@ -33963,17 +33984,10 @@ mod capability_list_tests {
     fn extension_keys_without_support_have_no_extension_row() {
         use super::compute_extension::{ExtensionSnapshot, SharedMemoryLimits, extension_query};
 
-        let limits = [
-            None,
-            Some(SharedMemoryLimits {
-                default_bytes: 49_152,
-                opt_in_bytes: 101_376,
-            }),
-            Some(SharedMemoryLimits {
-                default_bytes: 49_152,
-                opt_in_bytes: 49_152,
-            }),
-        ];
+        let limits = [None, Some(101_376), Some(49_152)].map(|opt_in_bytes| SharedMemoryLimits {
+            default_bytes: 49_152,
+            opt_in_bytes,
+        });
         for snapshot in snapshots() {
             for shared_memory in limits {
                 let extension = ExtensionSnapshot {
@@ -34082,7 +34096,7 @@ mod capability_list_device_tests {
         assert_eq!(limits.max_texture_size, 0);
     }
 
-    /// 4 つの鍵の値が、同じ context から属性を直に読み直した値と等しい。値を 1 行で標準出力に出す。
+    /// 4 つの鍵と共有メモリの上限の鍵の値が、同じ context から属性を直に読み直した値と等しい。値を 1 行で標準出力に出す。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn workgroup_limits_follow_an_independent_query() {
@@ -34113,6 +34127,10 @@ mod capability_list_device_tests {
             (
                 LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_Z,
                 Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Z,
+            ),
+            (
+                LIMIT_MAX_COMPUTE_WORKGROUP_STORAGE_SIZE,
+                Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK,
             ),
         ];
         let native = pairs.map(|(key, attr)| (key, ctx.attribute(attr).expect("attribute")));
@@ -37955,6 +37973,33 @@ mod workgroup_limit_tests {
         assert_eq!(rest.len(), 53);
         for key in rest {
             assert_eq!(workgroup_limit_of(&limits, key), None, "{key:?}");
+        }
+    }
+
+    // TASK-2064 のポインタ。
+    /// 共有メモリの上限の鍵は、宣言つきの上限を読めたかによらず、既定の上限を返す。
+    #[test]
+    fn the_storage_size_key_always_answers_the_default_limit() {
+        let limits = WorkgroupLimits {
+            invocations: 11,
+            size: [12, 13, 14],
+        };
+        for opt_in_bytes in [Some(16), None] {
+            let shared = super::compute_extension::SharedMemoryLimits {
+                default_bytes: 15,
+                opt_in_bytes,
+            };
+            let unread = || -> CapabilityQuery { panic!("the mapping support is not needed") };
+            let q = listed_limit_of(
+                &limits,
+                shared,
+                unread,
+                LIMIT_MAX_COMPUTE_WORKGROUP_STORAGE_SIZE,
+            )
+            .expect("an answered key");
+            assert_eq!(q.value(), Some(LimitValue::Integer(15)));
+            assert_eq!(q.level(), CapabilityLevel::S2);
+            assert_eq!(q.evidence(), Some(CapabilityEvidence::RuntimeApi));
         }
     }
 

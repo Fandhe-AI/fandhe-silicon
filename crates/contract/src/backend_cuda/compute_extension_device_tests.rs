@@ -49,37 +49,37 @@ fn record(
     )
 }
 
-/// 上限いっぱいを宣言したパイプラインは走り、宣言を 4 バイト超える dispatch は記録の前に断られる。
-/// 宣言しないパイプラインは既定の上限まで走り、4 バイト超えると断られる。
+/// 上限いっぱいを宣言したパイプラインは走り、宣言を 1 バイトか 4 バイト超える dispatch は記録の前に断られる。
+/// 宣言しないパイプラインは既定の上限まで走り、同じだけ超えると断られる。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn a_declared_pipeline_uses_the_opt_in_memory_and_others_stop_at_the_default() {
     let d = device();
-    let limits = d.extensions.shared_memory.expect("shared memory limits");
+    let limits = d.extensions.shared_memory;
+    let opt_in_bytes = limits.opt_in_bytes.expect("opt-in limit");
     let query = d.query_ex(DYNAMIC_SHARED_MEMORY_OPT_IN);
     assert_eq!(query, runtime_decided(true));
     assert_eq!(
         d.compute_extension_values()
             .max_opt_in_dynamic_shared_memory_bytes(),
-        Some(limits.opt_in_bytes)
+        limits.opt_in_bytes
     );
     let layout = BindingLayout::new(vec![0, 1]);
     let plain = d.create_pipeline(input(), &layout).expect("pipeline");
     let declared = d
-        .create_pipeline_with_group_memory(input(), &layout, &[], limits.opt_in_bytes)
+        .create_pipeline_with_group_memory(input(), &layout, &[], opt_in_bytes)
         .expect("declared pipeline");
-    for (pipeline, max) in [
-        (&plain, limits.default_bytes),
-        (&declared, limits.opt_in_bytes),
-    ] {
+    for (pipeline, max) in [(&plain, limits.default_bytes), (&declared, opt_in_bytes)] {
         let max = u32::try_from(max).expect("limit");
         let usage = BufferUsage::STORAGE | BufferUsage::DOWNLOAD;
         let out = d.allocate(8, usage).expect("buffer");
         let mut encoder = d.create_encoder();
-        assert!(matches!(
-            record(&d, &mut encoder, pipeline, &out, max + 4),
-            Err(ContractError::InvalidArgument(_))
-        ));
+        for over in [max + 1, max + 4] {
+            assert!(matches!(
+                record(&d, &mut encoder, pipeline, &out, over),
+                Err(ContractError::InvalidArgument(_))
+            ));
+        }
         record(&d, &mut encoder, pipeline, &out, max).expect("record");
         d.submit(encoder, &[]).expect("submit");
         let expected: Vec<u8> = [42_u32, 43].iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -87,18 +87,118 @@ fn a_declared_pipeline_uses_the_opt_in_memory_and_others_stop_at_the_default() {
     }
 }
 
+// TASK-2064
+/// 静的な量を読めなかったパイプラインは、動的な共有メモリを求める dispatch を断り、求めない dispatch は記録する。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn an_unread_limit_rejects_dynamic_memory_before_recording() {
+    use cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE;
+
+    let d = device();
+    // この名前の最初の読みは、関数が静的に使う量。
+    d.injection
+        .arm("cuFuncGetAttribute", CUDA_ERROR_INVALID_VALUE);
+    let pipeline = d
+        .create_pipeline(input(), &BindingLayout::new(vec![0, 1]))
+        .expect("pipeline");
+    let out = d.allocate(8, BufferUsage::STORAGE).expect("buffer");
+    let mut encoder = d.create_encoder();
+    let id = encoder.__backend_id();
+    let got = record(&d, &mut encoder, &pipeline, &out, 4);
+    let Err(ContractError::InvalidArgument(message)) = got else {
+        panic!("{got:?}");
+    };
+    assert!(message.contains("could not be read"), "{message}");
+    assert_eq!(d.open.lock()[&id].len(), 0);
+    assert_eq!(record(&d, &mut encoder, &pipeline, &out, 0), Ok(()));
+    assert_eq!(d.open.lock()[&id].len(), 1);
+}
+
+/// `bytes` バイトの静的な共有メモリの先頭と末尾の語に書き、和を出力に置く CUDA C。`bytes` は 4 の倍数。
+fn static_memory_source(bytes: u64) -> String {
+    let words = bytes / 4;
+    format!(
+        "extern \"C\" __global__ void ends(unsigned int* out) {{ \
+        __shared__ unsigned int s[{words}]; volatile unsigned int* v = s; \
+        if (threadIdx.x == 0) {{ v[0] = 40u; v[{words} - 1] = 2u; out[0] = v[0] + v[{words} - 1]; }} }}"
+    )
+}
+
+// TASK-2064
+/// 静的な量が既定の上限ちょうどのカーネルは走り、4 バイト超えるカーネルは、宣言が無くても 0 バイトの宣言でも記録の前に断られる。
+/// 超えるカーネルの作成を driver が断る device では、記録まで進まないことを出力の 1 行に出す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn static_memory_over_the_default_limit_is_rejected_before_recording() {
+    let d = device();
+    let default_bytes = d.extensions.shared_memory.default_bytes;
+    let layout = BindingLayout::new(vec![0]);
+    let usage = BufferUsage::STORAGE | BufferUsage::DOWNLOAD;
+    let out = d.allocate(4, usage).expect("buffer");
+    let create = |bytes, declared| {
+        let source = static_memory_source(bytes);
+        let input = PipelineInput::CudaC {
+            source: &source,
+            entry_point: "ends",
+        };
+        match declared {
+            None => d.create_pipeline(input, &layout),
+            Some(max) => d.create_pipeline_with_group_memory(input, &layout, &[], max),
+        }
+    };
+    let mut encoder = d.create_encoder();
+    let id = encoder.__backend_id();
+    let mut run = |pipeline: &PipelineHandle| {
+        d.dispatch_ex(
+            &mut encoder,
+            pipeline,
+            &[Binding::new(0, &out, 0)],
+            &[],
+            [1, 1, 1],
+            [1, 1, 1],
+            &[],
+        )
+    };
+    for declared in [None, Some(0)] {
+        match create(default_bytes + 4, declared) {
+            Ok(pipeline) => {
+                let got = run(&pipeline);
+                let Err(ContractError::InvalidArgument(message)) = got else {
+                    panic!("{declared:?} {got:?}");
+                };
+                assert!(message.contains("static threadgroup memory"), "{message}");
+                assert_eq!(d.open.lock()[&id].len(), 0);
+                println!("static memory over the limit ({declared:?}): rejected when recording");
+            }
+            Err(e) => {
+                println!(
+                    "static memory over the limit ({declared:?}): rejected at creation: {e:?}"
+                );
+            }
+        }
+    }
+    let exact = create(default_bytes, None).expect("exactly the limit");
+    assert_eq!(run(&exact), Ok(()));
+    d.submit(encoder, &[]).expect("submit");
+    assert_eq!(
+        d.download_blocking(&out, 0, 4).expect("download"),
+        42_u32.to_le_bytes()
+    );
+}
+
 /// device の上限を超える宣言は、NVRTC を呼ぶ前に断られる。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn a_declaration_above_the_device_limit_is_rejected_before_compiling() {
     let d = device();
-    let limits = d.extensions.shared_memory.expect("shared memory limits");
+    let opt_in_bytes = d.extensions.shared_memory.opt_in_bytes;
+    let opt_in_bytes = opt_in_bytes.expect("opt-in limit");
     let before = d.nvrtc_calls.load(Ordering::SeqCst);
     let made = d.create_pipeline_with_group_memory(
         input(),
         &BindingLayout::new(vec![0, 1]),
         &[],
-        limits.opt_in_bytes + 1,
+        opt_in_bytes + 1,
     );
     assert!(matches!(made, Err(ContractError::InvalidArgument(_))));
     assert_eq!(d.nvrtc_calls.load(Ordering::SeqCst), before);
@@ -843,6 +943,99 @@ fn a_threadgroup_outside_the_device_limits_is_rejected_on_every_path() {
             assert_eq!(got, Ok(()));
         }
         assert_eq!(count(), 3);
+    });
+}
+
+// TASK-2064
+/// 共有メモリの合計の超過、静的な量を読めていないこと、静的な量の超過を、4 つの操作とも `InvalidArgument` で断り、記録が増えない。
+/// 上限ちょうどの合計は、4 つとも記録される。後の 2 つは、作った後のパイプラインの上限を書き換えて作る。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn shared_memory_outside_the_limits_is_rejected_on_every_path() {
+    use compute_extension::DynamicMemoryLimit;
+
+    within(|| {
+        let d = device();
+        let pipeline = d
+            .create_pipeline(input(), &BindingLayout::new(vec![0, 1]))
+            .expect("pipeline");
+        let max = u32::try_from(d.extensions.shared_memory.default_bytes).expect("limit");
+        let set_limit = |limit| {
+            let mut pipelines = d
+                .pipelines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = pipelines.map.get_mut(&pipeline.__backend_id());
+            entry.expect("pipeline entry").dynamic_memory_limit = limit;
+        };
+        let out = d.allocate(8, BufferUsage::STORAGE).expect("buffer");
+        let groups = d
+            .allocate(12, BufferUsage::INDIRECT | BufferUsage::UPLOAD)
+            .expect("indirect buffer");
+        let mut encoder = d.create_encoder();
+        let id = encoder.__backend_id();
+        let count = || d.open.lock()[&id].len();
+        let mut record = |memory: &[u32]| {
+            let memory: Vec<_> = memory
+                .iter()
+                .map(|bytes| ThreadgroupMemory::new(0, *bytes))
+                .collect();
+            let bindings = [Binding::new(0, &out, 0)];
+            let words = 1_u32.to_le_bytes();
+            let consts = [ConstantBinding::new(1, &words)];
+            let (dims, threads) = ([2, 1, 1], [4, 1, 1]);
+            let e = &mut encoder;
+            [
+                d.dispatch_ex(e, &pipeline, &bindings, &consts, dims, threads, &memory),
+                d.dispatch_threads_ex(
+                    e,
+                    &pipeline,
+                    &bindings,
+                    &consts,
+                    [8, 1, 1],
+                    threads,
+                    &memory,
+                ),
+                d.dispatch_indirect_ex(
+                    e, &pipeline, &bindings, &consts, &groups, 0, threads, &memory,
+                ),
+                d.dispatch_with_attributes(
+                    e,
+                    &pipeline,
+                    &bindings,
+                    &consts,
+                    dims,
+                    threads,
+                    &memory,
+                    &LaunchAttributes::new(),
+                ),
+            ]
+        };
+        let within_limit = DynamicMemoryLimit::Bytes(u64::from(max));
+        let static_over = DynamicMemoryLimit::StaticOver {
+            static_bytes: u64::from(max) + 1,
+            limit: u64::from(max),
+        };
+        let exceeded = format!("exceeds the pipeline limit of {max}");
+        for (limit, memory, expected) in [
+            (within_limit, &[max, 1][..], exceeded.as_str()),
+            (DynamicMemoryLimit::Unread, &[1], "could not be read"),
+            (static_over, &[], "static threadgroup memory"),
+        ] {
+            set_limit(limit);
+            for got in record(memory) {
+                let Err(ContractError::InvalidArgument(message)) = got else {
+                    panic!("{limit:?} {got:?}");
+                };
+                assert!(message.contains(expected), "{message}");
+            }
+            assert_eq!(count(), 0, "{limit:?}");
+        }
+        set_limit(within_limit);
+        for got in record(&[max - 1, 1]) {
+            assert_eq!(got, Ok(()));
+        }
+        assert_eq!(count(), 4);
     });
 }
 

@@ -37,7 +37,7 @@ private spec 側の記録に従う（ポインタのみ）。spec の本文は�
 | 8 | slot・空の定数・共有メモリ（`check_dispatch_record`） | `InvalidArgument` |
 | 9 | 1 グループのスレッド数の積とパイプラインの最大（`check_threads_per_group`） | `InvalidArgument` |
 | 10 | 1 グループの大きさの 0・device の軸ごとの上限・積の上限（`check_threadgroup_size`） | `InvalidArgument` |
-| 11 | 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`） | `InvalidArgument` |
+| 11 | 共有メモリの合計とパイプラインの上限、静的な量と既定の上限（`check_dynamic_memory`） | `InvalidArgument` |
 | 12 | 能力の要求 | `CapabilityInsufficient` |
 
 ## device に触らない試験

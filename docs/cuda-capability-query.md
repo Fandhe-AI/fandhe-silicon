@@ -263,6 +263,15 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | `request` が断る条件 | 4 つの属性のどれかが読めないか 0 以下のとき、属性の名前を入れた `DeviceUnavailable` | 同上 |
 | device の要る試験 | `workgroup_limits_follow_an_independent_query`（`#[ignore]`、`requires a CUDA device`）を足した | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda --lib workgroup_limits_follow_an_independent_query -- --ignored --nocapture` |
 
+## 今の値の補い（TASK-2064）
+
+記録時点の表と既存の節は書き換えない。以下は、共有メモリの上限の値の鍵の答えを足した後の今の値（照らしとの関係は [launch-attributes](launch-attributes.md)）。
+
+| 鍵 | 前の値 → 今の値 | 測ったコマンド |
+| -- | --------------- | -------------- |
+| `limit:max_compute_workgroup_storage_size`（`query_value`・`query_ex`・`query`） | `UNLISTED_LIMIT_VALUE_QUERY`（`query`・`query_ex` は `UnknownFeature`） → `S2`・`RuntimeApi`・属性 `CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK` の値 | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib storage_size` |
+| `request` が断る条件 | この属性を読めないか 0 以下のときも、属性の名前を入れた `DeviceUnavailable` | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib a_bad_default_limit` |
+
 ## 今の値の補い（TASK-1826）
 
 記録時点の表と既存の節は書き換えない。以下は、常駐の 6 つの鍵の答えを足した後の今の値（[cuda-residency](cuda-residency.md)）。

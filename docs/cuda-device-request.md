@@ -42,6 +42,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | メモリ操作でドライバを呼ぶ閉包の中の panic | `BackendFailure`（panic の内容は載せない） | `a_panic_in_the_memory_guard_is_backend_failure` |
 | GPU の名前・compute capability・メモリの大きさの読み取りの失敗 | `DeviceUnavailable` | `attribute_failures_are_device_unavailable` |
 | grid の各軸の上限の読み取りの失敗・負の値 | `DeviceUnavailable` | `grid_dims_come_from_attributes_and_reject_failures` |
+| 1 グループの共有メモリの既定の上限の読み取りの失敗・0 以下の値 | `DeviceUnavailable` | `a_bad_default_limit_is_refused_and_a_bad_opt_in_limit_is_dropped` |
 
 - 読み取りに成功したときの `adapter_name` は `<名前> (cuda compute_capability=<major>.<minor>)` の形
 - `limits().max_dispatch_dims` は、読み取った各軸の上限の値
