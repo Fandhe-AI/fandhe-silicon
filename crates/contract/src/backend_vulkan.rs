@@ -8435,32 +8435,57 @@ mod tests {
         }
     }
 
+    /// 捕捉の値を固定して `query_ex` を委ねる、device に触らない口。
+    struct Captured(Option<CapabilitySnapshot>);
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0; 3],
+        max_texture_size: 0,
+    };
+
+    impl Capabilities for Captured {
+        fn query(&self, f: FeatureId) -> CapabilityLevel {
+            self.query_ex(f).level
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+            vulkan_capability_of(self.0.as_ref(), f)
+        }
+    }
+
+    // TASK-2070 のポインタ。
+    /// subgroup の幅の指定の照らしは、捕捉が無いときも `CapabilityInsufficient` で、`actual` は問合せの答えと同じ。
+    #[test]
+    fn the_subgroup_size_request_is_short_for_every_capture() {
+        use fandhe_silicon_core::compute_extension::SUBGROUP_SIZE_CONTROL;
+
+        for (i, s) in snapshots().into_iter().enumerate() {
+            let caps = Captured(s);
+            assert_eq!(
+                fandhe_silicon_core::launch_attributes::check_subgroup_size_control(&caps),
+                Err(ContractError::CapabilityInsufficient {
+                    feature: SUBGROUP_SIZE_CONTROL,
+                    required: CapabilityLevel::S1,
+                    actual: CapabilityLevel::Unsupported,
+                }),
+                "#{i}"
+            );
+            assert_eq!(
+                caps.query_ex(SUBGROUP_SIZE_CONTROL).level,
+                CapabilityLevel::Unsupported,
+                "#{i}"
+            );
+        }
+    }
+
     // TASK-155 のポインタ。
     #[cfg(feature = "test-support")]
     #[test]
     fn webgpu_ports_pass_the_common_check() {
         use fandhe_silicon_core::capability_rule::check_webgpu_ports;
-
-        /// 捕捉の値を固定して `query_ex` を委ねる、device に触らない口。
-        struct Captured(Option<CapabilitySnapshot>);
-
-        static LIMITS: LimitsTable = LimitsTable {
-            max_buffer_bytes: 0,
-            max_dispatch_dims: [0; 3],
-            max_texture_size: 0,
-        };
-
-        impl Capabilities for Captured {
-            fn query(&self, f: FeatureId) -> CapabilityLevel {
-                self.query_ex(f).level
-            }
-            fn limits(&self) -> &LimitsTable {
-                &LIMITS
-            }
-            fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
-                vulkan_capability_of(self.0.as_ref(), f)
-            }
-        }
 
         for (i, s) in webgpu_port_captures().into_iter().enumerate() {
             assert_eq!(check_webgpu_ports(&Captured(s)), Ok(()), "#{i}");

@@ -42,6 +42,13 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 - 失敗の配達の層は、幅を変えずに中へ渡し、失敗を 1 回だけ写す。`STRICT_WEBGPU_COMPLIANCE` の device では、中を呼ばずに `Unsupported`
 - 検査の層は、中の `ComputeOps` をそのまま返す
 - 記録の行の欄は `slots`・`requirements`・`subgroup_size`
+- Metal・Vulkan・CUDA は、ロストの照らしの後、入力・束縛の配置・要求・幅の値を読まずに `CapabilityInsufficient`（鍵は `cap:SUBGROUP_SIZE_CONTROL`、`required` は `S1`、`actual` は `Unsupported`）を返す。コンパイルもせず、パイプラインの表も変えない
+
+| 試験 | device | 照らすこと |
+| ---- | ------ | ---------- |
+| `the_subgroup_size_request_is_short_for_every_capture`（3 つの背後実装に 1 本ずつ） | 触らない | 能力のどの捕捉でも `CapabilityInsufficient` で、`actual` が問合せの段階と同じ |
+| `the_loss_and_the_capability_are_checked_before_anything_else`（`crates/contract/tests/subgroup_size_refusal_order.rs`） | 触らない | 3 つの本体が、ロスト、能力の順に照らし、ほかの文を挟まない |
+| `a_subgroup_size_compiles_nothing`（Metal）・`a_subgroup_size_leaves_the_table_unchanged`（Vulkan）・`a_subgroup_size_compiles_nothing_and_leaves_the_table_unchanged`（CUDA） | 要る | 幅の 4 つの値と、通る入力・通らない入力のどれでも同じ返しで、表とコンパイルの回数（Vulkan は表だけ）が変わらない |
 
 ## 包む型
 
@@ -119,6 +126,22 @@ device を使わない試験は `crates/contract/src/backend_cuda.rs` の `capab
 | `requiring_an_extension_key_without_support_is_insufficient` | `S2` の要求の返し |
 | `the_compute_extension_keys_answer_on_a_device`（`crates/contract/tests/backend_cuda_dispatch_threads.rs`） | 開いた device の問合せの答え。device が要るので `#[ignore]` |
 
+### カーネルの本文と鍵
+
+CUDA C・PTX の作成は、本文から能力の要求を作らない。能力に照らすのは、作る操作の引数で渡した要求と宣言だけ。WGSL は、検証と変換が受け付ける範囲で決まる。
+
+| 書き方・渡し方 | CUDA での返し | 試験 |
+| -------------- | ------------- | ---- |
+| WGSL の compute の入口点で導関数（`dpdx` など 9 つ）を呼ぶ | `ArtifactRejected`（`wgsl`） | `derivatives_and_clock_calls_are_rejected_before_the_translation` |
+| WGSL で、宣言していない `clock`・`clock64` を呼ぶ | 同上 | 同上 |
+| WGSL の入口点が `var<workgroup>` を使う | `ArtifactRejected`（`wgsl-translate`） | `a_used_workgroup_variable_is_rejected_by_the_translation` |
+| WGSL から作ったパイプラインの dispatch に `threadgroup_memory` を渡す | `InvalidArgument` | `a_wgsl_dispatch_needs_the_declared_workgroup_size` |
+| CUDA C・PTX の本文で時刻のカウンター（`clock64()`・`%clock64`）を読む | コンパイルの前の照らし（入力の種類・`slots`・要求）では断らず、要求も付かない | `native_sources_that_read_the_clock_are_accepted_without_a_requirement`。コンパイルと読み込みは `native_kernels_that_read_the_clock_are_created`（device が要る） |
+| CUDA C の `extern __shared__` の配列の大きさを dispatch で決める | `threadgroup_memory` の合計がパイプラインの上限までなら通る | `a_declared_pipeline_uses_the_opt_in_memory_and_others_stop_at_the_default`（device が要る） |
+| MSL・SPIR-V・DXIL を渡す | `ArtifactRejected`（`unsupported-input`） | `unsupported_inputs_name_the_variant_and_the_accepted_inputs` |
+
+試験はどれも `crates/contract/src/backend_cuda.rs` と `backend_cuda/compute_extension_device_tests.rs` にある。
+
 ## 確かめ方
 
 ```sh
@@ -127,8 +150,13 @@ cargo test -p fandhe-silicon-core --doc -- launch_attributes::
 cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward --test scoped_device_strict --test validation_layer_forward
 cargo test -p fandhe-silicon-contract --features backend-metal --test launch_attributes_without_support -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test launch_attributes_without_support -- --ignored
+cargo test -p fandhe-silicon-contract --test subgroup_size_refusal_order
+cargo test -p fandhe-silicon-contract --features backend-metal,backend-vulkan,backend-cuda --lib the_subgroup_size_request_is_short_for_every_capture
+cargo test -p fandhe-silicon-contract --features backend-metal --lib a_subgroup_size_compiles_nothing -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib a_subgroup_size_leaves_the_table_unchanged -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension
 cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda::capability_list_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::wgsl_input_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension_device_tests -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --test backend_cuda_dispatch_threads -- --ignored
 ```

@@ -1,12 +1,14 @@
 //! 共有メモリの上限の宣言・起動の属性・非同期の命令・スレッドの総数の dispatch の、device の要る試験
 //! （TASK-2066・TASK-2067・TASK-2070 のポインタ）。
 
+use super::entry_precheck_device_tests::own_header;
 use super::wgsl_dispatch_device_tests::{read_words, within, words};
-use super::wgsl_input_tests::LimitCaps;
+use super::wgsl_input_tests::{CLOCK_CUDA_C, LimitCaps, value_ptx};
 use super::*;
 use fandhe_silicon_core::compute_extension::{
     ASYNC_MEMORY_BARRIER, ASYNC_MEMORY_CLUSTER_STORE, ASYNC_MEMORY_COPY,
-    DYNAMIC_SHARED_MEMORY_OPT_IN, LaunchAttributeKind,
+    DYNAMIC_SHARED_MEMORY_OPT_IN, LaunchAttributeKind, SHADER_CLOCK_DEVICE, SHADER_CLOCK_SUBGROUP,
+    SUBGROUP_SIZE_CONTROL,
 };
 
 /// 渡された動的な共有メモリの末尾の 1 語に書き、読み戻して出力に置く。
@@ -100,6 +102,78 @@ fn a_declaration_above_the_device_limit_is_rejected_before_compiling() {
     );
     assert!(matches!(made, Err(ContractError::InvalidArgument(_))));
     assert_eq!(d.nvrtc_calls.load(Ordering::SeqCst), before);
+}
+
+/// subgroup の幅の指定は、幅の値にも通らない入力にも依らず、問合せの段階を載せた `CapabilityInsufficient` で、NVRTC と
+/// driver の呼び出しの回数も、パイプラインの表も変えない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_subgroup_size_compiles_nothing_and_leaves_the_table_unchanged() {
+    let d = device();
+    let state = || {
+        let pipelines = d
+            .pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            d.nvrtc_calls.load(Ordering::SeqCst),
+            d.pipeline_driver_calls.load(Ordering::SeqCst),
+            pipelines.map.len(),
+            pipelines.next_id,
+        )
+    };
+    d.create_pipeline(input(), &BindingLayout::new(vec![0, 1]))
+        .expect("no subgroup size");
+    let before = state();
+    assert_eq!(before.2, 1);
+    let bad = || PipelineInput::Ptx {
+        source: "",
+        entry_point: "",
+    };
+    for (input, slots) in [
+        (input as fn() -> PipelineInput<'static>, vec![0, 1]),
+        (bad, vec![0, 0]),
+    ] {
+        for size in [0, 1, 32, u32::MAX] {
+            let layout = BindingLayout::new(slots.clone());
+            let made = d.create_pipeline_with_subgroup_size(input(), &layout, &[], size);
+            assert_eq!(
+                made.err(),
+                Some(ContractError::CapabilityInsufficient {
+                    feature: SUBGROUP_SIZE_CONTROL,
+                    required: CapabilityLevel::S1,
+                    actual: d.query(SUBGROUP_SIZE_CONTROL),
+                }),
+                "{size}"
+            );
+            assert_eq!(state(), before, "{size}");
+        }
+    }
+}
+
+/// 時刻の鍵が使えない device でも、時刻のカウンターを読む CUDA C と PTX からパイプラインを作れる。
+/// 読まない PTX は、頭の行が device に合うことの対照。起動はしない。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn native_kernels_that_read_the_clock_are_created() {
+    let d = device();
+    for key in [SHADER_CLOCK_SUBGROUP, SHADER_CLOCK_DEVICE] {
+        assert_eq!(d.query(key), CapabilityLevel::Unsupported, "{key:?}");
+    }
+    let (version, target) = own_header(&d);
+    let create = |input: PipelineInput<'_>| {
+        let shown = format!("{input:?}");
+        let created = d.create_pipeline(input, &BindingLayout::new(vec![0]));
+        assert!(created.is_ok(), "{shown}: {:?}", created.err());
+    };
+    create(CLOCK_CUDA_C);
+    for value in ["0", "%clock64"] {
+        let source = value_ptx(&version, &target, value);
+        create(PipelineInput::Ptx {
+            source: &source,
+            entry_point: "k",
+        });
+    }
 }
 
 /// 指定した属性の種類は、宣言の順に見て、device の値の集合に無い最初の 1 件の鍵を載せた `CapabilityInsufficient` で、ほかの

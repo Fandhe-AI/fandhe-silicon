@@ -18070,6 +18070,24 @@ mod compute_extension_tests {
         }
     }
 
+    /// subgroup の幅の指定の照らしは、捕捉の失敗でも `CapabilityInsufficient` で、`actual` は問合せの答えと同じ。
+    #[test]
+    fn the_subgroup_size_request_is_short_for_every_capture() {
+        for s in captures() {
+            let caps = FakeCaps::new(s);
+            assert_eq!(
+                fandhe_silicon_core::launch_attributes::check_subgroup_size_control(&caps),
+                Err(short(SUBGROUP_SIZE_CONTROL)),
+                "{s:?}"
+            );
+            assert_eq!(
+                caps.query_ex(SUBGROUP_SIZE_CONTROL).level,
+                CapabilityLevel::Unsupported,
+                "{s:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_table_rows_and_sources_are_fixed() {
         let rows: Vec<(FeatureId, &str)> = METAL_COMPUTE_EXTENSION_TABLE
@@ -32243,6 +32261,22 @@ mod imp {
             fandhe_silicon_core::launch_attributes::check_group_memory_opt_in(self)?;
             Err(ContractError::Unsupported {
                 op: "create_pipeline_with_group_memory",
+                backend: BACKEND,
+            })
+        }
+
+        /// subgroup の幅の指定は使えない。ロストの照らしの後、ほかの引数を読まずに `CapabilityInsufficient` を返す。
+        fn create_pipeline_with_subgroup_size(
+            &self,
+            _input: PipelineInput<'_>,
+            _layout: &BindingLayout,
+            _requirements: &[fandhe_silicon_core::capability_requirement::Requirement],
+            _subgroup_size: u32,
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            fandhe_silicon_core::launch_attributes::check_subgroup_size_control(self)?;
+            Err(ContractError::Unsupported {
+                op: "create_pipeline_with_subgroup_size",
                 backend: BACKEND,
             })
         }
@@ -55297,7 +55331,9 @@ mod imp {
         mod compute_extension_refusals {
             use super::*;
             use crate::backend_metal::compute_extension_tests::queried_keys;
-            use fandhe_silicon_core::compute_extension::DYNAMIC_SHARED_MEMORY_OPT_IN;
+            use fandhe_silicon_core::compute_extension::{
+                DYNAMIC_SHARED_MEMORY_OPT_IN, SUBGROUP_SIZE_CONTROL,
+            };
             use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 
             /// 通る引数に属性の組を足して記録する。グループは `[4, 1, 1]`、グループの大きさは `[1, 1, 1]`。
@@ -55393,6 +55429,44 @@ mod imp {
                 d.create_pipeline_with_requirements(input(), &layout, &[])
                     .expect("no requirements");
                 assert_eq!(state(), (1, 1));
+            }
+
+            /// subgroup の幅の指定は、幅の値にも通らない入力にも依らず、問合せの段階を載せた `CapabilityInsufficient` で、
+            /// コンパイルもせず、パイプラインの表も変えない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_subgroup_size_compiles_nothing() {
+                let d = device();
+                let state = || {
+                    let calls = d.compile_function_calls.load(Ordering::SeqCst);
+                    let pipelines = d.lock_pipelines().map.len();
+                    (calls, pipelines)
+                };
+                let input = |source| PipelineInput::Msl {
+                    source,
+                    entry_point: "count",
+                };
+                d.create_pipeline(input(COUNT), &BindingLayout::new(vec![0]))
+                    .expect("no subgroup size");
+                let before = state();
+                assert_eq!(before, (1, 1));
+                for (source, slots) in [(COUNT, vec![0]), ("not msl", vec![0, 0])] {
+                    for size in [0, 1, 32, u32::MAX] {
+                        let layout = BindingLayout::new(slots.clone());
+                        let made =
+                            d.create_pipeline_with_subgroup_size(input(source), &layout, &[], size);
+                        assert_eq!(
+                            made.err(),
+                            Some(ContractError::CapabilityInsufficient {
+                                feature: SUBGROUP_SIZE_CONTROL,
+                                required: CapabilityLevel::S1,
+                                actual: d.query(SUBGROUP_SIZE_CONTROL),
+                            }),
+                            "{size}"
+                        );
+                        assert_eq!(state(), before, "{size}");
+                    }
+                }
             }
         }
     }
@@ -56595,6 +56669,11 @@ mod imp {
                 );
                 assert_eq!(
                     d.create_pipeline_checked(count(), &layout, &declared)
+                        .map(|_| ()),
+                    lost(generation)
+                );
+                assert_eq!(
+                    d.create_pipeline_with_subgroup_size(count(), &layout, &[], 0)
                         .map(|_| ()),
                     lost(generation)
                 );

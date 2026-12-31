@@ -62,6 +62,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | -------- | ---- |
 | cluster の大きさか協調起動を指定した `dispatch_with_attributes` | `Unsupported { op: "dispatch_with_attributes", backend: Metal }`。何も指定しない組は `dispatch_ex` と同じ記録になる |
 | `create_pipeline_with_group_memory` | `CapabilityInsufficient`（鍵は `DYNAMIC_SHARED_MEMORY_OPT_IN`、`required` は `S1`、`actual` は `Unsupported`） |
+| `create_pipeline_with_subgroup_size` | `CapabilityInsufficient`（鍵は `SUBGROUP_SIZE_CONTROL`、`required` は `S1`、`actual` は `Unsupported`）。幅の値は読まない |
 | 通る入力に、上の 21 の鍵のどれかを `S1` の要求として足した `create_pipeline_with_requirements` | `CapabilityInsufficient`（その鍵、`required` は `S1`、`actual` は `Unsupported`） |
 
 ## 対応するテスト
@@ -79,6 +80,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `the_values_pass_the_common_checks` | 21 鍵 × 捕捉 11 が `capability_rule::check_query` で違反なし。feature `test-support` のビルドだけにある |
 | `a_requirement_on_each_key_is_short_for_every_capture` | 21 鍵 × 捕捉 11 で、鍵を `S1` の要求に挙げた生成の受け付けがその鍵の `CapabilityInsufficient`。要求が無ければ通る |
 | `the_group_memory_declaration_is_short_for_every_capture` | 捕捉 11 の `check_group_memory_opt_in` が `DYNAMIC_SHARED_MEMORY_OPT_IN` の `CapabilityInsufficient` |
+| `the_subgroup_size_request_is_short_for_every_capture` | 捕捉 11 の `check_subgroup_size_control` が `SUBGROUP_SIZE_CONTROL` の `CapabilityInsufficient` で、`actual` が問合せの段階と同じ |
 
 device から問い合わせた値を照らす試験は `crates/contract/tests/backend_metal_compute_extension_query.rs` にある（macOS だけ・`#[ignore]`。専用の device の回でだけ流す）。
 
@@ -93,6 +95,7 @@ device から問い合わせた値を照らす試験は `crates/contract/tests/b
 | ---- | -------- |
 | `launch_attributes_add_no_record` | 通るパイプラインと束縛に属性を指定した記録が `Unsupported` で、記録先の記録の件数が変わらない。投入の後の数え先は、何も指定しない組の 2 件の分の 8 |
 | `extension_requirements_compile_nothing` | 通る MSL でも、21 鍵の要求と共有メモリの上限の宣言が `CapabilityInsufficient` で、コンパイルの回数とパイプラインの表が 0 のまま。要求が無ければどちらも 1 になる |
+| `a_subgroup_size_compiles_nothing` | 幅の 4 つの値と、通る MSL・通らない MSL のどれでも `create_pipeline_with_subgroup_size` が `CapabilityInsufficient` で、コンパイルの回数とパイプラインの表が 1 のまま |
 
 ## 確かめ方
 

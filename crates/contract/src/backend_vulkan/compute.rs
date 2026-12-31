@@ -1158,6 +1158,19 @@ impl ComputeOps for VulkanDevice {
         Err(super::unsupported("create_pipeline_with_group_memory"))
     }
 
+    /// subgroup の幅の指定は使えない。ロストの照らしの後、ほかの引数を読まずに `CapabilityInsufficient` を返す。
+    fn create_pipeline_with_subgroup_size(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _requirements: &[fandhe_silicon_core::capability_requirement::Requirement],
+        _subgroup_size: u32,
+    ) -> Result<PipelineHandle, ContractError> {
+        self.check_not_lost()?;
+        fandhe_silicon_core::launch_attributes::check_subgroup_size_control(self)?;
+        Err(super::unsupported("create_pipeline_with_subgroup_size"))
+    }
+
     /// 最大のスレッド数を返す口は無い。ロストの照らしの後、引数を読まずに `Unsupported` を返す。
     fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
         self.check_not_lost()?;
@@ -2468,6 +2481,43 @@ pub(super) mod pipeline_device_tests {
         assert!(create(&d, &[0]).is_ok());
     }
 
+    // TASK-2070 のポインタ。
+    /// subgroup の幅の指定は、幅の値にも通らない入力にも依らず、問合せの段階を載せた `CapabilityInsufficient` で、
+    /// パイプラインの表も識別子も変えない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_subgroup_size_leaves_the_table_unchanged() {
+        use fandhe_silicon_core::capability::{Capabilities, CapabilityLevel};
+        use fandhe_silicon_core::compute_extension::SUBGROUP_SIZE_CONTROL;
+
+        let d = open();
+        assert!(create(&d, &[0]).is_ok());
+        let before = table_state(&d);
+        let bad = || PipelineInput::SpirV {
+            words: &[],
+            entry_point: "",
+        };
+        for (input, slots) in [
+            (admitted as fn() -> PipelineInput<'static>, vec![0]),
+            (bad, vec![0, 0]),
+        ] {
+            for size in [0, 1, 32, u32::MAX] {
+                let layout = BindingLayout::new(slots.clone());
+                let made = d.create_pipeline_with_subgroup_size(input(), &layout, &[], size);
+                assert_eq!(
+                    made.err(),
+                    Some(ContractError::CapabilityInsufficient {
+                        feature: SUBGROUP_SIZE_CONTROL,
+                        required: CapabilityLevel::S1,
+                        actual: d.query(SUBGROUP_SIZE_CONTROL),
+                    }),
+                    "{size}"
+                );
+                assert_eq!(table_state(&d), before, "{size}");
+            }
+        }
+    }
+
     #[cfg(feature = "fault-injection")]
     #[test]
     #[ignore = "requires a Vulkan device"]
@@ -2484,6 +2534,13 @@ pub(super) mod pipeline_device_tests {
         );
         assert_eq!(
             create(&d, &[0]).map(|_| ()),
+            Err(ContractError::DeviceLost {
+                generation: d.generation()
+            })
+        );
+        assert_eq!(
+            d.create_pipeline_with_subgroup_size(admitted(), &BindingLayout::new(vec![0]), &[], 0)
+                .map(|_| ()),
             Err(ContractError::DeviceLost {
                 generation: d.generation()
             })
