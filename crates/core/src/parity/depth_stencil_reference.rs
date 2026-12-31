@@ -211,7 +211,8 @@ pub struct DepthBiasRange {
 /// `Depth32Float` の三角形の深度バイアスを、Vulkan の仕様の Depth Bias Computation の式で返す。
 ///
 /// - `min`・`max` は、傾きの項の 2 通りの求め方（絶対値の最大と 2 乗和の平方根）が作る幅。
-/// - `depths` は 3 頂点の深度で、0 以上。一定の項の単位は、その最大の指数で決まる。
+/// - `depths` は 3 頂点の深度で、0 以上。一定の項の単位は、その最大の `f32` の指数で決まる
+///   (最大が非正規化数なら、指数は `f32::MIN_POSITIVE` と同じ)。
 /// - `dzdx`・`dzdy` が `depths` と合うかは確かめない。
 /// - `bias.clamp` は、正なら上限、負なら下限、0 は制限なし。
 ///
@@ -252,8 +253,9 @@ pub fn reference_depth_bias(
             "depths must not be negative and at least one must be positive: {depths:?}"
         )));
     }
-    // 仮数のビットを落とすと、指数の 2 の冪だけが残る。`f64` では非正規化数の指数も取れる。
-    let power = f64::from_bits(f64::from(max_depth).to_bits() & f64::INFINITY.to_bits());
+    // 仮数のビットを落とすと、指数の 2 の冪だけが残る。非正規化数の指数は `f32` では最小の正規化数と同じ。
+    let floored = f64::from(max_depth.max(f32::MIN_POSITIVE));
+    let power = f64::from_bits(floored.to_bits() & f64::INFINITY.to_bits());
     let constant_term = power * f64::from(f32::EPSILON) * f64::from(bias.constant);
     let x = f64::from(dzdx).abs();
     let y = f64::from(dzdy).abs();
@@ -628,7 +630,8 @@ mod tests {
             (0.5, -24),
             (below(0.5), -25),
             (f32::MIN_POSITIVE, -149),
-            (f32::from_bits(1), -172),
+            (below(f32::MIN_POSITIVE), -149),
+            (f32::from_bits(1), -149),
         ] {
             let unit = 2f64.powi(exponent);
             assert_eq!(constant_bias(1, [depth; 3]), range(unit, unit), "{depth:e}");
