@@ -478,7 +478,7 @@ impl Capabilities for Short {
     }
 }
 
-/// 拒否が、`needle` の始まる行と列を `location` に持ち、`message` に前置きを持たないこと。
+/// 拒否が診断 1 件で、`needle` の始まる行と列を `location` に持ち、`message` に前置きを持たないこと。
 /// 診断を `artifact_rejected` に当てた値は、検証の拒否の値と全文で一致する。
 fn assert_located(
     backends: &[BackendKind],
@@ -493,6 +493,7 @@ fn assert_located(
         let caps = Short(short);
         let list = unwrap_list(compile_diagnostics(source, "zqxmain", &[], &[], &caps, b));
         let direct = validate_compute(source, "zqxmain", &[], &[], &caps, b).unwrap_err();
+        assert_eq!(list.len(), 1, "{b:?}: {source}");
         assert_eq!(list, direct.diagnostics(), "{b:?}: {source}");
         let location = list[0].location.expect(source);
         assert_eq!((location.line, location.column), place, "{source}");
@@ -570,4 +571,58 @@ fn implicit_type_and_entry_stage_rejections_are_located() {
         (1, 14),
         "entry point is a fragment stage, not compute",
     );
+}
+
+// TASK-1639: 位置を持たない拒否。`ArtifactRejected` には、行と列が `message` の先頭に残るものがある。
+#[test]
+fn unlocated_rejections_have_no_location() {
+    let ovr = "override zqxval: u32;\n@compute @workgroup_size(zqxval) fn zqxmain() {}";
+    let other = row(
+        "@compute @workgroup_size(0) fn zqxother() {}\n@compute @workgroup_size(1) fn zqxmain() {}",
+        "",
+    );
+    let mut zero = row(
+        "override zqxval: u32;\n@compute @workgroup_size(1) fn zqxmain() { let a = 1u / zqxval; }",
+        "",
+    );
+    zero.constants = vec![("zqxval", u32c(0))];
+    let mut resolved = row(ovr, "");
+    resolved.constants = vec![("zqxval", u32c(0))];
+    let table = [
+        (
+            row("@compute @workgroup_size(1) fn zqxother() {}", ""),
+            "entry point not found",
+        ),
+        (other, "1:26: workgroup_size argument is out of range"),
+        (row(ovr, ""), "1:1: override has no value and no default"),
+        (zero, "2:55: division by zero in a constant expression"),
+        (
+            resolved,
+            "2:26: workgroup_size argument with override values is out of range",
+        ),
+    ];
+    for (r, message) in table {
+        for b in BACKENDS {
+            let list = unwrap_list(run(&r, b));
+            assert_eq!(list.len(), 1, "{b:?}: {}", r.source);
+            assert_eq!(list[0].location, None, "{b:?}: {}", r.source);
+            assert_eq!(list[0].message, message, "{b:?}: {}", r.source);
+        }
+    }
+    // CUDA の描画の段は `Unsupported` で、診断にも位置が無い。
+    let failure = direct_error(&render_row(), BackendKind::Cuda);
+    assert!(matches!(
+        failure.to_contract_error(),
+        ContractError::Unsupported { .. }
+    ));
+    assert!(failure.diagnostics().iter().all(|d| d.location.is_none()));
+    // 名前の NUL は `InvalidArgument` で、診断にも位置が無い。
+    let mut nul = row("@compute @workgroup_size(1) fn zqxmain() {}", "");
+    nul.entry = "zqx\0";
+    let failure = direct_error(&nul, BackendKind::Metal);
+    assert!(matches!(
+        failure.to_contract_error(),
+        ContractError::InvalidArgument(_)
+    ));
+    assert!(failure.diagnostics().iter().all(|d| d.location.is_none()));
 }
