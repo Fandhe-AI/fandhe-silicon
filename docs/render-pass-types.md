@@ -34,6 +34,15 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 `base_vertex` の値と `offset` の倍数は結果に影響しない。計算は `checked_*` で行う。
 
+### 能力の要求を作る関数
+
+| 関数 | 返し |
+| ---- | ---- |
+| `needs_base_vertex(first_instance, base_vertex)` | どちらかが 0 でなければ `true` |
+| `base_vertex_requirements(first_instance, base_vertex, required_level)` | 上が `true` なら `downlevel:BASE_VERTEX` の要求 1 つ（段階は `required_level` の値）、`false` なら空。`check_requirements` に渡せる |
+
+どちらも引数だけを見る。device と `GraphicsOps` の操作には触れない。
+
 ### 確かめ方
 
 ```sh
@@ -104,6 +113,9 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics
 | `indexed_draw_range_bounds` | 終わりと `bound_end` の一致・1 差、`u32` の和のあふれ、`u64` の足し算のあふれ、形式ごとの境、`base_vertex` の最小・0・最大 | 一致は `Ok`、1 超えとあふれは `InvalidArgument`、`base_vertex` で結果は変わらない |
 | `rejection_is_repeatable` | 拒否になる同じ引数で 2 回呼ぶ | 戻り値が等しい |
 | `rejection_is_invalid_argument_only` | 拒否になる入力の全部 | どれも `InvalidArgument` |
+| `base_vertex_is_needed_when_either_value_is_nonzero` | 0 と 0 でない値の組（`u32::MAX`・`i32::MIN` を含む） | 両方 0 のときだけ `false` |
+| `base_vertex_requirements_hold_one_key_only_when_needed` | 同じ組 | 要るときは要求 1 つ、要らないときは空 |
+| `base_vertex_requirements_are_checked_against_capabilities` | 段階 `S0`・`Unsupported`・要る段階の能力 | 足りなければ `CapabilityInsufficient`、足りれば `Ok` |
 
 ### 試験用の device の返し（`graphics_pass_stub`）
 

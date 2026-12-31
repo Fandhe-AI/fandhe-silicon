@@ -1,9 +1,12 @@
-//! 範囲つきの描画の範囲の値の型と、範囲を照らす純粋関数の置き場（TASK-838）。
+//! 範囲つきの描画の範囲の値の型と、範囲を照らす・能力の要求を作る純粋関数の置き場（TASK-838）。
 //!
 //! `graphics` モジュールから再公開される（公開のパスは `fandhe_silicon_core::graphics::…`）。
 //! 背後実装の API は呼ばず、状態を持たない。
 
 use super::{IndexFormat, index_format_bytes};
+use crate::capability::{CapabilityLevel, FeatureId};
+use crate::capability_requirement::Requirement;
+use crate::downlevel_key::DOWNLEVEL_BASE_VERTEX;
 use crate::error::ContractError;
 
 /// インデックスを使わない描画の範囲（項目 `REND-62`）。欄は公開で、外の crate から構造体式で作れる。
@@ -155,6 +158,53 @@ pub fn validate_indexed_draw_range(
             "indexed draw range: end overflows".to_string(),
         )),
     }
+}
+
+/// 最初のインスタンスか頂点に足す値のどちらかが 0 でないとき `true`。
+///
+/// ```
+/// use fandhe_silicon_core::graphics::needs_base_vertex;
+/// assert!(!needs_base_vertex(0, 0));
+/// assert!(needs_base_vertex(1, 0));
+/// assert!(needs_base_vertex(0, -1));
+/// ```
+#[must_use]
+pub fn needs_base_vertex(first_instance: u32, base_vertex: i32) -> bool {
+    first_instance != 0 || base_vertex != 0
+}
+
+/// [`needs_base_vertex`] が `true` なら `DOWNLEVEL_BASE_VERTEX` の要求 1 つ、`false` なら空。
+/// `required` は `required_level(feature)` の値。返した列は `check_requirements` に渡せる。
+///
+/// ```
+/// use fandhe_silicon_core::capability::CapabilityLevel;
+/// use fandhe_silicon_core::graphics::base_vertex_requirements;
+/// let r = base_vertex_requirements(0, 0, |_| CapabilityLevel::S1);
+/// assert!(r.is_empty());
+/// ```
+///
+/// ```
+/// use fandhe_silicon_core::capability::CapabilityLevel;
+/// use fandhe_silicon_core::downlevel_key::DOWNLEVEL_BASE_VERTEX;
+/// use fandhe_silicon_core::graphics::base_vertex_requirements;
+/// let r = base_vertex_requirements(0, -1, |_| CapabilityLevel::S2);
+/// assert_eq!(r.len(), 1);
+/// assert_eq!(r[0].feature, DOWNLEVEL_BASE_VERTEX);
+/// assert_eq!(r[0].required, CapabilityLevel::S2);
+/// ```
+#[must_use]
+pub fn base_vertex_requirements(
+    first_instance: u32,
+    base_vertex: i32,
+    required_level: fn(FeatureId) -> CapabilityLevel,
+) -> Vec<Requirement> {
+    if !needs_base_vertex(first_instance, base_vertex) {
+        return Vec::new();
+    }
+    vec![Requirement {
+        feature: DOWNLEVEL_BASE_VERTEX,
+        required: required_level(DOWNLEVEL_BASE_VERTEX),
+    }]
 }
 
 #[cfg(test)]
