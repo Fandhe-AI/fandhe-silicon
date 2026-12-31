@@ -58,8 +58,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
-    BackendKind, CUSTOM_PORT_AVAILABLE, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId,
-    LimitsTable,
+    API_INSTANCE_WGSL_LANGUAGE_FEATURES, BackendKind, CUSTOM_PORT_AVAILABLE, Capabilities,
+    CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
 use fandhe_silicon_core::debug_capability_key::LABEL_DELIVERY;
 use fandhe_silicon_core::device::{
@@ -883,6 +883,10 @@ impl Capabilities for GlDevice {
     }
 
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        // 言語機能の名前の集合が空でも、尋ねる口は使える（TASK-153）。
+        if feature == API_INSTANCE_WGSL_LANGUAGE_FEATURES {
+            return CUSTOM_PORT_AVAILABLE;
+        }
         if feature == LABEL_DELIVERY && self.label_delivery {
             return CUSTOM_PORT_AVAILABLE;
         }
@@ -1591,6 +1595,17 @@ mod tests {
             assert_eq!(self.source.simulation.unused_answers(), []);
             assert_eq!(self.source.simulation.unused_failures(), []);
         }
+    }
+
+    // TASK-153 のポインタ。
+    #[test]
+    fn the_language_features_port_is_available_while_the_names_are_empty() {
+        let fixture = Fixture::new(named(1).answering(GET_ERROR, &[0]));
+        let device = fixture.open().unwrap();
+        let key = API_INSTANCE_WGSL_LANGUAGE_FEATURES;
+        assert_eq!(device.query_ex(key), CUSTOM_PORT_AVAILABLE);
+        assert_eq!(device.query(key), CapabilityLevel::S2);
+        assert!(device.wgsl_language_features().is_empty());
     }
 
     #[test]

@@ -122,9 +122,9 @@ use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
     API_INSTANCE_AS_CUSTOM, API_INSTANCE_FROM_CORE, API_INSTANCE_FROM_CUSTOM,
-    API_RENDER_PASS_AS_CUSTOM, API_RENDER_PIPELINE_AS_CUSTOM, BackendKind, CORE_PORT_UNSUPPORTED,
-    CUSTOM_PORT_AVAILABLE, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
-    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
+    API_INSTANCE_WGSL_LANGUAGE_FEATURES, API_RENDER_PASS_AS_CUSTOM, API_RENDER_PIPELINE_AS_CUSTOM,
+    BackendKind, CORE_PORT_UNSUPPORTED, CUSTOM_PORT_AVAILABLE, CapabilityEvidence, CapabilityLevel,
+    CapabilityQuery, FeatureId, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
 use fandhe_silicon_core::capability_requirement::{
     Requirement, check_requirements, merge_requirements,
@@ -11355,6 +11355,10 @@ fn metal_capability_of(
     {
         return CUSTOM_PORT_AVAILABLE;
     }
+    // 言語機能の口は、名前の集合が空になりうる場合も含めて使える（TASK-153）。
+    if feature == API_INSTANCE_WGSL_LANGUAGE_FEATURES {
+        return CUSTOM_PORT_AVAILABLE;
+    }
     if let Some(q) = metal_pipeline_compile_info_query(feature) {
         return q;
     }
@@ -13996,6 +14000,31 @@ mod instance_custom_port_tests {
                 for (key, expected) in ROWS {
                     assert_eq!(check_query(key, device.query_ex(key)), Ok(()));
                     assert_eq!(device.query_ex(key), expected);
+                }
+            }
+        }
+    }
+
+    // TASK-153 のポインタ。
+    #[test]
+    fn the_language_features_port_is_available_for_every_capture_and_probe() {
+        for s in all_captures() {
+            let s = s.as_ref();
+            assert_eq!(
+                metal_capability_of(s, API_INSTANCE_WGSL_LANGUAGE_FEATURES),
+                CUSTOM_PORT_AVAILABLE,
+                "{s:?}"
+            );
+            for p in probes() {
+                for answer in [
+                    metal_capability_with_probe(s, p.as_ref(), API_INSTANCE_WGSL_LANGUAGE_FEATURES),
+                    metal_capability_with_ledger(
+                        s,
+                        p.as_ref(),
+                        API_INSTANCE_WGSL_LANGUAGE_FEATURES,
+                    ),
+                ] {
+                    assert_eq!(answer, CUSTOM_PORT_AVAILABLE, "{s:?} {p:?}");
                 }
             }
         }

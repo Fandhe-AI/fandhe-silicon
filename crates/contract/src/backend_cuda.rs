@@ -1494,12 +1494,16 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// 描画先のテクスチャの 3 つの鍵も表を引かず、捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-1979）。
 /// 範囲外のアクセスの 5 つの鍵も表を引かず、捕捉の値によらず `NO_API_QUERY` を返す（TASK-1591）。
 /// 常駐の 4 つの鍵も表を引かず、捕捉の値によらず `NO_API_QUERY` を返す（TASK-1826）。
+/// WGSL の言語機能の口の鍵も表を引かず、捕捉の値によらず `CUSTOM_PORT_AVAILABLE` を返す（TASK-153）。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
     if let Some(q) = cuda_pipeline_compile_info_query(feature) {
         return q;
     }
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
+    }
+    if feature == fandhe_silicon_core::capability::API_INSTANCE_WGSL_LANGUAGE_FEATURES {
+        return fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE;
     }
     // 能力の値の捕捉は device の作成に必ずある。
     if let Some(q) = crate::binding_ops::create_query(true, feature) {
@@ -33079,6 +33083,38 @@ mod capability_list_tests {
                 }
             }
         }
+    }
+
+    // TASK-153 のポインタ。
+    /// 言語機能の口の鍵は、どの捕捉・probe でも `CUSTOM_PORT_AVAILABLE` で、表に行が無い。
+    #[test]
+    fn the_language_features_port_is_available_for_every_capture_and_probe() {
+        use fandhe_silicon_core::capability::{
+            API_INSTANCE_WGSL_LANGUAGE_FEATURES, CUSTOM_PORT_AVAILABLE,
+        };
+        use fandhe_silicon_core::capability_table::find_row;
+
+        let key = API_INSTANCE_WGSL_LANGUAGE_FEATURES;
+        for snapshot in snapshots() {
+            assert_eq!(
+                cuda_capability_of(&snapshot, key),
+                CUSTOM_PORT_AVAILABLE,
+                "{snapshot:?}"
+            );
+            for (name, probe) in probes() {
+                assert_eq!(
+                    cuda_capability_with_probe(&snapshot, probe.as_ref(), key),
+                    CUSTOM_PORT_AVAILABLE,
+                    "{snapshot:?} {name}"
+                );
+                assert_eq!(
+                    cuda_query_level(&snapshot, probe.as_ref(), key),
+                    CapabilityLevel::S2
+                );
+            }
+        }
+        assert!(find_row(&CUDA_FEATURE_TABLE, key).is_none());
+        assert!(CUDA_PROBE_TABLE.iter().all(|row| row.feature != key));
     }
 
     // TASK-453 のポインタ。

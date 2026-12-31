@@ -50,11 +50,26 @@ cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 - 名前の表の定義は `crates/core/src/device.rs` の 1 か所で、`fandhe_silicon_core::wgsl::REQUIRES_NAMES` はその再公開
 - ほかの device を包む型は、中の device の値を返す
 
+口を使えるかは、能力の問合せでも答える。
+
+| 鍵 | 文字列 | 値 |
+| -- | ------ | -- |
+| `API_INSTANCE_WGSL_LANGUAGE_FEATURES` | `api:wgpu/src/api/instance.rs:wgsl_language_features:136` | `CUSTOM_PORT_AVAILABLE`（`S2`・理由なし・根拠 `RuntimeApi`） |
+
+- Metal・Vulkan・CUDA・GL の device が、表を引かずにこの値を返す。返す名前が空の device と、能力の値を捕捉できなかった device でも同じ
+- 試験用の device も同じ値を返す
+- 鍵の一覧には入らない。`STRICT_WEBGPU_COMPLIANCE` の絞りの対象（`feature:`・`cap:` で始まる鍵）ではなく、device を包む型を通しても値は変わらない
+
 | 試験 | 確かめること |
 | ---- | ---- |
-| `crates/core/tests/wgsl_language_features.rs`（feature `test-support`。一部は `wgsl`・`api-validation`） | 種類の集合ごとの答え、試験用の device、包んだ device、返る名前の `requires` が `check_language_extensions` を通り、ほかの名前は断られる |
+| `crates/core/tests/wgsl_language_features.rs`（feature `test-support`。一部は `wgsl`・`api-validation`） | 種類の集合ごとの答え、試験用の device、包んだ device、返る名前の `requires` が `check_language_extensions` を通り、ほかの名前は断られる。鍵の文字列と一覧の外であること、試験用の device と包んだ device（厳しい旗を含む）の問合せの値 |
 | `crates/contract/src/shared_device.rs` の `wgsl_language_features_come_from_the_inner_device` | 分け合う device が中の値を返す |
-| `crates/contract/tests/backend_metal_wgsl_extensions.rs` の `the_language_features_match_create_pipeline`（`#[ignore]`） | 同じ Metal の device の答えと `create_pipeline` の受理と拒否が一致する。投入しない |
+| 同じファイルの `the_language_features_port_is_answered_by_the_inner_device` | 分け合う device の問合せの値 |
+| `crates/contract/src/backend_metal.rs` の `the_language_features_port_is_available_for_every_capture_and_probe` | Metal の問合せの値（device に触らない） |
+| `crates/contract/src/backend_vulkan.rs` の `the_language_features_port_is_available_for_every_capture` | Vulkan の問合せの値（device に触らない） |
+| `crates/contract/src/backend_cuda.rs` の `the_language_features_port_is_available_for_every_capture_and_probe` | CUDA の問合せの値（device に触らない） |
+| `crates/contract/src/backend_gl/device.rs` の `the_language_features_port_is_available_while_the_names_are_empty` | 名前が空の GL の device の問合せの値（模擬の context） |
+| `crates/contract/tests/backend_metal_wgsl_extensions.rs` の `the_language_features_match_create_pipeline`（`#[ignore]`） | 同じ Metal の device の問合せの値と、答えと `create_pipeline` の受理と拒否の一致。投入しない |
 
 ```sh
 cargo test -p fandhe-silicon-core --features test-support,wgsl,api-validation --test wgsl_language_features

@@ -9,7 +9,8 @@ mod wgsl_extension_sources;
 
 use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
 use fandhe_silicon_core::capability::{
-    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId,
+    API_INSTANCE_WGSL_LANGUAGE_FEATURES, BackendKind, CUSTOM_PORT_AVAILABLE, Capabilities,
+    CapabilityLevel, CapabilityQuery, FeatureId,
 };
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
@@ -296,6 +297,10 @@ fn the_language_features_match_create_pipeline() {
     let device = new_device();
     let device = device.as_ref();
     let compute = compute_ops(device);
+    assert_eq!(
+        device.query_ex(API_INSTANCE_WGSL_LANGUAGE_FEATURES),
+        CUSTOM_PORT_AVAILABLE
+    );
     let features = device.wgsl_language_features();
     assert_eq!(features, REQUIRES_ACCEPTED);
     let mut mismatches = Vec::new();
