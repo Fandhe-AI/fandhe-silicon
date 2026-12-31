@@ -52,6 +52,10 @@ private spec 側の記録に従う（ポインタのみ）。
 | `uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs` | 値の一様性、制御の流れの一様性、協調行列の呼び出しが制御の流れの途切れの中にないか |
 | `validate_uniformity.rs` | 一様性の解析を検証へつなぐ。一様性を要する語の受理はこの解析が必ず走る経路だけで開く |
 
+## `RayIntersection` を置ける空間
+
+`RayIntersection` は `bool` のメンバーを持つので、ホストと共有できない。`uniform`・`storage`・`immediate` の `var` に置くと、そのまま・配列の要素・構造体のメンバーのどれでも `type is not allowed in this address space` で拒否する（`validate_types.rs` の `ray_intersection_is_not_host_shareable`）。`RayDesc` は置ける。
+
 ## `binding_array` の型
 
 - 型 `binding_array` を使うソースは `enable wgpu_binding_array` が要る。無ければ `ArtifactRejected`（`kind` は `wgsl`）で、文言は `language rule not satisfied: binding_array: enable wgpu_binding_array`、位置はソースで最初の `binding_array` の語
