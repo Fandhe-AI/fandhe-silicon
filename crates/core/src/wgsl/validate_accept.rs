@@ -5,7 +5,7 @@
 //! 位置は呼び手が付ける。失敗は規則の関数の句か固定の英語の句で、入力の断片を載せない。
 //! panic せず、新しい再帰を持たない。
 
-use super::acceptance::{AddressSpace, EnabledExtensions};
+use super::acceptance::{AddressSpace, EnabledExtensions, Rule, rule_violation};
 use super::ast::{Accessor, CallExpression, Declaration, Expression, ExpressionKind, Literal};
 use super::ast::{TemplateList, TranslationUnit, TypeSpecifier};
 use super::builtin_function::{
@@ -19,7 +19,7 @@ use super::type_rules::{
 };
 use super::typecheck::{Checker, LocalTypes, Typed};
 use super::typecheck_stmt::Seen;
-use super::types::{NamedType, Scalar, TextureClass, TextureDim, Type};
+use super::types::{ArrayCount, NamedType, Scalar, TextureClass, TextureDim, Type};
 use super::validate::{Budget, RulesOnly};
 use super::validate_builtin::check_call;
 use super::{CooperativeMatrixSize, WgslScalar};
@@ -76,6 +76,8 @@ impl From<SemanticError> for RuleFailure {
 struct Summary {
     scalars: Vec<WgslScalar>,
     atomics: Vec<WgslScalar>,
+    /// 個数が `override` の配列を含む。
+    override_sized: bool,
 }
 
 fn push_unique(list: &mut Vec<WgslScalar>, value: WgslScalar) {
@@ -238,9 +240,11 @@ impl<'c> Acceptor<'c, RulesOnly> {
                         ..
                     } => push_unique(&mut summary.scalars, *s),
                     Type::Atomic(s) => push_unique(&mut summary.atomics, *s),
-                    Type::Array { element, .. } | Type::BindingArray { element, .. } => {
+                    Type::Array { element, count } => {
+                        summary.override_sized |= matches!(count, ArrayCount::Override(_));
                         pending.push(element);
                     }
+                    Type::BindingArray { element, .. } => pending.push(element),
                     Type::Struct(n) => {
                         let inner = usize::try_from(*n)
                             .ok()
@@ -254,6 +258,7 @@ impl<'c> Acceptor<'c, RulesOnly> {
                             for &s in &inner.atomics {
                                 push_unique(&mut summary.atomics, s);
                             }
+                            summary.override_sized |= inner.override_sized;
                         }
                     }
                     _ => {}
@@ -387,6 +392,38 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
         }
     }
 
+    /// 構造体の要約。無ければ `None`。
+    fn summary(&self, declaration: u32) -> Option<&Summary> {
+        usize::try_from(declaration)
+            .ok()
+            .and_then(|i| self.summaries.get(i))
+            .and_then(Option::as_ref)
+    }
+
+    /// 型として書ける束縛の配列の要素か。空間によらない規則だけを見て、`var` に置けるかは決めない。
+    ///
+    /// 構造体（個数が `override` の配列を含まない物）と、データでない型（外部以外のテクスチャ・
+    /// サンプラー・加速構造・ポインタ・束縛の配列）を受ける。
+    fn array_element(&self, element: &Type) -> bool {
+        match element {
+            Type::Struct(n) => self.summary(*n).is_some_and(|s| !s.override_sized),
+            Type::Named(named) => match named {
+                NamedType::RayDesc
+                | NamedType::RayIntersection
+                | NamedType::Sampler { .. }
+                | NamedType::AccelerationStructure { .. } => true,
+                NamedType::Texture { class, .. } => !matches!(class, TextureClass::External),
+                NamedType::RayQuery { .. }
+                | NamedType::CooperativeMatrix { .. }
+                | NamedType::ModfResult { .. }
+                | NamedType::FrexpResult { .. }
+                | NamedType::AtomicCompareExchangeResult { .. } => false,
+            },
+            Type::Pointer { .. } | Type::BindingArray { .. } => true,
+            _ => false,
+        }
+    }
+
     /// 型の木をたどり、葉ごとに規則の関数へ渡す。`space` は変数の空間（無ければ `None`）。
     fn walk(
         &self,
@@ -409,7 +446,12 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
                     ..
                 } => self.scalar(*s, space, span)?,
                 Type::Scalar(_) | Type::Vector { .. } | Type::Matrix { .. } => {}
-                Type::Array { element, .. } | Type::BindingArray { element, .. } => {
+                Type::Array { element, .. } => pending.push((element, space)),
+                Type::BindingArray { element, .. } => {
+                    if !self.array_element(element) {
+                        let error = rule_violation("binding_array", Rule::Type, None);
+                        return Err(RuleFailure::Rule { error, span });
+                    }
                     pending.push((element, space));
                 }
                 Type::Atomic(s) => match space {
@@ -426,13 +468,7 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
                 Type::Reference { space: p, store } => pending.push((store, Some(*p))),
                 Type::Named(named) => self.named(named, stages, span)?,
                 Type::Struct(n) => {
-                    let (Some(sp), Some(summary)) = (
-                        space,
-                        usize::try_from(*n)
-                            .ok()
-                            .and_then(|i| self.summaries.get(i))
-                            .and_then(Option::as_ref),
-                    ) else {
+                    let (Some(sp), Some(summary)) = (space, self.summary(*n)) else {
                         continue;
                     };
                     for &s in &summary.scalars {
@@ -852,6 +888,68 @@ mod tests {
             rejects(source);
         }
         accepts("enable f16;\nalias A = array<u32, u32(1h)>;");
+    }
+
+    // TASK-1639: 束縛の配列の要素は、`var` に使わない型・入れ子・メンバー・ポインタの先でも型ごとに照らす。
+    #[test]
+    fn binding_array_elements_in_types() {
+        let head = "enable wgpu_binding_array;\nenable wgpu_ray_query;\n\
+            enable wgpu_cooperative_matrix;\noverride n = 4;\n\
+            struct Plain { a: vec4f }\n\
+            struct Shared { a: atomic<u32>, b: bool, c: array<u32> }\n\
+            struct ByOverride { a: array<vec4f, n> }\n\
+            struct Outer { a: ByOverride }\n";
+        let line = head.lines().count() + 1;
+        for (element, accept) in [
+            ("Plain", true),
+            ("Shared", true),
+            ("RayDesc", true),
+            ("RayIntersection", true),
+            ("sampler", true),
+            ("sampler_comparison", true),
+            ("texture_2d<f32>", true),
+            ("texture_depth_2d", true),
+            ("texture_storage_2d<rgba8unorm, write>", true),
+            ("acceleration_structure", true),
+            ("ptr<function, u32>", true),
+            ("binding_array<Plain>", true),
+            ("binding_array<sampler, 2>", true),
+            ("ByOverride", false),
+            ("Outer", false),
+            ("texture_external", false),
+            ("ray_query", false),
+            ("coop_mat8x8<f32, A>", false),
+            ("u32", false),
+            ("bool", false),
+            ("vec4f", false),
+            ("mat4x4f", false),
+            ("atomic<u32>", false),
+            ("array<Plain, 4>", false),
+            ("array<u32>", false),
+            ("binding_array<u32>", false),
+            ("binding_array<array<Plain, 4>, 2>", false),
+        ] {
+            for count in ["", ", 4"] {
+                let ty = format!("binding_array<{element}{count}>");
+                let aliases = [
+                    (format!("alias T = {ty};"), 11),
+                    (format!("alias T = binding_array<{ty}, 2>;"), 11),
+                ];
+                let others = [
+                    (format!("struct M {{ a: u32, m: {ty} }}"), 23),
+                    (format!("fn f(p: ptr<function, {ty}>) {{}}"), 9),
+                ];
+                // メンバーとポインタの先は、要素を受けないときだけ照らす。
+                let others = others.into_iter().filter(|_| !accept);
+                for (declaration, column) in aliases.into_iter().chain(others) {
+                    let source = format!("{head}{declaration}");
+                    let expected = (!accept).then(|| {
+                        format!("{line}:{column}: language rule not satisfied: binding_array: type")
+                    });
+                    assert_eq!(reason(&source), expected, "{source}");
+                }
+            }
+        }
     }
 
     #[test]

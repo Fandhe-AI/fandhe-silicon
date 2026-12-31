@@ -68,6 +68,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `uniform`・`storage` | 構造体と `RayDesc` |
 | ほか | 受けない |
 
+- `var` に使わない型（`alias`・構造体のメンバー・ポインタの先・`binding_array` の入れ子）の要素も、空間によらない規則で照らす。スカラー・ベクトル・行列・`atomic`・配列・`ray_query`・協調行列・`texture_external` と、個数が `override` の配列を含む構造体は、`language rule not satisfied: binding_array: type` で拒否する。位置はその宣言の型（`validate_accept.rs` の `binding_array_elements_in_types`）
 - `uniform`・`storage` の要素は、同じ空間に 1 つだけ置いた `var` と同じ性質とレイアウトの規則を満たす。末尾が実行時の長さの配列の構造体は `storage` だけで受ける
 - 入口点から届く `binding_array` の扱いは「束縛と上限」。届かない `var` は、変換の出力に出ない（`cuda_c_tests.rs` の `unreached_binding_arrays_do_not_change_the_output`）
 
