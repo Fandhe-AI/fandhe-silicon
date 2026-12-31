@@ -342,3 +342,34 @@ fn instances_of_stub_blases_are_checked() {
     transform.transform[0] = f32::NAN;
     assert_invalid(check(F::empty(), transform), "transform");
 }
+
+#[test]
+fn a_refused_submission_keeps_the_wait_and_drives_the_others() {
+    let stub = available();
+    let first = stub.create_blas(true, || Ok(())).unwrap();
+    let second = stub.create_blas(true, || Ok(())).unwrap();
+    let prepare = |blas: &BlasHandle| {
+        let (send, receive) = std::sync::mpsc::channel();
+        stub.prepare_compaction(blas, Box::new(move |result| send.send(result).unwrap()));
+        receive
+    };
+    stub.submit_build(&first).unwrap();
+    let first_answer = prepare(&first);
+    stub.submit_build(&second).unwrap();
+    let second_answer = prepare(&second);
+    // 終わりを起こしただけでは callback は呼ばれない。
+    stub.end_build(&second, Ok(64)).unwrap();
+    assert!(second_answer.try_recv().is_err());
+
+    let error = ContractError::InvalidArgument("refused by the caller".to_string());
+    assert_eq!(
+        stub.submit_build_with(&first, || Err(error.clone())),
+        Err(error.clone())
+    );
+    assert_eq!(second_answer.try_recv(), Ok(Ok(())));
+    assert!(first_answer.try_recv().is_err());
+
+    stub.end_build(&first, Ok(64)).unwrap();
+    stub.poll();
+    assert_eq!(first_answer.try_recv(), Ok(Ok(())));
+}
