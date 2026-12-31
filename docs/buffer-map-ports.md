@@ -61,7 +61,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | 項目 | 動き |
 | ---- | ---- |
 | 貸すメモリ | 対応付けた範囲を写した host のメモリ。device のメモリは貸さない。写しは対応付け 1 つにつき 1 つで、長さは対応付けた範囲と同じ。写しを確保できなければ `map_async` が `AllocationFailed` |
-| `map_async` の完了 | そのバッファを使う投入が終わっていなければ（呼んだ時点で終わっていなかった投入の全部と、最後に使った投入の成否を見る。呼ぶ前に終わって失敗した投入は、後の投入が使っていれば見ない。最後に使った投入が失敗していれば、対応付けの向きによらず `BackendFailure`。ただし、失敗の後に確保の全体を 1 回で書く `upload` が成功していれば見ない）、写しまで終えてから、`download_async` と同じ駆動の点で 1 回渡す。終わっていれば、写しまで呼び出しの中で終えて渡す（`download_async` と同じく、先に積んだほかのバッファの仕事の完了も待つ）。待った投入が失敗なら `BackendFailure`、ロストなら `DeviceLost` で、対応付けは残らない |
+| `map_async` の完了 | そのバッファを使う投入が終わっていなければ（呼んだ時点で終わっていなかった投入の全部と、最後に使った投入の成否を見る。呼ぶ前に終わって失敗した投入は、後の投入が使っていれば見ない。最後に使った投入が失敗していれば、対応付けの向きによらず `BackendFailure`。ただし、失敗の後に確保の全体を 1 回で書く `upload` が成功していれば見ない。`wait_blocking` の待ちが失敗した投入は例外で、全体の `upload` が成功した後も `BackendFailure`）、写しまで終えてから、`download_async` と同じ駆動の点で 1 回渡す。終わっていれば、写しまで呼び出しの中で終えて渡す（`download_async` と同じく、先に積んだほかのバッファの仕事の完了も待つ）。待った投入が失敗なら `BackendFailure`、ロストなら `DeviceLost` で、対応付けは残らない |
 | `map_async` の拒否 | 読み戻しが待っている間は `InvalidArgument` |
 | 対応付けの待ちの間と対応付け中 | `upload`・`download_*`・`map_async` と、そのバッファを使う記録と投入が `InvalidArgument` |
 | ビュー | 写しを指す。読み取り用は同時に複数、書き込み用は 1 つだけ |
@@ -111,8 +111,11 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | `crates/contract/src/map_ledger.rs` の単体試験 | 対応付けの状態と貸し出しの数え（device は開かない） |
 | `crates/contract/src/backend_metal.rs` の単体試験 `a_held_release_stays_until_the_view_returns` | 残す判定が真の手放しの項目は、使った投入が終わっていても外れないこと（device は開かない） |
 | `crates/contract/src/backend_cuda/buffer_map.rs` の単体試験 | 写しの位置と中身、貸している間に写しが置き換わらず消えないこと、取り消しが 1 回だけであること（device は開かない） |
+| `crates/contract/src/backend_cuda/buffer_map_ops.rs` の単体試験 | 取り消した待ちのコールバックに届く値が `map_async` の名前で、ロストはそのまま届くこと、巻き戻しの途中ではそのコールバックの panic が外へ出ないこと（device は開かない） |
 | `crates/contract/src/backend_metal/imp/buffer_map_device_tests.rs` | Metal の上の節の動き（Metal の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_cuda/buffer_map_device_tests.rs` | CUDA の上の節の動き（CUDA の device が要る。`#[ignore]`） |
+| `crates/contract/src/backend_cuda.rs` の `reads_after_a_failed_last_use_fail_until_a_later_use_succeeds` | CUDA で、最後に使った投入が失敗して終わったバッファの `map_async` が、どちらの向きでも `BackendFailure` になること（CUDA の device が要る。`#[ignore]`） |
+| `crates/contract/src/backend_cuda.rs` の単体試験 `a_whole_upload_does_not_hide_a_wait_failure` | CUDA で、待ちの失敗が全体の `upload` で打ち消されないこと（device は開かない） |
 | `crates/contract/src/backend_gl/device.rs` の単体試験 | GL の背後実装の、ロストの後の返しが `DeviceLost` であること。模擬の GL を使う |
 | `crates/contract/src/backend_gl/device/views.rs` の単体試験 | GL の公開の操作での対応付け・ビュー・解除と、ほかの用途を含むバッファの拒み。模擬の GL を使う |
 
@@ -125,8 +128,10 @@ cargo test -p fandhe-silicon-contract --test memory_map_ports_source
 cargo test -p fandhe-silicon-contract --features backend-metal --lib map_ledger
 cargo test -p fandhe-silicon-contract --features backend-metal --lib a_held_release_stays_until_the_view_returns
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::buffer_map
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib a_whole_upload_does_not_hide_a_wait_failure
 cargo test -p fandhe-silicon-contract --features backend-metal --lib buffer_map_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib buffer_map_device_tests -- --ignored --test-threads=1
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib reads_after_a_failed_last_use -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-gl --lib backend_gl::device
 cargo test -p fandhe-silicon-contract --features backend-gl,api-validation --lib backend_gl::device::views
 cargo test -p fandhe-silicon-core --all-features --doc memory::ops
