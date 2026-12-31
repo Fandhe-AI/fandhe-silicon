@@ -12,7 +12,7 @@ use crate::device::UpperDevice;
 
 /// 契約の `BufferHandle` を所有で包む値。
 ///
-/// 複製できない。`Drop` を実装しないので、落としても契約の操作は呼ばれない。
+/// 複製できない。`Drop` を実装しないので、落としても契約の操作は呼ばれず、確保した物は返らない。`destroy` を呼ぶと返る。
 ///
 /// ```compile_fail,E0599
 /// use fandhe_silicon_core::memory::BufferHandle;
