@@ -263,6 +263,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/query-check.md` | 問合せの結果の配置と問合せの組・解決先の検査（TASK-1877）の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・段の表 |
 | `docs/query-set-types.md` | 問合せの組の型・操作の口・確かめた解決先の台帳（TASK-609）の所在・型の動き・台帳・試験用の device の動き・試験 |
 | `docs/ray-tracing-types.md` | 加速構造の型（TASK-684）の所在・型の動き・試験・確かめ方・完了の条件の確かめ（8/8） |
+| `docs/ray-tracing-descriptors.md` | 加速構造の記述と検査（TASK-2085）の所在・型の動き・検査・試験・確かめ方・完了の条件の確かめ（6/6） |
 | `docs/ray-tracing-stub.md` | 加速構造の作成と非対応の返しを模擬するスタブ（TASK-685）の所在・動き・試験・確かめ方・完了の条件の確かめ（6/6） |
 | `docs/native-kernel-port.md` | N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答え（TASK-933）の所在・型の動き・試験・確かめ方・出力の見方 |
 | `docs/bundled-kernel-review.md` | 同梱のカーネルを足す・変えるときにレビューで照らす点（TASK-2968）の対象・範囲・終わること・束縛・要る機能・照らした結果の書き方・確かめ方 |
