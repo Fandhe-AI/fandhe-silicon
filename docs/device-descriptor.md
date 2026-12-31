@@ -279,3 +279,7 @@ cargo test -p fandhe-silicon-core --all-features --test device_trace_ops
 cargo test -p fandhe-silicon-core --features test-support --lib scoped_device
 cargo test -p fandhe-silicon-core --doc device_descriptor
 ```
+
+## 今の値の補い（base c0bb6723）
+
+`shapes_must_match_unless_the_limit_is_unlimited` の値の形は 10 組。足した 2 組は adapter の値が `LimitValue::ArrayLayout` のもの（申告が整数と、幅と高さの組。どちらも `InvalidArgument`。[limit-value-keys](limit-value-keys.md)）。
