@@ -201,12 +201,13 @@ fn destroy_passes_the_handle_to_the_contract() {
 #[test]
 fn destroy_with_the_set_of_another_device_does_nothing() {
     let (dev, _path) = traced("destroy-foreign");
-    let (other, _other_path) = traced("destroy-foreign-other");
+    let (other, other_path) = traced("destroy-foreign-other");
     let set = timestamps(&*dev);
     let _same_id = timestamps(&*other);
 
     set.destroy(ops(&*other));
 
+    assert_eq!(calls(&other_path, "query_sets.destroy").len(), 1);
     assert_eq!(resolve_first_set(&*dev), Ok(()));
     assert_eq!(resolve_first_set(&*other), Ok(()));
 }
