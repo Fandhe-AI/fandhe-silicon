@@ -4,25 +4,32 @@
 
 use std::sync::Mutex;
 
-use fandhe_silicon_core::adapter::{AdapterInfo, DeviceType};
+use fandhe_silicon_core::adapter::{AdapterInfo, DeviceType, InfoValue};
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     KeyList, LimitsTable,
 };
+use fandhe_silicon_core::capability_rule::CapabilityTable;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest};
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::CommandQueue;
+use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
 use fandhe_silicon_core::instance::{Adapter, RequestDeviceCallback};
-use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, XLIMIT_SIMD_WIDTH};
+use fandhe_silicon_core::limit_value::{
+    __BACKEND_ARRAY_LAYOUT_CONSTRAINTS, LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY,
+    XLIMIT_SIMD_WIDTH, XLIMIT_VALUE_KEYS,
+};
 use fandhe_silicon_core::memory::MemoryOps;
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
-use fandhe_silicon_core::value_key::ValueKey;
+use fandhe_silicon_core::texture_format_key::TEXFORMAT_R8_UNORM;
+use fandhe_silicon_core::value_key::{LIMIT_VALUE_KEYS, ValueKey};
 use fandhe_silicon_upper::{UpperAdapter, UpperDevice};
 
 const KEY: FeatureId = FeatureId("example:key");
+const OTHER: FeatureId = FeatureId("example:other");
 
 const BACKENDS: [BackendKind; 5] = [
     BackendKind::Metal,
@@ -30,6 +37,34 @@ const BACKENDS: [BackendKind; 5] = [
     BackendKind::Cuda,
     BackendKind::Dx12Compute,
     BackendKind::Gl,
+];
+
+const LEVELS: [CapabilityLevel; 8] = [
+    CapabilityLevel::S0,
+    CapabilityLevel::S1,
+    CapabilityLevel::S2,
+    CapabilityLevel::S3,
+    CapabilityLevel::S4,
+    CapabilityLevel::S5,
+    CapabilityLevel::S6,
+    CapabilityLevel::Unsupported,
+];
+
+const KEY_LISTS: [KeyList; 4] = [
+    KeyList::Features,
+    KeyList::Downlevel,
+    KeyList::Limits,
+    KeyList::TextureFormats,
+];
+
+const EVIDENCES: [Option<CapabilityEvidence>; 7] = [
+    None,
+    Some(CapabilityEvidence::RuntimeApi),
+    Some(CapabilityEvidence::StaticVendorTable),
+    Some(CapabilityEvidence::ProbeCompile),
+    Some(CapabilityEvidence::ImplementationLedger),
+    Some(CapabilityEvidence::FieldRecord),
+    Some(CapabilityEvidence::PerformanceComparison),
 ];
 
 /// 下の層が呼ばれた操作と、受けた引数。
@@ -58,6 +93,26 @@ const fn answer(
     }
 }
 
+/// `table` がどの鍵にも返す値。
+const OPEN: CapabilityQuery = answer(
+    CapabilityLevel::S2,
+    None,
+    Some(CapabilityEvidence::RuntimeApi),
+);
+
+const TABLE_LIMITS: LimitsTable = LimitsTable {
+    max_buffer_bytes: 1000,
+    max_dispatch_dims: [200, 300, 400],
+    max_texture_size: 500,
+};
+
+/// どの鍵も使える能力の表。
+fn table() -> CapabilityTable {
+    CapabilityTable::new()
+        .with_default(OPEN)
+        .with_limits(TABLE_LIMITS)
+}
+
 /// 操作ごとに食い違う値を返す能力。別の操作の答えを使えば値がずれる。
 struct Scripted {
     level: CapabilityLevel,
@@ -78,7 +133,7 @@ impl Default for Scripted {
             list: vec![
                 (KEY, answer(CapabilityLevel::S0, None, None)),
                 (
-                    FeatureId("example:other"),
+                    OTHER,
                     answer(
                         CapabilityLevel::Unsupported,
                         Some(UnsupportedReason::Undocumented),
@@ -361,5 +416,328 @@ fn backend_calls_the_device_once_and_returns_every_kind() {
         lower.backend = backend;
         assert_eq!(UpperDevice::new(&lower).backend(), backend);
         assert_eq!(lower.taken(), [Call::Backend]);
+    }
+}
+
+#[test]
+fn query_and_query_ex_keep_every_level() {
+    for (i, &level) in LEVELS.iter().enumerate() {
+        // 2 つの操作にはいつも違う段階を持たせる。
+        let query = answer(LEVELS[(i + 1) % LEVELS.len()], None, None);
+        let lower = Lower::new(Scripted {
+            level,
+            query,
+            ..Scripted::default()
+        });
+        on_both(&lower, |layer, upper| {
+            assert_eq!(upper.query(KEY), level, "{layer}");
+            assert_eq!(upper.query_ex(KEY), query, "{layer}");
+            assert_eq!(
+                lower.taken(),
+                [Call::Query(KEY), Call::QueryEx(KEY)],
+                "{layer}"
+            );
+        });
+    }
+}
+
+#[test]
+fn query_list_passes_every_list() {
+    let expected = Scripted::default().list;
+    let lower = Lower::new(Scripted::default());
+    on_both(&lower, |layer, upper| {
+        for list in KEY_LISTS {
+            assert_eq!(upper.query_list(list), expected, "{layer}");
+            assert_eq!(lower.taken(), [Call::QueryList(list)], "{layer}");
+        }
+    });
+}
+
+#[test]
+fn texture_format_features_passes_every_format() {
+    let expected = Scripted::default().format;
+    let lower = Lower::new(Scripted::default());
+    on_both(&lower, |layer, upper| {
+        for &format in TextureFormat::all() {
+            assert_eq!(upper.texture_format_features(format), expected, "{layer}");
+            assert_eq!(
+                lower.taken(),
+                [Call::TextureFormatFeatures(format)],
+                "{layer}"
+            );
+        }
+    });
+}
+
+/// 6 つの問合せの答え。
+#[derive(Debug, PartialEq)]
+struct Answers {
+    level: CapabilityLevel,
+    query: CapabilityQuery,
+    lists: Vec<Vec<(FeatureId, CapabilityQuery)>>,
+    format: TextureFormatFeatures,
+    limits: LimitsTable,
+    value: LimitValueQuery,
+}
+
+fn answers(upper: &dyn Upper) -> Answers {
+    Answers {
+        level: upper.query(KEY),
+        query: upper.query_ex(KEY),
+        lists: KEY_LISTS.map(|list| upper.query_list(list)).to_vec(),
+        format: upper.texture_format_features(TextureFormat::R8Unorm),
+        limits: *upper.limits(),
+        value: upper.query_value(XLIMIT_SIMD_WIDTH),
+    }
+}
+
+#[test]
+fn same_table_gives_the_same_answers_for_every_backend_and_name() {
+    let mut seen = Vec::new();
+    for backend in BACKENDS {
+        for (name, vendor) in [
+            ("Example Adapter", 0x0001),
+            ("NVIDIA GeForce RTX 4090", 0x10de),
+            ("Apple M1", 0x106b),
+            ("AMD Radeon RX 7900 XTX", 0x1002),
+            ("", 0),
+        ] {
+            let mut lower = Lower::new(table());
+            lower.backend = backend;
+            lower.diagnostics.adapter_name = name.into();
+            lower.info = AdapterInfo::new(backend, DeviceType::DiscreteGpu);
+            lower.info.name = InfoValue::Known(name.into());
+            lower.info.vendor = InfoValue::Known(vendor);
+            for upper in [
+                &UpperDevice::new(&lower) as &dyn Upper,
+                &UpperAdapter::new(&lower),
+            ] {
+                seen.push(answers(upper));
+                let calls = lower.taken();
+                assert!(
+                    !calls
+                        .iter()
+                        .any(|c| matches!(c, Call::Diagnostics | Call::Backend | Call::Info)),
+                    "{calls:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(seen[0].query, OPEN);
+    assert_eq!(seen[0].limits, TABLE_LIMITS);
+    for other in &seen[1..] {
+        assert_eq!(other, &seen[0]);
+    }
+}
+
+#[test]
+fn capture_failure_stays_s0_in_every_query() {
+    const FAILED: CapabilityQuery = answer(CapabilityLevel::S0, None, None);
+    let lower = Lower::new(FaultInjecting::new(
+        table(),
+        FaultScript::CapabilityQueryFails,
+    ));
+    on_both(&lower, |layer, upper| {
+        assert_eq!(upper.query(KEY), CapabilityLevel::S0, "{layer}");
+        assert_eq!(upper.query_ex(KEY), FAILED, "{layer}");
+        for list in KEY_LISTS {
+            let expected: Vec<_> = list.keys().iter().map(|&key| (key, FAILED)).collect();
+            assert_eq!(upper.query_list(list), expected, "{layer}");
+        }
+        assert_eq!(
+            upper.texture_format_features(TextureFormat::R8Unorm),
+            TextureFormatFeatures::capture_failed(),
+            "{layer}"
+        );
+        assert_eq!(
+            upper.query_value(XLIMIT_SIMD_WIDTH),
+            LimitValueQuery::capture_failed(),
+            "{layer}"
+        );
+    });
+}
+
+/// `feature` だけが使えない下の層。
+fn without(feature: FeatureId) -> Lower<FaultInjecting<CapabilityTable>> {
+    Lower::new(FaultInjecting::new(
+        table(),
+        FaultScript::CapabilityInsufficient {
+            feature,
+            required: CapabilityLevel::S2,
+        },
+    ))
+}
+
+#[test]
+fn insufficient_capability_stays_unsupported_in_every_query() {
+    const REASON: UnsupportedReason = UnsupportedReason::NotSupported;
+    const MISSING: CapabilityQuery = answer(CapabilityLevel::Unsupported, Some(REASON), None);
+
+    on_both(&without(KEY), |layer, upper| {
+        assert_eq!(upper.query(KEY), CapabilityLevel::Unsupported, "{layer}");
+        assert_eq!(upper.query_ex(KEY), MISSING, "{layer}");
+        assert_eq!(upper.query(OTHER), OPEN.level, "{layer}");
+        assert_eq!(upper.query_ex(OTHER), OPEN, "{layer}");
+    });
+
+    for list in KEY_LISTS {
+        let missing = list.keys()[0];
+        let expected: Vec<_> = list
+            .keys()
+            .iter()
+            .map(|&key| (key, if key == missing { MISSING } else { OPEN }))
+            .collect();
+        on_both(&without(missing), |layer, upper| {
+            assert_eq!(upper.query_list(list), expected, "{layer}");
+        });
+    }
+
+    on_both(&without(TEXFORMAT_R8_UNORM), |layer, upper| {
+        let missing = upper.texture_format_features(TextureFormat::R8Unorm);
+        assert_eq!(missing.format_query(), MISSING, "{layer}");
+        let open = upper.texture_format_features(TextureFormat::R8Snorm);
+        assert_eq!(open.format_query(), OPEN, "{layer}");
+    });
+
+    on_both(&without(FeatureId(XLIMIT_SIMD_WIDTH.0)), |layer, upper| {
+        assert_eq!(
+            upper.query_value(XLIMIT_SIMD_WIDTH),
+            LimitValueQuery::unsupported(REASON, None),
+            "{layer}"
+        );
+    });
+}
+
+/// `UnsupportedReason` の全部の値。背後実装を持つ値は種類ごとに並べる。
+fn reasons() -> Vec<UnsupportedReason> {
+    let mut reasons = vec![
+        UnsupportedReason::NoApi,
+        UnsupportedReason::NotSupported,
+        UnsupportedReason::UnknownFeature,
+        UnsupportedReason::Undocumented,
+        UnsupportedReason::ProvidedByAlternative { feature: OTHER },
+    ];
+    for backend in BACKENDS {
+        reasons.push(UnsupportedReason::ProvidedBySameGpu { backend });
+        reasons.push(UnsupportedReason::RequiresBackend { backend });
+    }
+    reasons
+}
+
+#[test]
+fn every_reason_and_evidence_stays_as_is() {
+    let list = KeyList::Features;
+    let key = list.keys()[0];
+    let mut queries = Vec::new();
+    for evidence in EVIDENCES {
+        for reason in reasons() {
+            let level = CapabilityLevel::Unsupported;
+            queries.push(answer(level, Some(reason), evidence));
+        }
+        queries.push(answer(CapabilityLevel::S3, None, evidence));
+    }
+    for query in queries {
+        let script = FaultScript::CapabilityOverride {
+            feature: key,
+            query,
+        };
+        let lower = Lower::new(FaultInjecting::new(table(), script));
+        on_both(&lower, |layer, upper| {
+            assert_eq!(upper.query_ex(key), query, "{layer}");
+            assert_eq!(upper.query_list(list)[0], (key, query), "{layer}");
+        });
+    }
+}
+
+#[test]
+fn limits_keep_every_value_and_the_same_reference() {
+    for limits in [
+        LimitsTable {
+            max_buffer_bytes: 7,
+            max_dispatch_dims: [6, 5, 4],
+            max_texture_size: 3,
+        },
+        LimitsTable {
+            max_buffer_bytes: u64::MAX,
+            max_dispatch_dims: [u32::MAX, 0, 1],
+            max_texture_size: 0,
+        },
+    ] {
+        let caps = FaultInjecting::new(table(), FaultScript::PassThrough);
+        let lower = Lower::new(caps.with_limits_override(limits));
+        on_both(&lower, |layer, upper| {
+            let direct = Capabilities::limits(&lower);
+            assert_eq!(*upper.limits(), limits, "{layer}");
+            assert!(std::ptr::eq(upper.limits(), direct), "{layer}");
+        });
+    }
+}
+
+#[test]
+fn query_value_keeps_every_kind_of_answer() {
+    let evidence = Some(CapabilityEvidence::StaticVendorTable);
+    let mut answers = vec![
+        LimitValueQuery::capture_failed(),
+        UNLISTED_LIMIT_VALUE_QUERY,
+        LimitValueQuery::unsupported(UnsupportedReason::NoApi, None),
+        LimitValueQuery::unsupported(UnsupportedReason::NotSupported, evidence),
+    ];
+    for value in [
+        LimitValue::Integer(0),
+        LimitValue::Integer(u64::MAX),
+        LimitValue::Extent {
+            width: 3,
+            height: 5,
+        },
+        LimitValue::Float(0.5),
+        LimitValue::Unlimited,
+        LimitValue::ArrayLayout(__BACKEND_ARRAY_LAYOUT_CONSTRAINTS[0].1),
+    ] {
+        for (level, evidence) in [(CapabilityLevel::S2, None), (CapabilityLevel::S3, evidence)] {
+            answers.push(LimitValueQuery::with_value(level, evidence, value).expect("value"));
+        }
+    }
+    for value in answers {
+        let lower = Lower::new(Scripted {
+            value,
+            ..Scripted::default()
+        });
+        on_both(&lower, |layer, upper| {
+            assert_eq!(upper.query_value(XLIMIT_SIMD_WIDTH), value, "{layer}");
+        });
+    }
+}
+
+#[test]
+fn query_value_passes_every_key_and_is_not_filled_from_the_limits() {
+    // 表は上限の 3 項目を持つが、値の鍵には答えない。
+    let lower = Lower::new(table());
+    on_both(&lower, |layer, upper| {
+        for &key in LIMIT_VALUE_KEYS.iter().chain(XLIMIT_VALUE_KEYS) {
+            assert_eq!(
+                upper.query_value(key),
+                UNLISTED_LIMIT_VALUE_QUERY,
+                "{layer} {key:?}"
+            );
+            assert_eq!(lower.taken(), [Call::QueryValue(key)], "{layer}");
+        }
+    });
+}
+
+#[test]
+fn diagnostics_are_not_trimmed_filled_or_matched_to_the_backend() {
+    let mut lower = Lower::new(Scripted::default());
+    for backend in BACKENDS {
+        lower.backend = backend;
+        for (adapter_name, backend_name) in
+            [("", ""), (" Example (1.2.3) ", "Other"), ("example", "GL")]
+        {
+            lower.diagnostics = DeviceDiagnostics {
+                adapter_name: adapter_name.into(),
+                backend_name,
+            };
+            let diagnostics = UpperDevice::new(&lower).diagnostics();
+            assert_eq!(diagnostics, lower.diagnostics);
+        }
     }
 }
