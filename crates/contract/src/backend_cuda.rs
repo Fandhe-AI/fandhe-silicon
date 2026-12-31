@@ -1585,15 +1585,14 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
     };
 
     match feature {
-        PIPELINE_MAX_THREADS => Some(fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE),
+        PIPELINE_MAX_THREADS | DISPATCH_THREADS => {
+            Some(fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE)
+        }
         PIPELINE_CACHE_HIT_REQUIRED
         | PIPELINE_FROM_IDENTIFIER
         | SHADER_LOG
         | PIPELINE_SHADER_VALIDATION => Some(preset_unsupported(UnsupportedReason::NoApi)),
-        PIPELINE_CREATION_REPORT
-        | PIPELINE_COMPILED_BYTES
-        | DISPATCH_THREADS
-        | DISPATCH_THREADS_NON_MULTIPLE => {
+        PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES | DISPATCH_THREADS_NON_MULTIPLE => {
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         }
         _ => None,
@@ -7535,7 +7534,7 @@ impl CudaDevice {
         // 領域は中の場所が全部空きに戻った後にだけ `release_slice` に渡る。
         // グループの数をバッファから読む件では、直前に stream を同期して読むが、その間も錠を放さず context も変えないので、上の条件は変わらない。
         // ポインタの解決で cudarc が記録した event は起動より前の点を指すが、命令は stream 1 本だけに積むので順は崩れない。
-        // 積む件は、記録の時点に `record_dispatch`（`dispatch_ex` と `dispatch_with_attributes` の両方が通る）がパイプラインの印の要求の列を
+        // 積む件は、記録の時点に `record_dispatch`（dispatch を記録する口はどれも通る）がパイプラインの印の要求の列を
         // この device の能力の問合せに当て直して通したものだけである。
         let launched = unsafe {
             cudarc::driver::result::launch_kernel(
@@ -11460,6 +11459,41 @@ impl CommandQueue for CudaDevice {
             consts,
             DispatchSize::Direct {
                 dims: dispatch_dims,
+                attributes: &LaunchAttributes::new(),
+            },
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    /// 総数が `threads_per_threadgroup` の倍数の dispatch だけを受け、グループの数にして記録する。
+    ///
+    /// 照らす順は、ロスト、記録先、別の device、0（`InvalidArgument`）、倍数でない軸（`Unsupported`）、残りは `dispatch_ex` と同じ
+    /// 照らし（`record_dispatch`）。拒否は記録先を変えない。
+    fn dispatch_threads_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        threads_per_grid: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
+        self.ensure_encoder_open(encoder)?;
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let groups =
+            compute_extension::groups_from_threads(threads_per_grid, threads_per_threadgroup)?;
+        self.record_dispatch(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            DispatchSize::Direct {
+                dims: groups,
                 attributes: &LaunchAttributes::new(),
             },
             threads_per_threadgroup,
@@ -34555,12 +34589,15 @@ mod preset_query_tests {
         };
         for_every_capture_and_probe(|snapshot, probe| {
             for (key, expected) in [
-                (DISPATCH_THREADS, not_supported),
-                (DISPATCH_THREADS_NON_MULTIPLE, not_supported),
+                (
+                    DISPATCH_THREADS,
+                    fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE,
+                ),
                 (
                     PIPELINE_MAX_THREADS,
                     fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE,
                 ),
+                (DISPATCH_THREADS_NON_MULTIPLE, not_supported),
             ] {
                 assert_eq!(
                     cuda_capability_with_probe(snapshot, probe, key),
@@ -34574,6 +34611,32 @@ mod preset_query_tests {
             assert!(find_row(&CUDA_FEATURE_TABLE, key).is_none(), "{key:?}");
             assert!(CUDA_PROBE_TABLE.iter().all(|row| row.feature != key));
         }
+    }
+
+    /// 問合せの 2 つの鍵の答えと、総数をグループの数に直す関数の返しが合う。
+    #[test]
+    fn the_thread_grid_answers_match_the_conversion() {
+        use fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE;
+        use fandhe_silicon_core::thread_dispatch_key::{
+            DISPATCH_THREADS, DISPATCH_THREADS_NON_MULTIPLE,
+        };
+
+        assert_eq!(preset_query(DISPATCH_THREADS), Some(CUSTOM_PORT_AVAILABLE));
+        assert_eq!(
+            compute_extension::groups_from_threads([8, 1, 1], [4, 1, 1]),
+            Ok([2, 1, 1])
+        );
+        assert_eq!(
+            preset_query(DISPATCH_THREADS_NON_MULTIPLE),
+            Some(preset_unsupported(UnsupportedReason::NotSupported))
+        );
+        assert_eq!(
+            compute_extension::groups_from_threads([7, 1, 1], [4, 1, 1]),
+            Err(ContractError::Unsupported {
+                op: "dispatch_threads_ex",
+                backend: BACKEND,
+            })
+        );
     }
 
     #[test]
