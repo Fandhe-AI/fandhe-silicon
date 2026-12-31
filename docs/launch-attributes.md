@@ -82,6 +82,29 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 - 命令はカーネルの中身に書く。操作の引数は持たない
 - `cap:ASYNC_MEMORY_BULK_COPY` と `cap:ASYNC_MEMORY_MULTICAST` は行を持たず、`Unsupported`（`UnknownFeature`）
 
+## CUDA に行の無い compute の拡張の鍵（TASK-2070）
+
+| 鍵 |
+| -- |
+| `cap:SUBGROUP_SIZE_CONTROL` |
+| `cap:SHARED_MEMORY_LAYOUT_EXPLICIT` |
+| `cap:SHARED_MEMORY_LAYOUT_VARIABLE_SIZE` |
+| `cap:COMPUTE_DERIVATIVES` |
+| `cap:SHADER_CLOCK_SUBGROUP` |
+| `cap:SHADER_CLOCK_DEVICE` |
+| `cap:WORK_GRAPHS` |
+
+- 答えは `Unsupported`（`UnknownFeature`・根拠なし）。compute capability・共有メモリの上限・probe の結果に依らない
+- `S2` の要求に載せると `CapabilityInsufficient`（`actual` は `Unsupported`）
+
+試験は `crates/contract/src/backend_cuda.rs` の `capability_list_tests` にある。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `extension_keys_without_support_answer_the_same_for_every_capture_and_probe` | 問合せの答えが捕捉と probe の全部の組で同じ |
+| `extension_keys_without_support_have_no_extension_row` | `extension_query` が `None` |
+| `requiring_an_extension_key_without_support_is_insufficient` | `S2` の要求の返し |
+
 ## 確かめ方
 
 ```sh
@@ -91,6 +114,7 @@ cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward --
 cargo test -p fandhe-silicon-contract --features backend-metal --test launch_attributes_without_support -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test launch_attributes_without_support -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda::capability_list_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension_device_tests -- --ignored
 ```
 
