@@ -228,6 +228,12 @@ pub const XLIMIT_ARRAY_LAYOUT_UINT32: ValueKey = ValueKey("xlimit:array_layout_u
 /// `xlimit:array_layout_float8_ue8m0` の値の鍵。
 pub const XLIMIT_ARRAY_LAYOUT_FLOAT8_UE8M0: ValueKey = ValueKey("xlimit:array_layout_float8_ue8m0");
 
+/// `xlimit:min_map_offset_alignment` の値の鍵。
+///
+/// 対応付けの offset の整列の下限（バイト）。`map_async` と `mapped_range` の検査はこの値を使わず、
+/// offset に `MAP_ALIGNMENT` の倍数を求める。
+pub const XLIMIT_MIN_MAP_OFFSET_ALIGNMENT: ValueKey = ValueKey("xlimit:min_map_offset_alignment");
+
 /// `downlevel:SHADER_MODEL_SM2` の鍵。
 pub const DOWNLEVEL_SHADER_MODEL_SM2: FeatureId = FeatureId("downlevel:SHADER_MODEL_SM2");
 
@@ -243,7 +249,7 @@ pub const HOST_TEXTURE_COPY: FeatureId = FeatureId("cap:HOST_TEXTURE_COPY");
 /// `cap:SHADER_INDEX_64BIT` の鍵。
 pub const SHADER_INDEX_64BIT: FeatureId = FeatureId("cap:SHADER_INDEX_64BIT");
 
-/// `xlimit:` で始まる値の鍵の一覧（65 件）。鍵は互いに異なる。
+/// `xlimit:` で始まる値の鍵の一覧（66 件）。鍵は互いに異なる。
 ///
 /// # Examples
 ///
@@ -252,7 +258,7 @@ pub const SHADER_INDEX_64BIT: FeatureId = FeatureId("cap:SHADER_INDEX_64BIT");
 ///     LIMIT_CAPABILITY_KEYS, SHADER_MODEL_KEYS, XLIMIT_VALUE_KEYS,
 /// };
 ///
-/// assert_eq!(XLIMIT_VALUE_KEYS.len(), 65);
+/// assert_eq!(XLIMIT_VALUE_KEYS.len(), 66);
 /// assert_eq!(SHADER_MODEL_KEYS.len(), 3);
 /// assert_eq!(LIMIT_CAPABILITY_KEYS.len(), 2);
 /// assert_eq!(XLIMIT_VALUE_KEYS[0].0, "xlimit:subgroup_min_size");
@@ -323,6 +329,7 @@ pub const XLIMIT_VALUE_KEYS: &[ValueKey] = &[
     XLIMIT_ARRAY_LAYOUT_INT32,
     XLIMIT_ARRAY_LAYOUT_UINT32,
     XLIMIT_ARRAY_LAYOUT_FLOAT8_UE8M0,
+    XLIMIT_MIN_MAP_OFFSET_ALIGNMENT,
 ];
 
 /// `downlevel:SHADER_MODEL_*` の段階の鍵の一覧（3 件）。鍵は互いに異なる。

@@ -287,7 +287,9 @@ use fandhe_silicon_core::interop::{
     ExternalDmaBufHandle, ExternalDrmImageHandle, ExternalImageDescriptor, ShareableMemoryHandle,
 };
 use fandhe_silicon_core::launch_attributes::{LaunchAttributes, check_launch_attribute_kinds};
-use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
+use fandhe_silicon_core::limit_value::{
+    LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY, XLIMIT_MIN_MAP_OFFSET_ALIGNMENT,
+};
 use fandhe_silicon_core::memory::{
     AllocationDescriptor, BufferHandle, BufferUsage, HeapKinds, HeapReport, MapMode, MappedRange,
     MappedRangeMut, MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryPlacement,
@@ -872,8 +874,30 @@ fn residency_limit_of(key: ValueKey) -> Option<LimitValueQuery> {
     .then_some(LimitValueQuery::unsupported(UnsupportedReason::NoApi, None))
 }
 
+/// 対応付けの offset の整列の下限。`mappable` は、同じ device の `FEATURE_MAPPABLE_PRIMARY_BUFFERS` の値。
+///
+/// 対応付けを使える device では 1 で、ほかの device では値を持たない。段階・理由・根拠は `mappable` と同じ。
+fn map_offset_alignment_of(mappable: CapabilityQuery) -> LimitValueQuery {
+    match mappable.unsupported_reason {
+        Some(reason) => LimitValueQuery::unsupported(reason, mappable.evidence),
+        None => {
+            LimitValueQuery::with_value(mappable.level, mappable.evidence, LimitValue::Integer(1))
+                .unwrap_or(LimitValueQuery::capture_failed())
+        }
+    }
+}
+
 /// 上限の値の鍵のうち、この背後実装が答えを持つものの答え。ほかの鍵は `None`。
-fn listed_limit_of(limits: &WorkgroupLimits, key: ValueKey) -> Option<LimitValueQuery> {
+///
+/// `mappable` は、同じ device の `FEATURE_MAPPABLE_PRIMARY_BUFFERS` の値を返す。その値が要る鍵のときだけ呼ぶ。
+fn listed_limit_of(
+    limits: &WorkgroupLimits,
+    mappable: impl FnOnce() -> CapabilityQuery,
+    key: ValueKey,
+) -> Option<LimitValueQuery> {
+    if key == XLIMIT_MIN_MAP_OFFSET_ALIGNMENT {
+        return Some(map_offset_alignment_of(mappable()));
+    }
     workgroup_limit_of(limits, key).or_else(|| residency_limit_of(key))
 }
 
@@ -9385,11 +9409,19 @@ impl CudaDevice {
         let managed = ManagedMemory::Read(self.managed_paradigm);
         unified_memory_query(self.unified_memory, managed, feature)
     }
+
+    /// 上限の値の鍵のうち、この背後実装が答えを持つものの答え。ほかの鍵は `None`。下位の API を呼ばない。
+    fn limit_value_of(&self, key: ValueKey) -> Option<LimitValueQuery> {
+        let feature = FEATURE_MAPPABLE_PRIMARY_BUFFERS;
+        let mappable =
+            || cuda_capability_with_probe(&self.capabilities, self.probe.as_ref(), feature);
+        listed_limit_of(&self.workgroup_limits, mappable, key)
+    }
 }
 
 impl Capabilities for CudaDevice {
     fn query(&self, feature: FeatureId) -> CapabilityLevel {
-        if let Some(q) = listed_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
+        if let Some(q) = self.limit_value_of(ValueKey(feature.0)) {
             return q.level();
         }
         if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
@@ -9412,7 +9444,8 @@ impl Capabilities for CudaDevice {
     }
 
     fn query_value(&self, key: ValueKey) -> LimitValueQuery {
-        listed_limit_of(&self.workgroup_limits, key).unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
+        self.limit_value_of(key)
+            .unwrap_or(UNLISTED_LIMIT_VALUE_QUERY)
     }
 
     fn instance_flags_supported(&self) -> InstanceFlags {
@@ -9420,7 +9453,7 @@ impl Capabilities for CudaDevice {
     }
 
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
-        if let Some(q) = listed_limit_of(&self.workgroup_limits, ValueKey(feature.0)) {
+        if let Some(q) = self.limit_value_of(ValueKey(feature.0)) {
             return q.query();
         }
         if let Some(q) = compute_extension::extension_query(&self.extensions, feature) {
@@ -12392,6 +12425,37 @@ mod tests {
         assert_eq!(can_map_host_memory_of(|| Ok::<_, &str>(1)), Some(true));
         assert_eq!(can_map_host_memory_of(|| Ok::<_, &str>(0)), Some(false));
         assert_eq!(can_map_host_memory_of(|| Ok::<_, &str>(2)), None);
+    }
+
+    // MEM-114
+    /// 対応付けの offset の整列の下限は、対応付けを使える device だけが 1 を返し、使えない device と可否を読めない device では値が無い。
+    #[test]
+    fn the_map_offset_alignment_has_a_value_only_where_mapping_is_available() {
+        let limits = WorkgroupLimits {
+            invocations: 11,
+            size: [12, 13, 14],
+        };
+        let answer = |cc, map| {
+            let mappable = cuda_capability_of(&snapshot(cc, map), FEATURE_MAPPABLE_PRIMARY_BUFFERS);
+            let q = listed_limit_of(&limits, || mappable, XLIMIT_MIN_MAP_OFFSET_ALIGNMENT)
+                .expect("an answered key");
+            assert_eq!(q.query(), mappable, "{cc:?} {map:?}");
+            q
+        };
+        let available = answer((9, 0), Some(true));
+        assert_eq!(available.value(), Some(LimitValue::Integer(1)));
+        assert_eq!(available.level(), CapabilityLevel::S2);
+        assert_eq!(available.evidence(), Some(CapabilityEvidence::RuntimeApi));
+        for (cc, map) in [((9, 0), Some(false)), ((7, 4), Some(true)), ((7, 4), None)] {
+            let q = answer(cc, map);
+            assert_eq!(q.level(), CapabilityLevel::Unsupported);
+            assert_eq!(
+                q.unsupported_reason(),
+                Some(UnsupportedReason::NotSupported)
+            );
+            assert_eq!(q.value(), None);
+        }
+        assert_eq!(answer((9, 0), None), LimitValueQuery::capture_failed());
     }
 
     /// どの鍵・compute capability・属性の組でも、`S3` 以上は返らない（DEV-89）。
@@ -28227,11 +28291,12 @@ mod residency_tests {
             invocations: 1024,
             size: [1024, 1024, 64],
         };
+        let unread = || -> CapabilityQuery { panic!("the mapping support is not needed") };
         for key in [
             XLIMIT_MAX_RESIDENCY_SETS_PER_QUEUE,
             XLIMIT_MAX_RESIDENCY_SETS_PER_COMMAND_BUFFER,
         ] {
-            let q = listed_limit_of(&limits, key).expect("an answered key");
+            let q = listed_limit_of(&limits, unread, key).expect("an answered key");
             assert_eq!(q.level(), CapabilityLevel::Unsupported, "{key:?}");
             assert_eq!(q.unsupported_reason(), Some(UnsupportedReason::NoApi));
             assert_eq!(q.evidence(), None);
@@ -28239,7 +28304,7 @@ mod residency_tests {
             assert_ne!(q, LimitValueQuery::capture_failed());
             assert_ne!(q, UNLISTED_LIMIT_VALUE_QUERY);
         }
-        assert_eq!(listed_limit_of(&limits, XLIMIT_MAX_FENCES), None);
+        assert_eq!(listed_limit_of(&limits, unread, XLIMIT_MAX_FENCES), None);
     }
 
     /// 捕捉した値だけから答える、device の代わり。

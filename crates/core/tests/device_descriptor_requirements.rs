@@ -164,6 +164,7 @@ fn every_listed_limit_is_compared_in_its_own_direction() {
             "limit:min_uniform_buffer_offset_alignment",
             "xlimit:min_intersection_function_buffer_alignment",
             "xlimit:min_intersection_function_stride_alignment",
+            "xlimit:min_map_offset_alignment",
             "xlimit:min_texture_to_buffer_copy_alignment",
         ]
     );
