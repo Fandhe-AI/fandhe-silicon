@@ -56,6 +56,12 @@ private spec 側の記録に従う（ポインタのみ）。
 
 引数が式の属性（`@align`・`@binding`・`@blend_src`・`@group`・`@id`・`@location`・`@size`・`@workgroup_size`）の中の `f16`（`1h` を含む）・`i16`・`u16` にも、`enable f16`・`enable wgpu_int16` が要る。無ければ `language rule not satisfied: f16: enable f16` などの句で拒否する。位置は、その型の値になる最初のリテラルか呼び出しの頭（`validate_accept.rs` の `attribute_expressions_need_the_enable`）。
 
+## 型の中に置ける型
+
+`validate_accept.rs` が、使わない宣言を含む全部の型で照らす。
+
+- 構造体のメンバーに、テクスチャ・サンプラー・加速構造・ポインタ・`binding_array` は置けない。`language rule not satisfied: struct: type` で、メンバーの型の位置で拒否する（`struct_members_are_storable`）
+
 ## `RayIntersection` を置ける空間
 
 `RayIntersection` は `bool` のメンバーを持つので、ホストと共有できない。`uniform`・`storage`・`immediate` の `var` に置くと、そのまま・配列の要素・構造体のメンバーのどれでも `type is not allowed in this address space` で拒否する（`validate_types.rs` の `ray_intersection_is_not_host_shareable`）。`RayDesc` は置ける。

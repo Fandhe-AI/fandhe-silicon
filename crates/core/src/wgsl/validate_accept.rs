@@ -426,6 +426,23 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
         }
     }
 
+    /// 変数・メンバー・配列の要素に値として置ける型か。
+    ///
+    /// テクスチャ・サンプラー・加速構造・束縛の配列・ポインタは置けない。
+    fn storable(ty: &Type) -> bool {
+        !matches!(
+            ty,
+            Type::BindingArray { .. }
+                | Type::Pointer { .. }
+                | Type::Reference { .. }
+                | Type::Named(
+                    NamedType::Sampler { .. }
+                        | NamedType::Texture { .. }
+                        | NamedType::AccelerationStructure { .. }
+                )
+        )
+    }
+
     /// 型の木をたどり、葉ごとに規則の関数へ渡す。`space` は変数の空間（無ければ `None`）。
     fn walk(
         &self,
@@ -574,6 +591,11 @@ impl<'c, C: Capabilities + ?Sized> Acceptor<'c, C> {
                     for (member, ty) in d.members.iter().zip(members) {
                         args(&member.ty)?;
                         self.walk(ty, None, ShaderStageSet::NONE, member.ty.span)?;
+                        if !Self::storable(ty) {
+                            let error = rule_violation("struct", Rule::Type, None);
+                            let span = member.ty.span;
+                            return Err(RuleFailure::Rule { error, span });
+                        }
                     }
                 }
                 Declaration::Function(d) => {
@@ -1083,6 +1105,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    // TASK-1639: 値として置けない型は、使わない構造体のメンバーでも型の位置で拒否する。
+    #[test]
+    fn struct_members_are_storable() {
+        let head = "enable wgpu_binding_array;\nenable wgpu_ray_query;\n\
+            enable wgpu_cooperative_matrix;\nstruct Inner { a: vec4f }\n";
+        for (ty, accept) in [
+            ("texture_2d<f32>", false),
+            ("texture_depth_2d", false),
+            ("texture_storage_2d<rgba8unorm, write>", false),
+            ("texture_external", false),
+            ("sampler", false),
+            ("sampler_comparison", false),
+            ("acceleration_structure", false),
+            ("ptr<function, u32>", false),
+            ("ptr<storage, array<u32>>", false),
+            ("binding_array<sampler, 4>", false),
+            ("binding_array<Inner>", false),
+            ("u32", true),
+            ("vec3f", true),
+            ("mat2x2f", true),
+            ("atomic<u32>", true),
+            ("array<Inner, 4>", true),
+            ("array<u32>", true),
+            ("Inner", true),
+            ("RayDesc", true),
+            ("RayIntersection", true),
+            ("ray_query", true),
+            ("coop_mat8x8<f32, A>", true),
+        ] {
+            let source = format!("{head}struct S {{ a: u32, b: {ty} }}");
+            let expected =
+                (!accept).then(|| "5:23: language rule not satisfied: struct: type".to_string());
+            assert_eq!(reason(&source), expected, "{source}");
+        }
+        // `enable` の不足は先に返る。
+        assert_eq!(
+            reason("struct S { a: acceleration_structure }").as_deref(),
+            Some(
+                "1:15: language rule not satisfied: acceleration_structure: \
+                enable wgpu_ray_query or wgpu_ray_tracing_pipeline"
+            )
+        );
     }
 
     #[test]
