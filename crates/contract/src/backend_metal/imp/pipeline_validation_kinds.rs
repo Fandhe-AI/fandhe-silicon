@@ -28,7 +28,7 @@ mod shaders;
 const KIND: &str = "FS_TEST_VALIDATION_KIND_CHILD";
 
 /// 1 つの投入を待つ上限。
-const WAIT_LIMIT: Duration = Duration::from_secs(10);
+pub(super) const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 /// 既知の読みと、書き先を持つバッファの長さ。
 const SOURCE_BYTES: u64 = 64;
@@ -75,7 +75,7 @@ fn guard_failed(step: &str, error: &ContractError) -> ! {
     panic!("a guard of the validation child failed: {step}");
 }
 
-fn must<T>(step: &str, result: Result<T, ContractError>) -> T {
+pub(super) fn must<T>(step: &str, result: Result<T, ContractError>) -> T {
     result.unwrap_or_else(|error| guard_failed(step, &error))
 }
 
@@ -113,22 +113,27 @@ struct Armed<'a> {
     bench: &'a Bench,
 }
 
+/// 既定の device を開く。確保できるバッファの大きさの上限は `max_buffer_bytes`。
+pub(super) fn open_device(max_buffer_bytes: u64) -> MetalDevice {
+    let native = MTLCreateSystemDefaultDevice().expect("default device");
+    let queue = native.newCommandQueue().expect("queue");
+    MetalDevice::new(
+        __backend_next_device_id().expect("id"),
+        take_next(&NEXT_GENERATION).expect("generation"),
+        String::new(),
+        LimitsTable {
+            max_buffer_bytes,
+            max_dispatch_dims: [u32::MAX; 3],
+            max_texture_size: MAX_TEXTURE_SIZE,
+        },
+        native,
+        queue,
+    )
+}
+
 impl Bench {
     fn new() -> Self {
-        let native = MTLCreateSystemDefaultDevice().expect("default device");
-        let queue = native.newCommandQueue().expect("queue");
-        let device = MetalDevice::new(
-            __backend_next_device_id().expect("id"),
-            take_next(&NEXT_GENERATION).expect("generation"),
-            String::new(),
-            LimitsTable {
-                max_buffer_bytes: 1 << 20,
-                max_dispatch_dims: [u32::MAX; 3],
-                max_texture_size: MAX_TEXTURE_SIZE,
-            },
-            native,
-            queue,
-        );
+        let device = open_device(1 << 20);
         let words: Vec<u8> = (100u32..116).flat_map(u32::to_le_bytes).collect();
         let src = buffer(&device, &words);
         let copy_first = must(
@@ -265,7 +270,7 @@ fn validated_pipeline(
     )
 }
 
-fn buffer(device: &MetalDevice, bytes: &[u8]) -> BufferHandle {
+pub(super) fn buffer(device: &MetalDevice, bytes: &[u8]) -> BufferHandle {
     let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
     let handle = must("allocate", device.allocate(bytes.len() as u64, usage));
     must("upload", device.upload(&handle, 0, bytes));
@@ -344,8 +349,9 @@ fn child() {
     print_done();
 }
 
-/// 守りを通らない種類が出た後に、同じプロセスの残りの種類を流さないための錠。落ちると毒化する。
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+/// 子を起こす試験を 1 つずつ流し、守りを通らない子が出た後に、同じプロセスの残りを流さないための錠。
+/// 落ちると毒化する。
+pub(super) static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// 流す人が求めていなければ、流し方を示す文で落とす。
 fn require_request() {

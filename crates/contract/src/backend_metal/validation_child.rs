@@ -58,31 +58,61 @@ pub(super) fn check_kinds_request(value: Option<&OsStr>) -> Result<(), String> {
     ))
 }
 
-/// 子に付ける検証の変数。これ以外の Metal の変数は子に渡さない。
+/// 子に付ける検証の変数。
 const VALIDATION_VARIABLES: [(&str, &str); 2] = [
     ("MTL_SHADER_VALIDATION", "1"),
     ("MTL_SHADER_VALIDATION_DEFAULT_STATE", "none"),
 ];
 
+/// 子に渡す Metal の変数。ここに無い Metal の変数は、どちらでも渡さない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChildVariables {
+    /// 1 つも渡さない。
+    Empty,
+    /// 検証の変数（`VALIDATION_VARIABLES`）だけを渡す。
+    Validation,
+}
+
+impl ChildVariables {
+    fn list(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::Empty => &[],
+            Self::Validation => &VALIDATION_VARIABLES,
+        }
+    }
+}
+
 fn is_metal_variable(name: &str) -> bool {
     name.starts_with("MTL_") || name.starts_with("METAL_")
 }
 
-/// `inherited` のうち Metal の変数を子から外し、検証の変数だけを付ける。このプロセスの環境は変えない。
-fn set_validation_environment(command: &mut Command, inherited: impl Iterator<Item = OsString>) {
+/// `inherited` のうち Metal の変数を子から外し、`variables` だけを付ける。このプロセスの環境は変えない。
+fn set_environment(
+    command: &mut Command,
+    variables: ChildVariables,
+    inherited: impl Iterator<Item = OsString>,
+) {
     for name in inherited {
         if is_metal_variable(&name.to_string_lossy()) {
             command.env_remove(name);
         }
     }
-    command.envs(VALIDATION_VARIABLES);
+    command.envs(variables.list().iter().copied());
 }
 
 /// 子が受けた環境の Metal の変数が、検証の変数とちょうど同じか。
 pub(super) fn has_only_the_validation_environment(
-    variables: impl Iterator<Item = (OsString, OsString)>,
+    received: impl Iterator<Item = (OsString, OsString)>,
 ) -> bool {
-    let mut found: Vec<(String, String)> = variables
+    has_only_the_variables(ChildVariables::Validation, received)
+}
+
+/// 子が受けた環境の Metal の変数が、`variables` とちょうど同じか。
+pub(super) fn has_only_the_variables(
+    variables: ChildVariables,
+    received: impl Iterator<Item = (OsString, OsString)>,
+) -> bool {
+    let mut found: Vec<(String, String)> = received
         .map(|(name, value)| {
             (
                 name.to_string_lossy().into_owned(),
@@ -92,15 +122,29 @@ pub(super) fn has_only_the_validation_environment(
         .filter(|(name, _)| is_metal_variable(name))
         .collect();
     found.sort();
-    let mut expected = VALIDATION_VARIABLES.map(|(n, v)| (n.to_owned(), v.to_owned()));
+    let mut expected: Vec<(String, String)> = variables
+        .list()
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
     expected.sort();
     found == expected
+}
+
+/// 検証の変数を付けて、`child_command_with` と同じ子を組み立てる。
+pub(super) fn child_command(test: &str, role: &str, value: &str) -> io::Result<Command> {
+    child_command_with(ChildVariables::Validation, test, role, value)
 }
 
 /// この試験のバイナリを、`#[ignore]` 付きの試験 `test` だけを流す子として組み立てる。
 ///
 /// `test` は crate の名前を除いた全体の名前。子の役は変数 `role` に `value` で渡す。
-pub(super) fn child_command(test: &str, role: &str, value: &str) -> io::Result<Command> {
+pub(super) fn child_command_with(
+    variables: ChildVariables,
+    test: &str,
+    role: &str,
+    value: &str,
+) -> io::Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
     command.args([
         "--ignored",
@@ -109,7 +153,11 @@ pub(super) fn child_command(test: &str, role: &str, value: &str) -> io::Result<C
         "--test-threads=1",
         "--nocapture",
     ]);
-    set_validation_environment(&mut command, std::env::vars_os().map(|(name, _)| name));
+    set_environment(
+        &mut command,
+        variables,
+        std::env::vars_os().map(|(name, _)| name),
+    );
     command.env(role, value);
     Ok(command)
 }
@@ -446,7 +494,15 @@ fn marked_lines<'a>(stdout: &'a str, mark: &'a str) -> impl Iterator<Item = &'a 
 ///
 /// 通っていなければ、終わり方・段の行・結果の行だけの説明を返す。
 pub(super) fn judge(finished: &Finished) -> Result<&str, String> {
-    let results: Vec<&str> = marked_lines(&finished.stdout, RESULT_MARK).collect();
+    judge_line(finished, RESULT_MARK)
+}
+
+/// `judge` と同じ判定を、印 `mark` の付いた結果の行で行う。
+pub(super) fn judge_line<'a>(
+    finished: &'a Finished,
+    mark: &'static str,
+) -> Result<&'a str, String> {
+    let results: Vec<&str> = marked_lines(&finished.stdout, mark).collect();
     let done = marked_lines(&finished.stdout, DONE_LINE).count();
     match (finished.ended, results.as_slice(), done) {
         (Ended::Succeeded, [line], 1) => Ok(line),
@@ -691,7 +747,6 @@ mod tests {
 
     #[test]
     fn only_the_two_validation_variables_reach_the_child() {
-        let mut command = Command::new("unused");
         let inherited = [
             "MTL_SHADER_VALIDATION",
             "MTL_SHADER_VALIDATION_ABORT_ON_FAULT",
@@ -701,21 +756,44 @@ mod tests {
             KINDS_REQUEST,
             "PATH",
         ];
-        set_validation_environment(&mut command, inherited.into_iter().map(OsString::from));
-        let mut envs: Vec<_> = command
-            .get_envs()
-            .map(|(n, v)| (n.to_str().expect("name"), v.and_then(|v| v.to_str())))
-            .collect();
-        envs.sort();
+        let environment = |variables| {
+            let mut command = Command::new("unused");
+            set_environment(
+                &mut command,
+                variables,
+                inherited.into_iter().map(OsString::from),
+            );
+            let mut envs: Vec<_> = command
+                .get_envs()
+                .map(|(name, value)| {
+                    let text = |s: &OsStr| s.to_str().expect("UTF-8").to_owned();
+                    (text(name), value.map(text))
+                })
+                .collect();
+            envs.sort();
+            envs
+        };
+        let removed = |name: &str| (name.to_owned(), None);
+        let set = |name: &str, value: &str| (name.to_owned(), Some(value.to_owned()));
         assert_eq!(
-            envs,
+            environment(ChildVariables::Validation),
             [
-                ("METAL_DEVICE_WRAPPER_TYPE", None),
-                ("MTL_DEBUG_LAYER", None),
-                ("MTL_SHADER_VALIDATION", Some("1")),
-                ("MTL_SHADER_VALIDATION_ABORT_ON_FAULT", None),
-                ("MTL_SHADER_VALIDATION_DEFAULT_STATE", Some("none")),
-                ("MTL_SHADER_VALIDATION_FAIL_MODE", None),
+                removed("METAL_DEVICE_WRAPPER_TYPE"),
+                removed("MTL_DEBUG_LAYER"),
+                set("MTL_SHADER_VALIDATION", "1"),
+                removed("MTL_SHADER_VALIDATION_ABORT_ON_FAULT"),
+                set("MTL_SHADER_VALIDATION_DEFAULT_STATE", "none"),
+                removed("MTL_SHADER_VALIDATION_FAIL_MODE"),
+            ]
+        );
+        assert_eq!(
+            environment(ChildVariables::Empty),
+            [
+                removed("METAL_DEVICE_WRAPPER_TYPE"),
+                removed("MTL_DEBUG_LAYER"),
+                removed("MTL_SHADER_VALIDATION"),
+                removed("MTL_SHADER_VALIDATION_ABORT_ON_FAULT"),
+                removed("MTL_SHADER_VALIDATION_FAIL_MODE"),
             ]
         );
     }
@@ -742,6 +820,17 @@ mod tests {
         ] {
             assert!(!check(&[on, none, (extra, "allow")]), "{extra}");
         }
+        let empty = |variables: &[(&str, &str)]| {
+            has_only_the_variables(
+                ChildVariables::Empty,
+                variables
+                    .iter()
+                    .map(|(n, v)| (OsString::from(n), OsString::from(v))),
+            )
+        };
+        assert!(empty(&[("PATH", "x")]));
+        assert!(!empty(&[none]));
+        assert!(!empty(&[("MTL_DEBUG_LAYER", "0")]));
     }
 
     fn failed(message: &str) -> Result<(), ContractError> {
