@@ -337,6 +337,7 @@ pub(super) fn level_text(query: &CapabilityQuery) -> &'static str {
             Some(UnsupportedReason::ProvidedByAlternative { .. }) => {
                 "Unsupported(ProvidedByAlternative)"
             }
+            Some(UnsupportedReason::Undocumented) => "Unsupported(Undocumented)",
         },
     }
 }
@@ -966,11 +967,18 @@ mod tests {
                 "Unsupported(ProvidedBySameGpu)",
             ),
             (
+                UnsupportedReason::RequiresBackend {
+                    backend: crate::capability::BackendKind::Gl,
+                },
+                "Unsupported(RequiresBackend)",
+            ),
+            (
                 UnsupportedReason::ProvidedByAlternative {
                     feature: FeatureId("cap:ALTERNATIVE"),
                 },
                 "Unsupported(ProvidedByAlternative)",
             ),
+            (UnsupportedReason::Undocumented, "Unsupported(Undocumented)"),
         ];
         for (reason, text) in reasons {
             assert_eq!(level_text(&q(Unsupported, Some(reason))), text);

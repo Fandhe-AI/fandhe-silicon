@@ -224,3 +224,14 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 | `UnsupportedReason` の値（「今の値の補い（base 64b00862）」の 5 値） | 5 値 → `ProvidedByAlternative { feature: FeatureId }` を足した 6 値。`feature` は、理由が指す代わりの機能の鍵。`derive` と `#[non_exhaustive]` は同じ。`unsupported_reason_stays_non_exhaustive` が 6 値を並べる | `cargo test -p fandhe-silicon-core --test error_non_exhaustive` |
 | `error.rs` の単体テストの名前 | `unsupported_reason_has_five_values` → `unsupported_reason_has_six_values` | `cargo test -p fandhe-silicon-core --lib error` |
 | `error_non_exhaustive_eight` の `UnsupportedReason` の並びと合計 | 4 値（`RequiresBackend` が抜けていた）・合計 49 → 6 値・合計 51 | `cargo test -p fandhe-silicon-core --test error_non_exhaustive_eight` |
+
+## 今の値の補い（base 88751427）
+
+記録時点の表と既存の節は書き換えない。以下は base `88751427` に非対応の理由の値 `Undocumented` を足した後の今の値（TASK-2356。ポインタのみ）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| `UnsupportedReason` の値（「今の値の補い（base 693537d7）」の 6 値） | 6 値 → `Undocumented`（欄なし）を足した 7 値。`derive` と `#[non_exhaustive]` は同じ。`unsupported_reason_stays_non_exhaustive` が 7 値を並べる | `cargo test -p fandhe-silicon-core --test error_non_exhaustive` |
+| `error.rs` の単体テストの名前 | `unsupported_reason_has_six_values` → `unsupported_reason_has_seven_values` | `cargo test -p fandhe-silicon-core --lib error` |
+| `error_non_exhaustive_eight` の `UnsupportedReason` の並びと合計 | 6 値・合計 51 → 7 値・合計 52 | `cargo test -p fandhe-silicon-core --test error_non_exhaustive_eight` |
+| `capability_rule_check.rs` の理由の一覧 | 4 値 → 7 値 | `cargo test -p fandhe-silicon-core --features test-support --test capability_rule_check` |

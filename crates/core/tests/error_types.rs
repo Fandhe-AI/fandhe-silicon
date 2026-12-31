@@ -113,6 +113,7 @@ fn other_types_construct_and_clone() {
         UnsupportedReason::ProvidedByAlternative {
             feature: FeatureId("cap:ALTERNATIVE"),
         },
+        UnsupportedReason::Undocumented,
     ] {
         assert_eq!(v, v.clone());
     }
@@ -150,6 +151,7 @@ fn unsupported_reasons_are_distinct() {
         UnsupportedReason::ProvidedByAlternative {
             feature: FeatureId("cap:OTHER"),
         },
+        UnsupportedReason::Undocumented,
     ];
     for (i, a) in all.iter().enumerate() {
         for (j, b) in all.iter().enumerate() {

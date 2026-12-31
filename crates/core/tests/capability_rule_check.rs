@@ -32,13 +32,18 @@ const EVIDENCES: [CapabilityEvidence; 6] = [
     CapabilityEvidence::FieldRecord,
     CapabilityEvidence::PerformanceComparison,
 ];
-const REASONS: [UnsupportedReason; 4] = [
+const REASONS: [UnsupportedReason; 7] = [
     UnsupportedReason::NoApi,
     UnsupportedReason::NotSupported,
     UnsupportedReason::UnknownFeature,
     UnsupportedReason::ProvidedBySameGpu {
         backend: BackendKind::Vulkan,
     },
+    UnsupportedReason::RequiresBackend {
+        backend: BackendKind::Gl,
+    },
+    UnsupportedReason::ProvidedByAlternative { feature: A },
+    UnsupportedReason::Undocumented,
 ];
 
 fn q(
