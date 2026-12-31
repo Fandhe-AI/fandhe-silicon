@@ -1,24 +1,26 @@
 //! 上の層の能力・上限・情報の問合せが、下の層の同名の操作だけを 1 回呼び、答えを変えずに返すことの統合テスト（TASK-2390）。
 //!
-//! 下の層の役は `Lower`。呼ばれた操作を全部記録するので、上の層が背後実装の種類や名前を見に行けば記録に出る。
+//! 下の層の役は `Lower` で、device と adapter のどちらとしても渡せる。呼ばれた操作を全部記録するので、上の層が背後実装の種類や名前を見に行けば記録に出る。
 
 use std::sync::Mutex;
 
+use fandhe_silicon_core::adapter::{AdapterInfo, DeviceType};
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     KeyList, LimitsTable,
 };
-use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
+use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest};
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::error_scope::ErrorRouter;
 use fandhe_silicon_core::execution::CommandQueue;
+use fandhe_silicon_core::instance::{Adapter, RequestDeviceCallback};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, XLIMIT_SIMD_WIDTH};
 use fandhe_silicon_core::memory::MemoryOps;
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
 use fandhe_silicon_core::value_key::ValueKey;
-use fandhe_silicon_upper::UpperDevice;
+use fandhe_silicon_upper::{UpperAdapter, UpperDevice};
 
 const KEY: FeatureId = FeatureId("example:key");
 
@@ -41,6 +43,7 @@ enum Call {
     QueryValue(ValueKey),
     Diagnostics,
     Backend,
+    Info,
 }
 
 const fn answer(
@@ -133,6 +136,7 @@ struct Lower<C> {
     caps: C,
     backend: BackendKind,
     diagnostics: DeviceDiagnostics,
+    info: AdapterInfo,
     calls: Mutex<Vec<Call>>,
 }
 
@@ -145,6 +149,7 @@ impl<C> Lower<C> {
                 adapter_name: "Example Adapter".into(),
                 backend_name: "example",
             },
+            info: AdapterInfo::new(BackendKind::Metal, DeviceType::Other),
             calls: Mutex::default(),
         }
     }
@@ -231,38 +236,113 @@ impl<C: Capabilities + 'static> Device for Lower<C> {
     }
 }
 
+impl<C: Capabilities + Send + Sync + 'static> Adapter for Lower<C> {
+    fn info(&self) -> &AdapterInfo {
+        self.record(Call::Info);
+        &self.info
+    }
+
+    fn request_device_then(&self, _: DeviceRequest, _: RequestDeviceCallback) {
+        unreachable!()
+    }
+}
+
+/// 上の層の device と adapter が持つ同じ名前の問合せ。同じ照らしを両方に当てるための口。
+trait Upper {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel;
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery;
+    fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)>;
+    fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures;
+    fn limits(&self) -> &LimitsTable;
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery;
+}
+
+macro_rules! impl_upper {
+    ($upper:ident) => {
+        // 型に付いた関数が trait の関数より先に選ばれるので、上の層の関数が呼ばれる。
+        impl Upper for $upper<'_> {
+            fn query(&self, feature: FeatureId) -> CapabilityLevel {
+                $upper::query(self, feature)
+            }
+
+            fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+                $upper::query_ex(self, feature)
+            }
+
+            fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
+                $upper::query_list(self, list)
+            }
+
+            fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+                $upper::texture_format_features(self, format)
+            }
+
+            fn limits(&self) -> &LimitsTable {
+                $upper::limits(self)
+            }
+
+            fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+                $upper::query_value(self, key)
+            }
+        }
+    };
+}
+
+impl_upper!(UpperDevice);
+impl_upper!(UpperAdapter);
+
+/// `lower` を device として包んだ値と adapter として包んだ値に、同じ照らしを当てる。
+fn on_both<C>(lower: &Lower<C>, check: impl Fn(&str, &dyn Upper))
+where
+    C: Capabilities + Send + Sync + 'static,
+{
+    check("device", &UpperDevice::new(lower));
+    check("adapter", &UpperAdapter::new(lower));
+}
+
 #[test]
 fn each_query_calls_the_same_operation_once_and_returns_its_value() {
     let expected = Scripted::default();
     let lower = Lower::new(Scripted::default());
-    let upper = UpperDevice::new(&lower);
-    assert_eq!(lower.taken(), []);
+    on_both(&lower, |layer, upper| {
+        assert_eq!(lower.taken(), [], "{layer}");
 
-    assert_eq!(upper.query(KEY), expected.level);
-    assert_eq!(lower.taken(), [Call::Query(KEY)]);
+        assert_eq!(upper.query(KEY), expected.level, "{layer}");
+        assert_eq!(lower.taken(), [Call::Query(KEY)], "{layer}");
 
-    assert_eq!(upper.query_ex(KEY), expected.query);
-    assert_eq!(lower.taken(), [Call::QueryEx(KEY)]);
+        assert_eq!(upper.query_ex(KEY), expected.query, "{layer}");
+        assert_eq!(lower.taken(), [Call::QueryEx(KEY)], "{layer}");
 
-    assert_eq!(upper.query_list(KeyList::Limits), expected.list);
-    assert_eq!(lower.taken(), [Call::QueryList(KeyList::Limits)]);
+        let list = KeyList::Limits;
+        assert_eq!(upper.query_list(list), expected.list, "{layer}");
+        assert_eq!(lower.taken(), [Call::QueryList(list)], "{layer}");
 
-    let format = TextureFormat::Rgba8Unorm;
-    assert_eq!(upper.texture_format_features(format), expected.format);
-    assert_eq!(lower.taken(), [Call::TextureFormatFeatures(format)]);
+        let format = TextureFormat::Rgba8Unorm;
+        let features = upper.texture_format_features(format);
+        assert_eq!(features, expected.format, "{layer}");
+        assert_eq!(
+            lower.taken(),
+            [Call::TextureFormatFeatures(format)],
+            "{layer}"
+        );
 
-    assert_eq!(*upper.limits(), expected.limits);
-    assert_eq!(lower.taken(), [Call::Limits]);
+        assert_eq!(*upper.limits(), expected.limits, "{layer}");
+        assert_eq!(lower.taken(), [Call::Limits], "{layer}");
 
-    assert_eq!(upper.query_value(XLIMIT_SIMD_WIDTH), expected.value);
-    assert_eq!(lower.taken(), [Call::QueryValue(XLIMIT_SIMD_WIDTH)]);
+        let key = XLIMIT_SIMD_WIDTH;
+        assert_eq!(upper.query_value(key), expected.value, "{layer}");
+        assert_eq!(lower.taken(), [Call::QueryValue(key)], "{layer}");
+    });
 }
 
 #[test]
 fn limits_borrow_outlives_the_wrapper() {
     let lower = Lower::new(Scripted::default());
-    let limits = UpperDevice::new(&lower).limits();
-    assert!(std::ptr::eq(limits, Capabilities::limits(&lower)));
+    let of_device = UpperDevice::new(&lower).limits();
+    let of_adapter = UpperAdapter::new(&lower).limits();
+    let direct = Capabilities::limits(&lower);
+    assert!(std::ptr::eq(of_device, direct));
+    assert!(std::ptr::eq(of_adapter, direct));
 }
 
 #[test]
