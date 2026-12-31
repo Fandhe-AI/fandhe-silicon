@@ -272,7 +272,7 @@ pub(super) fn max_threads_from_attribute(
 
 /// dispatch の 1 グループのスレッド数（3 成分の積）を、パイプラインの最大に照らす。
 ///
-/// 超過と積のあふれは `InvalidArgument`。0 を含む組は積が 0 で、ここでは拒まない。
+/// 超過と積のあふれは `InvalidArgument`。0 を含む組は積が 0 で、ここでは拒まない（`check_threadgroup_size` が拒む）。
 pub(super) fn check_threads_per_group(threads: [u32; 3], max: u32) -> Result<(), ContractError> {
     let product = threads
         .iter()
