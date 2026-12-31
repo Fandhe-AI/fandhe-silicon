@@ -342,8 +342,8 @@ $ gh run view --job 158819675513 --log | grep -oE 'backend_cuda::wgsl_(input_tes
 | ------ | --------------- |
 | `wgsl_dispatch_device_tests` | 3 → 7（全部 `ignore`） |
 | `wgsl_input_device_tests` | 5 → 7（全部 `ignore`） |
-| `wgsl_input_tests` | 8 → 23 |
-| `wgsl_compute_device_tests`（feature `test-support` も要る。[wgsl-cuda-c](./wgsl-cuda-c.md)） | 0 → 8（全部 `ignore`） |
+| `wgsl_input_tests` | 8 → 24 |
+| `wgsl_compute_device_tests`（feature `test-support` も要る。[wgsl-cuda-c](./wgsl-cuda-c.md)） | 0 → 9（全部 `ignore`） |
 | `dispatch_record_tests` の行 | 6 本の並び → `wgsl_record_appends_the_lengths_in_the_order_of_the_pointers`・`a_record_of_another_input_has_no_lengths`・`wgsl_record_rejects_an_offset_beyond_the_buffer` を足した 9 本 |
 | `declared_param_tests` の行 | 1 本 → `translated_params_are_pointers_followed_by_lengths` を足した 2 本 |
 
