@@ -11,6 +11,9 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
     FunctionConstantValue, PipelineConstant, PipelineConstantKey,
 };
+use fandhe_silicon_core::feature_key::{
+    FEATURE_SHADER_F16, FEATURE_SHADER_I16, FEATURE_TEXTURE_BINDING_ARRAY,
+};
 use fandhe_silicon_core::limit_value::{LimitValue, LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::value_key::{
     LIMIT_MAX_COMPUTE_INVOCATIONS_PER_WORKGROUP, LIMIT_MAX_COMPUTE_WORKGROUP_SIZE_X,
@@ -451,5 +454,120 @@ fn set_diagnostics_keeps_the_pipeline_op() {
             op: "create_pipeline",
             backend: BackendKind::Cuda,
         })
+    );
+}
+
+/// `short` の機能だけ `S1`、ほかは `S2` を返す能力。上限は [`Caps::standard`] と同じ。
+struct Short(&'static [FeatureId]);
+
+impl Capabilities for Short {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        if self.0.contains(&feature) {
+            CapabilityLevel::S1
+        } else {
+            CapabilityLevel::S2
+        }
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        &LIMITS
+    }
+
+    fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+        Caps::standard().query_value(key)
+    }
+}
+
+/// 拒否が、`needle` の始まる行と列を `location` に持ち、`message` に前置きを持たないこと。
+/// 診断を `artifact_rejected` に当てた値は、検証の拒否の値と全文で一致する。
+fn assert_located(
+    backends: &[BackendKind],
+    source: &str,
+    short: &'static [FeatureId],
+    needle: &str,
+    place: (u32, u32),
+    message: &str,
+) {
+    let offset = source.find(needle).unwrap();
+    for &b in backends {
+        let caps = Short(short);
+        let list = unwrap_list(compile_diagnostics(source, "zqxmain", &[], &[], &caps, b));
+        let direct = validate_compute(source, "zqxmain", &[], &[], &caps, b).unwrap_err();
+        assert_eq!(list, direct.diagnostics(), "{b:?}: {source}");
+        let location = list[0].location.expect(source);
+        assert_eq!((location.line, location.column), place, "{source}");
+        assert_eq!(location.offset as usize, offset, "{source}");
+        assert_eq!(list[0].message, message, "{source}");
+        assert_eq!(
+            direct.to_contract_error(),
+            ContractError::ArtifactRejected {
+                kind: "wgsl",
+                reason: format!("{}:{}: {message}", place.0, place.1),
+            },
+            "{source}"
+        );
+        assert_eq!(artifact_rejected(&list[0]), direct.to_contract_error());
+    }
+}
+
+// TASK-1639: 受理の段の言語拡張の拒否は、`enable`・`requires`・`binding_array` の変数のどれも位置を持つ。
+#[test]
+fn language_extension_rejections_are_located() {
+    assert_located(
+        &BACKENDS,
+        "enable f16;\n@compute @workgroup_size(1) fn zqxmain() {}",
+        &[FEATURE_SHADER_F16],
+        "f16",
+        (1, 8),
+        "enable extension not supported by device: f16: SHADER_F16=S1",
+    );
+    assert_located(
+        &BACKENDS,
+        "requires zqxnope;\n@compute @workgroup_size(1) fn zqxmain() {}",
+        &[],
+        "zqxnope",
+        (1, 10),
+        "requires name not in the supported set: zqxnope",
+    );
+    // 入口点から届かない変数は、束縛の段を通って受理の段で断る。
+    assert_located(
+        &BACKENDS,
+        "enable wgpu_binding_array;\n\
+        @group(0) @binding(0) var zqxarr: binding_array<texture_2d<f32>, 4>;\n\
+        @compute @workgroup_size(1) fn zqxmain() {}",
+        &[FEATURE_TEXTURE_BINDING_ARRAY],
+        "zqxarr",
+        (2, 27),
+        "enable extension not supported by device: wgpu_binding_array: TEXTURE_BINDING_ARRAY=S1",
+    );
+}
+
+// TASK-1639: 暗に入る型の拒否と、段の合わない入口点の拒否も位置を持つ。
+#[test]
+fn implicit_type_and_entry_stage_rejections_are_located() {
+    assert_located(
+        &BACKENDS,
+        "enable f16;\n@compute @workgroup_size(1) fn zqxmain() { let zqxa = frexp(1.0h); }",
+        &[FEATURE_SHADER_I16],
+        "frexp",
+        (2, 55),
+        "language item not supported by device: i16: SHADER_I16=S1",
+    );
+    assert_located(
+        &BACKENDS,
+        "fn zqxmain() {}",
+        &[],
+        "zqxmain",
+        (1, 4),
+        "entry point not found: function has no stage attribute",
+    );
+    assert_located(
+        // CUDA は描画の段を扱わないので、この入力は `Unsupported` になる。
+        &[BackendKind::Metal, BackendKind::Vulkan],
+        "@fragment fn zqxmain() {}",
+        &[],
+        "zqxmain",
+        (1, 14),
+        "entry point is a fragment stage, not compute",
     );
 }

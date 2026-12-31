@@ -14,13 +14,13 @@ use super::ast::{
 };
 use super::check::CheckedModule;
 use super::const_eval::ConstEvaluator;
-use super::entry::artifact_rejected;
 use super::extensions::first_satisfied;
 use super::resolve::{Binding, Resolution, SemanticError};
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::{Seen, observe_bodies};
 use super::types::{NamedType, Scalar, Type};
+use super::validate::ValidationFailure;
 use crate::capability::Capabilities;
 use crate::error::ContractError;
 use crate::feature_key::FEATURE_SHADER_I16;
@@ -60,6 +60,16 @@ pub fn check_implicit_types<C: Capabilities + ?Sized>(
     module: &CheckedModule,
     caps: &C,
 ) -> Result<(), ContractError> {
+    check_implicit_types_located(module, caps).map_err(|failure| failure.to_contract_error())
+}
+
+/// [`check_implicit_types`] の本体。拒否は診断に位置を持つ。
+///
+/// compute の検証の受理の段（`validate_compute::check_acceptance`）が、位置を落とさずに運ぶために呼ぶ。
+pub(super) fn check_implicit_types_located<C: Capabilities + ?Sized>(
+    module: &CheckedModule,
+    caps: &C,
+) -> Result<(), ValidationFailure> {
     let (unit, source, resolution) = module.parts();
     let scan = Scan {
         source,
@@ -67,12 +77,14 @@ pub fn check_implicit_types<C: Capabilities + ?Sized>(
         earliest: Cell::new(None),
     };
     scan.run(unit)
-        .map_err(|e| artifact_rejected(&e.to_diagnostic(source)))?;
+        .map_err(|e| ValidationFailure::semantic(e, source))?;
     let Some(span) = scan.earliest.get() else {
         return Ok(());
     };
     first_satisfied(&[FEATURE_SHADER_I16], caps).map_err(|seen| {
-        capability_insufficient(WgslScalar::I16.name(), &seen, span.location(source))
+        let location = span.location(source);
+        let error = capability_insufficient(WgslScalar::I16.name(), &seen, location);
+        ValidationFailure::rejection(error, location)
     })
 }
 

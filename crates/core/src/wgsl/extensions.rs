@@ -12,6 +12,7 @@ use super::ast::{
 };
 use super::entry::artifact_rejected;
 use super::span::Span;
+use super::validate::ValidationFailure;
 use crate::capability::{Capabilities, CapabilityLevel, CapabilityQuery, FeatureId};
 use crate::capability_requirement::satisfies;
 use crate::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
@@ -349,13 +350,13 @@ pub(super) fn is_printable_name(name: &str) -> bool {
 }
 
 /// 範囲に位置を付けた拒否を作る。位置が引けないときは位置を付けない。
-fn reject(message: String, span: Span, source: &str) -> ContractError {
+fn reject(message: String, span: Span, source: &str) -> ValidationFailure {
     let diagnostic = CompileDiagnostic::new(DiagnosticSeverity::Error, message);
     let diagnostic = match span.location(source) {
         Some(location) => diagnostic.with_location(location),
         None => diagnostic,
     };
-    artifact_rejected(&diagnostic)
+    ValidationFailure::rejection(artifact_rejected(&diagnostic), diagnostic.location)
 }
 
 /// 載せられる名前は綴りを、載せられない名前はバイト数を `prefix` の後ろに付けた拒否。
@@ -365,7 +366,7 @@ fn reject_named(
     name: Option<&str>,
     span: Span,
     source: &str,
-) -> ContractError {
+) -> ValidationFailure {
     let message = match name {
         Some(n) if is_printable_name(n) => format!("{prefix}: {n}"),
         _ => format!("{prefix}{unprintable_infix}{} bytes", span.length),
@@ -474,6 +475,18 @@ pub fn check_language_extensions<C: Capabilities + ?Sized>(
     source: &str,
     caps: &C,
 ) -> Result<(), ContractError> {
+    check_language_extensions_located(unit, source, caps)
+        .map_err(|failure| failure.to_contract_error())
+}
+
+/// [`check_language_extensions`] の本体。拒否は診断に位置を持つ。
+///
+/// compute の検証の受理の段（`validate_compute::check_acceptance`）が、位置を落とさずに運ぶために呼ぶ。
+pub(super) fn check_language_extensions_located<C: Capabilities + ?Sized>(
+    unit: &TranslationUnit,
+    source: &str,
+    caps: &C,
+) -> Result<(), ValidationFailure> {
     let mut uses_binding_array = false;
     for directive in &unit.directives {
         match directive {
@@ -545,7 +558,7 @@ pub(super) fn check_element_features<C: Capabilities + ?Sized>(
     name: Span,
     source: &str,
     caps: &C,
-) -> Result<(), ContractError> {
+) -> Result<(), ValidationFailure> {
     for &feature in element.required_features() {
         let query = caps.query_ex(feature);
         if !satisfies(query.level, CapabilityLevel::S2) {
