@@ -168,6 +168,7 @@ impl MemoryOps for ScriptedMemory {
     memory_report_ops_stub!();
     placement_ops_stub!();
     map_ops_stub!();
+    staging_ops_stub!();
 
     fn copy_buffer_to_buffer(
         &self,

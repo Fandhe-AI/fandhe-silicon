@@ -798,6 +798,7 @@ mod pure_tests {
         }
 
         map_ops_stub!();
+        staging_ops_stub!();
     }
 
     impl CommandQueue for HostDevice {

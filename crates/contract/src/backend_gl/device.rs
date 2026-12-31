@@ -72,9 +72,10 @@ use fandhe_silicon_core::execution::{
     ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
-    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
-    MemoryLocation, MemoryOps, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
+    __BackendStagingRegion, AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage,
+    DedicatedRequirement, HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut,
+    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport, PurgeableState,
+    ResidencyPriority, ResidencySetHandle, StagingWrite,
 };
 use fandhe_silicon_core::query_set::{ResolveDestinationState, ResolveLedger};
 
@@ -1048,6 +1049,24 @@ impl MemoryOps for GlDevice {
 
     fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
         Err(self.refuse("upload"))
+    }
+
+    fn write_buffer_with<'a>(
+        &'a self,
+        _: &'a BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        Err(self.refuse("write_buffer_with"))
+    }
+
+    fn finish_buffer_write(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: __BackendStagingRegion,
+    ) -> Result<(), ContractError> {
+        Err(self.refuse("write_buffer_with"))
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -2027,6 +2046,16 @@ mod tests {
                 "allocate_transient",
             ),
             (memory.upload(&buffer(), 0, &[0]).err(), "upload"),
+            (
+                memory.write_buffer_with(&buffer(), 0, 4).err(),
+                "write_buffer_with",
+            ),
+            (
+                memory
+                    .finish_buffer_write(&buffer(), 0, __BackendStagingRegion::new(4).unwrap())
+                    .err(),
+                "write_buffer_with",
+            ),
             (memory.create_residency_set().err(), "create_residency_set"),
             (
                 memory.residency_set_add(&set(), &buffer()).err(),

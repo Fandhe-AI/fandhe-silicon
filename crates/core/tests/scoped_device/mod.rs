@@ -61,9 +61,10 @@ use fandhe_silicon_core::interop::{
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
 use fandhe_silicon_core::limit_value::{LimitValueQuery, UNLISTED_LIMIT_VALUE_QUERY};
 use fandhe_silicon_core::memory::{
-    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
-    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryLocation,
-    MemoryOps, MemoryPlacement, PurgeableState, ResidencyPriority, ResidencySetHandle,
+    __BackendStagingRegion, AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage,
+    DedicatedRequirement, HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut,
+    MemoryAdvice, MemoryLocation, MemoryOps, MemoryPlacement, PurgeableState, ResidencyPriority,
+    ResidencySetHandle, StagingWrite,
 };
 #[cfg(feature = "native-blocking-wait")]
 use fandhe_silicon_core::native_kernel::{
@@ -319,6 +320,34 @@ impl MemoryOps for Counted {
         if let Some(e) = self.upload_fail.borrow().clone() {
             return Err(e);
         }
+        self.result(())
+    }
+
+    fn write_buffer_with<'a>(
+        &'a self,
+        dst: &'a BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        self.op("write_buffer_with");
+        let args = [dst.__backend_id(), dst_offset, size];
+        self.args.borrow_mut().extend(args);
+        self.result(())?;
+        let region = __BackendStagingRegion::new(size)?;
+        Ok(StagingWrite::__backend_new(self, dst, dst_offset, region))
+    }
+
+    /// 領域の中身も `args` に入れる。
+    fn finish_buffer_write(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        region: __BackendStagingRegion,
+    ) -> Result<(), ContractError> {
+        self.op("finish_buffer_write");
+        let mut args = self.args.borrow_mut();
+        args.extend([dst.__backend_id(), dst_offset]);
+        args.extend(region.as_slice().iter().map(|&b| u64::from(b)));
         self.result(())
     }
 
@@ -3400,6 +3429,15 @@ pub fn residency_priority() -> ResidencyPriority {
     ResidencyPriority::new(0.5).expect("a value in the range")
 }
 
+/// 書き込みの値を作る操作と確定に渡した値が、変わらずに中へ届くこと。`args` は中の `Counted` の欄。
+pub fn check_staging_arguments(device: &dyn Device, args: &RefCell<Vec<u64>>) {
+    let buffer = BufferHandle::__backend_new(1, 99, 1, 64, BufferUsage::UPLOAD);
+    let mut write = device.memory().write_buffer_with(&buffer, 8, 4).unwrap();
+    write.copy_from_slice(&[5, 6, 7, 8]).unwrap();
+    write.finish().unwrap();
+    assert_eq!(*args.borrow(), [99, 8, 4, 99, 8, 5, 6, 7, 8]);
+}
+
 /// 包みの常駐の操作に渡した値が、変わらずに中へ届くこと。`args` は中の `Counted` の欄。
 pub fn check_residency_arguments(device: &dyn Device, args: &RefCell<Vec<u64>>) {
     let memory = device.memory();
@@ -3459,6 +3497,13 @@ fn base_failable() -> Vec<Failable> {
                 .map(drop)
         }),
         ("upload", |d| d.memory().upload(&buffer(), 0, &[0; 4])),
+        ("write_buffer_with", |d| {
+            d.memory().write_buffer_with(&buffer(), 0, 4).map(drop)
+        }),
+        ("finish_buffer_write", |d| {
+            let region = __BackendStagingRegion::new(4)?;
+            d.memory().finish_buffer_write(&buffer(), 0, region)
+        }),
         ("copy_buffer_to_buffer", |d| {
             d.memory()
                 .copy_buffer_to_buffer(&mut encoder(), &buffer(), 0, &buffer(), 0, 4)

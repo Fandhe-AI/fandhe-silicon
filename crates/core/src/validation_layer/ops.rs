@@ -21,10 +21,10 @@ use crate::interop::{
 use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle, ShareableMemoryHandle};
 use crate::launch_attributes::LaunchAttributes;
 use crate::memory::{
-    AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage, DedicatedRequirement,
-    HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut, MemoryAdvice, MemoryEvents,
-    MemoryLocation, MemoryOps, MemoryReport, PurgeableState, ResidencyPriority, ResidencySetHandle,
-    UsageRole,
+    __BackendStagingRegion, AllocationDescriptor, BufferHandle, BufferRequirements, BufferUsage,
+    DedicatedRequirement, HeapDescriptor, HeapHandle, MapMode, MappedRange, MappedRangeMut,
+    MemoryAdvice, MemoryEvents, MemoryLocation, MemoryOps, MemoryReport, PurgeableState,
+    ResidencyPriority, ResidencySetHandle, StagingWrite, UsageRole,
 };
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 #[cfg(feature = "ext-interop")]
@@ -64,6 +64,30 @@ impl MemoryOps for ValidationLayer {
         self.checked("upload", [(dst, UsageRole::UploadDestination)], |d| {
             d.memory().upload(dst, dst_offset, bytes)
         })
+    }
+
+    /// 返す値の確定も、この層の `finish_buffer_write` を通す。
+    fn write_buffer_with<'a>(
+        &'a self,
+        dst: &'a BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        let write = self.checked(
+            "write_buffer_with",
+            [(dst, UsageRole::UploadDestination)],
+            |d| d.memory().write_buffer_with(dst, dst_offset, size),
+        )?;
+        Ok(write.__backend_rebind(self))
+    }
+
+    fn finish_buffer_write(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        region: __BackendStagingRegion,
+    ) -> Result<(), ContractError> {
+        self.call(|d| d.memory().finish_buffer_write(dst, dst_offset, region))
     }
 
     #[cfg(feature = "native-blocking-wait")]

@@ -109,6 +109,7 @@ macro_rules! stub_required_methods {
         residency_ops_stub!();
 
         map_ops_stub!();
+        staging_ops_stub!();
     };
 }
 

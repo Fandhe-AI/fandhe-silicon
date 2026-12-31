@@ -19,7 +19,7 @@
 //! 常駐の集合のハンドル（`ResidencySetHandle`）と常駐の優先度の値（`ResidencyPriority`）も置く（TASK-1826 のポインタ）。
 //! 常駐の集合の帳簿（`ResidencyLedger`）も置く（TASK-1824 のポインタ）。
 //! 明示のヒープと大きさの問合せの型（`HeapHandle` ほか）と、ヒープの能力の鍵も置く（TASK-1817 のポインタ）。
-//! 書き込み専用のホストの領域と、その一部へ書くだけの値（`StagingSlice`）も置く（TASK-2965 のポインタ）。
+//! 書き込み専用のホストの領域と、その一部へ書くだけの値（`StagingSlice`）・確定したときだけ宛先へ書く値（`StagingWrite`）も置く（TASK-2965 のポインタ）。
 
 mod alignment;
 mod buffer;
@@ -65,7 +65,7 @@ pub use pool_range::{PoolRange, PoolRangeTable, PoolStrategy, ReleasedRange, Zer
 pub use residency::{ResidencyPriority, ResidencySetHandle};
 pub use residency_ledger::{ResidencyChange, ResidencyLedger};
 pub use slice::BufferSlice;
-pub use staging::{__BackendStagingRegion, StagingSlice};
+pub use staging::{__BackendStagingRegion, StagingSlice, StagingWrite};
 pub use usage_check::{UsageRole, validate_usage_for_role};
 pub use usage_mapping::BufferUsageKind;
 pub use usage_report::{

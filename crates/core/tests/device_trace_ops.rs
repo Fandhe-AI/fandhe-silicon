@@ -419,6 +419,25 @@ fn a_mapping_line_carries_the_direction_and_the_range() {
     );
 }
 
+/// 確定の行が書かれるのは、返った値の確定がこの包みを通るときだけ。
+#[test]
+fn finishing_a_staging_write_goes_through_the_scoped_device() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let buffer = BufferHandle::__backend_new(1, 21, 1, 64, BufferUsage::UPLOAD);
+    let memory = device.memory();
+    let write = memory.write_buffer_with(&buffer, 8, 12).unwrap();
+    assert_eq!(
+        recording.take(),
+        ["memory.write_buffer_with ok dst=21 offset=8 bytes=12"]
+    );
+    write.finish().unwrap();
+    assert_eq!(
+        recording.take(),
+        ["memory.finish_buffer_write ok dst=21 offset=8 bytes=12"]
+    );
+}
+
 #[test]
 fn a_checked_set_is_written_when_it_is_made_and_when_it_is_used() {
     let (inner, _, _) = Counted::new(None);

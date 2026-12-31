@@ -178,6 +178,7 @@ impl MemoryOps for CountingMemory {
     placement_ops_stub!();
 
     map_ops_stub!();
+    staging_ops_stub!();
 }
 
 /// `StubDevice` を包み、`memory()` だけを数える口に差し替える。

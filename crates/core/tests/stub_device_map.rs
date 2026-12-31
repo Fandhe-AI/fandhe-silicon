@@ -11,8 +11,8 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::feature_key::FEATURE_MAPPABLE_PRIMARY_BUFFERS;
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 use fandhe_silicon_core::memory::{
-    BufferHandle, BufferUsage, MapMode, UsageRole, validate_buffer_range, validate_map_alignment,
-    validate_usage_for_role,
+    __BackendStagingRegion, BufferHandle, BufferUsage, MapMode, UsageRole, validate_buffer_range,
+    validate_map_alignment, validate_usage_for_role,
 };
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
 use fandhe_silicon_core::scoped_device::__backend_with_flags;
@@ -420,6 +420,31 @@ fn other_operations_are_rejected_while_the_buffer_is_mapped() {
         memory.unmap(&mut buffer).unwrap();
         assert_eq!(read(&d, &buffer), Ok(contents()));
     }
+}
+
+// TASK-2965 のポインタ。
+#[test]
+fn a_staging_write_to_an_unconfirmed_resolve_destination_is_rejected_at_both_calls() {
+    let d = dev();
+    let memory = d.memory();
+    let usage = BufferUsage::QUERY_RESOLVE | BufferUsage::UPLOAD;
+    let buffer = memory.allocate(256, usage).unwrap();
+    let sets = d.query_sets().unwrap();
+    let set = sets
+        .create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 2))
+        .unwrap();
+    let mut encoder = d.queue().create_encoder();
+    sets.resolve_query_set(&mut encoder, &set, 0, 2, &buffer, 0)
+        .unwrap();
+    let before = memory.write_buffer_with(&buffer, 0, 8).unwrap();
+    let token = d.queue().submit(encoder, &[]).unwrap();
+    assert!(is_invalid(memory.write_buffer_with(&buffer, 0, 8)));
+    assert!(is_invalid(before.finish()));
+    let region = __BackendStagingRegion::new(8).unwrap();
+    assert!(is_invalid(memory.finish_buffer_write(&buffer, 0, region)));
+    d.queue().poll(token);
+    let write = memory.write_buffer_with(&buffer, 0, 8).unwrap();
+    assert_eq!(write.finish(), Ok(()));
 }
 
 #[test]

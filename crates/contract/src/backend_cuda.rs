@@ -10296,6 +10296,8 @@ impl MemoryOps for CudaDevice {
 
     refuse_heap_ops!(BACKEND);
 
+    refuse_staging_write!(BACKEND);
+
     /// 常駐の操作は、ロスト済みなら呼んだ時点の世代を載せた `DeviceLost`、それ以外は引数を読まずに
     /// `Unsupported { op, backend }` を返す（TASK-1826）。解放は何もしない。
     fn create_residency_set(&self) -> Result<ResidencySetHandle, ContractError> {

@@ -155,6 +155,7 @@ impl MemoryOps for PassThroughOps {
     placement_ops_stub!();
 
     map_ops_stub!();
+    staging_ops_stub!();
 }
 
 /// 128 通りで `allocate` → `usage()` を照合し、渡した値と食い違った mask を返す。

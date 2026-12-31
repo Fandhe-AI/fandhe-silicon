@@ -280,6 +280,14 @@ fn residency_arguments_reach_the_inner_device() {
     scoped_device::check_residency_arguments(&ValidationLayer::new(Box::new(inner)), &args);
 }
 
+/// TASK-2965 のポインタ。
+#[test]
+fn staging_arguments_reach_the_inner_device() {
+    let (inner, _, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    scoped_device::check_staging_arguments(&ValidationLayer::new(Box::new(inner)), &args);
+}
+
 /// TASK-1817 のポインタ。
 #[test]
 fn heap_arguments_reach_the_inner_device() {

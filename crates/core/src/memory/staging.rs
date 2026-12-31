@@ -1,11 +1,11 @@
-//! 書き込み専用のホストの領域と、その一部へ書くだけの値の置き場。
+//! 書き込み専用のホストの領域と、その一部へ書くだけの値、確定したときだけ宛先へ書く値の置き場。
 //!
 //! `memory` から再公開される（TASK-2965 のポインタ）。背後実装の API は呼ばない。
 //! 範囲の検査は `validate_buffer_range` に委ねる。
 
 use core::fmt;
 
-use super::{MappedRangeMutIter, validate_buffer_range};
+use super::{BufferHandle, MappedRangeMutIter, MemoryOps, validate_buffer_range};
 use crate::error::ContractError;
 
 /// 書き込みを溜めるホストの領域。作った時点で全バイトが 0。
@@ -52,6 +52,13 @@ impl __BackendStagingRegion {
     pub fn as_slice(&self) -> &[u8] {
         &self.bytes
     }
+
+    /// 領域の全体へ書く値。
+    fn whole(&mut self) -> StagingSlice<'_> {
+        StagingSlice {
+            bytes: &mut self.bytes,
+        }
+    }
 }
 
 impl fmt::Debug for __BackendStagingRegion {
@@ -59,6 +66,168 @@ impl fmt::Debug for __BackendStagingRegion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("__BackendStagingRegion")
             .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// 確定したときだけ宛先のバッファへ書く値。[`MemoryOps::write_buffer_with`] が返す。
+///
+/// - [`Self::finish`] を呼ぶと宛先へ書く。呼ばずに手放すと、宛先は変わらない。
+/// - 確定するか手放すまで、書く大きさの分のホストのメモリを持つ。確定していない値の合計は数えず、上限も当てない。
+/// - 書かなかったバイトは 0 として宛先へ書く。
+///
+/// 中身を返す口は無い。次の書き方はどれも型の段階で落ちる。
+///
+/// ```compile_fail,E0608
+/// use fandhe_silicon_core::memory::StagingWrite;
+/// fn f(mut write: StagingWrite<'_>) {
+///     let _ = write[0];
+/// }
+/// ```
+///
+/// ```compile_fail,E0608
+/// use fandhe_silicon_core::memory::StagingWrite;
+/// fn f(mut write: StagingWrite<'_>) {
+///     let _ = &write[..];
+/// }
+/// ```
+///
+/// ```compile_fail,E0614
+/// use fandhe_silicon_core::memory::StagingWrite;
+/// fn f(mut write: StagingWrite<'_>) {
+///     let _ = *write;
+/// }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use fandhe_silicon_core::memory::StagingWrite;
+/// fn f(mut write: StagingWrite<'_>) {
+///     let _ = write.as_ref();
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use fandhe_silicon_core::memory::StagingWrite;
+/// fn f(mut write: StagingWrite<'_>) {
+///     let s: &[u8] = &write;
+///     let _ = s;
+/// }
+/// ```
+///
+/// ```compile_fail,E0614
+/// use fandhe_silicon_core::memory::StagingWrite;
+/// fn f(mut write: StagingWrite<'_>) {
+///     for b in write.iter_mut() {
+///         let _ = *b;
+///     }
+/// }
+/// ```
+///
+/// 書く形は通る。
+///
+/// ```
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::memory::StagingWrite;
+/// fn f(mut write: StagingWrite<'_>) -> Result<(), ContractError> {
+///     write.slice(0, 4)?.copy_from_slice(&[1, 2, 3, 4])?;
+///     write.write_at(4, 5)?;
+///     for b in write.iter_mut() {
+///         b.write(0);
+///     }
+///     write.finish()
+/// }
+/// ```
+#[must_use = "nothing is written to the buffer until `finish` is called"]
+pub struct StagingWrite<'a> {
+    ops: &'a dyn MemoryOps,
+    dst: &'a BufferHandle,
+    dst_offset: u64,
+    region: __BackendStagingRegion,
+}
+
+impl<'a> StagingWrite<'a> {
+    /// `ops` で確定する値を作る。`region` は、照らしを通した範囲と同じ大きさにする。
+    #[doc(hidden)]
+    pub fn __backend_new(
+        ops: &'a dyn MemoryOps,
+        dst: &'a BufferHandle,
+        dst_offset: u64,
+        region: __BackendStagingRegion,
+    ) -> Self {
+        Self {
+            ops,
+            dst,
+            dst_offset,
+            region,
+        }
+    }
+
+    /// 確定の先を `ops` に替える。中の device を包む型は、中が返した値をこれで自分に付け替える。
+    /// 替えないと、確定が包みを通らずに中へ届く。
+    #[doc(hidden)]
+    pub fn __backend_rebind(self, ops: &'a dyn MemoryOps) -> Self {
+        Self { ops, ..self }
+    }
+
+    /// 書く大きさ（バイト）。失敗しない。
+    pub fn len(&self) -> u64 {
+        self.region.bytes.len() as u64
+    }
+
+    /// 書く大きさが 0 のとき真。
+    pub fn is_empty(&self) -> bool {
+        self.region.bytes.is_empty()
+    }
+
+    /// 書く範囲の先頭からの相対で `offset` から `len` バイトを絞った値を返す。条件とエラーは [`StagingSlice::slice`] と同じ。
+    ///
+    /// # Errors
+    ///
+    /// 終端 `offset + len` が `u64` であふれるか、書く大きさを超えるとき `ContractError::InvalidArgument`。
+    pub fn slice(&mut self, offset: u64, len: u64) -> Result<StagingSlice<'_>, ContractError> {
+        self.region.whole().narrow(offset, len)
+    }
+
+    /// `src` を全体へ先頭から書く。整列は求めない。
+    ///
+    /// # Errors
+    ///
+    /// `src` の長さが書く大きさと異なるとき `ContractError::InvalidArgument`。このとき何も書かない。
+    pub fn copy_from_slice(&mut self, src: &[u8]) -> Result<(), ContractError> {
+        self.region.whole().copy_from_slice(src)
+    }
+
+    /// 書く範囲の先頭から `index` 番目の 1 バイトへ `value` を書く。
+    ///
+    /// # Errors
+    ///
+    /// `index` が書く大きさ以上のとき `ContractError::InvalidArgument`。このとき何も書かない。
+    pub fn write_at(&mut self, index: u64, value: u8) -> Result<(), ContractError> {
+        self.region.whole().write_at(index, value)
+    }
+
+    /// 1 バイトずつの書き口を先頭から順に返す列を作る。要素からも中身は読めない。
+    pub fn iter_mut(&mut self) -> MappedRangeMutIter<'_> {
+        MappedRangeMutIter::from_init(&mut self.region.bytes)
+    }
+
+    /// 溜めた中身を宛先へ書く。
+    ///
+    /// # Errors
+    ///
+    /// [`MemoryOps::write_buffer_with`] と同じ条件を照らし直し、値を作った後に当たるようになったもの（写したハンドルで
+    /// 解放した・対応付けた、など）を同じエラーで返す。失敗しても値は使い切り、宛先は変わらない。
+    pub fn finish(self) -> Result<(), ContractError> {
+        self.ops
+            .finish_buffer_write(self.dst, self.dst_offset, self.region)
+    }
+}
+
+impl fmt::Debug for StagingWrite<'_> {
+    /// 長さだけを出す。中身は出さない。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StagingWrite")
+            .field("len", &self.len())
             .finish()
     }
 }
@@ -152,7 +321,7 @@ pub struct StagingSlice<'b> {
     bytes: &'b mut [u8],
 }
 
-impl StagingSlice<'_> {
+impl<'b> StagingSlice<'b> {
     /// バイト数。失敗しない。
     pub fn len(&self) -> u64 {
         self.bytes.len() as u64
@@ -170,6 +339,14 @@ impl StagingSlice<'_> {
     /// 終端 `offset + len` が `u64` であふれるか、この値の長さを超えるとき
     /// `ContractError::InvalidArgument`（`validate_buffer_range` の値のまま）。
     pub fn slice(&mut self, offset: u64, len: u64) -> Result<StagingSlice<'_>, ContractError> {
+        StagingSlice {
+            bytes: &mut *self.bytes,
+        }
+        .narrow(offset, len)
+    }
+
+    /// [`Self::slice`] の本体。元の借用の寿命のまま絞る。
+    fn narrow(self, offset: u64, len: u64) -> Result<StagingSlice<'b>, ContractError> {
         validate_buffer_range(offset, len, self.len())?;
         let narrowed = usize::try_from(offset).ok().and_then(|start| {
             let n = usize::try_from(len).ok()?;
@@ -245,9 +422,7 @@ mod tests {
     const PATTERN: [u8; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7];
 
     fn whole(region: &mut __BackendStagingRegion) -> StagingSlice<'_> {
-        StagingSlice {
-            bytes: &mut region.bytes,
-        }
+        region.whole()
     }
 
     fn patterned() -> __BackendStagingRegion {

@@ -218,6 +218,7 @@ impl MemoryOps for FailingAllocation {
     }
 
     map_ops_stub!();
+    staging_ops_stub!();
 }
 
 impl Capabilities for FailingAllocation {

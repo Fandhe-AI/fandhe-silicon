@@ -1,5 +1,6 @@
 //! 置き場つきの確保と、それに続く操作を扱わない背後実装の `Unsupported` の返しと、統合メモリの 5 つの鍵の値（TASK-1814 のポインタ）。
 //! ヒープの操作を扱わない返しと、ヒープの鍵の値も置く（TASK-1817 のポインタ）。
+//! 確定で書く値の操作を扱わない返しも置く（TASK-2965 のポインタ）。
 //!
 //! `impl MemoryOps for ...` の中で呼ぶマクロを置く。下位の API を呼ばず、状態を変えない。
 //! device を失った後は、呼び出し側の `check_not_lost` の `DeviceLost` が先に返る。
@@ -217,6 +218,43 @@ macro_rules! refuse_heap_ops {
             self.check_not_lost()?;
             Err(fandhe_silicon_core::error::ContractError::Unsupported {
                 op: $op,
+                backend: $backend,
+            })
+        }
+    };
+}
+
+/// `write_buffer_with` と、その確定の口を扱わず、どちらも `write_buffer_with` の `Unsupported` を返す。
+/// `$backend` は背後実装の種類。
+macro_rules! refuse_staging_write {
+    ($backend:expr) => {
+        /// 扱わない。
+        fn write_buffer_with<'a>(
+            &'a self,
+            _: &'a fandhe_silicon_core::memory::BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<
+            fandhe_silicon_core::memory::StagingWrite<'a>,
+            fandhe_silicon_core::error::ContractError,
+        > {
+            self.check_not_lost()?;
+            Err(fandhe_silicon_core::error::ContractError::Unsupported {
+                op: "write_buffer_with",
+                backend: $backend,
+            })
+        }
+
+        /// 扱わない。
+        fn finish_buffer_write(
+            &self,
+            _: &fandhe_silicon_core::memory::BufferHandle,
+            _: u64,
+            _: fandhe_silicon_core::memory::__BackendStagingRegion,
+        ) -> Result<(), fandhe_silicon_core::error::ContractError> {
+            self.check_not_lost()?;
+            Err(fandhe_silicon_core::error::ContractError::Unsupported {
+                op: "write_buffer_with",
                 backend: $backend,
             })
         }
@@ -502,8 +540,8 @@ mod lost_device_tests {
     use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::error::ContractError;
     use fandhe_silicon_core::memory::{
-        AllocationDescriptor, BufferHandle, BufferUsage, HeapDescriptor, HeapHandle, MemoryAdvice,
-        MemoryLocation, MemoryPlacement,
+        __BackendStagingRegion, AllocationDescriptor, BufferHandle, BufferUsage, HeapDescriptor,
+        HeapHandle, MemoryAdvice, MemoryLocation, MemoryPlacement,
     };
 
     /// `check_not_lost` が決まった値を返す型。返しのマクロを、device の無い所で展開する。
@@ -522,6 +560,29 @@ mod lost_device_tests {
         refuse_placed_allocation!(BackendKind::Vulkan);
         refuse_managed_memory_ops!(BackendKind::Vulkan);
         refuse_heap_ops!(BackendKind::Vulkan);
+        refuse_staging_write!(BackendKind::Vulkan);
+    }
+
+    // TASK-2965 のポインタ。
+    #[test]
+    fn the_loss_is_returned_before_unsupported_for_the_staging_write() {
+        let buffer = BufferHandle::__backend_new(1, 1, 1, 64, BufferUsage::UPLOAD);
+        let lost = ContractError::DeviceLost { generation: 3 };
+        let unsupported = ContractError::Unsupported {
+            op: "write_buffer_with",
+            backend: BackendKind::Vulkan,
+        };
+        for (probe, want) in [
+            (Probe { lost: true }, lost),
+            (Probe { lost: false }, unsupported),
+        ] {
+            let region = __BackendStagingRegion::new(4).expect("region");
+            assert_eq!(
+                probe.write_buffer_with(&buffer, 0, 4).err(),
+                Some(want.clone())
+            );
+            assert_eq!(probe.finish_buffer_write(&buffer, 0, region), Err(want));
+        }
     }
 
     // TASK-1817 のポインタ。
