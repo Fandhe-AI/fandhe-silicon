@@ -87,7 +87,7 @@ fn download_async_beyond_the_length_gives_invalid_argument_without_native_blocki
     let d = device.as_ref();
     let buffer = allocate(d);
     assert!(matches!(
-        run_once(d, &buffer, 1, LEN),
+        run_once(d, &buffer, 4, LEN),
         Err(ContractError::InvalidArgument(_))
     ));
     d.memory().free(buffer);

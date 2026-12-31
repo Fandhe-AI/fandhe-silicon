@@ -279,6 +279,9 @@ fn map_async_checks_its_arguments() {
     };
     assert!(invalid(&now(&plain, MapMode::Read, 0, LEN)));
     assert!(invalid(&now(&src, MapMode::Write, 0, LEN)));
+    let write_only = buffer(&device, writable());
+    assert!(invalid(&now(&write_only, MapMode::Read, 0, LEN)));
+    assert!(invalid(&now(&plain, MapMode::Write, 0, LEN)));
     assert!(invalid(&now(&src, MapMode::Read, 0, LEN + 4)));
     assert!(invalid(&now(&src, MapMode::Read, 4, 8)));
     assert!(invalid(&now(&src, MapMode::Read, 0, 2)));
@@ -296,6 +299,37 @@ fn map_async_checks_its_arguments() {
         Err(ContractError::DeviceMismatch)
     );
     assert_eq!(now(&src, MapMode::Read, 0, LEN), Ok(()));
+}
+
+// MEM-114
+/// offset の整列の下限は、直に読み直した対応付けの可否に合い、値が 1 でも `map_async` の offset は 8 の倍数を求める。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn the_offset_alignment_follows_the_mapping_support_and_does_not_relax_the_check() {
+    use cudarc::driver::sys::CUdevice_attribute as Attr;
+    let device = new_device();
+    let native = device
+        .stream
+        .context()
+        .attribute(Attr::CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY)
+        .expect("attribute");
+    let key = XLIMIT_MIN_MAP_OFFSET_ALIGNMENT;
+    let q = device.query_value(key);
+    println!("can map host memory: {native}, {q:?}");
+    let expected = (native == 1).then_some(LimitValue::Integer(1));
+    assert_eq!(q.value(), expected);
+    assert_eq!(q.query(), device.query_ex(FEATURE_MAPPABLE_PRIMARY_BUFFERS));
+    assert_eq!(q.query(), device.query_ex(FeatureId(key.0)));
+    assert_eq!(q.level(), device.query(FeatureId(key.0)));
+    if native == 1 {
+        let src = buffer(&device, readable());
+        for offset in [1, 4] {
+            let refused = map(&device, &src, MapMode::Read, offset, 8);
+            assert!(invalid(&refused.try_recv().expect("now")), "{offset}");
+        }
+        let mapped = map(&device, &src, MapMode::Read, 8, 8);
+        assert_eq!(mapped.try_recv().expect("now"), Ok(()));
+    }
 }
 
 /// 書き戻しに失敗した解除は、その失敗を返し、対応付けと書いた内容を残す。

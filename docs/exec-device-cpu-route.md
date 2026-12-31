@@ -41,6 +41,7 @@ host の列の CPU の経路は [exec-cpu-route.md](exec-cpu-route.md)、層を�
 - host の列を確保するのは、その buffer の読み出しが範囲の検査を通った後
 - 下-2 はハンドルの `size()`・`usage()` を読まない。持ち主・用途・範囲と、使用中の buffer を受けるかは下-1 が決める
 - `n` 要素より大きい buffer の残りのバイトは、読まず書かない
+- `n` が奇数だと、`n` × 2 バイトは 4 の倍数にならない。CUDA の `download_blocking` と `upload` は 4 の倍数でない長さを断るので、CUDA の device では最初の読み出しの `InvalidArgument` がそのまま返る（[cuda-upload-download.md](./cuda-upload-download.md)）。host の列を渡す形は、下-1 の転送を使わないので変わらない
 - 4 つの欄は排他の借用で、同じ buffer を 2 欄に渡すコードはコンパイルできない（`F16FmaOperands::Device` の `compile_fail` の doctest）。借用は入口が戻るまで続く
 
 ### 試験

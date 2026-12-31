@@ -66,7 +66,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | 上限の値が得られない（段階が `S0`・`Unsupported`） | `LimitInsufficient { limit, required, actual: None }` |
 | 申告の値の形が違う・adapter の値が小数・`xlimit:subgroup_min_size` の申告 | `InvalidArgument` |
 
-- 整列の最小の 5 つの鍵（`limit:min_uniform_buffer_offset_alignment`・`limit:min_storage_buffer_offset_alignment`・`xlimit:min_texture_to_buffer_copy_alignment`・`xlimit:min_intersection_function_buffer_alignment`・`xlimit:min_intersection_function_stride_alignment`）は、申告の値が adapter の値以上なら満たす。ほかの鍵は、申告の値が adapter の値以下なら満たす
+- 整列の最小の 6 つの鍵（`limit:min_uniform_buffer_offset_alignment`・`limit:min_storage_buffer_offset_alignment`・`xlimit:min_texture_to_buffer_copy_alignment`・`xlimit:min_intersection_function_buffer_alignment`・`xlimit:min_intersection_function_stride_alignment`・`xlimit:min_map_offset_alignment`）は、申告の値が adapter の値以上なら満たす。ほかの鍵は、申告の値が adapter の値以下なら満たす
 - `LimitValue::Unlimited` は、どの申告も満たす。幅と高さの組は、幅・高さの順に照らし、`required`・`actual` に満たさない成分の値を載せる。同じ鍵が 2 度あれば、どちらも照らす
 - `ContractError::LimitInsufficient` の失敗の種類は `Capability`、エラーの範囲の種類は `Validation`
 

@@ -106,7 +106,7 @@ fn forms() -> [LimitValueQuery; 5] {
 #[test]
 fn default_query_value_is_unlisted() {
     assert_eq!(LIMIT_VALUE_KEYS.len(), 57);
-    assert_eq!(XLIMIT_VALUE_KEYS.len(), 65);
+    assert_eq!(XLIMIT_VALUE_KEYS.len(), 66);
     for key in LIMIT_VALUE_KEYS.iter().chain(XLIMIT_VALUE_KEYS) {
         assert_eq!(
             Plain.query_value(*key),

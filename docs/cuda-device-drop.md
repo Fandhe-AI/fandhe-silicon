@@ -120,7 +120,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --
 | 実装の置き場 | `crates/contract/src/backend_cuda.rs` の `mod teardown_device_tests` と `crates/contract/tests/backend_cuda_destroy.rs` |
 | cfg | module は `backend-cuda`。`lost_notify` の 3 本は加えて `fault-injection`。統合試験は `[[test]]` の `required-features = ["backend-cuda"]` |
 
-準備は、長さ 4097 のバッファを 3 本確保して書き込み、1 本を `free` し、空の記録先を投入する。
+準備は、長さ 4097 のバッファを 3 本確保して先頭の 4096 バイトを書き、1 本を `free` し、空の記録先を投入する。
 どの試験も `#[ignore = "requires a CUDA device"]` 付きで、既定では流れない。
 
 | 試験 | 確かめること |

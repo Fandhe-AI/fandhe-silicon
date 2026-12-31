@@ -288,7 +288,7 @@ cargo test -p fandhe-silicon-core --test limit_value_query
 - `XLIMIT_ARRAY_LAYOUT_UINT32`
 - `XLIMIT_ARRAY_LAYOUT_FLOAT8_UE8M0`
 
-`XLIMIT_VALUE_KEYS` の長さは 65。前の節の 47・48 は、それぞれの節の時点の値である。
+`XLIMIT_VALUE_KEYS` の長さは、この節の時点で 65。前の節の 47・48 も、それぞれの節の時点の値である。今の値は「対応付けの offset の整列の鍵（TASK-1811）」の節。
 
 ### 値の形（TASK-2914）
 
@@ -315,12 +315,12 @@ adapter の値がこの形のとき、`DeviceDescriptor::check_requirements` は
 
 | 試験の場所 | 試験 | 確かめること |
 | ---------- | ---- | ------------ |
-| `limit_value_keys.rs` | `xlimit_value_keys_match_literals` | 一覧の 65 件の字句と順 |
+| `limit_value_keys.rs` | `xlimit_value_keys_match_literals` | 一覧の全部の鍵の字句と順 |
 | `limit_value_keys.rs` | `missing_or_extra_value_key_is_detected` | 鍵の欠けと余りが検出される |
 | `limit_value_keys.rs` | `array_layout_constraints_match_literals` | 非表示の表の中身 |
 | `limit_value_keys.rs` | `array_layout_keys_are_unlisted_on_every_stub_device` | 17 の鍵が 15 個の `StubDevice` で `UNLISTED_LIMIT_VALUE_QUERY` |
 | `limit_value_query.rs` | `with_value_keeps_every_form` | 新しい形も `value()` が渡した値を返す |
-| `capability_query_value.rs` | `default_query_value_is_unlisted` | `LIMIT_VALUE_KEYS`（57 件）と `XLIMIT_VALUE_KEYS`（65 件） |
+| `capability_query_value.rs` | `default_query_value_is_unlisted` | `LIMIT_VALUE_KEYS`（57 件）と `XLIMIT_VALUE_KEYS`（全部） |
 | `capability_query_value.rs` | `overridden_query_value_is_visible_through_dyn` | 値を持つ 5 つの形 |
 | `device_descriptor_requirements.rs` | `shapes_must_match_unless_the_limit_is_unlimited` | 値の形の 10 組 |
 | `limit_value.rs` の doctest | `ArrayLayoutConstraint` の `compile_fail,E0451` | 欄が非公開であること |
@@ -342,3 +342,33 @@ adapter の値がこの形のとき、`DeviceDescriptor::check_requirements` は
 | `make public-name-check` | 成功 |
 
 足した段の squash `5381936e` の差では、行頭の `#[ignore` の増減は 0、`Cargo.lock`・`deps-approved.toml`・各 `Cargo.toml` の差は無く、unsafe を含む差の行は 0。
+
+## 対応付けの offset の整列の鍵（TASK-1811）
+
+`XLIMIT_VALUE_KEYS` の最後に、`XLIMIT_MIN_MAP_OFFSET_ALIGNMENT`（`xlimit:min_map_offset_alignment`）を足した。一覧の長さは 66。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 値 | 対応付けの offset の整列の下限。整数で、単位はバイト |
+| 向き | 小さいほど能力が高い。device を作るときの申告は、申告の値が adapter の値以上なら満たす（[device-descriptor](device-descriptor.md)） |
+| `map_async`・`mapped_range` の検査 | この値を使わず、offset に 8 の倍数を求める（[mapped-range](mapped-range.md)） |
+
+CUDA の device が返す値:
+
+| 場合 | 段階・理由・根拠 | 値 |
+| ---- | ---------------- | -- |
+| 対応付けを使える device | `S2`・理由なし・`RuntimeApi` | 1 |
+| 対応付けを使えない device | `Unsupported`・`NotSupported`・`RuntimeApi` | なし |
+| 対応付けの可否を読めなかった device | `S0`・理由なし・根拠なし | なし |
+
+- 段階・理由・根拠は、同じ device の `FEATURE_MAPPABLE_PRIMARY_BUFFERS` の問合せと等しい。
+- `Capabilities` の `query`・`query_ex` に、この鍵の字句の `FeatureId` を渡しても、同じ段階・理由・根拠を返す。
+
+### 固定する試験（TASK-1811）
+
+| 試験の場所 | 試験 | 確かめること |
+| ---------- | ---- | ------------ |
+| `crates/core/tests/limit_value_keys.rs` | `xlimit_value_keys_match_literals` | 一覧の 66 件の字句と順 |
+| `crates/core/tests/device_descriptor_requirements.rs` | `every_listed_limit_is_compared_in_its_own_direction` | 小さいほど能力が高い鍵の 6 件にこの鍵が在ること |
+| `crates/contract/src/backend_cuda.rs` | `the_map_offset_alignment_has_a_value_only_where_mapping_is_available` | CUDA の 3 つの場合の値・段階・理由・根拠と、機能の問合せの値と等しいこと（device は開かない） |
+| `crates/contract/src/backend_cuda/buffer_map_device_tests.rs` | `the_offset_alignment_follows_the_mapping_support_and_does_not_relax_the_check` | 直に読み直した属性に値が合い、`map_async` が offset 1・4 を断って 8 を受けること（CUDA の device が要る。`#[ignore]`） |

@@ -1,6 +1,7 @@
 //! 一時資源の確保を CUDA の device で確かめる試験（TASK-352 のポインタ）。どの試験も ignore 属性付き。
 
 use super::transient_memory::REGION_BYTES;
+use super::whole_buffer::WholeBuffer;
 use super::*;
 use crate::transient_cases::{Held as HeldPlace, Place, check_handed};
 use fandhe_silicon_core::allocator_report::{ResourceKind, check_allocator_report};
@@ -84,20 +85,22 @@ fn assert_report(device: &CudaDevice, live: &[u64], blocks: usize) {
 #[ignore = "requires a CUDA device"]
 fn live_transients_never_share_memory() {
     let device = new_device();
+    let whole = WholeBuffer::new(&device);
     let mut handles = Vec::new();
     for (n, byte_len) in [1_u64, 255, 256, 4097, 65536].into_iter().enumerate() {
         let before = held(&device);
         let handle = transient(&device, byte_len);
         let place = place_of(&device, &handle).expect("in a region");
         assert_eq!(check_handed(place, &before), Ok(()));
-        assert_eq!(read(&device, &handle), vec![0; byte_len as usize]);
+        assert_eq!(whole.read(&device, &handle), vec![0; byte_len as usize]);
         let fill = vec![n as u8 + 1; byte_len as usize];
-        device.upload(&handle, 0, &fill).expect("upload");
+        whole.write(&device, &handle, &fill);
         handles.push((handle, fill));
     }
     for (handle, fill) in &handles {
-        assert_eq!(read(&device, handle), *fill);
+        assert_eq!(whole.read(&device, handle), *fill);
     }
+    whole.destroy(&device);
     assert_report(&device, &[1, 255, 256, 4097, 65536], 1);
 }
 

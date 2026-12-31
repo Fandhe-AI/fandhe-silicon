@@ -282,9 +282,10 @@ fn out_of_range_upload_fails_and_leaves_the_contents_unchanged() {
     let handle = memory.allocate(16, usage()).expect("allocate");
     memory.upload(&handle, 0, &[0x11; 16]).expect("upload");
 
-    let cases: [(u64, &[u8]); 4] = [
+    let cases: [(u64, &[u8]); 5] = [
         (8, &[0xFF; 16]),
         (17, &[]),
+        (20, &[]),
         (u64::MAX, &[0xFF; 1]),
         (u64::MAX - 7, &[0xFF; 16]),
     ];
@@ -310,7 +311,17 @@ fn out_of_range_download_blocking_fails_and_leaves_the_contents_unchanged() {
     let handle = memory.allocate(16, usage()).expect("allocate");
     memory.upload(&handle, 0, &[0x22; 16]).expect("upload");
 
-    for (offset, len) in [(8, 9), (0, 17), (17, 0), (u64::MAX, 1), (1, u64::MAX)] {
+    for (offset, len) in [
+        (8, 9),
+        (8, 12),
+        (0, 17),
+        (0, 20),
+        (17, 0),
+        (20, 0),
+        (u64::MAX, 1),
+        (1, u64::MAX),
+        (u64::MAX - 7, 16),
+    ] {
         let r = memory.download_blocking(&handle, offset, len);
         assert!(
             matches!(r, Err(ContractError::InvalidArgument(_))),
