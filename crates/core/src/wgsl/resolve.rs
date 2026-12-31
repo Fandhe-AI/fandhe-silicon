@@ -138,9 +138,18 @@ pub(crate) struct Resolution {
     local_of_decl: HashMap<u32, u32>,
     /// 宣言ごとの参照先の添字。重複なし・参照の出現の順。
     references: Vec<Vec<u32>>,
+    /// 予め宣言された型の生成子 `binding_array` の、ソースで最初の使用の範囲。
+    binding_array: Option<Span>,
 }
 
 impl Resolution {
+    /// 予め宣言された型の生成子 `binding_array` の、ソースで最初の使用の範囲。使わなければ `None`。
+    ///
+    /// 同じ綴りの利用者の宣言を指す使用は数えない。
+    pub(crate) fn first_binding_array(&self) -> Option<Span> {
+        self.binding_array
+    }
+
     /// 宣言 `declaration` が直接参照するモジュールの宣言の添字。重複なしで、出現の順。
     pub(crate) fn references(&self, declaration: u32) -> &[u32] {
         usize::try_from(declaration)
@@ -183,6 +192,7 @@ pub(crate) fn resolve(unit: &TranslationUnit, source: &str) -> Result<Resolution
             locals: Vec::new(),
             local_of_decl: HashMap::new(),
             references: Vec::new(),
+            binding_array: None,
         },
         edges: Vec::new(),
         current: 0,
@@ -311,8 +321,18 @@ impl<'a> Resolver<'a> {
             .or_else(|| predeclared(name, templated))
     }
 
-    fn record(&mut self, span: Span, binding: Binding) {
+    fn record(&mut self, ident: &Ident, binding: Binding) {
+        let span = ident.span;
         self.resolution.uses.insert(span.offset, binding);
+        if binding == Binding::TypeGenerator
+            && ident.text(self.source) == Some("binding_array")
+            && self
+                .resolution
+                .binding_array
+                .is_none_or(|first| span.offset < first.offset)
+        {
+            self.resolution.binding_array = Some(span);
+        }
         if let Binding::Module(number) = binding
             && let Ok(target) = usize::try_from(number)
             && let Some(edges) = self.edges.get_mut(self.current)
@@ -434,7 +454,7 @@ impl<'a> Resolver<'a> {
             let Some(&number) = self.module.get(text) else {
                 return Err(SemanticError::new(UNKNOWN_IDENT, ident.name.span));
             };
-            self.record(ident.name.span, Binding::Module(number));
+            self.record(&ident.name, Binding::Module(number));
             return Ok(());
         }
         self.expression(argument)
@@ -473,7 +493,7 @@ impl<'a> Resolver<'a> {
         if !is_type {
             return Err(SemanticError::new(NOT_A_TYPE, ty.name.span));
         }
-        self.record(ty.name.span, binding);
+        self.record(&ty.name, binding);
         match &ty.template_list {
             Some(list) => self.template_arguments(binding, name, list),
             None => Ok(()),
@@ -510,7 +530,7 @@ impl<'a> Resolver<'a> {
             if self.lookup_declared(text).is_some() {
                 return Err(SemanticError::new(ENUMERANT_SHADOWED, ident.name.span));
             }
-            self.record(ident.name.span, Binding::Enumerant);
+            self.record(&ident.name, Binding::Enumerant);
             return Ok(());
         }
         self.expression(argument)
@@ -547,7 +567,7 @@ impl<'a> Resolver<'a> {
         let Some(binding) = self.lookup(name, ident.template_list.is_some()) else {
             return Err(SemanticError::new(UNKNOWN_IDENT, ident.name.span));
         };
-        self.record(ident.name.span, binding);
+        self.record(&ident.name, binding);
         match &ident.template_list {
             Some(list) => self.template_arguments(binding, name, list),
             None => Ok(()),
@@ -571,7 +591,7 @@ impl<'a> Resolver<'a> {
         if !callable {
             return Err(SemanticError::new(NOT_CALLABLE, callee.name.span));
         }
-        self.record(callee.name.span, binding);
+        self.record(&callee.name, binding);
         if let Some(list) = &callee.template_list {
             self.template_arguments(binding, name, list)?;
         }

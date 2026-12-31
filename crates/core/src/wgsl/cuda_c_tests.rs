@@ -4,7 +4,10 @@ use super::cuda_c::{CudaCSource, translate, translate_with_limits};
 use super::msl_tests::{
     FUNCTION_POINTER_PAIR, POINTER_PAIRS, module as pointer_module, module_with_function,
 };
-use super::{ValidatedCompute, WgslBinding, validate_compute, validate_compute_for_slots};
+use super::{
+    __backend_translate_cuda_c, __backend_translate_glsl, __backend_translate_msl,
+    ValidatedCompute, WgslBinding, validate_compute, validate_compute_for_slots,
+};
 use crate::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, FeatureId, LimitsTable,
 };
@@ -485,6 +488,79 @@ fn other_groups_and_uniforms_are_rejected() {
         )
         .unwrap();
         assert_eq!(translate(&v, true).err(), Some(VARIABLE), "{source}");
+    }
+}
+
+/// 束縛の配列の宣言と、その値を読む式。
+const BINDING_ARRAYS: [(&str, &str); 6] = [
+    ("var<uniform> secret: binding_array<S, 4>;", "secret[0].v"),
+    ("var<storage> secret: binding_array<S, 4>;", "secret[0].v"),
+    (
+        "var<storage, read_write> secret: binding_array<S>;",
+        "secret[0].v",
+    ),
+    (
+        "var<storage> secret: binding_array<R, 4>;",
+        "secret[0].items[1]",
+    ),
+    (
+        "var<storage, read_write> secret: binding_array<R>;",
+        "secret[0].items[1]",
+    ),
+    (
+        "var secret: binding_array<texture_2d<f32>, 4>;",
+        "textureLoad(secret[0], vec2u(0), 0)",
+    ),
+];
+
+/// CUDA C・MSL・GLSL への変換の出力。
+fn all_dialects(v: &ValidatedCompute) -> [Result<String, &'static str>; 3] {
+    [
+        __backend_translate_cuda_c(v, true).map(|out| out.0),
+        __backend_translate_msl(v, true).map(|out| out.0),
+        __backend_translate_glsl(v, 430, false, &[(0, 0), (5, 5)]).map(|out| out.0),
+    ]
+}
+
+/// 届かない束縛の配列は、同じ構造体が届くバッファにあっても、出力を 1 バイトも変えない。
+#[test]
+fn unreached_binding_arrays_do_not_change_the_output() {
+    let source = "enable wgpu_binding_array;\n\
+        struct S { v: vec4f }\n\
+        struct R { n: vec4f, items: array<vec4f> }\n\
+        @group(0) @binding(0) var<storage, read_write> kept: array<S>;\n\
+        @compute @workgroup_size(1) fn e() { kept[0].v = vec4f(1.0); }";
+    let plain = all_dialects(&validated(source, "e", &[]));
+    assert!(plain.iter().all(Result::is_ok), "{plain:?}");
+    for (declaration, value) in BINDING_ARRAYS {
+        let with = format!(
+            "{source}\n@group(0) @binding(5) {declaration}\nfn unused() -> vec4f {{ return {value}; }}"
+        );
+        assert_eq!(all_dialects(&validated(&with, "e", &[])), plain, "{with}");
+    }
+}
+
+/// 組の集合を渡す口で届かせた束縛の配列は、どの言語への変換も断る。
+#[test]
+fn reached_binding_arrays_are_rejected() {
+    for (declaration, value) in BINDING_ARRAYS {
+        let source = format!(
+            "enable wgpu_binding_array;\n\
+            struct S {{ v: vec4f }}\n\
+            struct R {{ n: vec4f, items: array<vec4f> }}\n\
+            @group(0) @binding(5) {declaration}\n\
+            @compute @workgroup_size(1) fn e() {{ _ = {value}; }}"
+        );
+        let bindings = [WgslBinding::new(0, 5)];
+        let v = validate_compute(&source, "e", &bindings, &[], &Caps, BackendKind::Vulkan).unwrap();
+        // GLSL は、レイアウトの決まらない storage の束縛を、変数を見る前に断る。
+        let glsl = if declaration.starts_with("var<storage") {
+            "translation failed"
+        } else {
+            VARIABLE
+        };
+        let expected = [Err(VARIABLE), Err(VARIABLE), Err(glsl)];
+        assert_eq!(all_dialects(&v), expected, "{source}");
     }
 }
 

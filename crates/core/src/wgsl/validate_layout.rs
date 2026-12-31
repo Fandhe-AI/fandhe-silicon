@@ -450,7 +450,7 @@ pub(super) fn check_reached_variable_layouts(
     variable_layouts(checker, unit, structs, counts, Some(reached), budget)
 }
 
-/// `only` があれば、その宣言の添字だけを照らす。
+/// `only` があれば、その宣言の添字だけを照らす。`binding_array` は要素 1 つの `var` として照らす。
 fn variable_layouts(
     checker: &Checker<'_>,
     unit: &TranslationUnit,
@@ -486,7 +486,11 @@ fn variable_layouts(
             AddressSpace::Workgroup => (Mode::Any, None),
             _ => continue,
         };
-        let Some(layout) = layout_of(store, structs, counts, mode, budget, decl.span)? else {
+        let shared = match &**store {
+            Type::BindingArray { element, .. } => &**element,
+            other => other,
+        };
+        let Some(layout) = layout_of(shared, structs, counts, mode, budget, decl.span)? else {
             continue;
         };
         if let Some(target) = checked {

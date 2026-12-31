@@ -43,7 +43,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ------ | ---------- |
 | `validate_flow.rs` | `break`・`continue`・`return` の置き場所、`switch` の `default` の個数、値を返さない経路 |
 | `validate_index.rs` | 値が検証の時点で決まる添字の、基底の長さに対する範囲。判定は値と長さを受けるので、代入した後の長さでも呼べる |
-| `validate_types.rs` | モジュールの `var` の空間・型・束縛・初期値・メモリ属性、関数の引数と戻り型 |
+| `validate_types.rs` | モジュールの `var` の空間・型（`binding_array` の要素を含む）・束縛・初期値・メモリ属性、関数の引数と戻り型 |
 | `validate_layout.rs` | 構造体メンバーの `@align`・`@size`・実行時の長さの置き場・大きさの上限、`var` の空間ごとのレイアウト。個数が `override` の配列は個数を引く口で受ける |
 | `validate_accept.rs` | 宣言と本体に現れる型・リテラル・呼び出しの結果の型を、型・空間・テクスチャ・`atomic` の受理の規則へ渡す |
 | `validate_builtin.rs` | 組み込み関数の呼び出しを受理の規則へ渡す。一様な制御流を要する語は、一様性の解析が要件を照らす語だけ受理し、ほかは拒否 |
@@ -52,13 +52,28 @@ private spec 側の記録に従う（ポインタのみ）。
 | `uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs` | 値の一様性、制御の流れの一様性、協調行列の呼び出しが制御の流れの途切れの中にないか |
 | `validate_uniformity.rs` | 一様性の解析を検証へつなぐ。一様性を要する語の受理はこの解析が必ず走る経路だけで開く |
 
+## `binding_array` の型
+
+- 型 `binding_array` を使うソースは `enable wgpu_binding_array` が要る。無ければ `ArtifactRejected`（`kind` は `wgsl`）で、文言は `language rule not satisfied: binding_array: enable wgpu_binding_array`、位置はソースで最初の `binding_array` の語
+- この照らしは、入口点から届かない `var`・`alias`・構造体のメンバー・引数と戻り型にも当たる。型の規則より前にあり、能力は問い合わせない。利用者が `binding_array` という名前で宣言した型は対象にしない
+- モジュールの `var` の要素の種類は次のとおり。外れれば `type is not allowed in this address space`
+
+| `var` の空間 | 要素 |
+| ------------ | ---- |
+| 書かない | テクスチャ（`texture_external` を除く）・サンプラー・加速構造 |
+| `uniform`・`storage` | 構造体と `RayDesc` |
+| ほか | 受けない |
+
+- `uniform`・`storage` の要素は、同じ空間に 1 つだけ置いた `var` と同じ性質とレイアウトの規則を満たす。末尾が実行時の長さの配列の構造体は `storage` だけで受ける
+- 入口点から届く `binding_array` の扱いは「束縛と上限」。届かない `var` は、変換の出力に出ない（`cuda_c_tests.rs` の `unreached_binding_arrays_do_not_change_the_output`）
+
 ## 束縛と上限
 
 - `bindings` は集合として扱い、並びと重複は結果に効かない
 - 入口点から届く `@group`・`@binding` つきの `var` が集合に無ければ拒否する。届かない `var` と、集合だけにある組は拒否しない
 - `validate_compute_for_slots` は、届く `var` を宣言の順に見る。受けるのは `var<private>`・`var<workgroup>` と、`@group(0)` の `var<storage>`（`binding_array` を除く）。ほかが 1 つでもあれば `Unsupported`（`op` は `create_pipeline`）
 - ただし、宣言の順で最初の受けない `var` が `binding_array`（`alias` を辿った物と、`var<storage>` 以外の形を含む）なら、返す前にその要素の種類が要る機能を固定の順に照らす。足りなければ、`check_language_extensions` の変数の段と同じ値（`ArtifactRejected`、`kind` は `wgsl`、変数の名前の位置、満たさない最初の機能の名前）を返す。全部足りるか、要素の種類が決められなければ `Unsupported`
-- この照らしは、`enable wgpu_binding_array` の有無に依らない。`check_language_extensions` は `enable` が無ければ変数の段を見ないが、束縛の段は無くても照らす
+- `enable wgpu_binding_array` の無いソースは、この照らしより前に、上の「`binding_array` の型」の拒否で返る
 - この照らしは、その変数の要素の機能だけを見る。`enable` の名前と、ほかの `var` は照らさない。`binding_array` より先に宣言された受けない `var` があれば、そちらの `Unsupported` が先に返る
 - 全部受けるときに、`@binding(n)` の `n` が `slots` に無ければ、上の集合に無い場合と同じ句で拒否する。`slots` の並びと重複は結果に効かず、`slots` だけにある番号は拒否しない
 - `storage_buffer_bindings()` は、届く `var<storage>` の組を `(group, binding)` の昇順・重複なしで返す（`binding_array` の `var<storage>` を含む）
@@ -73,7 +88,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 所在 | 内容 |
 | ---- | ---- |
 | module の中 | `validate_tests.rs` と各ファイルの `tests`（拒否 1 つ・受理 1 つ以上） |
-| `crates/core/tests/wgsl_validation.rs` | 最上位の 8 件、`mod validate_compute_public` の 10 件、`mod validate_compute_for_slots_public` の 12 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る |
+| `crates/core/tests/wgsl_validation.rs` | 最上位の 8 件、`mod validate_compute_public` の 10 件、`mod validate_compute_for_slots_public` の 15 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る |
 | `crates/core/tests/wgsl_render_validation.rs` | 3 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。compute の入口点を選んだ検証が、同じモジュールの描画の入口点の誤りを位置つきの診断 1 件で返すこと |
 | `crates/contract/tests/wgsl_validation_front.rs` | 4 件。`crates/contract/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。device・背後実装には触れない |
 
@@ -121,6 +136,9 @@ private spec 側の記録に従う（ポインタのみ）。
 | `storage_buffers_have_minimum_sizes` | 型ごとの最小の大きさと整列。長さを書かない配列は 1 要素、構造体は整列まで切り上げ |
 | `storage_buffers_without_a_layout` | レイアウトを決めない組み込みの構造体は通り、`layout` が `None` |
 | `storage_buffers_follow_the_bindings` | 並びと件数が組の一覧と同じで、`binding_array` は `None` |
+| `reached_binding_array_names_the_missing_feature` | 届く `binding_array` は、要素の機能が足りなければ機能名つきの拒否、足りれば `Unsupported` |
+| `only_the_refused_binding_array_is_queried` | 照らすのは断る変数の要素の機能だけで、束縛の段の順は変わらない |
+| `binding_array_without_its_enable_is_a_rule_violation` | `enable` の無い `binding_array` は、届くかに依らず、能力を問い合わせずに語の位置で拒否 |
 
 `crates/contract/tests/wgsl_validation_front.rs`:
 

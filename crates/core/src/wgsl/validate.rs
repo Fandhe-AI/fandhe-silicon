@@ -6,14 +6,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use super::acceptance::EnabledExtensions;
+use super::acceptance::{EnabledExtensions, missing_declaration};
 use super::ast::{Declaration, FunctionDecl};
 use super::check::CheckedModule;
 use super::const_eval::ConstEvaluator;
 use super::const_eval::ConstValue;
 use super::entry::artifact_rejected;
 use super::reachable::reachable_declarations;
-use super::resolve::SemanticError;
+use super::resolve::{Resolution, SemanticError};
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
 use super::typecheck_stmt::{Seen, observe_bodies};
@@ -330,6 +330,25 @@ const CASE_NOT_INTEGER: &str = "case value is not an integer constant";
 const DUPLICATE_CASE: &str = "duplicate case value in switch";
 const RULE_STOP: &str = "type rule rejected";
 const INTERNAL_BORROW: &str = "validation state is unavailable";
+const ENABLE_BINDING_ARRAY: &str = "wgpu_binding_array";
+
+/// 型 `binding_array` の使用に `enable wgpu_binding_array` があるか。能力は問い合わせない。
+///
+/// モジュールのどこにあっても、入口点から届くかに依らず照らす。拒否の位置は、ソースで最初の使用の語。
+fn check_binding_array_enabled(
+    resolution: &Resolution,
+    enabled: &EnabledExtensions,
+    source: &str,
+) -> Result<(), ValidationFailure> {
+    match resolution.first_binding_array() {
+        Some(span) if !enabled.contains(ENABLE_BINDING_ARRAY) => Err(ValidationFailure::located(
+            missing_declaration("binding_array", &[ENABLE_BINDING_ARRAY], None),
+            span,
+            source,
+        )),
+        _ => Ok(()),
+    }
+}
 
 pub(super) fn validate_with<'m>(
     module: &'m CheckedModule,
@@ -344,6 +363,8 @@ pub(super) fn validate_with<'m>(
     let evaluator = ConstEvaluator::new(unit, source, resolution);
     let count = |c: &Checker<'_>, e: &super::ast::Expression| evaluator.count(c, e);
     let checker = Checker::new(unit, source, resolution, &count).map_err(failed)?;
+    let enabled = EnabledExtensions::from_unit(unit, source);
+    check_binding_array_enabled(resolution, &enabled, source)?;
     check_declaration_types(&checker, unit, source, resolution, budget).map_err(failed)?;
     check_layouts(
         &checker,
@@ -358,7 +379,6 @@ pub(super) fn validate_with<'m>(
         LayoutFailure::Semantic(e) => failed(e),
         LayoutFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
     })?;
-    let enabled = EnabledExtensions::from_unit(unit, source);
     let acceptor =
         Acceptor::new(&checker, unit, source, resolution, &enabled, budget).map_err(failed)?;
     let rule_error = |e: RuleFailure| match e {
@@ -567,6 +587,89 @@ mod tests {
         assert!(check_scalar_type(WgslScalar::F16, None, &enabled(&with), None, &caps).is_ok());
         let v = validate(&with).unwrap();
         assert!(check_scalar_type(WgslScalar::F16, None, v.enabled(), None, &caps).is_ok());
+    }
+
+    fn reason_of(source: &str) -> Option<String> {
+        match validate(&module(source)).err()?.to_contract_error() {
+            ContractError::ArtifactRejected { kind, reason } => {
+                assert_eq!(kind, "wgsl");
+                Some(reason)
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    // TASK-1639: `enable` の無い型 `binding_array` は、使う場所に依らず、ソースで最初の語の位置で拒否する。
+    #[test]
+    fn binding_array_needs_its_enable() {
+        let var = "@group(0) @binding(0) var t: binding_array<texture_2d<f32>, 4>;";
+        let used = format!(
+            "{var}\n@compute @workgroup_size(1) fn e() {{ _ = textureLoad(t[0], vec2u(0), 0); }}"
+        );
+        for (source, place) in [
+            (used.as_str(), "1:30"),
+            (var, "1:30"),
+            (
+                "@group(0) @binding(0) var<uniform> t: binding_array<S, 4>;\nstruct S { a: vec4f }",
+                "1:39",
+            ),
+            ("alias A = binding_array<sampler, 4>;", "1:11"),
+            (
+                "@group(0) @binding(0) var t: A;\nalias A = binding_array<sampler, 4>;",
+                "2:11",
+            ),
+            (
+                "struct S { a: u32,\n  b: binding_array<sampler, 4> }",
+                "2:6",
+            ),
+            ("fn f(a: binding_array<sampler, 4>) {}", "1:9"),
+            (
+                "fn f(a: ptr<function, binding_array<sampler, 4>>) {}",
+                "1:23",
+            ),
+            (
+                "fn f() -> binding_array<sampler, 4> { return f2(); }\n\
+                fn f2() -> binding_array<sampler, 4> { return g; }\n\
+                @group(0) @binding(0) var g: binding_array<sampler, 4>;",
+                "1:11",
+            ),
+            // 型の規則の違反より先に返る。
+            ("var<private> t: binding_array<u32, 4>;", "1:17"),
+        ] {
+            let expected = format!(
+                "{place}: language rule not satisfied: binding_array: enable wgpu_binding_array"
+            );
+            assert_eq!(reason_of(source), Some(expected.clone()), "{source}");
+            // 1 行目に別の名前の `enable` だけを足すと、行だけが 1 つ進む。
+            let (line, rest) = expected.split_once(':').unwrap();
+            let moved = format!("{}:{rest}", line.parse::<u32>().unwrap() + 1);
+            let other = format!("enable f16, wgpu_ray_query;\n{source}");
+            assert_eq!(reason_of(&other), Some(moved), "{other}");
+        }
+        let failure = validate(&module(var)).unwrap_err();
+        assert_eq!(failure.diagnostics().len(), 1);
+        let location = failure.diagnostics()[0].location.unwrap();
+        assert_eq!((location.line, location.column), (1, 30));
+        assert_eq!(
+            reason_of(&format!("enable wgpu_binding_array;\n{var}")),
+            None
+        );
+        assert_eq!(
+            reason_of(&format!("enable f16;\nenable wgpu_binding_array;\n{var}")),
+            None
+        );
+    }
+
+    // TASK-1639: 利用者が宣言した名前 `binding_array` は、`enable` を要らない。
+    #[test]
+    fn declared_binding_array_name_is_not_the_type() {
+        for source in [
+            "struct binding_array { a: u32 }\nvar<private> p: binding_array;",
+            "alias binding_array = u32;\nvar<private> p: binding_array;",
+            "fn f() { let binding_array = 1u; _ = binding_array; }",
+        ] {
+            assert_eq!(reason_of(source), None, "{source}");
+        }
     }
 
     // TASK-1619: 手数の上限を超えると位置つきの固定の句で拒否する。
