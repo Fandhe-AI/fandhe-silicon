@@ -315,6 +315,12 @@ impl GlDevice {
         }
         // 前から溜まっていたエラーを、下の読みから分ける。
         self.keep_earlier_errors(RUN_OP, gl).map_err(|_| RUN_OP)?;
+        // 利用者の物に触る最初の dispatch の前に送る。shader の書きは、ほかの GL の操作と自動では順が付かない。この旗は、
+        // 後の storage への代入を前に始まったアクセスの後にし、後の storage の読みに前の shader の書きを見せる。
+        // barrier のエラーは、束縛か基盤のバッファの確保の後の読みに入り、dispatch を呼ばない。
+        let barrier = buffer_barrier_bits(BufferUses::STORAGE_READ_WRITE);
+        gl.memory_barrier(barrier)
+            .map_err(|MissingFunction| RUN_OP)?;
         // 数の照らしは、利用者のプログラムと番号を束縛する前に済ませる。
         let checked = match groups {
             Groups::Direct(groups) => Checked::Direct(groups),
@@ -388,7 +394,10 @@ impl GlDevice {
                         // 6. 束縛したバッファと位置: `scratch` は `prepare_indirect` がこの投入のために作った 12 バイトの
                         //    物で、名前は `run_groups` の外へ出ない。位置は 0。対応付けない。
                         // 7. 数: 中身は、作ったときの 0 か、組み込みの照らしのシェーダーが書いた値だけで、どれもこの
-                        //    context から引いた上限以下。ほかの命令は書かない。`check_counts` が番号 1 を引数の範囲へ
+                        //    context から引いた上限以下。これは照らしが読む間に引数が書き換わらないことに依る。前の
+                        //    シェーダーの書きは、`run_groups` が照らしの前に送る `GL_SHADER_STORAGE_BARRIER_BIT` で照らしの
+                        //    読みより前になり、この dispatch の代入は 8 の barrier で読みより後になる。
+                        //    ほかの命令は基盤のバッファに書かない。`check_counts` が番号 1 を引数の範囲へ
                         //    置き換えて、このバッファを外してある。置き換えのエラーは 9 の読みに入るので、外せなければ
                         //    ここに来ない。削除は呼び出しを出した後で、GL は同じ context の命令を受けた順に処理する。
                         // 8. barrier: 照らしの dispatch の後、このバッファを束縛してから `GL_COMMAND_BARRIER_BIT` と
@@ -838,7 +847,12 @@ mod tests {
             .map(|entry| format!("{} {}", entry.call.function(), entry.args))
             .collect();
         // 束縛の前と後にエラーを読み、間に dispatch までほかの呼び出しを挟まない。
-        let mut expected = vec!["glBindVertexArray 11", "glGetError ", BOUND[0]];
+        let mut expected = vec![
+            "glBindVertexArray 11",
+            "glGetError ",
+            "glMemoryBarrier 0x2000",
+            BOUND[0],
+        ];
         expected.extend_from_slice(&BOUND[1..5]);
         expected.extend(["glGetError ", BOUND[5], "glUseProgram 0"]);
         assert_eq!(all[..expected.len()], expected);
@@ -846,11 +860,13 @@ mod tests {
         assert_eq!(position(&all, "glMemoryBarrier 0x2280").len(), 3, "{all:?}");
         let dispatch = position(&all, "glDispatchCompute")[0];
         let fence = position(&all, "glFenceSync")[0];
-        assert!(
-            position(&all, "glMemoryBarrier")
-                .iter()
-                .all(|&barrier| dispatch < barrier && barrier < fence)
-        );
+        // dispatch の前の barrier は 1 回だけで、ほかは dispatch の後。
+        let (before, after): (Vec<usize>, Vec<usize>) = position(&all, "glMemoryBarrier")
+            .into_iter()
+            .partition(|&barrier| barrier < dispatch);
+        assert_eq!(before, position(&all, "glMemoryBarrier 0x2000"), "{all:?}");
+        assert_eq!(before.len(), 1, "{all:?}");
+        assert!(after.iter().all(|&barrier| barrier < fence), "{all:?}");
         assert_eq!(fixture.failure(token), None);
     }
 
@@ -1079,7 +1095,7 @@ mod tests {
             assert_eq!(written, expected);
             let program = position(&calls, "glUseProgram 53")[0];
             let dispatch = position(&calls, "glDispatchCompute")[0];
-            let barrier = position(&calls, "glMemoryBarrier")[2];
+            let barrier = position(&calls, "glMemoryBarrier")[3];
             let fence = position(&calls, "glFenceSync")[0];
             assert!(program < dispatch && dispatch < barrier, "{calls:?}");
             if beginning.is_some() {
@@ -1181,7 +1197,7 @@ mod tests {
         assert_eq!((push.len(), pop.len()), (1, 1), "{calls:?}");
         let times = position(&calls, "glQueryCounter");
         let dispatch = position(&calls, "glDispatchCompute")[0];
-        let barrier = position(&calls, "glMemoryBarrier")[2];
+        let barrier = position(&calls, "glMemoryBarrier")[3];
         let order = [push[0], times[0], dispatch, barrier, times[1], pop[0]];
         assert!(order.is_sorted(), "{calls:?}");
     }
@@ -1243,7 +1259,10 @@ mod tests {
         result.unwrap();
         let dispatches = position(&calls, "glDispatchCompute");
         let copy = position(&calls, "glCopyBufferSubData")[0];
-        let barriers = position(&calls, "glMemoryBarrier");
+        // どの dispatch の前にも送る 1 回は数えず、記録した barrier だけで見る。
+        let before = position(&calls, "glMemoryBarrier 0x2000");
+        let mut barriers = position(&calls, "glMemoryBarrier");
+        barriers.retain(|at| !before.contains(at));
         let between = |from: usize, to: usize| barriers.iter().any(|&b| from < b && b < to);
         assert!(between(dispatches[0], dispatches[1]), "{calls:?}");
         assert!(between(dispatches[1], copy), "{calls:?}");
@@ -1273,7 +1292,13 @@ mod tests {
             assert_eq!(position(&calls, "glDispatchCompute"), [], "{call:?}");
             // プログラムは外し、barrier は残る。
             assert_eq!(position(&calls, "glUseProgram 0").len(), 1, "{call:?}");
-            assert_eq!(position(&calls, "glMemoryBarrier").len(), 3, "{call:?}");
+            // dispatch の前の 1 回と、束縛したバッファの 3 回。
+            assert_eq!(
+                position(&calls, "glMemoryBarrier 0x2000").len(),
+                1,
+                "{call:?}"
+            );
+            assert_eq!(position(&calls, "glMemoryBarrier").len(), 4, "{call:?}");
             assert_eq!(
                 fixture.failure(token).as_deref(),
                 Some("the dispatch was not run (GL errors: [GL_INVALID_VALUE])"),

@@ -518,7 +518,10 @@ mod tests {
         let shared = allocate(16, shared | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD);
         let shared_marks: [_; 2] =
             std::array::from_fn(|_| allocate(16, BufferUsage::STORAGE | BufferUsage::DOWNLOAD));
-        let mut shared_read = allocate(48, BufferUsage::UPLOAD | BufferUsage::MAP_READ);
+        // コピーの元を、後の直接の dispatch が書く。
+        let copied = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let copied = allocate(16, copied);
+        let mut shared_read = allocate(80, BufferUsage::UPLOAD | BufferUsage::MAP_READ);
 
         let queue = device.queue();
         let mut encoder = queue.create_encoder();
@@ -566,6 +569,27 @@ mod tests {
                 .copy_buffer_to_buffer(&mut encoder, result, 0, &shared_read, at, 16)
                 .expect("copy the shared results");
         }
+        memory
+            .copy_buffer_to_buffer(&mut encoder, &source, 0, &copied, 0, 16)
+            .expect("copy the initial words");
+        memory
+            .copy_buffer_to_buffer(&mut encoder, &copied, 0, &shared_read, 48, 16)
+            .expect("copy before the dispatch");
+        device
+            .record_compute_dispatch(
+                &mut encoder,
+                &pipeline,
+                &[Binding::new(0, &copied, 0)],
+                &[],
+                [2, 1, 1],
+                [1; 3],
+                &[],
+                &DispatchOptions::new(),
+            )
+            .expect("record");
+        memory
+            .copy_buffer_to_buffer(&mut encoder, &copied, 0, &shared_read, 64, 16)
+            .expect("copy after the dispatch");
         for (mark, at) in marks.iter().zip((0..).step_by(16)) {
             memory
                 .copy_buffer_to_buffer(&mut encoder, mark, 0, &read, at, 16)
@@ -589,14 +613,18 @@ mod tests {
         );
         memory.unmap(&mut read).expect("unmap");
         // 先の dispatch は書き換える前の数（2）だけ走り、書き換えた後の数を読む後の dispatch は何も走らない。
-        map(&device, &shared_read, MapMode::Read, 48);
+        // 後の 2 組は、直接の dispatch の前と後のコピー。前のコピーは、書く前の値のまま。
+        map(&device, &shared_read, MapMode::Read, 80);
         let max = u32::MAX;
-        let expected: Vec<u8> = [1, 1, 0, 0, 0, 0, 0, 0, max, max, max, 0]
+        let shared_words = [1, 1, 0, 0, 0, 0, 0, 0, max, max, max, 0];
+        let copied_words = [2, 1, 1, 0, 1, 1, 1, 0];
+        let expected: Vec<u8> = shared_words
             .iter()
+            .chain(&copied_words)
             .flat_map(|word: &u32| word.to_ne_bytes())
             .collect();
         assert_eq!(
-            &*memory.mapped_range(&shared_read, 0, 48).expect("read view"),
+            &*memory.mapped_range(&shared_read, 0, 80).expect("read view"),
             expected.as_slice()
         );
         memory.unmap(&mut shared_read).expect("unmap");

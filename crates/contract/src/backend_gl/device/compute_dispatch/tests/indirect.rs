@@ -167,6 +167,13 @@ fn an_indirect_dispatch_checks_the_counts_then_dispatches_from_the_copy() {
             "glUseProgram 0",
             "glDeleteBuffers 65",
         ];
+        // 照らしの dispatch の前に、storage の barrier を 1 回だけ送る。
+        let first = position(&all, "glMemoryBarrier 0x2000");
+        assert_eq!(first.len(), 1, "{all:?}");
+        assert!(
+            first[0] < position(&all, "glDispatchCompute ")[0],
+            "{all:?}"
+        );
         let start = position(&all, "glUseProgram 54")[0];
         assert_eq!(all[start..start + expected.len()], expected, "{all:?}");
         assert_eq!(count(&all, "glDeleteBuffers 65"), 1, "{all:?}");
@@ -344,7 +351,21 @@ fn a_gl_error_on_the_way_skips_the_dispatch_and_deletes_the_copy() {
         let buffers = fixture.buffers();
         let indirect = args(&fixture);
         let encoder = recorded_at(&fixture, &buffers, &indirect, 0);
-        fixture.fail_at(call, INVALID_VALUE);
+        if call == GlCall::MemoryBarrier {
+            // 最初の barrier は dispatch の前のもの。その次の、間接の dispatch の直前の barrier で失敗させる。
+            let source = Arc::clone(&fixture.source);
+            fixture
+                .source
+                .simulation
+                .before_next(Call::Gl(call), move || {
+                    let next = Arc::clone(&source);
+                    source.simulation.before_next(Call::Gl(call), move || {
+                        next.simulation.answer_next(GET_ERROR, INVALID_VALUE);
+                    });
+                });
+        } else {
+            fixture.fail_at(call, INVALID_VALUE);
+        }
         let (result, all) = fixture.submit(encoder);
         assert!(fixture.failure(result.unwrap()).is_some(), "{call:?}");
         assert_eq!(count(&all, "glDispatchComputeIndirect"), 0, "{call:?}");
@@ -505,4 +526,70 @@ fn an_args_buffer_bound_as_storage_gets_both_barrier_bits_before_the_indirect_di
         found[0]
     });
     assert!(at.is_sorted(), "{all:?}");
+}
+
+#[test]
+fn an_error_of_the_barrier_before_the_first_dispatch_stops_every_dispatch() {
+    for indirect in [false, true] {
+        let fixture = Fixture::new();
+        let buffers = fixture.buffers();
+        let encoder = if indirect {
+            let args = args(&fixture);
+            recorded_at(&fixture, &buffers, &args, 0)
+        } else {
+            fixture.dispatched(&buffers)
+        };
+        fixture.fail_at(GlCall::MemoryBarrier, INVALID_VALUE);
+        let (result, all) = fixture.submit(encoder);
+        assert!(
+            fixture.failure(result.unwrap()).is_some(),
+            "{indirect}: {all:?}"
+        );
+        assert_eq!(count(&all, "glMemoryBarrier 0x2000"), 1, "{all:?}");
+        assert_eq!(count(&all, "glDispatchCompute"), 0, "{all:?}");
+        if indirect {
+            assert_eq!(count(&all, "glDeleteBuffers 65"), 1, "{all:?}");
+        }
+    }
+}
+
+#[test]
+fn a_barrier_comes_between_a_copy_and_a_dispatch_that_writes_the_copied_buffer() {
+    let fixture = Fixture::new();
+    let [_, b, unused] = fixture.buffers();
+    let usage = BufferUsage::STORAGE | BufferUsage::DOWNLOAD;
+    let written = fixture.device.allocate(512, usage).unwrap();
+    let kept = fixture.device.allocate(512, BufferUsage::UPLOAD).unwrap();
+    let mut encoder = fixture.device.create_encoder();
+    MemoryOps::copy_buffer_to_buffer(&fixture.device, &mut encoder, &written, 0, &kept, 0, 512)
+        .unwrap();
+    let buffers = [written, b, unused];
+    fixture.record(&mut encoder, &buffers, [5, 6, 7]).unwrap();
+    let (result, all) = fixture.submit(encoder);
+    assert_eq!(fixture.failure(result.unwrap()), None);
+    let copy = position(&all, "glCopyBufferSubData")[0];
+    let barrier = position(&all, "glMemoryBarrier 0x2000")[0];
+    let dispatch = position(&all, "glDispatchCompute ")[0];
+    assert!(copy < barrier && barrier < dispatch, "{all:?}");
+}
+
+#[test]
+fn a_barrier_comes_between_a_dispatch_and_the_check_that_reads_the_arguments() {
+    let fixture = Fixture::new();
+    let [_, b, unused] = fixture.buffers();
+    let both = BufferUsage::INDIRECT | BufferUsage::STORAGE;
+    let shared = fixture.device.allocate(512, both).unwrap();
+    let buffers = [shared, b, unused];
+    answer_check_program(&fixture, None);
+    let mut encoder = fixture.device.create_encoder();
+    fixture.record(&mut encoder, &buffers, [5, 6, 7]).unwrap();
+    record(&fixture, &mut encoder, &buffers, &buffers[0], 0).unwrap();
+    let (result, all) = fixture.submit(encoder);
+    assert_eq!(fixture.failure(result.unwrap()), None);
+    let writing = position(&all, "glDispatchCompute 5 6 7")[0];
+    let check = position(&all, "glDispatchCompute 1 1 1")[0];
+    let barriers = position(&all, "glMemoryBarrier 0x2000");
+    assert_eq!(barriers.len(), 2, "{all:?}");
+    assert!(barriers[0] < writing, "{all:?}");
+    assert!(writing < barriers[1] && barriers[1] < check, "{all:?}");
 }
