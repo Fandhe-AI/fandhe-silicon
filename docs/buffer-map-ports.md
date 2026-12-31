@@ -111,8 +111,10 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | `crates/contract/src/map_ledger.rs` の単体試験 | 対応付けの状態と貸し出しの数え（device は開かない） |
 | `crates/contract/src/backend_metal.rs` の単体試験 `a_held_release_stays_until_the_view_returns` | 残す判定が真の手放しの項目は、使った投入が終わっていても外れないこと（device は開かない） |
 | `crates/contract/src/backend_cuda/buffer_map.rs` の単体試験 | 写しの位置と中身、貸している間に写しが置き換わらず消えないこと、取り消しが 1 回だけであること（device は開かない） |
+| `crates/contract/src/backend_cuda/buffer_map_ops.rs` の単体試験 | 取り消した待ちのコールバックに届く値が `map_async` の名前で、ロストはそのまま届くこと、巻き戻しの途中ではそのコールバックの panic が外へ出ないこと（device は開かない） |
 | `crates/contract/src/backend_metal/imp/buffer_map_device_tests.rs` | Metal の上の節の動き（Metal の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_cuda/buffer_map_device_tests.rs` | CUDA の上の節の動き（CUDA の device が要る。`#[ignore]`） |
+| `crates/contract/src/backend_cuda.rs` の `reads_after_a_failed_last_use_fail_until_a_later_use_succeeds` | CUDA で、最後に使った投入が失敗して終わったバッファの `map_async` が、どちらの向きでも `BackendFailure` になること（CUDA の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_gl/device.rs` の単体試験 | GL の背後実装の、ロストの後の返しが `DeviceLost` であること。模擬の GL を使う |
 | `crates/contract/src/backend_gl/device/views.rs` の単体試験 | GL の公開の操作での対応付け・ビュー・解除と、ほかの用途を含むバッファの拒み。模擬の GL を使う |
 
@@ -127,6 +129,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib a_held_rele
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::buffer_map
 cargo test -p fandhe-silicon-contract --features backend-metal --lib buffer_map_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib buffer_map_device_tests -- --ignored --test-threads=1
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib reads_after_a_failed_last_use -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-gl --lib backend_gl::device
 cargo test -p fandhe-silicon-contract --features backend-gl,api-validation --lib backend_gl::device::views
 cargo test -p fandhe-silicon-core --all-features --doc memory::ops
