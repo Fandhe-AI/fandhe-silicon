@@ -120,12 +120,14 @@ fn the_thread_maximum_stays_within_the_device_limit() {
             Err(ContractError::InvalidArgument(_))
         ));
 
-        // 属性を付けたカーネルの値は出すだけにする。
+        // 属性を付けたカーネルの値も同じ範囲に収まる。属性の値との関係は照らさず、出すだけにする。
         let bounded = make_pipeline(device.as_ref(), cuda_c(BOUNDED_CUDA_C));
-        println!(
-            "bounded pipeline maximum: {:?}",
-            compute.pipeline_max_threads(&bounded)
-        );
+        let bounded_max = compute
+            .pipeline_max_threads(&bounded)
+            .expect("bounded maximum");
+        println!("bounded pipeline maximum: {bounded_max}");
+        assert!(bounded_max >= 1);
+        assert!(u64::from(bounded_max) <= limit, "{bounded_max} > {limit}");
     });
 }
 
