@@ -158,7 +158,7 @@
 
 | 項目 | 振る舞い | 試験 |
 | ---- | -------- | ---- |
-| 公開面 | `env_snapshot_from_probe(&[u8]) -> Result<EnvSnapshot, ProbeError>`。`ProbeError` は `Json`・`Missing`・`WrongType`・`InvalidValue`・`Unavailable` の固定の種類で、値を含まない | `tests/probe.rs` の `errors_do_not_echo_values` |
+| 公開面 | `env_snapshot_from_probe(&[u8]) -> Result<EnvSnapshot, ProbeError>` と、読んだ JSON の object から同じ 5 つの値を作る `env_snapshot_from_value(&Value) -> Result<EnvSnapshot, ProbeError>`（`unavailable` は見ない）。`ProbeError` は `Json`・`Missing`・`WrongType`・`InvalidValue`・`Unavailable` の固定の種類で、値を含まない | `tests/probe.rs` の `errors_do_not_echo_values` |
 | 読むキー | `utc`・`power_source`・`low_power_mode`・`thermal_warning`・`loadavg`。`unavailable` を先に調べ、空の配列のときだけ読む（probe が取れなかった欄は null で `unavailable` に載るので `Unavailable` になる）。5 欄とも `Some` で返す。`unavailable` が空のときの欠け・null は `Missing`、型の誤りは `WrongType`、時刻・電源の綴り・負荷平均の字句の誤りは `InvalidValue` | `missing_keys_fail`・`null_values_fail`・`wrong_types_fail`・`malformed_values_fail` |
 | `loadavg` | 数 3 つの配列。字句を空白 1 つで連結して `LoadAvg::parse` に渡す（`f64` を経由しない）。長さが 3 でない・数でない要素は失敗 | `loadavg_keeps_lexemes` |
 | `unavailable` | 空の配列のときだけ通す。非空・欠け・null・配列でない値は `Unavailable`。`reference.*` だけが原因で 5 値が有効な出力（probe は終了コード 1）も失敗 | `unavailable_must_be_an_empty_array` |
@@ -177,3 +177,12 @@
 | 「今の値の補い（base 3e32680）」の `deps-approved.toml` の記録の件数 | 5 件 → 8 件（`block2`・`ash`・`libloading` が加わった。8 件とも `used_by` は `fandhe-silicon-contract`） | `grep -c '^\[\[approval\]\]' deps-approved.toml`（8 が返る）、`grep -n '^name\|^used_by' deps-approved.toml` |
 | 同じ節の、製品の workspace の `members` | 4 crate → 5 crate（`crates/wasm-abi` が加わった） | ルートの `Cargo.toml` の `members` |
 | 「今の値の補い（base d082bc1）」の `measure/Cargo.toml` の `members` | 4 crate → 8 crate（`clock-resolution`・`gemm-perf`・`kernel-accept`・`upper-dispatch` が加わった） | `measure/Cargo.toml` の `members` |
+
+## 今の値の補い（base a742a221）
+
+記録時点の表と既存の節は書き換えない。以下は `measure-validation-cost`（TASK-1571）を足した後の値。
+
+| 節・行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 「今の値の補い（base 2ff141ab）」の `measure/Cargo.toml` の `members` | 8 crate → 9 crate（`validation-cost` が加わった） | `measure/Cargo.toml` の `members` |
+| 同じ節の `measure/Cargo.lock` の `[[package]]` の件数 | 25 件 → 26 件 | `grep -c '^\[\[package\]\]' measure/Cargo.lock`（26 が返る） |

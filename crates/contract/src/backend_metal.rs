@@ -268,6 +268,14 @@ mod validation_report;
 )]
 mod validation_child;
 
+// 検証の有無で時間を比べる試験の、流す順・カーネル・結果の 1 行の書式（TASK-1571 のポインタ）。
+#[cfg(all(test, feature = "shader-validation"))]
+#[cfg_attr(
+    not(all(target_os = "macos", feature = "native-blocking-wait")),
+    allow(dead_code)
+)]
+mod validation_cost;
+
 // 描画のパイプラインの記述子の照らしと作成の計画（TASK-849 のポインタ）。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -36117,6 +36125,10 @@ mod imp {
     // 不正なカーネルの種類ごとの報告を調べる、device の要る試験（TASK-1571 のポインタ）。
     #[cfg(all(test, feature = "shader-validation", feature = "native-blocking-wait"))]
     mod pipeline_validation_kinds;
+
+    // 検証の有無で時間を測る、device の要る試験（TASK-1571 のポインタ）。
+    #[cfg(all(test, feature = "shader-validation", feature = "native-blocking-wait"))]
+    mod pipeline_validation_cost;
 
     mod transient_heap;
 

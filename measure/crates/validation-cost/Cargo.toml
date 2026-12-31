@@ -1,0 +1,21 @@
+# validation-cost: シェーダーの検証の有無の測定を run の記録にし、腕の間で比べる bin（TASK-1571 のポインタ）。
+# 共通の crate に path で依存する。向きは測定 → 製品の一方向だけにする。
+[package]
+name = "measure-validation-cost"
+version = "0.0.0"
+description = "シェーダーの検証の有無の測定の行を run の記録にし、腕の間で比べる測定の bin"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "validation-cost"
+path = "src/main.rs"
+
+[dependencies]
+fandhe-silicon-core = { path = "../../../crates/core" }
+measure-perf = { path = "../perf" }
+
+[lints]
+workspace = true
