@@ -23,7 +23,7 @@
 - 照らす順は、各関数の rustdoc の `# Errors` 節にある。
 - 上限と宣言の値は呼び手が渡す。能力は問い合わせず、成果物から値を読むこともしない。
 - `validate_constant_alignment` は、CUDA と Metal の背後実装の `dispatch_ex` が呼ぶ。
-- `validate_threadgroup` は、CUDA の `record_dispatch` が `check_threadgroup_size` を通して呼ぶ。渡すのは大きさと device の上限で、共有メモリは空の列を渡すので照らさない。
+- `validate_threadgroup` は、CUDA の `record_dispatch` が `check_threadgroup_size` を通して呼ぶ。渡すのは大きさと device の上限で、共有メモリは空の列を渡すので照らさない（別に `check_dynamic_memory` が照らす。[launch-attributes](launch-attributes.md)）。
 - ほかの関数は、背後実装の `dispatch_ex`・`CommandQueue::dispatch_checked` からは呼ばれていない。
 
 ## dry run の入口
@@ -169,6 +169,8 @@ CUDA の `dispatch_threads_ex` は、次の順で照らす。拒否は記録先�
 | `a_threadgroup_passes_up_to_every_device_limit`・`a_threadgroup_outside_a_device_limit_is_rejected_in_order` | `crates/contract/src/backend_cuda.rs` | CUDA の 1 グループの大きさの、上限ちょうど・0・軸ごとの超過・積の超過・積のあふれと、返す文の順。device に触らない |
 | `every_dispatch_goes_through_the_one_record_function`・`the_threadgroup_size_is_checked_once_with_the_device_limits` | `crates/contract/tests/backend_cuda_threadgroup_limits_source.rs` | 4 つの操作が `record_dispatch` を通ることと、照らしの回数・位置・渡す上限（ソースの字句。device に触らない） |
 | `a_threadgroup_outside_the_device_limits_is_rejected_on_every_path` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 3 つの操作で、0 と上限の外の大きさが断られて記録が増えない。軸の上限ちょうどは記録される。device が要るので `#[ignore]` |
+| `the_shared_memory_is_checked_once_with_the_limit_of_the_pipeline` | `crates/contract/tests/backend_cuda_threadgroup_limits_source.rs` | 共有メモリの照らしの回数と、パイプラインを作るときに決めた上限を渡すこと（ソースの字句。device に触らない） |
+| `shared_memory_outside_the_limits_is_rejected_on_every_path` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 4 つの操作で、共有メモリの合計の超過・静的な量を読めていないこと・静的な量の超過が断られて記録が増えない。上限ちょうどの合計は記録される。device が要るので `#[ignore]` |
 | `the_counting_wgsl_sources_are_translated` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 上の WGSL のソースが変換を通る。device に触らない |
 
 dispatch を走らせる試験が単体試験の側にあるのは、`DISPATCH_EXECUTION_ENABLED` が単体試験のビルドだけで開くため。
