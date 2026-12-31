@@ -19,6 +19,18 @@ pub(crate) struct Recording<'d> {
     pub(crate) inner: ContractEncoder,
 }
 
+impl Recording<'_> {
+    /// 契約の `write_timestamp` を 1 回呼ぶ。`CommandEncoder` とパスの型の同名の口から呼ぶ。
+    pub(crate) fn write_timestamp(
+        &mut self,
+        query_sets: &dyn QuerySetOps,
+        set: &QuerySet,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        query_sets.write_timestamp(&mut self.inner, set.handle(), index)
+    }
+}
+
 impl fmt::Debug for Recording<'_> {
     /// `dyn Device` は `Debug` を持たないので、契約の記録先だけを出す。
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -136,6 +148,20 @@ impl<'d> CommandEncoder<'d> {
             offset,
             size,
         )
+    }
+
+    /// 契約の `write_timestamp` を 1 回呼び、結果を値のまま返す。
+    ///
+    /// # Errors
+    ///
+    /// 契約の操作が返した値。
+    pub fn write_timestamp(
+        &mut self,
+        query_sets: &dyn QuerySetOps,
+        set: &QuerySet,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        self.recording.write_timestamp(query_sets, set, index)
     }
 
     /// 契約の `resolve_query_set` を 1 回呼び、結果を値のまま返す。

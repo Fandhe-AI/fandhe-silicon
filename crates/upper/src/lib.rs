@@ -5,7 +5,7 @@
 //! `fandhe-silicon-exec` の `Exec` を持つ）。`unsafe` は使わない（spec BUILD-56）。
 //!
 //! 公開の型: `UpperDevice`・`Queue`（device と投入の窓口）、`CommandEncoder`・`CommandBuffer`（記録先と投入前の値。バッファのコピーとクリアは `CommandEncoder::copy_buffer_to_buffer`・`CommandEncoder::clear_buffer`）、
-//! `QuerySet`（問合せの組の包み。解決の記録は `CommandEncoder::resolve_query_set`）、
+//! `QuerySet`（問合せの組の包み。解決の記録は `CommandEncoder::resolve_query_set`、タイムスタンプの書き込みの記録は `CommandEncoder` と compute のパスの 3 つの型の `write_timestamp`）、
 //! `SubmitId`（投入の印）、`ComputePass`・`ComputePassWithPipeline`・`ComputePassReady`（compute のパスの 3 つの段）、
 //! `ComputePipeline`（compute のパイプライン）、`BindGroup`・`BindGroupEntry`・`BindGroupConst`（束縛の組と、作るときに渡す束縛）、
 //! `Buffer`（バッファの包み。作るのは `UpperDevice::create_buffer`、読み戻しは `Buffer::read_async`・`Buffer::read_blocking`（feature `native-blocking-wait`）、書き込みは `Queue::write_buffer`、対応付けと解除は `Buffer::map_write_async`・`Buffer::unmap`、破棄は `Buffer::destroy`）、`UpperExec`（下-2 の窓口）、`UpperInstance`（instance の窓口。feature `sync-request`）。
