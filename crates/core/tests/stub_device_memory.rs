@@ -406,3 +406,109 @@ fn finishing_checks_what_changed_after_the_staging_write_was_made() {
     mem.unmap(&mut h).expect("unmap");
     assert_eq!(download(mem, &h, 0, 16).1, Ok(vec![9; 16]));
 }
+
+// TASK-2965 のポインタ。
+#[test]
+fn a_staging_write_changes_only_its_own_range() {
+    let d = device();
+    let mem = d.memory();
+    // 先頭から・終端ちょうど・長さ 0（途中と終端）。
+    for (offset, len) in [(0, 4), (12, 4), (4, 12), (8, 0), (16, 0)] {
+        let h = nines(mem, usage());
+        let mut write = mem.write_buffer_with(&h, offset, len).expect("write");
+        assert_eq!((write.len(), write.is_empty()), (len, len == 0));
+        assert_eq!(
+            format!("{write:?}"),
+            format!("StagingWrite {{ len: {len} }}")
+        );
+        write.iter_mut().for_each(|b| b.write(1));
+        assert_eq!(write.finish(), Ok(()));
+        let want = (0..16)
+            .map(|at| {
+                if (offset..offset + len).contains(&at) {
+                    1
+                } else {
+                    9
+                }
+            })
+            .collect();
+        assert_eq!(download(mem, &h, 0, 16).1, Ok(want), "{offset} {len}");
+    }
+    // どれも 4 の倍数で、終端だけが超えるかあふれる。
+    let h = nines(mem, usage());
+    for (offset, len) in [(12, 8), (20, 0), (u64::MAX - 3, 4), (4, u64::MAX - 3)] {
+        let made = mem.write_buffer_with(&h, offset, len).map(drop);
+        assert!(is_invalid(made), "{offset} {len}");
+    }
+    assert_eq!(download(mem, &h, 0, 16).1, Ok(vec![9; 16]));
+}
+
+// TASK-2965 のポインタ。
+#[test]
+fn a_rejected_input_leaves_what_the_staging_write_holds() {
+    let d = device();
+    let mem = d.memory();
+    let h = nines(mem, usage());
+    let mut write = mem.write_buffer_with(&h, 4, 8).expect("write");
+    write.copy_from_slice(&[1; 8]).expect("same length");
+    assert!(is_invalid(write.copy_from_slice(&[2; 7])));
+    assert!(is_invalid(write.copy_from_slice(&[2; 9])));
+    assert!(is_invalid(write.write_at(8, 2)));
+    assert!(is_invalid(write.write_at(u64::MAX, 2)));
+    // 値の長さで照らす。宛先のバッファにはまだ入る範囲でも断る。
+    for (offset, len) in [(0, 9), (8, 1), (9, 0), (1, u64::MAX), (u64::MAX, 1)] {
+        assert!(
+            is_invalid(write.slice(offset, len).map(drop)),
+            "{offset} {len}"
+        );
+    }
+    assert!(write.slice(8, 0).expect("the end").is_empty());
+    assert_eq!(write.finish(), Ok(()));
+    let want = [[9; 4], [1; 4], [1; 4], [9; 4]].concat();
+    assert_eq!(download(mem, &h, 0, 16).1, Ok(want));
+}
+
+// TASK-2965 のポインタ。
+#[test]
+fn staging_writes_land_in_the_order_they_are_finished() {
+    let d = device();
+    let mem = d.memory();
+    let h = nines(mem, usage());
+    let mut first = mem.write_buffer_with(&h, 0, 8).expect("write");
+    let mut second = mem.write_buffer_with(&h, 4, 8).expect("write");
+    first.copy_from_slice(&[1; 8]).expect("same length");
+    second.copy_from_slice(&[2; 8]).expect("same length");
+    assert_eq!(second.finish(), Ok(()));
+    // 値を作った後の `upload` も、確定が上書きする。
+    mem.upload(&h, 0, &[3; 4]).expect("upload");
+    assert_eq!(first.finish(), Ok(()));
+    let want = [[1; 4], [1; 4], [2; 4], [9; 4]].concat();
+    assert_eq!(download(mem, &h, 0, 16).1, Ok(want));
+}
+
+// TASK-2965 のポインタ。
+#[test]
+fn finishing_looks_at_the_state_of_the_destination_at_that_time() {
+    let d = device();
+    let mem = d.memory();
+    // 解放・破棄した後に確保したバッファには書かない。
+    let release: [fn(&dyn MemoryOps, BufferHandle); 2] =
+        [|mem, h| mem.free(h), |mem, h| mem.destroy(h)];
+    for release in release {
+        let h = nines(mem, usage());
+        let write = mem.write_buffer_with(&h, 0, 16).expect("write");
+        release(mem, dup(&h));
+        let next = nines(mem, usage());
+        assert!(is_invalid(write.finish()));
+        assert_eq!(download(mem, &next, 0, 16).1, Ok(vec![9; 16]));
+    }
+
+    // 間に対応付けても、確定の前に解いていれば書く。
+    let h = nines(mem, usage() | BufferUsage::MAP_READ);
+    let write = mem.write_buffer_with(&h, 0, 16).expect("write");
+    let mapped = Box::new(|r| assert_eq!(r, Ok(())));
+    mem.map_async(&h, MapMode::Read, 0, 8, mapped);
+    mem.unmap(&mut dup(&h)).expect("unmap");
+    assert_eq!(write.finish(), Ok(()));
+    assert_eq!(download(mem, &h, 0, 16).1, Ok(vec![0; 16]));
+}
