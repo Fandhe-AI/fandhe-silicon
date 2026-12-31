@@ -15865,9 +15865,112 @@ mod device_tests {
     }
 }
 
+/// 4 の倍数でない大きさのバッファの全体を書き、読む補助。先頭の 4 の倍数の分は転送で、残りの 1〜3 バイトはカーネルで写す。
+#[cfg(test)]
+mod whole_buffer {
+    use super::*;
+
+    const COPY_BYTES: &str = r#"
+extern "C" __global__ void copy_bytes(unsigned char* dst, const unsigned char* src, unsigned int dst_at, unsigned int src_at, unsigned int count) {
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    for (unsigned int i = 0; i < count; ++i) dst[dst_at + i] = src[src_at + i];
+}
+"#;
+
+    /// 残りのバイトを写すカーネルと、写す相手の 4 バイトのバッファ。
+    pub(super) struct WholeBuffer {
+        pipeline: PipelineHandle,
+        word: BufferHandle,
+    }
+
+    impl WholeBuffer {
+        pub(super) fn new(d: &CudaDevice) -> Self {
+            let input = PipelineInput::CudaC {
+                source: COPY_BYTES,
+                entry_point: "copy_bytes",
+            };
+            let layout = BindingLayout::new(vec![0, 1, 2, 3, 4]);
+            let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+            Self {
+                pipeline: d.create_pipeline(input, &layout).expect("pipeline"),
+                word: d.allocate(4, usage).expect("allocate"),
+            }
+        }
+
+        /// 転送で届く長さと、残りのバイト数。
+        fn split(len: usize) -> (usize, usize) {
+            (len - len % 4, len % 4)
+        }
+
+        /// `(バッファ, 先頭からの位置)` の組の間で `count` バイトを写し、終わるまで待つ。
+        fn copy(
+            &self,
+            d: &CudaDevice,
+            dst: (&BufferHandle, usize),
+            src: (&BufferHandle, usize),
+            count: usize,
+        ) {
+            let consts =
+                [dst.1, src.1, count].map(|v| u32::try_from(v).expect("u32").to_ne_bytes());
+            let mut encoder = d.create_encoder();
+            d.dispatch_ex(
+                &mut encoder,
+                &self.pipeline,
+                &[Binding::new(0, dst.0, 0), Binding::new(1, src.0, 0)],
+                &[
+                    ConstantBinding::new(2, &consts[0]),
+                    ConstantBinding::new(3, &consts[1]),
+                    ConstantBinding::new(4, &consts[2]),
+                ],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            let token = d.submit(encoder, &[]).expect("submit");
+            d.stream.synchronize().expect("synchronize");
+            assert_eq!(d.poll(token), CompletionState::Complete);
+        }
+
+        /// `h` の全体に `bytes` を書く。
+        pub(super) fn write(&self, d: &CudaDevice, h: &BufferHandle, bytes: &[u8]) {
+            assert_eq!(bytes.len() as u64, h.size());
+            let (head, rest) = Self::split(bytes.len());
+            d.upload(h, 0, &bytes[..head]).expect("upload");
+            if rest > 0 {
+                let mut word = [0; 4];
+                word[..rest].copy_from_slice(&bytes[head..]);
+                d.upload(&self.word, 0, &word).expect("upload");
+                self.copy(d, (h, head), (&self.word, 0), rest);
+            }
+        }
+
+        /// `h` の全体を読む。カーネルが残りのバイト数だけを書いたことも確かめる。
+        pub(super) fn read(&self, d: &CudaDevice, h: &BufferHandle) -> Vec<u8> {
+            let (head, rest) = Self::split(usize::try_from(h.size()).expect("size"));
+            let read = |h, len| d.read("download_blocking", h, 0, len).expect("download");
+            let mut bytes = read(h, head as u64);
+            if rest > 0 {
+                d.upload(&self.word, 0, &[0xFF; 4]).expect("upload");
+                self.copy(d, (&self.word, 0), (h, head), rest);
+                let word = read(&self.word, 4);
+                assert!(word[rest..].iter().all(|b| *b == 0xFF));
+                bytes.extend_from_slice(&word[..rest]);
+            }
+            bytes
+        }
+
+        /// 中のバッファを、再利用の一覧に入れずに手放す。
+        pub(super) fn destroy(self, d: &CudaDevice) {
+            MemoryOps::destroy(d, self.word);
+        }
+    }
+}
+
 /// CUDA の device に触る、バッファの再利用とゼロ化の試験。device の無い環境では流さない。
 #[cfg(all(test, feature = "native-blocking-wait"))]
 mod pool_device_tests {
+    use super::whole_buffer::WholeBuffer;
     use super::*;
 
     /// 読み書きの両方を許す用途。確保の用途に `UPLOAD` と `DOWNLOAD` が要る試験で使う。
@@ -15885,12 +15988,8 @@ mod pool_device_tests {
     }
 
     /// 全バイトを読み、0 以外のバイトの数を返す。
-    fn nonzero_bytes(d: &CudaDevice, h: &BufferHandle, len: u64) -> usize {
-        d.download_blocking(h, 0, len)
-            .expect("download")
-            .iter()
-            .filter(|b| **b != 0)
-            .count()
+    fn nonzero_bytes(d: &CudaDevice, whole: &WholeBuffer, h: &BufferHandle) -> usize {
+        whole.read(d, h).iter().filter(|b| **b != 0).count()
     }
 
     /// 新しい device の確保は、直後に全バイトが 0 で読める（MEM-2）。
@@ -15898,9 +15997,10 @@ mod pool_device_tests {
     #[ignore = "requires a CUDA device"]
     fn a_fresh_allocation_reads_back_all_zero() {
         let d = device();
+        let whole = WholeBuffer::new(&d);
         for len in [1u64, 4096, 4097, 65_536, 1024 * 1024] {
             let h = d.allocate(len, rw()).expect("allocate");
-            assert_eq!(nonzero_bytes(&d, &h, len), 0, "len={len}");
+            assert_eq!(nonzero_bytes(&d, &whole, &h), 0, "len={len}");
         }
         assert_eq!(d.test_pool_reuse_count(), 0);
     }
@@ -15911,7 +16011,7 @@ mod pool_device_tests {
     fn allocate_upload_and_download_blocking_round_trip() {
         let d = device();
         let max = d.limits().max_buffer_bytes;
-        for len in [1u64, 4097, 1024 * 1024, 16 * 1024 * 1024] {
+        for len in [4u64, 4100, 1024 * 1024, 16 * 1024 * 1024] {
             if len > max {
                 println!("not-run: len={len} exceeds max_buffer_bytes={max}");
                 continue;
@@ -15930,14 +16030,15 @@ mod pool_device_tests {
     #[ignore = "requires a CUDA device"]
     fn reused_buffers_never_expose_previous_contents_over_1000_rounds() {
         let d = device();
+        let whole = WholeBuffer::new(&d);
         let len = 4097u64;
         let mut h = d.allocate(len, rw()).expect("allocate");
         for round in 0..1000u32 {
             let fill = u8::try_from(round % 255).unwrap_or(0) + 1;
-            d.upload(&h, 0, &vec![fill; 4097]).expect("upload");
+            whole.write(&d, &h, &[fill; 4097]);
             d.free(h);
             h = d.allocate(len, rw()).expect("allocate");
-            assert_eq!(nonzero_bytes(&d, &h, len), 0, "round={round}");
+            assert_eq!(nonzero_bytes(&d, &whole, &h), 0, "round={round}");
         }
         let n = d.test_pool_reuse_count();
         let m = d.test_pool_slot_match_count();
@@ -15950,6 +16051,7 @@ mod pool_device_tests {
     #[ignore = "requires a CUDA device"]
     fn a_different_usage_is_not_reused() {
         let d = device();
+        let whole = WholeBuffer::new(&d);
         let len = 4096u64;
         let a = d.allocate(len, rw()).expect("allocate");
         let slot_a = d.test_slot_of(&a).expect("slot");
@@ -15961,7 +16063,7 @@ mod pool_device_tests {
             .expect("allocate");
         assert_eq!(d.test_pool_reuse_count(), reused_before);
         assert_eq!(b.usage(), BufferUsage::UPLOAD | BufferUsage::DOWNLOAD);
-        assert_eq!(nonzero_bytes(&d, &b, len), 0);
+        assert_eq!(nonzero_bytes(&d, &whole, &b), 0);
         let again = d.allocate(len, rw()).expect("allocate");
         assert_eq!(d.test_pool_reuse_count(), reused_before + 1);
         assert_eq!(d.test_slot_of(&again), Some(slot_a));
@@ -15983,7 +16085,7 @@ mod pool_device_tests {
         assert_ne!(fresh.__backend_id(), stale.__backend_id());
         assert_eq!(d.test_pool_reuse_count(), 1);
         assert!(matches!(
-            d.upload(&stale, 0, &[1u8]),
+            d.upload(&stale, 0, &[1u8; 4]),
             Err(ContractError::InvalidArgument(_))
         ));
         let len_before = d.test_pool_len();
@@ -16193,6 +16295,7 @@ mod oom_device_tests {
 /// CUDA の device に触る、upload・download_blocking・download_async の用途と範囲の試験。device の無い環境では流さない。
 #[cfg(all(test, feature = "native-blocking-wait"))]
 mod transfer_device_tests {
+    use super::whole_buffer::WholeBuffer;
     use super::*;
 
     fn device() -> CudaDevice {
@@ -16221,15 +16324,16 @@ mod transfer_device_tests {
     #[ignore = "requires a CUDA device"]
     fn upload_at_offsets_reads_back_through_download_blocking() {
         let d = device();
+        let whole = WholeBuffer::new(&d);
         let max = d.limits().max_buffer_bytes;
         let mib = 1024 * 1024u64;
         for (len, offset, write_len) in [
-            (1u64, 0u64, 1u64),
+            (4u64, 0u64, 4u64),
             (4097, 0, 300),
-            (4097, 5, 300),
-            (4097, 3797, 300),
+            (4097, 4, 300),
+            (4097, 3796, 300),
             (mib, 0, 4096),
-            (mib, 4099, 4096),
+            (mib, 4100, 4096),
         ] {
             if len > max {
                 println!("not-run: len={len} exceeds max_buffer_bytes={max}");
@@ -16241,11 +16345,7 @@ mod transfer_device_tests {
             let mut expected = vec![0u8; usize::try_from(len).expect("len")];
             let start = usize::try_from(offset).expect("offset");
             expected[start..start + src.len()].copy_from_slice(&src);
-            assert_eq!(
-                d.download_blocking(&h, 0, len).expect("download"),
-                expected,
-                "len={len} offset={offset}"
-            );
+            assert_eq!(whole.read(&d, &h), expected, "len={len} offset={offset}");
             d.free(h);
         }
     }
@@ -16256,9 +16356,9 @@ mod transfer_device_tests {
     fn download_blocking_returns_byte_len_bytes_of_the_written_contents() {
         let d = device();
         let h = d.allocate(4097, rw()).expect("allocate");
-        let src = pattern(4097);
+        let src = pattern(4096);
         d.upload(&h, 0, &src).expect("upload");
-        for (offset, byte_len) in [(0u64, 0u64), (0, 1), (5, 7), (0, 4097)] {
+        for (offset, byte_len) in [(0u64, 0u64), (0, 4), (4, 8), (0, 4096)] {
             let got = d.download_blocking(&h, offset, byte_len).expect("download");
             let start = usize::try_from(offset).expect("offset");
             let end = start + usize::try_from(byte_len).expect("byte_len");
@@ -16280,7 +16380,9 @@ mod transfer_device_tests {
         expected.extend_from_slice(&[0x22; 8]);
         for (offset, data) in [
             (8u64, vec![0x33u8; 9]),
+            (8, vec![0x33; 12]),
             (17, vec![]),
+            (20, vec![]),
             (u64::MAX, vec![0x33; 1]),
             (u64::MAX - 7, vec![0x33; 16]),
         ] {
@@ -16303,9 +16405,16 @@ mod transfer_device_tests {
     fn download_blocking_past_the_end_is_rejected_and_in_range_windows_match() {
         let d = device();
         let h = d.allocate(4097, rw()).expect("allocate");
-        let src = pattern(4097);
+        let src = pattern(4096);
         d.upload(&h, 0, &src).expect("upload");
-        for (offset, byte_len) in [(4090u64, 8u64), (0, 4098), (4098, 0)] {
+        for (offset, byte_len) in [
+            (4090u64, 8u64),
+            (4092, 8),
+            (0, 4098),
+            (0, 4100),
+            (4098, 0),
+            (4100, 0),
+        ] {
             assert!(
                 matches!(
                     d.download_blocking(&h, offset, byte_len),
@@ -16314,7 +16423,7 @@ mod transfer_device_tests {
                 "offset={offset} byte_len={byte_len}"
             );
         }
-        for (offset, byte_len) in [(0u64, 4097u64), (1, 4096), (4096, 1), (2048, 0)] {
+        for (offset, byte_len) in [(0u64, 4096u64), (4, 4092), (4092, 4), (2048, 0)] {
             let start = usize::try_from(offset).expect("offset");
             let end = start + usize::try_from(byte_len).expect("byte_len");
             assert_eq!(
@@ -16359,7 +16468,7 @@ mod transfer_device_tests {
             .allocate(16, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
             .expect("allocate");
         assert!(matches!(
-            d.upload(&download_only, 0, &[0x55]),
+            d.upload(&download_only, 0, &[0x55; 4]),
             Err(ContractError::InvalidArgument(_))
         ));
         assert!(matches!(
@@ -16377,7 +16486,7 @@ mod transfer_device_tests {
             .allocate(16, BufferUsage::STORAGE | BufferUsage::UPLOAD)
             .expect("allocate");
         d.upload(&upload_only, 0, &[0x55; 16]).expect("upload");
-        for byte_len in [1u64, 0] {
+        for byte_len in [4u64, 0] {
             assert!(matches!(
                 d.download_blocking(&upload_only, 0, byte_len),
                 Err(ContractError::InvalidArgument(_))
@@ -16387,11 +16496,11 @@ mod transfer_device_tests {
 
         let none = d.allocate(16, BufferUsage::empty()).expect("allocate");
         assert!(matches!(
-            d.upload(&none, 0, &[0x55]),
+            d.upload(&none, 0, &[0x55; 4]),
             Err(ContractError::InvalidArgument(_))
         ));
         assert!(matches!(
-            d.download_blocking(&none, 0, 1),
+            d.download_blocking(&none, 0, 4),
             Err(ContractError::InvalidArgument(_))
         ));
         d.free(none);
@@ -16407,11 +16516,11 @@ mod transfer_device_tests {
             BufferHandle::__backend_new(d.current_generation(), h.__backend_id(), d.id, 16, rw());
         for handle in [&claimed, &h] {
             assert!(matches!(
-                d.upload(handle, 0, &[1u8]),
+                d.upload(handle, 0, &[1u8; 4]),
                 Err(ContractError::InvalidArgument(_))
             ));
             assert!(matches!(
-                d.download_blocking(handle, 0, 1),
+                d.download_blocking(handle, 0, 4),
                 Err(ContractError::InvalidArgument(_))
             ));
         }
@@ -18186,7 +18295,7 @@ mod teardown_device_tests {
                 let h = d
                     .allocate(4097, BufferUsage::STORAGE | BufferUsage::UPLOAD)
                     .expect("allocate");
-                d.upload(&h, 0, &[7u8; 4097]).expect("upload");
+                d.upload(&h, 0, &[7u8; 4096]).expect("upload");
                 h
             })
             .collect();
@@ -22112,9 +22221,9 @@ mod transfer_confirm_device_tests {
         let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
         for (at, n) in [
             (0, CHUNK),
-            (0, CHUNK + 1),
-            (4099, CHUNK - 1),
-            (4099, 2 * CHUNK + 5),
+            (0, CHUNK + 4),
+            (4100, CHUNK - 4),
+            (4100, 2 * CHUNK + 4),
             (0, len),
         ] {
             let h = d.allocate(len as u64, usage).expect("allocate");
@@ -26262,20 +26371,33 @@ mod native_kernel_device_tests {
         if op == NativeKernelOp::F16Fma { 2 } else { 4 }
     }
 
+    /// 転送で全体に届くように、確保の長さを 4 の倍数へ切り上げる。
+    fn padded(bytes: u64) -> u64 {
+        bytes.next_multiple_of(4)
+    }
+
+    /// 出力の全体を読み、要素の後ろの切り上げの分が番兵のままなことを確かめて、先頭の `out_bytes` を返す。
+    fn read_output(d: &CudaDevice, out: &BufferHandle, out_bytes: u64) -> Vec<u8> {
+        let mut read = d.download_blocking(out, 0, out.size()).expect("output");
+        let rest = read.split_off(out_bytes as usize);
+        assert!(rest.iter().all(|b| *b == SENTINEL), "past the output");
+        read
+    }
+
     /// 入力を 0 で、出力を番兵で、印を 0 で埋めて `run` を呼ぶ。バッファは終わりに解放する。
     fn call(
         d: &CudaDevice,
         req: &NativeKernelRequest,
     ) -> (Result<(), ContractError>, Vec<u8>, Vec<u8>) {
         let inputs: Vec<BufferHandle> = (0..req.op.input_count())
-            .map(|_| filled(d, req.n * elem(req.op), 0))
+            .map(|_| filled(d, padded(req.n * elem(req.op)), 0))
             .collect();
         let refs: Vec<&BufferHandle> = inputs.iter().collect();
         let out_bytes = req.output_len().expect("length") * elem(req.op);
-        let out = filled(d, out_bytes, SENTINEL);
+        let out = filled(d, padded(out_bytes), SENTINEL);
         let marker = filled(d, 4, 0);
         let result = NativeKernelOps::run(d, req, &refs, &out, &marker);
-        let out_read = d.download_blocking(&out, 0, out_bytes).expect("output");
+        let out_read = read_output(d, &out, out_bytes);
         let marker_read = d.download_blocking(&marker, 0, 4).expect("marker");
         for h in inputs.into_iter().chain([out, marker]) {
             d.free(h);
@@ -26367,18 +26489,20 @@ mod native_kernel_device_tests {
         let inputs: Vec<BufferHandle> = columns
             .iter()
             .map(|bytes| {
+                let mut bytes = bytes.clone();
+                bytes.resize(bytes.len().next_multiple_of(4), 0);
                 let h = filled(d, bytes.len() as u64, 0);
-                d.upload(&h, 0, bytes).expect("upload");
+                d.upload(&h, 0, &bytes).expect("upload");
                 h
             })
             .collect();
         let refs: Vec<&BufferHandle> = inputs.iter().collect();
         let out_bytes = req.output_len().expect("length") * elem(op);
-        let out = filled(d, out_bytes, SENTINEL);
+        let out = filled(d, padded(out_bytes), SENTINEL);
         let marker = filled(d, 4, 0);
         NativeKernelOps::run(d, &req, &refs, &out, &marker)
             .unwrap_or_else(|e| panic!("{op:?} n={n}: {e:?}"));
-        let read = d.download_blocking(&out, 0, out_bytes).expect("output");
+        let read = read_output(d, &out, out_bytes);
         for h in inputs.into_iter().chain([out, marker]) {
             d.free(h);
         }
@@ -33767,15 +33891,15 @@ mod recovery_device_tests {
                 .allocate(LEN, BufferUsage::STORAGE | BufferUsage::UPLOAD)
                 .expect("buffer");
             let before = counters(&d);
-            let first = d.upload(&upload_less, 0, &[1]);
-            let second = d.upload(&upload_less, 0, &[1]);
+            let first = d.upload(&upload_less, 0, &[1; 4]);
+            let second = d.upload(&upload_less, 0, &[1; 4]);
             match &first {
                 Err(ContractError::InvalidArgument(m)) => assert!(m.starts_with("upload: ")),
                 other => panic!("unexpected upload result: {other:?}"),
             }
             assert_eq!(first, second);
-            let first = d.download_blocking(&download_less, 0, 1);
-            let second = d.download_blocking(&download_less, 0, 1);
+            let first = d.download_blocking(&download_less, 0, 4);
+            let second = d.download_blocking(&download_less, 0, 4);
             match &first {
                 Err(ContractError::InvalidArgument(m)) => {
                     assert!(m.starts_with("download_blocking: "));

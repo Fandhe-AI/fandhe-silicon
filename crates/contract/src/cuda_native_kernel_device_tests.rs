@@ -412,17 +412,23 @@ mod device {
         handle
     }
 
-    /// 1 回の呼び出しを流し、結果に応じて形を判定する。
+    /// 転送で全体に届くように、長さを 4 の倍数へ `fill` で切り上げる。
+    fn padded(mut bytes: Vec<u8>, fill: u8) -> Vec<u8> {
+        bytes.resize(bytes.len().next_multiple_of(4), fill);
+        bytes
+    }
+
+    /// 1 回の呼び出しを流し、結果に応じて形を判定する。形は切り上げの前の長さで見る。
     fn run_case(device: &dyn Device, op: NativeKernelOp, route: NativeKernelRoute, n: u64, m: u64) {
         let ops = device.native_kernels().expect("native kernel port");
         let memory = device.memory();
         let input_handles: Vec<BufferHandle> = inputs_for(op, n)
-            .iter()
-            .map(|bytes| buffer_with(memory, bytes))
+            .into_iter()
+            .map(|bytes| buffer_with(memory, &padded(bytes, 0)))
             .collect();
         let inputs: Vec<&BufferHandle> = input_handles.iter().collect();
         let initial = sentinel_buffer(op, n, m);
-        let output = buffer_with(memory, &initial);
+        let output = buffer_with(memory, &padded(initial.clone(), SENTINEL_BYTE));
         let marker = buffer_with(memory, &initial_marker());
         let request = request_for(op, route, n, m);
         let result = ops.run(&request, &inputs, &output, &marker);
@@ -431,7 +437,9 @@ mod device {
                 .download_blocking(h, 0, len as u64)
                 .expect("download")
         };
-        let after = read(&output, initial.len());
+        let mut after = read(&output, output.size() as usize);
+        let rest = after.split_off(initial.len());
+        assert!(rest.iter().all(|b| *b == SENTINEL_BYTE), "{request:?}");
         let marker_after = read(&marker, 4);
         drop(inputs);
         for handle in input_handles {
@@ -464,7 +472,8 @@ mod device {
             let device = open();
             let ops = device.native_kernels().expect("native kernel port");
             let memory = device.memory();
-            let (n, m) = (257, 64);
+            // 4 つの操作のどれでも、入力の長さが 4 の倍数になる `n`。
+            let (n, m) = (258, 64);
             for op in [
                 NativeKernelOp::F16Fma,
                 NativeKernelOp::SubgroupSumU32,

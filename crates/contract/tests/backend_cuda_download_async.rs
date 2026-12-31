@@ -187,7 +187,7 @@ fn download_async_beyond_the_length_calls_back_inside_the_call_with_invalid_argu
         let d = device.as_ref();
         let memory = d.memory();
         let buffer = allocate(d);
-        for (offset, len) in [(1, LEN), (1, u64::MAX)] {
+        for (offset, len) in [(1, LEN), (4, LEN), (1, u64::MAX), (4, u64::MAX - 3)] {
             let (received, callback) = sink();
             memory.download_async(&buffer, offset, len, callback);
             assert_eq!(count(&received), 1);
