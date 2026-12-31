@@ -47196,21 +47196,26 @@ mod imp {
                 let source = shaders(color_f32());
                 let layout = empty_layout(&device);
                 let targets = [Some(ColorTargetState::new(TextureFormat::Rgba8Unorm))];
+                let unsupported = ContractError::Unsupported {
+                    op: "create_render_pipeline_with_descriptor",
+                    backend: BackendKind::Metal,
+                };
                 let changes: [&dyn Fn(&mut RenderPipelineDescriptor<'_>); 3] = [
                     &|d| d.layout = None,
                     &|d| d.vertex.entry_point = None,
                     &|d| d.fragment.as_mut().expect("fragment").entry_point = None,
                 ];
-                for change in changes {
+                for (index, change) in changes.iter().enumerate() {
                     let mut desc = descriptor(&source, &layout, &targets);
                     change(&mut desc);
-                    refused(&device, &desc);
+                    assert_eq!(refused(&device, &desc), unsupported, "change {index}");
                 }
 
                 let mut blended = ColorTargetState::new(TextureFormat::Rgba8Unorm);
                 blended.blend = Some(BlendState::REPLACE);
                 let targets = [Some(blended)];
-                refused(&device, &descriptor(&source, &layout, &targets));
+                let error = refused(&device, &descriptor(&source, &layout, &targets));
+                assert_eq!(error, unsupported);
             }
         }
 
