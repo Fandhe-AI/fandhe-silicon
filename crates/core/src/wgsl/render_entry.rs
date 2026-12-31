@@ -42,7 +42,6 @@ pub struct RenderEntry {
     name: String,
     stage: RenderStage,
     declaration: u32,
-    #[cfg_attr(not(test), expect(dead_code))]
     module_id: u64,
 }
 
@@ -58,13 +57,11 @@ impl RenderEntry {
     }
 
     /// モジュールの宣言の添字。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) fn declaration(&self) -> u32 {
         self.declaration
     }
 
     /// 生成元のモジュールの識別子。
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) fn module_id(&self) -> u64 {
         self.module_id
     }
