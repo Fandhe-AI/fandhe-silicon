@@ -127,6 +127,7 @@ fn resolve_query_set_passes_the_arguments_and_returns_the_contract_value() {
         &path,
         "query_sets.resolve_query_set",
         &[
+            format!("query_set={}", first_set_of(&*dev).__backend_id()),
             "first=1".to_owned(),
             "count=2".to_owned(),
             format!("dst={}", dst.handle().__backend_id()),
