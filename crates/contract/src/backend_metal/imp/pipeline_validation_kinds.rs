@@ -19,6 +19,8 @@ use fandhe_silicon_core::execution::{Binding, PipelineShaderValidation};
 use std::process::Stdio;
 use std::time::Duration;
 
+mod resources;
+
 /// 子が流す種類の名前を渡す変数。無いとき `child` は何もしない。
 const KIND: &str = "FS_TEST_VALIDATION_KIND_CHILD";
 
@@ -181,6 +183,23 @@ impl Bench {
         self.device.wait_blocking(token, Some(WAIT_LIMIT))
     }
 
+    /// 正しい形の対照を投入し、`written` の先頭の 2 語が `accepts` を満たすこと。通らなければその結果を返す。
+    fn control(
+        &self,
+        submission: Submission<'_>,
+        written: &BufferHandle,
+        accepts: impl Fn([u32; 2]) -> bool,
+    ) -> Result<(), Observation> {
+        print_step("control");
+        self.submit(submission)
+            .map_err(|error| Observation::ControlFailed(Err(error)))?;
+        if accepts(must("read the control", words(&self.device, written))) {
+            Ok(())
+        } else {
+            Err(Observation::ControlFailed(Ok(())))
+        }
+    }
+
     /// 正しいカーネルが通り、読んだ値が合うこと。コンパイラの言語の版を返す。
     fn check_valid(&self, step: &str) -> u32 {
         print_step(step);
@@ -266,6 +285,9 @@ fn observe(kind: &str, armed: &Armed<'_>) -> Observation {
         }
         "null-buffer" => observe_one(armed, NULL_BUFFER, "read_null_buffer", None),
         "null-texture" => observe_one(armed, NULL_TEXTURE, "read_null_texture", None),
+        #[cfg(feature = "graphics")]
+        "texture-type" => resources::texture_type(armed).unwrap_or_else(|stopped| stopped),
+        "non-resident" => resources::non_resident(armed).unwrap_or_else(|stopped| stopped),
         other => panic!("unknown kind {other}"),
     }
 }
@@ -362,4 +384,17 @@ fn kind_2a_null_buffer() {
 #[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
 fn kind_2b_null_texture() {
     run_kind("null-texture");
+}
+
+#[cfg(feature = "graphics")]
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_3_texture_type() {
+    run_kind("texture-type");
+}
+
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_4_non_resident() {
+    run_kind("non-resident");
 }
