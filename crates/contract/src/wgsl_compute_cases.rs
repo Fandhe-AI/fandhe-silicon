@@ -278,10 +278,12 @@ fn outside_loops() {
 };
 
 /// 関数の中のポインタを通して、番号 2 の 1 組の `.x` を `rows` と `values` の添字、`.y` を `cells` の添字にして読み書きする。
+/// 組そのものも、ポインタに直接付けた swizzle で入れ替えて読む。
 /// `at` は、ポインタを作った後で書き換える。番号 0 は読みだけ、1 は読み書き、3 が 1 スレッドあたり 4 語の読めた値。
 pub(crate) const THROUGH_POINTERS: Computation = Computation {
     entry_point: "through_pointers",
     source: "
+requires pointer_composite_access;
 struct Row { tag: u32, cells: array<u32, 3> }
 @group(0) @binding(0) var<storage, read> values: array<u32>;
 @group(0) @binding(1) var<storage, read_write> rows: array<Row>;
@@ -290,8 +292,10 @@ struct Row { tag: u32, cells: array<u32, 3> }
 var<private> kept: array<u32, 3> = array<u32, 3>(11u, 12u, 13u);
 @compute @workgroup_size(1)
 fn through_pointers(@builtin(global_invocation_id) id: vec3<u32>) {
-    var at = indices[id.x].x;
-    let cell = indices[id.x].y;
+    let pair = &indices[id.x];
+    let swapped = pair.yx;
+    var at = swapped.y;
+    let cell = swapped.x;
     var local = array<u32, 4>(21u, 22u, 23u, 24u);
     let value = &values[at];
     let row = &rows[at];
