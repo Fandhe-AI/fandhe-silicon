@@ -1,5 +1,8 @@
-//! 共有メモリの上限の宣言と起動の属性・非同期の命令の、device の要る試験（TASK-2066・TASK-2067 のポインタ）。
+//! 共有メモリの上限の宣言・起動の属性・非同期の命令・スレッドの総数の dispatch の、device の要る試験
+//! （TASK-2066・TASK-2067・TASK-2070 のポインタ）。
 
+use super::wgsl_dispatch_device_tests::{read_words, within, words};
+use super::wgsl_input_tests::LimitCaps;
 use super::*;
 use fandhe_silicon_core::compute_extension::{
     ASYNC_MEMORY_BARRIER, ASYNC_MEMORY_CLUSTER_STORE, ASYNC_MEMORY_COPY,
@@ -556,4 +559,216 @@ fn a_thread_grid_is_recorded_only_for_multiples_of_the_group() {
         })
         .collect();
     assert_eq!(grids, [indirect_dispatch::LaunchGrid::Direct([2, 1, 1]); 2]);
+}
+
+/// 番兵の語の初めの値。1 を足されると変わる。
+const SENTINEL: u32 = 0xA5A5_5A5A;
+
+/// 各スレッドが、総数の X・Y から作った通し番号の語に 1 を足す。語の数の外は書かない。
+const COUNT_THREADS: &str = r#"
+struct Grid { unsigned int x; unsigned int y; unsigned int words; };
+extern "C" __global__ void count_threads(unsigned int* data, Grid grid) {
+    unsigned long long x = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned long long y = (unsigned long long)blockIdx.y * blockDim.y + threadIdx.y;
+    unsigned long long z = (unsigned long long)blockIdx.z * blockDim.z + threadIdx.z;
+    unsigned long long i = x + grid.x * (y + grid.y * z);
+    if (i < grid.words) { atomicAdd(&data[i], 1u); }
+}
+"#;
+
+/// 倍数の総数と 1 グループの大きさの組。1 次元と 3 次元。
+const THREAD_GRIDS: [([u32; 3], [u32; 3]); 2] = [([64, 1, 1], [16, 1, 1]), ([8, 4, 6], [4, 2, 3])];
+
+/// 総数のスレッド数と、番兵を足した語の数。
+fn thread_words(grid: [u32; 3]) -> (u32, u32) {
+    let threads = grid[0]
+        .checked_mul(grid[1])
+        .and_then(|n| n.checked_mul(grid[2]))
+        .expect("thread count");
+    (threads, threads.checked_add(1).expect("word count"))
+}
+
+/// `COUNT_THREADS` と同じ数え方の WGSL。束縛は番号 0 のバッファだけ。
+fn counting_wgsl(grid: [u32; 3], group: [u32; 3]) -> String {
+    let [x, y, _] = grid;
+    let [gx, gy, gz] = group;
+    let (_, len) = thread_words(grid);
+    format!(
+        "@group(0) @binding(0) var<storage, read_write> data: array<u32>;\n\
+        @compute @workgroup_size({gx}, {gy}, {gz}) fn k(@builtin(global_invocation_id) id: vec3<u32>) {{\n\
+        let i = id.x + {x}u * (id.y + {y}u * id.z);\n\
+        if (i < {len}u) {{ data[i] += 1u; }}\n\
+        }}"
+    )
+}
+
+/// 0 の語の後に番兵を 1 語置いたバッファ。
+fn counters(d: &CudaDevice, threads: u32) -> BufferHandle {
+    let mut values = vec![0; usize::try_from(threads).expect("thread count")];
+    values.push(SENTINEL);
+    words(d, &values)
+}
+
+/// 全スレッドが 1 回ずつ書き、番兵が変わらないことを確かめる。
+fn check_counted(d: &CudaDevice, buffer: &BufferHandle, threads: u32) {
+    let got = read_words(d, buffer);
+    let (last, counted) = got.split_last().expect("sentinel");
+    assert_eq!(*last, SENTINEL);
+    assert_eq!(
+        counted.len(),
+        usize::try_from(threads).expect("thread count")
+    );
+    assert!(counted.iter().all(|w| *w == 1), "{counted:?}");
+}
+
+/// `COUNT_THREADS` の定数の引数。
+fn grid_bytes(grid: [u32; 3]) -> Vec<u8> {
+    let (_, len) = thread_words(grid);
+    [grid[0], grid[1], len]
+        .iter()
+        .flat_map(|w| w.to_ne_bytes())
+        .collect()
+}
+
+fn count_threads_pipeline(d: &CudaDevice) -> PipelineHandle {
+    d.create_pipeline(
+        PipelineInput::CudaC {
+            source: COUNT_THREADS,
+            entry_point: "count_threads",
+        },
+        &BindingLayout::new(vec![0, 1]),
+    )
+    .expect("pipeline")
+}
+
+/// パイプラインの最大のスレッド数ちょうどのグループは走り、1 つ超えると 2 つの操作とも記録の前に断られる。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_threadgroup_of_exactly_the_maximum_runs_and_one_more_is_rejected() {
+    within(|| {
+        let d = device();
+        let pipeline = count_threads_pipeline(&d);
+        let max = d.pipeline_max_threads(&pipeline).expect("maximum");
+        let over = [max.checked_add(1).expect("maximum plus one"), 1, 1];
+        let grid = [max, 1, 1];
+        let buffer = counters(&d, max);
+        let bindings = [Binding::new(0, &buffer, 0)];
+        let bytes = grid_bytes(grid);
+        let consts = [ConstantBinding::new(1, &bytes)];
+        let mut encoder = d.create_encoder();
+        let refused = [
+            d.dispatch_ex(
+                &mut encoder,
+                &pipeline,
+                &bindings,
+                &consts,
+                [1, 1, 1],
+                over,
+                &[],
+            ),
+            d.dispatch_threads_ex(&mut encoder, &pipeline, &bindings, &consts, over, over, &[]),
+        ];
+        for got in refused {
+            let Err(ContractError::InvalidArgument(message)) = got else {
+                panic!("{got:?}");
+            };
+            assert!(message.contains(&format!("{over:?}")), "{message}");
+            assert!(message.contains(&format!("maximum of {max} ")), "{message}");
+        }
+        d.dispatch_ex(
+            &mut encoder,
+            &pipeline,
+            &bindings,
+            &consts,
+            [1, 1, 1],
+            grid,
+            &[],
+        )
+        .expect("record");
+        d.submit(encoder, &[]).expect("submit");
+        check_counted(&d, &buffer, max);
+    });
+}
+
+/// 倍数の総数を渡す dispatch は、CUDA C の全スレッドがちょうど 1 回ずつ走る。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_thread_grid_runs_each_cuda_c_thread_once() {
+    within(|| {
+        let d = device();
+        let pipeline = count_threads_pipeline(&d);
+        for (grid, group) in THREAD_GRIDS {
+            let (threads, _) = thread_words(grid);
+            let buffer = counters(&d, threads);
+            let bytes = grid_bytes(grid);
+            let mut encoder = d.create_encoder();
+            d.dispatch_threads_ex(
+                &mut encoder,
+                &pipeline,
+                &[Binding::new(0, &buffer, 0)],
+                &[ConstantBinding::new(1, &bytes)],
+                grid,
+                group,
+                &[],
+            )
+            .expect("record");
+            d.submit(encoder, &[]).expect("submit");
+            check_counted(&d, &buffer, threads);
+        }
+    });
+}
+
+/// 倍数の総数を渡す dispatch は、WGSL の全スレッドがちょうど 1 回ずつ走る。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_thread_grid_runs_each_wgsl_thread_once() {
+    within(|| {
+        let mut d = device();
+        d.wgsl_translator = Some(translate_to_cuda_c);
+        for (grid, group) in THREAD_GRIDS {
+            let source = counting_wgsl(grid, group);
+            let pipeline = d
+                .create_pipeline(
+                    PipelineInput::Wgsl {
+                        source: &source,
+                        entry_point: "k",
+                    },
+                    &BindingLayout::new(vec![0]),
+                )
+                .expect("pipeline");
+            let (threads, _) = thread_words(grid);
+            let buffer = counters(&d, threads);
+            let mut encoder = d.create_encoder();
+            d.dispatch_threads_ex(
+                &mut encoder,
+                &pipeline,
+                &[Binding::new(0, &buffer, 0)],
+                &[],
+                grid,
+                group,
+                &[],
+            )
+            .expect("record");
+            d.submit(encoder, &[]).expect("submit");
+            check_counted(&d, &buffer, threads);
+        }
+    });
+}
+
+/// 上の試験の WGSL は、検証と CUDA C への変換を通る。device に触らない。
+#[test]
+fn the_counting_wgsl_sources_are_translated() {
+    for (grid, group) in THREAD_GRIDS {
+        let source = counting_wgsl(grid, group);
+        let translated = translate_wgsl(
+            Some(translate_to_cuda_c),
+            &source,
+            "k",
+            &WgslOptions::new(),
+            &BindingLayout::new(vec![0]),
+            &[],
+            &LimitCaps(Some(1024)),
+        );
+        assert_eq!(translated.err(), None, "{source}");
+    }
 }
