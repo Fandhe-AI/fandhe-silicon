@@ -227,18 +227,37 @@ impl StubRayTracing {
         state.blases.len() + state.tlas_count
     }
 
+    /// 引数の照らしの無い [`Self::submit_build_with`]。
+    ///
+    /// # Errors
+    ///
+    /// [`Self::submit_build_with`] と同じ。
+    pub fn submit_build(&self, blas: &BlasHandle) -> Result<(), ContractError> {
+        self.submit_build_with(blas, || Ok(()))
+    }
+
     /// BLAS の構築を含む投入が立ったことを模擬する。
     ///
-    /// 前の構築の結果と準備は消える。この BLAS の準備を待っていた callback には、この呼び出しの中で
+    /// `check_arguments` は引数の照らしの代わりで、多くて 1 回、錠の外で呼ぶ。呼んだ後に handle を
+    /// 照らし直す。
+    ///
+    /// 通ると、前の構築の結果と準備は消える。この BLAS の準備を待っていた callback には、この呼び出しの中で
     /// `InvalidArgument` を渡す。続けて [`Self::poll`] と同じ駆動をし、`Err` を返すときも同じ。
     ///
     /// # Errors
     ///
-    /// 模擬のロストの後は `DeviceLost`、`NotSupported`・`NotEnabled`・`SameGpuVulkan` は
-    /// `Unsupported`、別の device の handle は `DeviceMismatch`、知らない handle は
-    /// `InvalidArgument`。構築の番号が尽きたら `BackendFailure`。
-    pub fn submit_build(&self, blas: &BlasHandle) -> Result<(), ContractError> {
-        let result = self.record_build(blas).map(deliver);
+    /// 上から順に照らす。失敗のときは構築を記録せず、前の結果と準備を消さない。
+    /// - 模擬のロストの後は `DeviceLost`
+    /// - `NotSupported`・`NotEnabled`・`SameGpuVulkan` は `Unsupported`
+    /// - 別の device の handle は `DeviceMismatch`、知らない handle は `InvalidArgument`
+    /// - `check_arguments` の `Err` はそのまま
+    /// - 構築の番号が尽きたら `BackendFailure`
+    pub fn submit_build_with(
+        &self,
+        blas: &BlasHandle,
+        check_arguments: impl FnOnce() -> Result<(), ContractError>,
+    ) -> Result<(), ContractError> {
+        let result = self.record_build(blas, check_arguments).map(deliver);
         self.drive();
         result
     }
@@ -276,7 +295,8 @@ impl StubRayTracing {
     ///
     /// 断るときと構築が終わっているときは、この呼び出しの中で呼ぶ。ほかは、駆動する口
     /// （[`Self::poll`]・[`Self::poll_ex`]・[`Self::submit`]・[`Self::allocate`]・`wait_blocking`・
-    /// [`Self::submit_build`]）、[`Self::free_blas`]、[`Self::destroy`]、`Drop` の中で呼ぶ。
+    /// [`Self::submit_build`]・[`Self::submit_build_with`]）、[`Self::free_blas`]、[`Self::destroy`]、
+    /// `Drop` の中で呼ぶ。
     /// どの口でも、錠を放して 1 度呼ぶ。
     ///
     /// 渡す値は、成功が `Ok(())`、構築の失敗がそのエラー。断りと取り消しは `DeviceLost`・
@@ -367,9 +387,15 @@ impl StubRayTracing {
     }
 
     /// 構築の投入を記録し、取り消された callback があれば返す。
-    fn record_build(&self, blas: &BlasHandle) -> Result<Option<Answer>, ContractError> {
+    fn record_build(
+        &self,
+        blas: &BlasHandle,
+        check_arguments: impl FnOnce() -> Result<(), ContractError>,
+    ) -> Result<Option<Answer>, ContractError> {
         let op = "submit_build";
         self.admit(op)?;
+        self.record(&mut self.lock(), blas)?;
+        check_arguments()?;
         let mut state = self.lock();
         let record = self.record(&mut state, blas)?;
         let build = record
