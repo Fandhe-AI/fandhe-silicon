@@ -98,6 +98,7 @@
 ├── docs/dispatch-indirect.md  # グループの数をバッファから読む dispatch の操作の所在・引数・既定の本体・包む型の転送・Metal の動き・CUDA の動き・試験・確かめ方・Metal の確かめ（TASK-807・TASK-777）
 ├── docs/launch-check-dry-run.md  # 起動の前の照らしの関数・dry run の入口・compute の指定の型・指定を受ける操作・総スレッド数の dispatch と最大スレッド数の問合せの口の所在・試験・確かめ方（TASK-2040）
 ├── docs/buffer-map-ports.md  # バッファの対応付けの操作の所在・操作の形・実装ごとの返し・Metal の背後実装の動き・CUDA の背後実装の動き・試験用の device の動き・`STRICT_WEBGPU_COMPLIANCE` を持たせた device・試験・確かめ方・完了の条件の確かめ（4/4）（TASK-2959）
+├── docs/buffer-staging-write.md  # 確定したときだけバッファへ書く値（`MemoryOps::write_buffer_with`）の所在・操作の形・実装ごとの返し・試験用の device の動き・包む型・試験・確かめ方（TASK-2965）
 ├── docs/query-check.md       # 問合せの結果の配置と問合せの組・解決先の検査の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・段の表（TASK-1877）
 ├── docs/pipeline-cache-object.md  # パイプラインのキャッシュの入れ物と操作・バイト列の封筒と断る理由の型の所在・動き・封筒の並び・試験（TASK-506）
 ├── docs/pipeline-cache-capability-keys.md  # パイプラインの作成とキャッシュまわりの能力の 4 つの鍵と CUDA の値の所在・鍵・値・試験・確かめ方（TASK-1705）
