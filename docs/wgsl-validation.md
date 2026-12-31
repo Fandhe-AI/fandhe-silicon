@@ -18,7 +18,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 公開の名前 | `validate_compute`・`validate_compute_for_slots`・`ValidatedCompute`（`entry_point()`・`workgroup_size()`・`storage_buffer_bindings()`・`storage_buffers()`）・`WgslBinding`（`new`・フィールド `group`・`binding`）・`WgslStorageBuffer`（フィールド `binding`・`layout`）・`WgslBufferLayout`（フィールド `min_size`・`align`）・`ValidationFailure`（`diagnostics()`・`into_diagnostics()`・`to_contract_error()`） |
 | 入力 | ソース・入口点の名前・`WgslBinding` の列（`validate_compute_for_slots` はバッファの番号の `u32` の列）・`PipelineConstant` の列・`Capabilities`・`BackendKind` |
 | 照らす順 | 名前、ソースの意味の検査、規則の検証、入口点の解決、`override` の代入と評価、代入した後の添字とレイアウト、束縛、`workgroup` の上限、能力に照らした受理の規則 |
-| 失敗 | 名前に NUL があれば `InvalidArgument`。描画の段は、渡した背後実装が描画の段を扱わないときだけ `Unsupported`。`validate_compute_for_slots` は受けない束縛も `Unsupported`。ほかは `ArtifactRejected`（`kind` は `wgsl`）。最初の 1 件で止める |
+| 失敗 | 名前に NUL があれば `InvalidArgument`。描画の段は、渡した背後実装が描画の段を扱わないときだけ `Unsupported`。`validate_compute_for_slots` は受けない束縛も `Unsupported`（機能の足りない `binding_array` は下の「束縛と上限」のとおり `ArtifactRejected`）。ほかは `ArtifactRejected`（`kind` は `wgsl`）。最初の 1 件で止める |
 | 作り方 | `ValidatedCompute` は外から構造体式では作れない（`compile_fail` の doctest）。`Debug` は名前を出さない |
 
 ## 検証の土台
@@ -50,6 +50,9 @@ private spec 側の記録に従う（ポインタのみ）。
 - `bindings` は集合として扱い、並びと重複は結果に効かない
 - 入口点から届く `@group`・`@binding` つきの `var` が集合に無ければ拒否する。届かない `var` と、集合だけにある組は拒否しない
 - `validate_compute_for_slots` は、届く `var` を宣言の順に見る。受けるのは `var<private>`・`var<workgroup>` と、`@group(0)` の `var<storage>`（`binding_array` を除く）。ほかが 1 つでもあれば `Unsupported`（`op` は `create_pipeline`）
+- ただし、宣言の順で最初の受けない `var` が `binding_array`（`alias` を辿った物と、`var<storage>` 以外の形を含む）なら、返す前にその要素の種類が要る機能を固定の順に照らす。足りなければ、`check_language_extensions` の変数の段と同じ値（`ArtifactRejected`、`kind` は `wgsl`、変数の名前の位置、満たさない最初の機能の名前）を返す。全部足りるか、要素の種類が決められなければ `Unsupported`
+- この照らしは、`enable wgpu_binding_array` の有無に依らない。`check_language_extensions` は `enable` が無ければ変数の段を見ないが、束縛の段は無くても照らす
+- この照らしは、その変数の要素の機能だけを見る。`enable` の名前と、ほかの `var` は照らさない。`binding_array` より先に宣言された受けない `var` があれば、そちらの `Unsupported` が先に返る
 - 全部受けるときに、`@binding(n)` の `n` が `slots` に無ければ、上の集合に無い場合と同じ句で拒否する。`slots` の並びと重複は結果に効かず、`slots` だけにある番号は拒否しない
 - `storage_buffer_bindings()` は、届く `var<storage>` の組を `(group, binding)` の昇順・重複なしで返す（`binding_array` の `var<storage>` を含む）
 - `storage_buffers()` は、同じ並びと件数で、型の最小の大きさ（バイト）と整列を返す。長さを書かない配列は 1 要素と数え、構造体の大きさは整列まで切り上げる

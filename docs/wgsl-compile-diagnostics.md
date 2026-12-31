@@ -24,7 +24,7 @@ private spec 側の記録に従う（ポインタのみ）。
 - `BackendKind` を替えても、上の `Cuda` の場合を除いて結果は同じ
 - 一覧の先頭を `artifact_rejected` に当てた値は、`validate_compute(..)` の `Err` の `to_contract_error()` と等しい
 
-`compile_diagnostics_for_slots` は `validate_compute_for_slots` を同じ引数で 1 回だけ呼ぶ。通れば空の一覧、`ArtifactRejected` は `Ok` の 1 件、名前の NUL は `Err(InvalidArgument)`。受けない束縛と、`Cuda` で指した描画の段の名前は `Err(Unsupported)` で、`op` は `compile_diagnostics`。
+`compile_diagnostics_for_slots` は `validate_compute_for_slots` を同じ引数で 1 回だけ呼ぶ。通れば空の一覧、`ArtifactRejected` は `Ok` の 1 件、名前の NUL は `Err(InvalidArgument)`。受けない束縛と、`Cuda` で指した描画の段の名前は `Err(Unsupported)` で、`op` は `compile_diagnostics`。受けない束縛が `binding_array` で要素の機能が足りない場合は `ArtifactRejected` なので、`Ok` の 1 件（[wgsl-validation](wgsl-validation.md) の「束縛と上限」）。
 
 ## Metal の背後実装（TASK-496 の 4/5）
 
@@ -36,7 +36,7 @@ Metal の API と WGSL を MSL にする変換の口は呼ばず、パイプラ�
 | ロスト | `DeviceLost` |
 | 入口名の NUL・`slots` の重複 | `InvalidArgument` |
 | 検証の拒否 | `Ok` の一覧（`Error` の診断） |
-| 受けない束縛 | `Unsupported { op: "compile_diagnostics", backend: Metal }` |
+| 受けない束縛 | `Unsupported { op: "compile_diagnostics", backend: Metal }`。機能の足りない `binding_array` は `Ok` の一覧 |
 | 検証を通る | `Ok` の空の一覧 |
 
 | 試験 | 置き場 | device |
