@@ -84,6 +84,8 @@ TASK-2066 の作業の所在と、本リポの現状の事実を置く。spec �
 
 ## CUDA に行の無い compute の拡張の鍵（TASK-2070）
 
+CUDA に行の無い compute の拡張の鍵はこのほかにもある。ここは次の 7 件を名指しで確かめる。
+
 | 鍵 |
 | -- |
 | `cap:SUBGROUP_SIZE_CONTROL` |
