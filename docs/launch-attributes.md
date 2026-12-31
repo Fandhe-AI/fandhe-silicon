@@ -168,6 +168,7 @@ WGSL から作ったパイプラインのカーネルは、最後の 3 つの仮
 | `translated_params_are_pointers_followed_by_lengths` | 触らない | 宣言つきの作成の、仮引数の数と大きさの照らし |
 | `the_kernel_receives_the_thread_totals_after_the_lengths` | 要る | カーネルが受けた 3 つの値が、`dispatch_ex` と `dispatch_indirect_ex` で同じ |
 | `a_kernel_without_the_lengths_or_the_totals_is_not_launched` | 要る | 総数の仮引数の無いカーネルを、宣言つきの作成と投入が断る |
+| `a_remainder_on_one_axis_runs_only_the_threads_inside`・`a_remainder_on_every_axis_runs_only_the_threads_inside`・`a_thread_grid_within_one_group_runs_only_the_threads_inside` | 要る | 倍数でない総数で、総数の中のスレッドだけが 1 回ずつ書く |
 
 ## 確かめ方
 

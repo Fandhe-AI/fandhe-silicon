@@ -188,7 +188,9 @@ CUDA の `dispatch_threads_ex` は、次の順で照らす。拒否は記録先�
 | `the_shared_memory_is_checked_once_with_the_limit_of_the_pipeline` | `crates/contract/tests/backend_cuda_threadgroup_limits_source.rs` | 共有メモリの照らしの回数と、パイプラインを作るときに決めた上限を渡すこと（ソースの字句。device に触らない） |
 | `shared_memory_outside_the_limits_is_rejected_on_every_path` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 4 つの操作で、共有メモリの合計の超過・静的な量を読めていないこと・静的な量の超過が断られて記録が増えない。上限ちょうどの合計は記録される。device が要るので `#[ignore]` |
 | `an_indirect_dispatch_runs_every_thread_of_a_translated_kernel`・`a_cluster_launch_runs_every_thread_of_a_translated_kernel` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 軸ごとに総数の違う WGSL を、グループの数をバッファから読む dispatch と cluster の大きさを付けた起動で走らせ、各スレッドが自分の番号の語に 1 回ずつ書く。cluster を受けない device では断られることだけを照らし、その旨を出力に 1 行出す。device が要るので `#[ignore]` |
-| `the_counting_wgsl_sources_are_translated`・`the_numbered_words_cover_every_thread_once` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 上の WGSL のソースが変換を通って印を持つことと、期待の語。device に触らない |
+| `a_remainder_on_one_axis_runs_only_the_threads_inside`・`a_remainder_on_every_axis_runs_only_the_threads_inside`・`a_thread_grid_within_one_group_runs_only_the_threads_inside` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 倍数でない総数（1 軸ずつ・全部の軸・1 スレッドだけ・1 グループより小さい）で、総数の中のスレッドだけが 1 回ずつ書く。語は切り上げた範囲のスレッドごとに 1 つで、総数の外の語は初めの値のまま。device が要るので `#[ignore]` |
+| `the_numbering_cases_have_the_named_remainders`・`every_launched_thread_has_its_own_word`・`a_wrong_return_condition_changes_the_expected_words` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 上の試験の総数の表と期待の語。戻る条件の取り違え（軸の入れ替え・1 軸の抜け・`>=` と `>`）は、全部の軸に余りのある総数で必ず期待の語と食い違う。device に触らない |
+| `the_counting_wgsl_sources_are_translated` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 上の WGSL のソースが変換を通って印を持つ。device に触らない |
 
 dispatch を走らせる試験が単体試験の側にあるのは、`DISPATCH_EXECUTION_ENABLED` が単体試験のビルドだけで開くため。
 

@@ -1188,51 +1188,217 @@ fn a_thread_grid_runs_each_wgsl_thread_once() {
     });
 }
 
-/// 番号の試験のグループの数と 1 グループの大きさ。軸ごとの値も、総数（8・6・15）も、どの 2 つも違う。
-const NUMBERED_GROUPS: [u32; 3] = [2, 3, 5];
-const NUMBERED_BLOCK: [u32; 3] = [4, 2, 3];
-const NUMBERED_THREADS: [u32; 3] = [8, 6, 15];
-
-/// 各スレッドが、通し番号の語に、1 を 24 ビット上げた値と自分の x・y・z の番号（8 ビットずつ）を足す WGSL。
-fn numbering_wgsl() -> String {
-    let [x, y, _] = NUMBERED_THREADS;
-    let [bx, by, bz] = NUMBERED_BLOCK;
-    let (_, len) = thread_words(NUMBERED_THREADS);
-    format!(
-        "@group(0) @binding(0) var<storage, read_write> data: array<u32>;\n\
-        @compute @workgroup_size({bx}, {by}, {bz}) fn k(@builtin(global_invocation_id) id: vec3<u32>) {{\n\
-        let i = id.x + {x}u * (id.y + {y}u * id.z);\n\
-        if (i < {len}u) {{ data[i] += 0x1000000u + id.x + id.y * 0x100u + id.z * 0x10000u; }}\n\
-        }}"
-    )
+/// 番号の試験の、スレッドの総数と 1 グループの大きさ。WGSL・初めの語・期待の語は、どれもこの値から作る。
+#[derive(Debug, Clone, Copy)]
+struct Numbering {
+    threads: [u32; 3],
+    block: [u32; 3],
 }
 
-/// `numbering_wgsl` の全スレッドが 1 回ずつ書いた後の語。末尾は番兵。
-fn numbered_words() -> Vec<u32> {
-    let [x, y, z] = NUMBERED_THREADS;
-    let mut expected = Vec::new();
-    for k in 0..z {
-        for j in 0..y {
-            for i in 0..x {
-                expected.push(0x0100_0000 + i + j * 0x100 + k * 0x1_0000);
+/// 総数の外のスレッドに当たる語の、初めの値。走ってしまったスレッドが番号を足すと変わる。
+const OUTSIDE: u32 = 0x5A5A_A5A5;
+
+/// 倍数の総数。グループの数（2・3・5）・1 グループの大きさ・総数のどれも、軸ごとの値がどの 2 つも違う。
+const WHOLE: Numbering = Numbering {
+    threads: [8, 6, 15],
+    block: [4, 2, 3],
+};
+
+/// `WHOLE` のグループの数。
+const WHOLE_GROUPS: [u32; 3] = [2, 3, 5];
+
+/// x・y・z の順に、その軸だけに余りのある総数。総数は、軸ごとの値がどの 2 つも違う。
+const ONE_AXIS: [Numbering; 3] = [
+    Numbering {
+        threads: [5, 6, 9],
+        block: [4, 2, 3],
+    },
+    Numbering {
+        threads: [12, 5, 9],
+        block: [4, 2, 3],
+    },
+    Numbering {
+        threads: [12, 6, 7],
+        block: [4, 2, 3],
+    },
+];
+
+/// 全部の軸に余りのある総数。
+const EVERY_AXIS: Numbering = Numbering {
+    threads: [9, 5, 7],
+    block: [4, 2, 3],
+};
+
+/// 1 グループより小さい総数。初めの 1 件は 1 スレッドだけ。
+const WITHIN_ONE_GROUP: [Numbering; 2] = [
+    Numbering {
+        threads: [1, 1, 1],
+        block: [4, 2, 3],
+    },
+    Numbering {
+        threads: [3, 1, 2],
+        block: [4, 2, 3],
+    },
+];
+
+/// 倍数でない総数の全部。
+fn remainders() -> Vec<Numbering> {
+    let mut all = ONE_AXIS.to_vec();
+    all.push(EVERY_AXIS);
+    all.extend(WITHIN_ONE_GROUP);
+    all
+}
+
+impl Numbering {
+    /// 起動するグループの数。
+    fn groups(self) -> [u32; 3] {
+        compute_extension::groups_from_threads(self.threads, self.block).expect("groups")
+    }
+
+    /// 起動するスレッドの、軸ごとの数（総数を 1 グループの大きさの倍数へ切り上げた数）。
+    fn launched(self) -> [u32; 3] {
+        let mut launched = self.groups();
+        for (count, size) in launched.iter_mut().zip(self.block) {
+            *count = count.checked_mul(size).expect("launched threads");
+        }
+        launched
+    }
+
+    /// 起動する全スレッドの、グループの番号とグループの中の番号。語の並びの順（x が最も速く動く）。
+    fn launched_threads(self) -> Vec<([u32; 3], [u32; 3])> {
+        let [x, y, z] = self.launched();
+        let [bx, by, bz] = self.block;
+        let mut threads = Vec::new();
+        for k in 0..z {
+            for j in 0..y {
+                for i in 0..x {
+                    threads.push(([i / bx, j / by, k / bz], [i % bx, j % by, k % bz]));
+                }
             }
         }
+        threads
     }
-    expected.push(SENTINEL);
-    expected
+
+    /// スレッドの番号。
+    fn number(self, group: [u32; 3], local: [u32; 3]) -> [u32; 3] {
+        std::array::from_fn(|axis| group[axis] * self.block[axis] + local[axis])
+    }
+
+    /// 各スレッドが、起動する範囲の通し番号の語に、1 を 24 ビット上げた値と自分の x・y・z の番号（8 ビットずつ）を足す WGSL。
+    /// 語は起動するスレッドごとに分かれるので、総数の外のスレッドが走れば、そのスレッドの語が変わる。
+    fn wgsl(self) -> String {
+        let [x, y, _] = self.launched();
+        let [bx, by, bz] = self.block;
+        format!(
+            "@group(0) @binding(0) var<storage, read_write> data: array<u32>;\n\
+            @compute @workgroup_size({bx}, {by}, {bz}) fn k(@builtin(global_invocation_id) id: vec3<u32>) {{\n\
+            data[id.x + {x}u * (id.y + {y}u * id.z)] += 0x1000000u + id.x + id.y * 0x100u + id.z * 0x10000u;\n\
+            }}"
+        )
+    }
+
+    /// `wgsl` のカーネルを `launches` 回起動した後の語。`runs` は、スレッドが戻らずに書くか。総数の中の語は 0、外の語は `OUTSIDE` から
+    /// 始まり、末尾に番兵を 1 語置く。
+    fn words_when(self, launches: u32, runs: impl Fn([u32; 3], [u32; 3]) -> bool) -> Vec<u32> {
+        let mut words: Vec<u32> = self
+            .launched_threads()
+            .into_iter()
+            .map(|(group, local)| {
+                let id = self.number(group, local);
+                let start = if self.contains(id) { 0 } else { OUTSIDE };
+                let [i, j, k] = id;
+                let value = 0x0100_0000 + i + j * 0x100 + k * 0x1_0000;
+                let added = if runs(group, local) {
+                    value.wrapping_mul(launches)
+                } else {
+                    0
+                };
+                start.wrapping_add(added)
+            })
+            .collect();
+        words.push(SENTINEL);
+        words
+    }
+
+    /// 番号が総数の中にあるか。
+    fn contains(self, id: [u32; 3]) -> bool {
+        id.iter().zip(&self.threads).all(|(id, total)| id < total)
+    }
+
+    /// 起動の前の語。
+    fn initial(self) -> Vec<u32> {
+        self.words_when(0, |_, _| true)
+    }
+
+    /// 総数の中のスレッドだけが `launches` 回ずつ書いた後の語。
+    fn expected(self, launches: u32) -> Vec<u32> {
+        self.words_when(launches, |group, local| {
+            self.contains(self.number(group, local))
+        })
+    }
+
+    /// `d` の変換の口を通した `wgsl` のパイプラインと、`initial` の語を置いたバッファ。
+    fn prepare(self, d: &CudaDevice) -> (PipelineHandle, BufferHandle) {
+        let source = self.wgsl();
+        let input = PipelineInput::Wgsl {
+            source: &source,
+            entry_point: "k",
+        };
+        let pipeline = d
+            .create_pipeline(input, &BindingLayout::new(vec![0]))
+            .expect("pipeline");
+        (pipeline, words(d, &self.initial()))
+    }
+
+    /// 総数を渡す dispatch を 1 件だけ持つ記録先を投入する。
+    fn launch(self, d: &CudaDevice, pipeline: &PipelineHandle, data: &BufferHandle) -> SubmitToken {
+        let mut encoder = d.create_encoder();
+        d.dispatch_threads_ex(
+            &mut encoder,
+            pipeline,
+            &[Binding::new(0, data, 0)],
+            &[],
+            self.threads,
+            self.block,
+            &[],
+        )
+        .expect("record");
+        d.submit(encoder, &[]).expect("submit")
+    }
 }
 
-/// core の変換を通した `numbering_wgsl` のパイプラインと、その出力のバッファ。
-fn numbering_pipeline(d: &CudaDevice) -> (PipelineHandle, BufferHandle) {
-    let source = numbering_wgsl();
-    let input = PipelineInput::Wgsl {
-        source: &source,
-        entry_point: "k",
-    };
-    let pipeline = d
-        .create_pipeline(input, &BindingLayout::new(vec![0]))
-        .expect("pipeline");
-    (pipeline, counters(d, thread_words(NUMBERED_THREADS).0))
+/// 総数を渡す dispatch で、総数の中のスレッドだけが 1 回ずつ書き、外のスレッドの語と番兵は変わらないことを確かめる。
+fn check_only_the_threads_inside_write(cases: Vec<Numbering>) {
+    within(move || {
+        let mut d = device();
+        d.wgsl_translator = Some(translate_to_cuda_c);
+        for case in cases {
+            let (pipeline, data) = case.prepare(&d);
+            case.launch(&d, &pipeline, &data);
+            assert_eq!(read_words(&d, &data), case.expected(1), "{case:?}");
+        }
+    });
+}
+
+/// 1 軸だけに余りのある総数。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_remainder_on_one_axis_runs_only_the_threads_inside() {
+    check_only_the_threads_inside_write(ONE_AXIS.to_vec());
+}
+
+/// 全部の軸に余りのある総数。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_remainder_on_every_axis_runs_only_the_threads_inside() {
+    check_only_the_threads_inside_write(vec![EVERY_AXIS]);
+}
+
+/// 1 スレッドだけの総数と、1 グループより小さい総数。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_thread_grid_within_one_group_runs_only_the_threads_inside() {
+    check_only_the_threads_inside_write(WITHIN_ONE_GROUP.to_vec());
 }
 
 /// グループの数をバッファから読む dispatch でも、変換したカーネルの全スレッドが自分の番号の語に 1 回ずつ書く。
@@ -1243,14 +1409,11 @@ fn an_indirect_dispatch_runs_every_thread_of_a_translated_kernel() {
     within(|| {
         let mut d = device();
         d.wgsl_translator = Some(translate_to_cuda_c);
-        let (pipeline, buffer) = numbering_pipeline(&d);
+        let (pipeline, buffer) = WHOLE.prepare(&d);
         let groups = d
             .allocate(12, BufferUsage::INDIRECT | BufferUsage::UPLOAD)
             .expect("indirect buffer");
-        let bytes: Vec<u8> = NUMBERED_GROUPS
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect();
+        let bytes: Vec<u8> = WHOLE_GROUPS.iter().flat_map(|v| v.to_le_bytes()).collect();
         d.upload(&groups, 0, &bytes).expect("upload");
         let mut encoder = d.create_encoder();
         d.dispatch_indirect_ex(
@@ -1260,12 +1423,12 @@ fn an_indirect_dispatch_runs_every_thread_of_a_translated_kernel() {
             &[],
             &groups,
             0,
-            NUMBERED_BLOCK,
+            WHOLE.block,
             &[],
         )
         .expect("record");
         d.submit(encoder, &[]).expect("submit");
-        assert_eq!(read_words(&d, &buffer), numbered_words());
+        assert_eq!(read_words(&d, &buffer), WHOLE.expected(1));
     });
 }
 
@@ -1277,7 +1440,7 @@ fn a_cluster_launch_runs_every_thread_of_a_translated_kernel() {
     within(|| {
         let mut d = device();
         d.wgsl_translator = Some(translate_to_cuda_c);
-        let (pipeline, buffer) = numbering_pipeline(&d);
+        let (pipeline, buffer) = WHOLE.prepare(&d);
         let mut encoder = d.create_encoder();
         let id = encoder.__backend_id();
         let recorded = d.dispatch_with_attributes(
@@ -1285,8 +1448,8 @@ fn a_cluster_launch_runs_every_thread_of_a_translated_kernel() {
             &pipeline,
             &[Binding::new(0, &buffer, 0)],
             &[],
-            NUMBERED_GROUPS,
-            NUMBERED_BLOCK,
+            WHOLE_GROUPS,
+            WHOLE.block,
             &[],
             &LaunchAttributes::new().with_cluster_size([2, 1, 1]),
         );
@@ -1306,25 +1469,146 @@ fn a_cluster_launch_runs_every_thread_of_a_translated_kernel() {
         }
         recorded.expect("record");
         d.submit(encoder, &[]).expect("submit");
-        assert_eq!(read_words(&d, &buffer), numbered_words());
+        assert_eq!(read_words(&d, &buffer), WHOLE.expected(1));
     });
 }
 
-/// 番号の試験の総数は、グループの数と大きさの積で、期待の語は全部違う。device に触らない。
+/// 番号の試験の表は、名前どおりの軸に余りを持つ。起動する範囲・グループの数は字の値と合い、印の無いカーネルでは倍数の総数だけが通る。
+/// device に触らない。
 #[test]
-fn the_numbered_words_cover_every_thread_once() {
+fn the_numbering_cases_have_the_named_remainders() {
+    let axes = |case: Numbering| -> [bool; 3] {
+        std::array::from_fn(|axis| case.launched()[axis] != case.threads[axis])
+    };
     assert_eq!(
-        thread_totals(
-            LaunchGrid::Direct(NUMBERED_GROUPS),
-            NUMBERED_GROUPS,
-            NUMBERED_BLOCK
-        ),
-        Ok(NUMBERED_THREADS.map(u64::from))
+        (WHOLE.groups(), WHOLE.launched()),
+        (WHOLE_GROUPS, [8, 6, 15])
     );
-    let words = numbered_words();
-    assert_eq!(words.len(), 8 * 6 * 15 + 1);
-    let distinct: BTreeSet<u32> = words.iter().copied().collect();
-    assert_eq!(distinct.len(), words.len());
+    assert_eq!(axes(WHOLE), [false; 3]);
+    assert_eq!(
+        ONE_AXIS.map(Numbering::launched),
+        [[8, 6, 9], [12, 6, 9], [12, 6, 9]]
+    );
+    assert_eq!(
+        ONE_AXIS.map(axes),
+        [
+            [true, false, false],
+            [false, true, false],
+            [false, false, true]
+        ]
+    );
+    assert_eq!(EVERY_AXIS.launched(), [12, 6, 9]);
+    assert_eq!(axes(EVERY_AXIS), [true; 3]);
+    assert_eq!(WITHIN_ONE_GROUP.map(Numbering::groups), [[1; 3]; 2]);
+    let accepted = |case: Numbering| {
+        compute_extension::check_partial_groups(case.threads, case.block, false).is_ok()
+    };
+    assert!(accepted(WHOLE));
+    for case in remainders() {
+        assert!(!accepted(case), "{case:?}");
+    }
+}
+
+/// 起動するスレッドはそれぞれ別の語を持ち、書いた後の語は全部違う。番号は 8 ビットに収まる。総数の外の語は初めのまま残る。
+/// WGSL の掛け数は、総数ではなく切り上げた大きさ。
+/// device に触らない。
+#[test]
+fn every_launched_thread_has_its_own_word() {
+    let stored = "data[id.x + 12u * (id.y + 6u * id.z)] += 0x1000000u + id.x + id.y * 0x100u";
+    assert!(EVERY_AXIS.wgsl().contains(stored));
+    for case in remainders().into_iter().chain([WHOLE]) {
+        let [x, y, z] = case.launched();
+        assert!([x, y, z].iter().all(|n| *n <= 0x100), "{case:?}");
+        let threads = case.launched_threads();
+        for (at, (group, local)) in threads.iter().enumerate() {
+            let [i, j, k] = case.number(*group, *local);
+            let word = i + x * (j + y * k);
+            assert_eq!(usize::try_from(word), Ok(at), "{case:?}");
+        }
+        let all_run = case.words_when(1, |_, _| true);
+        assert_eq!(all_run.len(), threads.len() + 1);
+        let distinct: BTreeSet<u32> = all_run.iter().copied().collect();
+        assert_eq!(distinct.len(), all_run.len(), "{case:?}");
+        let written = case.expected(1);
+        let changed = case
+            .initial()
+            .iter()
+            .zip(&written)
+            .filter(|(before, after)| before != after)
+            .count();
+        let inside: u32 = case.threads.iter().product();
+        assert_eq!(Ok(changed), usize::try_from(inside), "{case:?}");
+        let kept = written.iter().filter(|w| **w == OUTSIDE).count();
+        assert_eq!(kept, threads.len() - changed, "{case:?}");
+        assert_eq!(written.last(), Some(&SENTINEL));
+    }
+}
+
+/// 戻る条件を取り違えたカーネルの語は、期待の語と食い違う。軸の入れ替え・1 軸の抜け・`>=` と `>` の取り違えを、総数の表で計算する。
+/// 全部の軸に余りのある総数では、どの取り違えも食い違う。1 軸だけの総数では、総数の入れ替えと、その軸の `>` と抜けが食い違う。
+/// device に触らない。
+#[test]
+fn a_wrong_return_condition_changes_the_expected_words() {
+    const AXES: [usize; 3] = [0, 1, 2];
+    const SWAPPED: [[usize; 3]; 5] = [[0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let pick = |values: [u32; 3], order: [usize; 3]| order.map(|axis| values[axis]);
+    // 正しい条件は、計算の上でも期待の語になる。
+    for case in remainders().into_iter().chain([WHOLE]) {
+        let right = case.words_when(1, |group, local| {
+            let id = case.number(group, local);
+            !AXES.iter().any(|&a| id[a] >= case.threads[a])
+        });
+        assert_eq!(right, case.expected(1), "{case:?}");
+    }
+    let differs = |case: Numbering, returns: &dyn Fn([u32; 3], [u32; 3]) -> bool| {
+        case.words_when(1, |group, local| !returns(group, local)) != case.expected(1)
+    };
+    // 総数の軸の入れ替え。
+    for case in ONE_AXIS.into_iter().chain([EVERY_AXIS, WHOLE]) {
+        for order in SWAPPED {
+            let totals = pick(case.threads, order);
+            let returns = |group, local| {
+                let id = case.number(group, local);
+                AXES.iter().any(|&a| id[a] >= totals[a])
+            };
+            assert!(differs(case, &returns), "{case:?} totals {order:?}");
+        }
+    }
+    // グループの番号・1 グループの大きさ・グループの中の番号の、軸の入れ替え。
+    for order in SWAPPED {
+        let case = EVERY_AXIS;
+        for part in AXES {
+            let returns = |group: [u32; 3], local: [u32; 3]| {
+                let mut parts = [group, case.block, local];
+                parts[part] = pick(parts[part], order);
+                let [group, block, local] = parts;
+                AXES.iter()
+                    .any(|&a| group[a] * block[a] + local[a] >= case.threads[a])
+            };
+            assert!(differs(case, &returns), "part {part} {order:?}");
+        }
+    }
+    // 1 軸の `>=` が `>` になる、または 1 軸を見ない。その軸に余りがあれば食い違う。
+    for axis in AXES {
+        for case in [
+            ONE_AXIS[axis],
+            EVERY_AXIS,
+            WITHIN_ONE_GROUP[0],
+            WITHIN_ONE_GROUP[1],
+        ] {
+            let loose = |group, local| {
+                let id = case.number(group, local);
+                AXES.iter()
+                    .any(|&a| id[a] > case.threads[a] || (a != axis && id[a] == case.threads[a]))
+            };
+            assert!(differs(case, &loose), "{case:?} > on {axis}");
+            let blind = |group, local| {
+                let id = case.number(group, local);
+                AXES.iter().any(|&a| a != axis && id[a] >= case.threads[a])
+            };
+            assert!(differs(case, &blind), "{case:?} without {axis}");
+        }
+    }
 }
 
 /// 上の試験の WGSL は、検証と CUDA C への変換を通り、総数の外のスレッドが戻る印を持つ。device に触らない。
@@ -1334,7 +1618,7 @@ fn the_counting_wgsl_sources_are_translated() {
         .iter()
         .map(|(grid, group)| counting_wgsl(*grid, *group))
         .collect();
-    sources.push(numbering_wgsl());
+    sources.extend(remainders().into_iter().chain([WHOLE]).map(Numbering::wgsl));
     for source in sources {
         let translated = translate_wgsl(
             Some(translate_to_cuda_c),
