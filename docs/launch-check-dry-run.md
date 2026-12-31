@@ -157,6 +157,14 @@ CUDA の `dispatch_threads_ex` は、次の順で照らす。拒否は記録先�
 | `a_thread_grid_of_multiples_becomes_the_group_counts`・`a_thread_grid_with_a_remainder_is_unsupported`・`a_zero_is_rejected_before_the_remainder` | `crates/contract/src/backend_cuda/compute_extension.rs` | 倍数の総数の商、倍数でない軸と 0 の拒否 |
 | `a_thread_grid_is_recorded_only_for_multiples_of_the_group` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 記録までの返しと記録の件数。device が要るので `#[ignore]` |
 | `a_threadgroup_must_stay_within_the_pipeline_thread_maximum` | `crates/contract/src/backend_cuda/compute_extension.rs` | ちょうど・超過・積のあふれ・0 を含む組 |
+| `the_thread_maximum_stays_within_the_device_limit` | `crates/contract/tests/backend_cuda_dispatch_threads.rs` | 値の範囲と、別の device・作っていない印の返し。device が要るので `#[ignore]` |
+| `a_remainder_or_a_zero_is_rejected_and_records_nothing` | `crates/contract/tests/backend_cuda_dispatch_threads.rs` | CUDA C と WGSL で、倍数でない総数と 0 の拒否。device が要るので `#[ignore]` |
+| `the_compute_extension_keys_answer_on_a_device` | `crates/contract/tests/backend_cuda_dispatch_threads.rs` | 行の無い拡張の鍵と 3 つの機能 ID の答え。device が要るので `#[ignore]` |
+| `a_threadgroup_of_exactly_the_maximum_runs_and_one_more_is_rejected` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 最大ちょうどの投入の結果と、1 つ超えた拒否。device が要るので `#[ignore]` |
+| `a_thread_grid_runs_each_cuda_c_thread_once`・`a_thread_grid_runs_each_wgsl_thread_once` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 倍数の総数の投入で、各スレッドが 1 回ずつ書く。device が要るので `#[ignore]` |
+| `the_counting_wgsl_sources_are_translated` | `crates/contract/src/backend_cuda/compute_extension_device_tests.rs` | 上の WGSL のソースが変換を通る。device に触らない |
+
+dispatch を走らせる試験が単体試験の側にあるのは、`DISPATCH_EXECUTION_ENABLED` が単体試験のビルドだけで開くため。
 
 指定を受ける操作の試験:
 
@@ -179,6 +187,8 @@ cargo test -p fandhe-silicon-core --doc execution::launch_check
 cargo test -p fandhe-silicon-core --doc execution::dry_run
 cargo test -p fandhe-silicon-core --doc execution::pipeline_options
 cargo test -p fandhe-silicon-core --doc execution::dispatch_options
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --test backend_cuda_dispatch_threads -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib compute_extension_device_tests -- --ignored
 ```
 
 ## 確かめ（3/3）

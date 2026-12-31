@@ -114,6 +114,10 @@ name = "backend_cuda_device_lost"
 required-features = ["backend-cuda", "native-blocking-wait", "fault-injection"]
 
 [[test]]
+name = "backend_cuda_dispatch_threads"
+required-features = ["backend-cuda", "native-blocking-wait"]
+
+[[test]]
 name = "backend_cuda_download_async"
 required-features = ["backend-cuda", "fault-injection", "native-blocking-wait"]
 
