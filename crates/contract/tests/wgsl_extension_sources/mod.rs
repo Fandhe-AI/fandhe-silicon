@@ -233,6 +233,7 @@ fn level_text(query: &CapabilityQuery) -> &'static str {
             UnsupportedReason::ProvidedBySameGpu { .. } => "Unsupported(ProvidedBySameGpu)",
             UnsupportedReason::RequiresBackend { .. } => "Unsupported(RequiresBackend)",
             UnsupportedReason::ProvidedByAlternative { .. } => "Unsupported(ProvidedByAlternative)",
+            UnsupportedReason::Undocumented => "Unsupported(Undocumented)",
             other => panic!("unexpected reason: {other:?}"),
         },
         (level, _) => panic!("level is sufficient: {level:?}"),
