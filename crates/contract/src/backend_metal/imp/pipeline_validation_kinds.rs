@@ -20,6 +20,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 mod resources;
+mod shaders;
 
 /// 子が流す種類の名前を渡す変数。無いとき `child` は何もしない。
 const KIND: &str = "FS_TEST_VALIDATION_KIND_CHILD";
@@ -288,7 +289,7 @@ fn observe(kind: &str, armed: &Armed<'_>) -> Observation {
         #[cfg(feature = "graphics")]
         "texture-type" => resources::texture_type(armed).unwrap_or_else(|stopped| stopped),
         "non-resident" => resources::non_resident(armed).unwrap_or_else(|stopped| stopped),
-        other => panic!("unknown kind {other}"),
+        other => shaders::observe(other, armed).unwrap_or_else(|| panic!("unknown kind {other}")),
     }
 }
 
@@ -397,4 +398,52 @@ fn kind_3_texture_type() {
 #[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
 fn kind_4_non_resident() {
     run_kind("non-resident");
+}
+
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_5a_mpp_row_stride() {
+    run_kind("mpp/row-stride");
+}
+
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_5b_mpp_simdgroup_row_stride() {
+    run_kind("mpp/simdgroup-row-stride");
+}
+
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_5c_mpp_alignment() {
+    run_kind("mpp/alignment");
+}
+
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_5d_mpp_inner_extent() {
+    run_kind("mpp/inner-extent");
+}
+
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_5e_mpp_past_end() {
+    run_kind("mpp/past-end");
+}
+
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_6a_cast_keyword() {
+    run_kind("cast/keyword");
+}
+
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_6b_cast_unqualified() {
+    run_kind("cast/unqualified");
+}
+
+#[test]
+#[ignore = "touches the Metal device; needs Apple6 and macOS 15 or later"]
+fn kind_6c_cast_this() {
+    run_kind("cast/this");
 }

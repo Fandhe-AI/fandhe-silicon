@@ -150,6 +150,12 @@ device の列の「要」は、`#[ignore]` 付きで対応する device が要�
 | `kind_2b_null_texture` | `null-texture` | 束縛していないテクスチャの引数を読む |
 | `kind_3_texture_type`（feature `graphics` も要る） | `texture-type` | バッファに置いた 3D のテクスチャの識別子を、2D のテクスチャとして読む |
 | `kind_4_non_resident` | `non-resident` | 別のバッファの中の番地からだけ届く、常駐の集合に入れていないバッファを読む |
+| `kind_5a_mpp_row_stride` | `mpp/row-stride` | Metal Performance Primitives の行列の積に、行の間隔が行の長さより短い入力を渡す |
+| `kind_5b_mpp_simdgroup_row_stride` | `mpp/simdgroup-row-stride` | 5a と同じ入力を、1 つの SIMD グループの全部のスレッドで分担する積に渡す |
+| `kind_5c_mpp_alignment` | `mpp/alignment` | 同じ積に、先頭が要素の境目に揃わない入力を渡す |
+| `kind_5d_mpp_inner_extent` | `mpp/inner-extent` | 同じ積に、列の数が相手の行の数と合わない入力を渡す |
+| `kind_5e_mpp_past_end` | `mpp/past-end` | 同じ積に、後ろの 8 バイトがバッファの終わりを越える入力を渡す |
+| `kind_6a_cast_keyword`・`kind_6b_cast_unqualified`・`kind_6c_cast_this` | `cast/keyword`・`cast/unqualified`・`cast/this` | `thread` の実体を指す総称のポインタを `device` のポインタへ変換する。総称のポインタの書き方だけが違い、変換したポインタは null と比べるだけで読み書きしない |
 
 合否は次の守りだけで決め、種類の結果では決めない。
 
@@ -158,7 +164,7 @@ device の列の「要」は、`#[ignore]` 付きで対応する device が要�
 - 親は 180 秒を過ぎた子を止める。子は、標準入力の管が閉じた（親が消えた）ときと、240 秒を過ぎたときに自分で終わる
 - 子は、同じ device で既知の範囲外の読みが件数の読める `ValidationFailed` になった後にだけ、不正なカーネルを投入する。どのパイプラインも検証を `Enabled` にして作る
 - 不正な投入の前と後に、正しいカーネルが通り、書いた値が合う。どの投入も 10 秒で終わらなければ失敗
-- 3 と 4 は、正しい形の対照（3D として読む投入と、集合に入れたバッファを読む投入）が通った後にだけ、不正な形を投入する。対照の結果は合否にしない
+- 3〜6 は、正しい形の対照（3D として読む投入、集合に入れたバッファを読む投入、正しい入力の積、`thread` への変換）が通った後にだけ、不正な形を投入する。対照の結果は合否にしない
 - 守りを通らない種類が出ると、同じプロセスの残りの種類は流さずに失敗にする
 
 出力の行は次の形。
