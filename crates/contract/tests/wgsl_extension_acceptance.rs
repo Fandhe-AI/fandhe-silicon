@@ -51,7 +51,7 @@ const NO_API: CapabilityQuery = refused_for(UnsupportedReason::NoApi);
 const ENOUGH: [CapabilityQuery; 3] = [S2, at(CapabilityLevel::S4), at(CapabilityLevel::S6)];
 
 /// 宣言を拒否する段階と理由。
-const SHORT: [CapabilityQuery; 9] = [
+const SHORT: [CapabilityQuery; 10] = [
     at(CapabilityLevel::S0),
     at(CapabilityLevel::S1),
     at(CapabilityLevel::Unsupported),
@@ -67,6 +67,7 @@ const SHORT: [CapabilityQuery; 9] = [
     refused_for(UnsupportedReason::ProvidedByAlternative {
         feature: FeatureId("feature:ALTERNATIVE"),
     }),
+    refused_for(UnsupportedReason::Undocumented),
 ];
 
 /// `rows` にある鍵はその値を、ほかの鍵は `default` を返す。上限は、入口点の検査が引く 4 つだけを持つ。

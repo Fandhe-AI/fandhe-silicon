@@ -392,6 +392,11 @@ pub enum UnsupportedReason {
         /// 代わりになる機能の鍵。
         feature: FeatureId,
     },
+    /// 対応する手段が資料に見つからない。
+    ///
+    /// API が無い [`Self::NoApi`]、API はあるが対応していない [`Self::NotSupported`]、
+    /// 機能の識別子が未知の [`Self::UnknownFeature`] と区別する。
+    Undocumented,
 }
 
 #[cfg(test)]
@@ -423,9 +428,9 @@ mod tests {
         assert!(seen.iter().all(|b| *b));
     }
 
-    /// `UnsupportedReason` の 6 値の一覧を固定する。値を足すときはこの試験も直す。
+    /// `UnsupportedReason` の 7 値の一覧を固定する。値を足すときはこの試験も直す。
     #[test]
-    fn unsupported_reason_has_six_values() {
+    fn unsupported_reason_has_seven_values() {
         let all = [
             UnsupportedReason::NoApi,
             UnsupportedReason::NotSupported,
@@ -439,8 +444,9 @@ mod tests {
             UnsupportedReason::ProvidedByAlternative {
                 feature: FeatureId("cap:ALTERNATIVE"),
             },
+            UnsupportedReason::Undocumented,
         ];
-        let mut seen = [false; 6];
+        let mut seen = [false; 7];
         for v in all {
             let i = match v {
                 UnsupportedReason::NoApi => 0,
@@ -449,6 +455,7 @@ mod tests {
                 UnsupportedReason::ProvidedBySameGpu { backend: _ } => 3,
                 UnsupportedReason::RequiresBackend { backend: _ } => 4,
                 UnsupportedReason::ProvidedByAlternative { feature: _ } => 5,
+                UnsupportedReason::Undocumented => 6,
             };
             seen[i] = true;
         }
