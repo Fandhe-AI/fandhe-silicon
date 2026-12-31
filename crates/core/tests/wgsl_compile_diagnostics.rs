@@ -573,7 +573,8 @@ fn implicit_type_and_entry_stage_rejections_are_located() {
     );
 }
 
-// TASK-1639: 位置を持たない拒否。`ArtifactRejected` には、行と列が `message` の先頭に残るものがある。
+// TASK-1639: 位置を持たない拒否。入口点が見つからない拒否と `constants` の鍵・型の照合の拒否のほかは、
+// 行と列が `message` の先頭に残る。
 #[test]
 fn unlocated_rejections_have_no_location() {
     let ovr = "override zqxval: u32;\n@compute @workgroup_size(zqxval) fn zqxmain() {}";
@@ -588,6 +589,10 @@ fn unlocated_rejections_have_no_location() {
     zero.constants = vec![("zqxval", u32c(0))];
     let mut resolved = row(ovr, "");
     resolved.constants = vec![("zqxval", u32c(0))];
+    let mut unmatched = row(ovr, "");
+    unmatched.constants = vec![("zqxother", u32c(1))];
+    let mut mistyped = row(ovr, "");
+    mistyped.constants = vec![("zqxval", FunctionConstantValue::I32(1))];
     let table = [
         (
             row("@compute @workgroup_size(1) fn zqxother() {}", ""),
@@ -599,6 +604,11 @@ fn unlocated_rejections_have_no_location() {
         (
             resolved,
             "2:26: workgroup_size argument with override values is out of range",
+        ),
+        (unmatched, "constant 0 does not match any override"),
+        (
+            mistyped,
+            "constant 0 has type i32 but the override has type u32",
         ),
     ];
     for (r, message) in table {
@@ -615,7 +625,8 @@ fn unlocated_rejections_have_no_location() {
         failure.to_contract_error(),
         ContractError::Unsupported { .. }
     ));
-    assert!(failure.diagnostics().iter().all(|d| d.location.is_none()));
+    assert_eq!(failure.diagnostics().len(), 1);
+    assert_eq!(failure.diagnostics()[0].location, None);
     // 名前の NUL は `InvalidArgument` で、診断にも位置が無い。
     let mut nul = row("@compute @workgroup_size(1) fn zqxmain() {}", "");
     nul.entry = "zqx\0";
@@ -624,5 +635,6 @@ fn unlocated_rejections_have_no_location() {
         failure.to_contract_error(),
         ContractError::InvalidArgument(_)
     ));
-    assert!(failure.diagnostics().iter().all(|d| d.location.is_none()));
+    assert_eq!(failure.diagnostics().len(), 1);
+    assert_eq!(failure.diagnostics()[0].location, None);
 }

@@ -31,7 +31,7 @@ private spec 側の記録に従う（ポインタのみ）。
     - `@workgroup_size` の定数の引数の拒否（選んでいない入口点の引数も照らす）
     - `override` の段の失敗の全部。`constants` の渡し方（`InvalidArgument`）、鍵と型の照合、値の欠け、初期値の評価、代入した後の `@workgroup_size`・配列の個数・届く宣言と関数の本体の評価
     - CUDA で描画の段の入口点を指したときの `Unsupported`
-- 上のうち `ArtifactRejected` のものには、`location` が `None` でも `reason` と診断の `message` の先頭に `<行>:<列>: ` が付くものがある
+- 上のうち `ArtifactRejected` のものは、`location` が `None` でも `reason` と診断の `message` の先頭に `<行>:<列>: ` が付く。付かないのは、入口点が見つからない拒否と、`constants` の鍵と型の照合の拒否
 - 入口点ごとに届く関数と、宣言ごとの段の和を求める
 - 全部の関数の本体を型づけの流れで 1 回たどる
 - 規則はモジュールの全部の入口点に当てる。選んだ入口点のほかの入口点の違反も拒否する
