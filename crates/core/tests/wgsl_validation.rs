@@ -541,9 +541,9 @@ mod validate_compute_for_slots_public {
             "_ = a;",
         ),
         (
-            "enable wgpu_binding_array;\n\
-            @group(0) @binding(0) var<storage, read> a: binding_array<texture_2d<f32>, 4>;",
-            "_ = textureLoad(a[0], vec2u(0), 0);",
+            "enable wgpu_binding_array;\nstruct E { v: vec4f }\n\
+            @group(0) @binding(0) var<storage, read> a: binding_array<E, 4>;",
+            "_ = a[0].v;",
         ),
         (
             "enable wgpu_binding_array;\n\
@@ -551,9 +551,9 @@ mod validate_compute_for_slots_public {
             "_ = textureLoad(a[0], vec2u(0), 0);",
         ),
         (
-            "enable wgpu_binding_array;\nalias T = binding_array<texture_2d<f32>, 4>;\n\
+            "enable wgpu_binding_array;\nstruct E { v: vec4f }\nalias T = binding_array<E, 4>;\n\
             @group(0) @binding(0) var<storage, read> a: T;",
-            "_ = textureLoad(a[0], vec2u(0), 0);",
+            "_ = a[0].v;",
         ),
         (
             "enable wgpu_binding_array;\nalias T = binding_array<texture_2d<f32>, 4>;\n\
@@ -719,11 +719,11 @@ mod validate_compute_for_slots_public {
     // TASK-496: 組の集合の入口でも同じ欄が読め、グループ 1 以上と `binding_array` を含む。
     #[test]
     fn storage_bindings_from_the_set_entry() {
-        let source = "enable wgpu_binding_array;\n\
+        let source = "enable wgpu_binding_array;\nstruct E { v: vec4f }\n\
             @group(1) @binding(0) var<storage, read> a: array<u32>;\n\
-            @group(0) @binding(2) var<storage, read> t: binding_array<texture_2d<f32>, 4>;\n\
+            @group(0) @binding(2) var<storage, read> t: binding_array<E, 4>;\n\
             @group(0) @binding(1) var<uniform> u: vec4f;\n\
-            @compute @workgroup_size(1) fn main() { _ = a[0]; _ = textureLoad(t[0], vec2u(0), 0); _ = u; }";
+            @compute @workgroup_size(1) fn main() { _ = a[0]; _ = t[0].v; _ = u; }";
         let set = [
             WgslBinding::new(1, 0),
             WgslBinding::new(0, 2),
@@ -810,12 +810,12 @@ mod validate_compute_for_slots_public {
     // TASK-1629: 並びと件数は組の一覧と同じで、`binding_array` の行の大きさは `None`。
     #[test]
     fn storage_buffers_follow_the_bindings() {
-        let source = "enable wgpu_binding_array;\n\
+        let source = "enable wgpu_binding_array;\nstruct E { v: vec4f }\n\
             @group(1) @binding(0) var<storage, read> a: array<u32>;\n\
-            @group(0) @binding(2) var<storage, read> t: binding_array<texture_2d<f32>, 4>;\n\
+            @group(0) @binding(2) var<storage, read> t: binding_array<E, 4>;\n\
             @group(0) @binding(1) var<storage, read> b: vec4f;\n\
             @group(0) @binding(0) var<storage, read> unused: vec4f;\n\
-            @compute @workgroup_size(1) fn main() { _ = a[0]; _ = textureLoad(t[0], vec2u(0), 0); _ = b; }";
+            @compute @workgroup_size(1) fn main() { _ = a[0]; _ = t[0].v; _ = b; }";
         let set = [
             WgslBinding::new(1, 0),
             WgslBinding::new(0, 2),
@@ -887,6 +887,15 @@ mod validate_compute_for_slots_public {
         }
     }
 
+    fn missing_enable(place: &str) -> ContractError {
+        ContractError::ArtifactRejected {
+            kind: "wgsl",
+            reason: format!(
+                "{place}: language rule not satisfied: binding_array: enable wgpu_binding_array"
+            ),
+        }
+    }
+
     const TEXTURE: &[FeatureId] = &[FEATURE_TEXTURE_BINDING_ARRAY];
     const BUFFER: &[FeatureId] = &[FEATURE_BUFFER_BINDING_ARRAY];
     const RESOURCE: &[FeatureId] = &[FEATURE_STORAGE_RESOURCE_BINDING_ARRAY];
@@ -923,28 +932,28 @@ mod validate_compute_for_slots_public {
             "STORAGE_RESOURCE_BINDING_ARRAY",
         ),
         (
-            "@group(0) @binding(0) var<uniform> a: binding_array<texture_2d<f32>, 4>;",
-            "_ = textureLoad(a[0], vec2u(0), 0);",
+            "struct E { v: vec4f }\n@group(0) @binding(0) var<uniform> a: binding_array<E, 4>;",
+            "_ = a[0].v;",
             BUFFER,
-            "2:36",
+            "3:36",
             "BUFFER_BINDING_ARRAY",
         ),
         (
-            "@group(0) @binding(0) var<storage, read> a: binding_array<texture_2d<f32>, 4>;",
-            "_ = textureLoad(a[0], vec2u(0), 0);",
+            "struct E { v: vec4f }\n@group(0) @binding(0) var<storage, read> a: binding_array<E, 4>;",
+            "_ = a[0].v;",
             RESOURCE,
-            "2:42",
+            "3:42",
             "STORAGE_RESOURCE_BINDING_ARRAY",
         ),
         // 2 つとも足りないときは、固定の順で最初の機能。
         (
-            "@group(0) @binding(0) var<storage, read> a: binding_array<texture_2d<f32>, 4>;",
-            "_ = textureLoad(a[0], vec2u(0), 0);",
+            "struct E { v: vec4f }\n@group(0) @binding(0) var<storage, read> a: binding_array<E, 4>;",
+            "_ = a[0].v;",
             &[
                 FEATURE_STORAGE_RESOURCE_BINDING_ARRAY,
                 FEATURE_BUFFER_BINDING_ARRAY,
             ],
-            "2:42",
+            "3:42",
             "BUFFER_BINDING_ARRAY",
         ),
     ];
@@ -1018,16 +1027,14 @@ mod validate_compute_for_slots_public {
             unsupported(BackendKind::Metal)
         );
 
-        // 照らしは `enable` の有無に依らない。
+        // `enable` が無ければ、束縛の段より前に規則の違反で返り、能力の段階に依らない。
         let bare = main_with(array, used);
-        assert_eq!(
-            run_short(&bare, TEXTURE).unwrap_err().to_contract_error(),
-            missing_feature("1:27", "TEXTURE_BINDING_ARRAY")
-        );
-        assert_eq!(
-            run_short(&bare, &[]).unwrap_err().to_contract_error(),
-            unsupported(BackendKind::Metal)
-        );
+        for short in [TEXTURE, &[]] {
+            assert_eq!(
+                run_short(&bare, short).unwrap_err().to_contract_error(),
+                missing_enable("1:30")
+            );
+        }
 
         // 届かない `binding_array` の不足は、束縛の段では返さない。
         let unreached = main_with(
@@ -1076,5 +1083,56 @@ mod validate_compute_for_slots_public {
             failure.to_contract_error(),
             missing_feature("3:27", "TEXTURE_BINDING_ARRAY")
         );
+    }
+
+    /// 能力を問い合わせたら失敗する値。
+    struct NoQuery;
+
+    impl Capabilities for NoQuery {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            panic!("queried {feature:?}")
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+
+        fn query_value(&self, key: ValueKey) -> LimitValueQuery {
+            panic!("queried {key:?}")
+        }
+    }
+
+    // TASK-1639: `enable wgpu_binding_array` の無い使用は、届くかに依らず、能力を問い合わせずに語の位置で断る。
+    #[test]
+    fn binding_array_without_its_enable_is_a_rule_violation() {
+        let array = "@group(0) @binding(0) var a: binding_array<texture_2d<f32>, 4>;";
+        for (head, body, place) in [
+            (array, "_ = textureLoad(a[0], vec2u(0), 0);", "1:30"),
+            (array, "", "1:30"),
+            ("alias T = binding_array<sampler, 4>;", "", "1:11"),
+            (
+                "enable f16, wgpu_ray_query;\nalias T = binding_array<sampler, 4>;",
+                "",
+                "2:11",
+            ),
+        ] {
+            let source = main_with(head, body);
+            for backend in BACKENDS {
+                let failure =
+                    validate_compute_for_slots(&source, "main", &[], &[], &NoQuery, backend)
+                        .unwrap_err();
+                assert_eq!(
+                    failure.to_contract_error(),
+                    missing_enable(place),
+                    "{source}"
+                );
+                let listed =
+                    compile_diagnostics_for_slots(&source, "main", &[], &[], &NoQuery, backend)
+                        .unwrap();
+                assert_eq!(listed, failure.diagnostics(), "{source}");
+                let location = listed[0].location.expect("location");
+                assert_eq!(format!("{}:{}", location.line, location.column), place);
+            }
+        }
     }
 }

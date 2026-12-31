@@ -139,6 +139,8 @@ pub fn check_language_extensions<C: Capabilities + ?Sized>(
 
 `<機能>` は鍵の文字列から `feature:` を除いた名前。
 
+`enable wgpu_binding_array` の無いソースの `binding_array` は、この入口では見ない。compute の検証が型の段で断る（[wgsl-validation](wgsl-validation.md) の「`binding_array` の型」）。
+
 変数の段の「機能が足りない」の値は、compute の検証の束縛の段も、受けない `var` が `binding_array` のときに返す（[wgsl-validation](wgsl-validation.md) の「束縛と上限」）。文言を作る所は `check_element_features` の 1 か所。
 
 ### 試験の入力と期待

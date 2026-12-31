@@ -175,9 +175,10 @@ fn is_resource(ty: &Type) -> bool {
     }
 }
 
-/// 束縛の配列の要素に置ける資源の型。
-fn is_array_resource(ty: &Type) -> bool {
-    is_resource(ty)
+/// 空間を書く束縛の配列の要素に置ける構造体か。組み込みの構造体は `RayDesc` だけ
+/// （`RayIntersection` は `bool` を持ち、ホストと共有できない）。
+fn is_array_struct(ty: &Type) -> bool {
+    matches!(ty, Type::Struct(_) | Type::Named(NamedType::RayDesc))
 }
 
 fn find<'a>(attributes: &'a [Attribute], source: &str, names: &[&str]) -> Option<&'a Attribute> {
@@ -208,17 +209,16 @@ fn check_variable(
     }
     let fits = match space {
         None => match ty {
-            Type::BindingArray { element, .. } => is_array_resource(element),
+            Type::BindingArray { element, .. } => is_resource(element),
             other => is_resource(other),
         },
         Some(s) => match ty {
-            // 資源の要素は資源の判定だけで決める（資源の型は型の性質を持たない）。
-            Type::BindingArray { element, .. }
-                if matches!(s, AddressSpace::Uniform | AddressSpace::Storage(_)) =>
-            {
-                is_array_resource(element)
+            // 要素は構造体だけで、空間が求める性質は要素 1 つの `var` と同じ。
+            Type::BindingArray { element, .. } => {
+                matches!(s, AddressSpace::Uniform | AddressSpace::Storage(_))
+                    && is_array_struct(element)
+                    && type_props(element, table, budget, decl.span)?.fits(s)
             }
-            Type::BindingArray { .. } => false,
             other => type_props(other, table, budget, decl.span)?.fits(s),
         },
     };
@@ -471,33 +471,130 @@ mod tests {
         accepted("@group(0) @binding(0) @coherent @volatile var<storage, read_write> s: u32;");
     }
 
-    // TASK-1619: 束縛の配列は空間なし・`uniform`・`storage` だけ。
-    #[test]
-    fn binding_arrays() {
-        accepted("@group(0) @binding(0) var t: binding_array<texture_2d<f32>, 4>;");
-        rejected(
-            "var<private> t: binding_array<texture_2d<f32>, 4>;",
-            super::TYPE_SPACE,
-        );
-        rejected(
-            "@group(0) @binding(0) var t: binding_array<u32, 4>;",
-            super::TYPE_SPACE,
-        );
-    }
+    /// 束縛の配列の要素の型と、受ける空間（空間なし・`uniform`・`storage` の順）。
+    const ARRAY_ELEMENTS: [(&str, [bool; 3]); 22] = [
+        ("Sized", [false, true, true]),
+        ("Tail", [false, false, true]),
+        ("ByOverride", [false, false, false]),
+        ("RayDesc", [false, true, true]),
+        ("RayIntersection", [false, false, false]),
+        ("Alias", [false, true, true]),
+        ("texture_2d<f32>", [true, false, false]),
+        ("texture_depth_2d", [true, false, false]),
+        (
+            "texture_storage_2d<rgba8unorm, write>",
+            [true, false, false],
+        ),
+        ("texture_external", [false, false, false]),
+        ("sampler", [true, false, false]),
+        ("sampler_comparison", [true, false, false]),
+        ("acceleration_structure", [true, false, false]),
+        ("ray_query", [false, false, false]),
+        ("u32", [false, false, false]),
+        ("vec4f", [false, false, false]),
+        ("mat4x4f", [false, false, false]),
+        ("array<vec4f, 4>", [false, false, false]),
+        ("array<Sized, 4>", [false, false, false]),
+        ("array<u32>", [false, false, false]),
+        ("atomic<u32>", [false, false, false]),
+        ("binding_array<Sized, 4>", [false, false, false]),
+    ];
 
-    // TASK-1619: `uniform`・`storage` の束縛の配列も要素は資源だけ。
+    const ARRAY_HEAD: &str = "enable wgpu_binding_array;\nenable wgpu_ray_query;\n\
+        override n = 4;\n\
+        struct Sized { a: vec4f }\n\
+        struct Tail { a: vec4f, b: array<vec4f> }\n\
+        struct ByOverride { a: array<vec4f, n> }\n\
+        alias Alias = Sized;";
+
+    // TASK-1639: 束縛の配列の要素は、空間なしでは資源だけ、`uniform`・`storage` では構造体だけ。
     #[test]
     fn binding_array_elements_in_spaces() {
-        accepted("@group(0) @binding(0) var<storage> t: binding_array<texture_2d<f32>, 4>;");
-        accepted("@group(0) @binding(0) var<uniform> t: binding_array<texture_2d<f32>, 4>;");
-        rejected(
-            "@group(0) @binding(0) var<storage> t: binding_array<u32, 4>;",
-            super::TYPE_SPACE,
-        );
-        rejected(
-            "@group(0) @binding(0) var<uniform> t: binding_array<u32, 4>;",
-            super::TYPE_SPACE,
-        );
+        for (element, allowed) in ARRAY_ELEMENTS {
+            for (space, accept) in ["", "<uniform>", "<storage>"].into_iter().zip(allowed) {
+                for count in ["", ", 4"] {
+                    let source = format!(
+                        "{ARRAY_HEAD}\n@group(0) @binding(0) var{space} t: binding_array<{element}{count}>;"
+                    );
+                    if accept {
+                        accepted(&source);
+                    } else {
+                        rejected(&source, super::TYPE_SPACE);
+                    }
+                }
+            }
+            for space in [
+                "private",
+                "workgroup",
+                "immediate",
+                "task_payload",
+                "ray_payload",
+                "incoming_ray_payload",
+            ] {
+                rejected(
+                    &format!("{ARRAY_HEAD}\nvar<{space}> t: binding_array<{element}, 4>;"),
+                    super::TYPE_SPACE,
+                );
+            }
+            rejected(
+                &format!("{ARRAY_HEAD}\nvar<function> t: binding_array<{element}, 4>;"),
+                super::FUNCTION_SPACE,
+            );
+        }
+    }
+
+    // TASK-1639: 束縛の配列の構造体の要素は、同じ空間に 1 つだけ置いた `var` と同じ句で拒否する。
+    #[test]
+    fn binding_array_elements_follow_the_single_variable() {
+        for (space, declarations, phrase) in [
+            (
+                "uniform",
+                "struct S { a: atomic<u32> }",
+                "atomic<u32>: address space",
+            ),
+            ("uniform", "struct S { a: array<f32, 4> }", "struct: layout"),
+            (
+                "uniform",
+                "struct In { a: f32 }\nstruct S { a: u32, b: In }",
+                "struct: layout",
+            ),
+            ("uniform", "struct S { a: bool }", "scalar: type"),
+            ("storage", "struct S { a: bool }", "scalar: type"),
+            (
+                "storage",
+                "struct S { a: atomic<u32> }",
+                "atomic<u32>: access mode",
+            ),
+        ] {
+            let head = format!("enable wgpu_binding_array;\n{declarations}\n");
+            let binding = format!("{head}@group(0) @binding(0) var<{space}> t: ");
+            let single = reject_reason(&format!("{binding}S;")).unwrap();
+            assert!(single.ends_with(phrase), "{single}");
+            let array = reject_reason(&format!("{binding}binding_array<S, 4>;")).unwrap();
+            assert_eq!(array, single, "{space} {declarations}");
+        }
+        let head = "enable wgpu_binding_array;\nstruct S { a: atomic<u32>, b: array<f32, 4> }\n";
+        for ty in ["S", "binding_array<S, 4>", "binding_array<S>"] {
+            accepted(&format!(
+                "{head}@group(0) @binding(0) var<storage, read_write> t: {ty};"
+            ));
+        }
+    }
+
+    // TASK-1639: 束縛の配列にも `@group`・`@binding` が要る。
+    #[test]
+    fn binding_arrays_need_a_binding() {
+        let head = "enable wgpu_binding_array;\nstruct S { a: vec4f }\n";
+        for (space, element) in [
+            ("", "texture_2d<f32>"),
+            ("<uniform>", "S"),
+            ("<storage>", "S"),
+        ] {
+            rejected(
+                &format!("{head}var{space} t: binding_array<{element}, 4>;"),
+                super::RESOURCE_BINDING,
+            );
+        }
     }
 
     // TASK-1619: 関数のポインタの仮引数の空間。空間を先に返す。

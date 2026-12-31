@@ -138,8 +138,8 @@ pub const ENABLE_SOURCES: [EnableSource; 14] = [
 
 /// 入口点から届かない `binding_array` の変数 1 つを、種類ごとに持つソース。
 ///
-/// 変数の名前は、どれも `t`。`var<uniform>` と `var<storage, read>` の行も要素をテクスチャにするのは、検証が
-/// どちらの空間の `binding_array` にも資源の要素だけを受けるため。
+/// 変数の名前は、どれも `t`。`var<uniform>` と `var<storage, read>` の行の要素は構造体にする
+/// （検証がこの 2 つの空間の `binding_array` に受けるのは、構造体の要素だけ）。
 pub const BINDING_ARRAY_SOURCES: [(BindingArrayElement, &str); 5] = [
     (
         BindingArrayElement::SampledTexture,
@@ -156,13 +156,15 @@ pub const BINDING_ARRAY_SOURCES: [(BindingArrayElement, &str); 5] = [
     (
         BindingArrayElement::UniformBuffer,
         "enable wgpu_binding_array;\n\
-        @group(0) @binding(0) var<uniform> t: binding_array<texture_2d<f32>, 4>;\n\
+        struct S { v: vec4f }\n\
+        @group(0) @binding(0) var<uniform> t: binding_array<S, 4>;\n\
         @compute @workgroup_size(1) fn k() {}",
     ),
     (
         BindingArrayElement::StorageBuffer,
         "enable wgpu_binding_array;\n\
-        @group(0) @binding(0) var<storage, read> t: binding_array<texture_2d<f32>, 4>;\n\
+        struct S { v: vec4f }\n\
+        @group(0) @binding(0) var<storage, read> t: binding_array<S, 4>;\n\
         @compute @workgroup_size(1) fn k() {}",
     ),
     (
@@ -192,14 +194,16 @@ pub const REACHED_BINDING_ARRAY_SOURCES: [(BindingArrayElement, &str); 4] = [
     (
         BindingArrayElement::UniformBuffer,
         "enable wgpu_binding_array;\n\
-        @group(0) @binding(0) var<uniform> t: binding_array<texture_2d<f32>, 4>;\n\
-        @compute @workgroup_size(1) fn k() { _ = textureLoad(t[0], vec2u(0), 0); }",
+        struct S { v: vec4f }\n\
+        @group(0) @binding(0) var<uniform> t: binding_array<S, 4>;\n\
+        @compute @workgroup_size(1) fn k() { _ = t[0].v; }",
     ),
     (
         BindingArrayElement::StorageBuffer,
         "enable wgpu_binding_array;\n\
-        @group(0) @binding(0) var<storage, read> t: binding_array<texture_2d<f32>, 4>;\n\
-        @compute @workgroup_size(1) fn k() { _ = textureLoad(t[0], vec2u(0), 0); }",
+        struct S { v: vec4f }\n\
+        @group(0) @binding(0) var<storage, read> t: binding_array<S, 4>;\n\
+        @compute @workgroup_size(1) fn k() { _ = t[0].v; }",
     ),
 ];
 
