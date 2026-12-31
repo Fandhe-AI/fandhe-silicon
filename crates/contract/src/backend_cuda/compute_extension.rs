@@ -345,9 +345,9 @@ pub(super) fn check_threads_per_group(threads: [u32; 3], max: u32) -> Result<(),
     }
 }
 
-/// スレッドの総数を、軸ごとに 1 グループの大きさで割ってグループの数にする。
+/// スレッドの総数を、軸ごとに 1 グループの大きさで割ってグループの数にする。端数は切り上げる。
 ///
-/// どれかの値が 0 なら `InvalidArgument`。0 が無く、倍数でない軸があれば `Unsupported`。端数は丸めない。
+/// どれかの値が 0 なら `InvalidArgument`。倍数でない軸は `check_partial_groups` が照らす。
 pub(super) fn groups_from_threads(
     threads_per_grid: [u32; 3],
     threads_per_threadgroup: [u32; 3],
@@ -357,20 +357,32 @@ pub(super) fn groups_from_threads(
             "dispatch_threads_ex: threads_per_grid {threads_per_grid:?} and threads_per_threadgroup {threads_per_threadgroup:?} must not contain zero"
         )));
     }
-    let mut groups = [0; 3];
-    let axes = threads_per_grid.iter().zip(&threads_per_threadgroup);
-    for (group, (&threads, &size)) in groups.iter_mut().zip(axes) {
-        match (threads.checked_div(size), threads.checked_rem(size)) {
-            (Some(quotient), Some(0)) => *group = quotient,
-            _ => {
-                return Err(ContractError::Unsupported {
-                    op: "dispatch_threads_ex",
-                    backend: BACKEND,
-                });
-            }
-        }
+    let mut groups = threads_per_grid;
+    for (count, size) in groups.iter_mut().zip(threads_per_threadgroup) {
+        *count = count.div_ceil(size);
     }
     Ok(groups)
+}
+
+/// 倍数でない軸のある総数を、`skips_threads_outside`（総数の外のスレッドが何もせずに戻る）のカーネルだけに通す。ほかは `Unsupported`。
+///
+/// 切り上げたグループの数で起動すると総数の外のスレッドも走るので、戻らないカーネルでは、渡された総数より多くのスレッドが書く。
+pub(super) fn check_partial_groups(
+    threads_per_grid: [u32; 3],
+    threads_per_threadgroup: [u32; 3],
+    skips_threads_outside: bool,
+) -> Result<(), ContractError> {
+    let whole = threads_per_grid
+        .iter()
+        .zip(&threads_per_threadgroup)
+        .all(|(threads, size)| threads.checked_rem(*size) == Some(0));
+    if whole || skips_threads_outside {
+        return Ok(());
+    }
+    Err(ContractError::Unsupported {
+        op: "dispatch_threads_ex",
+        backend: BACKEND,
+    })
 }
 
 #[cfg(test)]
@@ -638,35 +650,73 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_grid_of_multiples_becomes_the_group_counts() {
+    fn a_thread_grid_becomes_the_rounded_up_group_counts() {
         const MAX: u32 = u32::MAX;
         for (grid, group, expected) in [
             ([8, 6, 4], [4, 3, 2], [2, 2, 2]),
             ([4, 3, 2], [4, 3, 2], [1, 1, 1]),
             ([MAX; 3], [1; 3], [MAX; 3]),
             ([MAX; 3], [MAX; 3], [1; 3]),
+            // 1 つ余る軸だけが 1 グループ増える。
+            ([9, 6, 4], [4, 3, 2], [3, 2, 2]),
+            ([8, 7, 4], [4, 3, 2], [2, 3, 2]),
+            ([8, 6, 5], [4, 3, 2], [2, 2, 3]),
+            ([9, 7, 5], [4, 3, 2], [3, 3, 3]),
+            ([1, 1, 1], [4, 3, 2], [1, 1, 1]),
+            ([1, 1, 1], [MAX; 3], [1; 3]),
+            ([MAX; 3], [2, 4, MAX - 1], [2_147_483_648, 1_073_741_824, 2]),
         ] {
             assert_eq!(groups_from_threads(grid, group), Ok(expected), "{grid:?}");
         }
     }
 
+    /// 印の無いカーネルは、倍数でない軸が 1 つでもあれば断る。印のあるカーネルと、倍数の総数は通す。
     #[test]
-    fn a_thread_grid_with_a_remainder_is_unsupported() {
-        for (grid, group) in [
-            ([9, 6, 4], [4, 3, 2]),
-            ([8, 7, 4], [4, 3, 2]),
-            ([8, 6, 5], [4, 3, 2]),
-            ([3, 6, 4], [4, 3, 2]),
-            ([u32::MAX, 1, 1], [2, 1, 1]),
+    fn a_remainder_needs_a_kernel_that_skips_the_threads_outside() {
+        const MAX: u32 = u32::MAX;
+        for (grid, group, whole) in [
+            ([8, 6, 4], [4, 3, 2], true),
+            ([4, 3, 2], [4, 3, 2], true),
+            ([MAX; 3], [1; 3], true),
+            ([MAX; 3], [MAX; 3], true),
+            ([9, 6, 4], [4, 3, 2], false),
+            ([8, 7, 4], [4, 3, 2], false),
+            ([8, 6, 5], [4, 3, 2], false),
+            ([9, 7, 5], [4, 3, 2], false),
+            ([3, 6, 4], [4, 3, 2], false),
+            ([MAX, 1, 1], [2, 1, 1], false),
+            ([1, 1, 1], [MAX; 3], false),
         ] {
-            assert_eq!(
-                groups_from_threads(grid, group),
+            assert_eq!(check_partial_groups(grid, group, true), Ok(()), "{grid:?}");
+            let expected = if whole {
+                Ok(())
+            } else {
                 Err(ContractError::Unsupported {
                     op: "dispatch_threads_ex",
                     backend: BACKEND,
-                }),
+                })
+            };
+            assert_eq!(
+                check_partial_groups(grid, group, false),
+                expected,
                 "{grid:?}"
             );
+        }
+    }
+
+    /// グループの数の上限は、切り上げた数で照らす。
+    #[test]
+    fn the_rounded_up_groups_meet_the_dispatch_limit() {
+        let limit = [2, 2, 2];
+        let check = |threads| {
+            let groups = groups_from_threads(threads, [4, 3, 2]).expect("groups");
+            super::super::check_dispatch_dims(groups, limit)
+        };
+        for threads in [[8, 6, 4], [7, 5, 3], [5, 4, 3]] {
+            assert_eq!(check(threads), Ok(()), "{threads:?}");
+        }
+        for threads in [[9, 6, 4], [8, 7, 4], [8, 6, 5]] {
+            assert!(is_invalid(check(threads)), "{threads:?}");
         }
     }
 

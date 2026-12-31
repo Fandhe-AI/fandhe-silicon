@@ -6,6 +6,7 @@
 //! `dispatch_ex` の結果がそのまま返ることを固定する。機材には触れない。
 
 use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -16,6 +17,7 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::stub_device::StubDeviceProvider;
+use fandhe_silicon_core::thread_dispatch_key::THREAD_DISPATCH_KEYS;
 
 const BACKENDS: [BackendKind; 3] = [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda];
 
@@ -195,6 +197,9 @@ fn compute_threads_operations_are_refused() {
                 backend,
             })
         );
+        for &key in THREAD_DISPATCH_KEYS {
+            assert_eq!(d.query_ex(key), UNLISTED_FEATURE_QUERY, "{key:?}");
+        }
     }
 }
 

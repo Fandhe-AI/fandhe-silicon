@@ -37,7 +37,7 @@ extern "C" __global__ void add_one(unsigned long long g0, unsigned long long g1,
 | `kernels_that_depend_on_other_threads_are_not_marked` | 「受けるもの」に無い語を、`g0`〜`g2` を足さない組み立てと同じ句で断る |
 
 返り値の `__BackendThreadBoundedCudaC` は、ソース・入口の名前と、`if` の行を書いたかの `skips_threads_outside` を持つ。ほかの試験は、`g0`〜`g2` と `if` の行が 1 回ずつあることを確かめて除いた後の字句と照らす。
-CUDA の背後実装が渡す値は [起動の属性](./launch-attributes.md) の「CUDA の WGSL のカーネルに渡す総数」。
+CUDA の背後実装が渡す値は [起動の属性](./launch-attributes.md) の「CUDA の WGSL のカーネルに渡す総数」。`skips_threads_outside` は、倍数でない総数を受けるかの照らしに使う（[照らす順](./launch-check-dry-run.md)）。
 
 ## CUDA の背後実装とのつなぎ
 
