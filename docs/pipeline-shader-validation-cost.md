@@ -41,7 +41,7 @@
 ## 守り
 
 - 変数 `FS_TEST_VALIDATION_COST` が無いか書式に合わなければ、子を起こさず、流し方を示す文で失敗にする。commit と Xcode の版の変数も同じ
-- release のビルドでなければ断る（`debug_assertions` で見る）
+- release のビルドでなければ断る（`debug_assert!` が働くかを実行時に見る）
 - 子は、受けた Metal の変数が腕のとおりで、device で検証が使えるか（鍵 `cap:PIPELINE_SHADER_VALIDATION` の判定に使う値）も腕のとおりのときだけ測る
 - device の名前が、記録の道具の受ける綴り（英数字・空白・`._()+,-`、128 文字まで。前後が空白でなく `_` で始まらない）でなければ、測る前に失敗にする
 - 最後の投入の出力が CPU の参照とバイトで一致しなければ、結果の行を出さずに失敗にする。計算は整数だけで、許容差は無い
@@ -70,7 +70,7 @@
 | 試験 | 確かめること | device |
 | ---- | ------------ | ------ |
 | `cost_1_memory`・`cost_2_arithmetic` | カーネルごとの 18 の子 | 要（Apple6 以上・macOS 15 以降） |
-| `a_complete_request_is_accepted_in_a_release_build_only`・`a_missing_or_malformed_request_is_refused_without_its_value` | 流す人の指定と、release のビルド | 不要 |
+| `a_complete_request_is_accepted_in_a_release_build_only`・`a_debug_build_is_told_from_a_release_build`・`a_missing_or_malformed_request_is_refused_without_its_value` | 流す人の指定と、release のビルド | 不要 |
 | `the_plan_folds_the_arms_and_gives_each_six_runs`・`only_the_plain_arm_runs_without_the_variables` | 流す順と、腕の環境 | 不要 |
 | `the_references_match_hand_computed_words`・`a_source_changes_only_in_its_constant` | CPU の参照とソース | 不要 |
 | `a_gpu_time_is_never_filled_in`・`a_device_name_follows_the_shared_examples`・`the_line_is_the_documented_example` | 結果の 1 行 | 不要 |

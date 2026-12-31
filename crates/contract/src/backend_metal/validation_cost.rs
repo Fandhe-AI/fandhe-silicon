@@ -82,6 +82,18 @@ impl Counts {
     }
 }
 
+/// このビルドで `debug_assert!` が働くか。release のビルドでは偽。
+///
+/// 条件つきのコンパイルにせず、`debug_assert!` の中の代入が走ったかを実行時に見る。
+pub(super) fn is_debug_build() -> bool {
+    let mut debug = false;
+    debug_assert!({
+        debug = true;
+        debug
+    });
+    debug
+}
+
 /// 流す人の指定。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Request {
@@ -444,6 +456,15 @@ mod tests {
         let reason = read(true).expect_err("debug build");
         assert!(reason.contains("not a release build"), "{reason}");
         assert!(reason.contains("cargo test --release"), "{reason}");
+    }
+
+    /// 桁あふれの検査も、cargo の既定では debug のビルドでだけ働く。それと比べるので、どちらのビルドでも意味がある。
+    #[test]
+    fn a_debug_build_is_told_from_a_release_build() {
+        use std::hint::black_box;
+
+        let overflow = std::panic::catch_unwind(|| black_box(u8::MAX) + black_box(1));
+        assert_eq!(is_debug_build(), overflow.is_err());
     }
 
     #[test]

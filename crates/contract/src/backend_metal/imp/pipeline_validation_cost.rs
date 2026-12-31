@@ -10,7 +10,7 @@ use super::super::validation_child::{
 };
 use super::super::validation_cost::{
     Arm, COST_MARK, CREATIONS, Cell, CostLine, FIXED_SALT, GROUP_THREADS, Kernel, Request,
-    Submission, fresh_salt, gpu_ns, is_plain_name,
+    Submission, fresh_salt, gpu_ns, is_debug_build, is_plain_name,
 };
 use super::pipeline_validation_kinds::{ONE_AT_A_TIME, WAIT_LIMIT, buffer, must, open_device};
 use super::*;
@@ -27,7 +27,7 @@ const LAUNCH: &str = "FS_TEST_VALIDATION_COST_LAUNCH";
 
 /// 流す人の指定。足りないか debug のビルドなら、流し方を示す文で落とす。
 fn require_request() -> Request {
-    Request::from_lookup(|name| std::env::var_os(name), cfg!(debug_assertions))
+    Request::from_lookup(|name| std::env::var_os(name), is_debug_build())
         .unwrap_or_else(|reason| panic!("{reason}"))
 }
 
@@ -164,7 +164,7 @@ fn measure(
         cell,
         request,
         launch_unix_ns,
-        release: !cfg!(debug_assertions),
+        release: !is_debug_build(),
         os_version,
         device_name,
         creations,
