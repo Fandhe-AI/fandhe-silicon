@@ -67,6 +67,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/pipeline_validation_kinds.rs",
+        source: include_str!("../src/backend_metal/imp/pipeline_validation_kinds.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/pipeline_validation_report.rs",
         source: include_str!("../src/backend_metal/imp/pipeline_validation_report.rs"),
         expected: UnsafeCounts {
@@ -141,6 +146,11 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_metal/residency.rs",
         source: include_str!("../src/backend_metal/residency.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/validation_child.rs",
+        source: include_str!("../src/backend_metal/validation_child.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

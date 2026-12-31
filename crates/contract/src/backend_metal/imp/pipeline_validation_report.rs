@@ -76,6 +76,9 @@ pub(super) fn report_on_completion(buffer: &CommandBuffer, cell: Arc<ReportCell>
 
 #[cfg(all(test, feature = "native-blocking-wait"))]
 mod device_tests {
+    use super::super::super::validation_child::{
+        CHILD_LIMIT, Ended, SELF_LIMIT, child_command, run, watch_parent,
+    };
     use super::super::*;
     use crate::backend_metal::MetalDeviceProvider;
     use fandhe_silicon_core::device::{
@@ -87,7 +90,7 @@ mod device_tests {
     use fandhe_silicon_core::execution::{PipelineHandle, SubmitToken};
     use fandhe_silicon_core::memory::{BufferHandle, MapMode};
     use fandhe_silicon_core::validation::ValidationIntake;
-    use std::process::Command;
+    use std::process::Stdio;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -164,6 +167,7 @@ mod device_tests {
         if std::env::var_os(CHILD).is_none() {
             return;
         }
+        watch_parent(SELF_LIMIT);
         run_child();
         println!("intake: done");
     }
@@ -171,32 +175,15 @@ mod device_tests {
     /// この module の試験 `child` を、検証の変数を付けた子のプロセスで流し直し、標準出力を返す。
     ///
     /// 変数は子にだけ付け、このプロセスの環境は書き換えない。`role` は子の役を渡す変数の名前。
+    /// 期限を過ぎた子は止めて、失敗にする。子の標準エラーは、失敗のときだけ文に入れる。
     fn run_in_child(child: &str, role: &str) -> String {
         let (_, module) = module_path!().split_once("::").expect("module path");
-        let mut command = Command::new(std::env::current_exe().expect("current_exe"));
-        command
-            .arg("--ignored")
-            .arg("--exact")
-            .arg(format!("{module}::{child}"))
-            .args(["--test-threads=1", "--nocapture"]);
-        for (name, _) in std::env::vars_os() {
-            let text = name.to_string_lossy();
-            if text.starts_with("MTL_SHADER_VALIDATION") || text.starts_with("MTL_DEBUG_LAYER") {
-                command.env_remove(&name);
-            }
-        }
-        command
-            .env(role, "1")
-            .env("MTL_SHADER_VALIDATION", "1")
-            .env("MTL_SHADER_VALIDATION_DEFAULT_STATE", "none");
-        let output = command.output().expect("spawn the child");
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "{}: {stdout}\n{stderr}",
-            output.status
-        );
+        let mut command =
+            child_command(&format!("{module}::{child}"), role, "1").expect("current_exe");
+        command.stderr(Stdio::piped());
+        let finished = run(command, CHILD_LIMIT).expect("run the child");
+        let (stdout, stderr) = (finished.stdout, finished.stderr);
+        assert_eq!(finished.ended, Ended::Succeeded, "{stdout}\n{stderr}");
         stdout
     }
 
@@ -525,6 +512,7 @@ mod device_tests {
         if std::env::var_os(REPORT_CHILD).is_none() {
             return;
         }
+        watch_parent(SELF_LIMIT);
         run_report_child();
         println!("report: done");
     }

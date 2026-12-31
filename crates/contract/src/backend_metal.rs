@@ -260,6 +260,14 @@ mod multi_queue;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod validation_report;
 
+// 検証の変数を付けた子プロセスの枠（TASK-1571 のポインタ）。使うのは device の要る試験だけ。
+#[cfg(all(test, feature = "shader-validation"))]
+#[cfg_attr(
+    not(all(target_os = "macos", feature = "native-blocking-wait")),
+    allow(dead_code)
+)]
+mod validation_child;
+
 // 描画のパイプラインの記述子の照らしと作成の計画（TASK-849 のポインタ）。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -36071,6 +36079,10 @@ mod imp {
     mod pipeline_validation;
     #[cfg(feature = "shader-validation")]
     mod pipeline_validation_report;
+
+    // 不正なカーネルの種類ごとの報告を調べる、device の要る試験（TASK-1571 のポインタ）。
+    #[cfg(all(test, feature = "shader-validation", feature = "native-blocking-wait"))]
+    mod pipeline_validation_kinds;
 
     mod transient_heap;
 
