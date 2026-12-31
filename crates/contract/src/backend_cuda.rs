@@ -32956,7 +32956,7 @@ mod declared_param_device_tests {
     }
 }
 
-/// 能力の一覧・形式単位・表示先の鍵の、device に触らない試験（TASK-181）。
+/// 能力の一覧・形式単位・表示先の鍵・compute の拡張の鍵の、device に触らない試験（TASK-181）。
 #[cfg(test)]
 mod capability_list_tests {
     use super::*;
@@ -33230,6 +33230,100 @@ mod capability_list_tests {
                 Ok(caps.query_ex(FEATURE_SURFACE)),
                 "{snapshot:?}"
             );
+        }
+    }
+
+    const EXTENSION_KEYS_WITHOUT_SUPPORT: [FeatureId; 7] = [
+        fandhe_silicon_core::compute_extension::SUBGROUP_SIZE_CONTROL,
+        fandhe_silicon_core::compute_extension::SHARED_MEMORY_LAYOUT_EXPLICIT,
+        fandhe_silicon_core::compute_extension::SHARED_MEMORY_LAYOUT_VARIABLE_SIZE,
+        fandhe_silicon_core::compute_extension::COMPUTE_DERIVATIVES,
+        fandhe_silicon_core::compute_extension::SHADER_CLOCK_SUBGROUP,
+        fandhe_silicon_core::compute_extension::SHADER_CLOCK_DEVICE,
+        fandhe_silicon_core::compute_extension::WORK_GRAPHS,
+    ];
+
+    // TASK-2070 のポインタ。
+    /// 行の無い compute の拡張の鍵は、どの捕捉・probe でも `Unsupported`・`UnknownFeature`・根拠なし。
+    #[test]
+    fn extension_keys_without_support_answer_the_same_for_every_capture_and_probe() {
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::UnknownFeature),
+            evidence: None,
+        };
+        for snapshot in snapshots() {
+            for key in EXTENSION_KEYS_WITHOUT_SUPPORT {
+                assert_eq!(
+                    cuda_capability_of(&snapshot, key),
+                    expected,
+                    "{key:?} {snapshot:?}"
+                );
+                for (name, probe) in probes() {
+                    assert_eq!(
+                        cuda_capability_with_probe(&snapshot, probe.as_ref(), key),
+                        expected,
+                        "{key:?} {snapshot:?} {name}"
+                    );
+                }
+            }
+        }
+    }
+
+    // TASK-2070 のポインタ。
+    /// 行の無い compute の拡張の鍵は、共有メモリの上限の捕捉によらず拡張の答えを持たない。
+    #[test]
+    fn extension_keys_without_support_have_no_extension_row() {
+        use super::compute_extension::{ExtensionSnapshot, SharedMemoryLimits, extension_query};
+
+        let limits = [
+            None,
+            Some(SharedMemoryLimits {
+                default_bytes: 49_152,
+                opt_in_bytes: 101_376,
+            }),
+            Some(SharedMemoryLimits {
+                default_bytes: 49_152,
+                opt_in_bytes: 49_152,
+            }),
+        ];
+        for snapshot in snapshots() {
+            for shared_memory in limits {
+                let extension = ExtensionSnapshot {
+                    compute_capability: snapshot.compute_capability,
+                    shared_memory,
+                };
+                for key in EXTENSION_KEYS_WITHOUT_SUPPORT {
+                    assert_eq!(
+                        extension_query(&extension, key),
+                        None,
+                        "{key:?} {extension:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // TASK-2070 のポインタ。
+    /// 行の無い compute の拡張の鍵を `S2` で要求すると、能力の不足で断る。
+    #[test]
+    fn requiring_an_extension_key_without_support_is_insufficient() {
+        for snapshot in snapshots() {
+            for key in EXTENSION_KEYS_WITHOUT_SUPPORT {
+                let requirement = Requirement {
+                    feature: key,
+                    required: CapabilityLevel::S2,
+                };
+                assert_eq!(
+                    check_requirements(&TableCaps(snapshot), &[requirement]),
+                    Err(ContractError::CapabilityInsufficient {
+                        feature: key,
+                        required: CapabilityLevel::S2,
+                        actual: CapabilityLevel::Unsupported,
+                    }),
+                    "{key:?} {snapshot:?}"
+                );
+            }
         }
     }
 }
