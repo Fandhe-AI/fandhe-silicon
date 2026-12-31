@@ -40,6 +40,7 @@ use crate::memory::{
 use crate::pipeline_input_kind::PipelineInputKinds;
 use crate::texture_format::TextureFormat;
 use crate::texture_format_features::TextureFormatFeatures;
+use crate::thread_dispatch_key::DISPATCH_THREADS;
 use crate::value_key::ValueKey;
 use std::any::Any;
 use std::sync::Arc;
@@ -1388,6 +1389,7 @@ impl CommandQueue for ScopedQueue<'_> {
             "queue.dispatch_threads_ex",
             fields,
             |queue| {
+                self.device.gate("dispatch_threads_ex", DISPATCH_THREADS)?;
                 queue.dispatch_threads_ex(
                     encoder,
                     pipeline,
