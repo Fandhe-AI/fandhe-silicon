@@ -1,6 +1,7 @@
 //! 不正なカーネルを種類ごとに 1 つ流し、検証の報告が出るかを調べる、device の要る試験（TASK-1571 のポインタ）。
 //!
-//! 合否は守りだけで決める。種類の結果（正しい形の対照を含む）は合否にせず、1 行で標準出力に出す。
+//! 種類の結果は 1 行で標準出力に出す。期待を持つ種類（`expected_words`）は、`ValidationFailed`・報告 1 件・
+//! 文の要の語まで照らす。ほかの種類の合否は守りだけで決め、結果（正しい形の対照を含む）は合否にしない。守りは次のとおり。
 //! - 流す人が変数 `KINDS_REQUEST` で求めたときだけ流し、無ければ子を起こさずに失敗にする
 //! - 1 つの種類を、検証の変数だけを付けた、期限つきの子プロセス 1 つで流す（枠は `validation_child`）
 //! - 子は、同じ device で既知の範囲外の読みが報告になった後にだけ（`Armed`）、不正なカーネルを投入する
@@ -10,9 +11,10 @@
 //! 試験の名前の番号は、影響の軽い順。守りを通らなかった種類があると、同じプロセスの残りは流れない。
 
 use super::super::validation_child::{
-    CHILD_LIMIT, KINDS_REQUEST, Observation, Report, ResultLine, SELF_LIMIT, check_kinds_request,
-    child_command, compile_reason, error_name, has_only_the_validation_environment, judge,
-    print_done, print_step, report_of, run, watch_parent,
+    CHILD_LIMIT, KINDS_REQUEST, Observation, Report, ResultLine, SELF_LIMIT, check_expectation,
+    check_kinds_request, child_command, compile_reason, error_name,
+    has_only_the_validation_environment, judge, print_done, print_step, report_of, run,
+    watch_parent,
 };
 use super::*;
 use fandhe_silicon_core::execution::{Binding, PipelineShaderValidation};
@@ -352,10 +354,12 @@ fn require_request() {
     }
 }
 
-/// 種類 `kind` の子を流し、守りを通ったときだけ、結果の 1 行を出して戻る。
+/// 種類 `kind` の子を流し、守りを通れば結果の 1 行を出し、期待を持つ種類はその行を照らす。
+///
+/// 期待に合わないだけなら、守りは通っているので錠を先に返し、残りの種類は流せるままにする。
 fn run_kind(kind: &str) {
     require_request();
-    let _guard = ONE_AT_A_TIME
+    let guard = ONE_AT_A_TIME
         .lock()
         .expect("an earlier kind did not pass its guards");
     let (_, module) = module_path!().split_once("::").expect("module path");
@@ -363,9 +367,11 @@ fn run_kind(kind: &str) {
     // 標準エラーには伏せていない文が出うるので、出力に写さない。
     command.stderr(Stdio::null());
     let finished = run(command, CHILD_LIMIT).expect("run the child");
-    match judge(&finished) {
-        Ok(line) => println!("{line}"),
-        Err(reason) => panic!("{kind}: {reason}"),
+    let line = judge(&finished).unwrap_or_else(|reason| panic!("{kind}: {reason}"));
+    println!("{line}");
+    drop(guard);
+    if let Err(reason) = check_expectation(kind, line) {
+        panic!("{reason}");
     }
 }
 
