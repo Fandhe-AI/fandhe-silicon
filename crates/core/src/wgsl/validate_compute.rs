@@ -11,11 +11,11 @@ use super::acceptance::{AddressSpace, EnabledExtensions};
 use super::ast::{Declaration, Expression, FunctionDecl, VariableDecl};
 use super::check::{CheckedModule, check_source};
 use super::const_eval::ConstEvaluator;
-use super::entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_entry};
+use super::entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_entry_located};
 use super::extensions::{
-    binding_array_variables, check_element_features, check_language_extensions,
+    binding_array_variables, check_element_features, check_language_extensions_located,
 };
-use super::implicit_types::check_implicit_types;
+use super::implicit_types::check_implicit_types_located;
 use super::override_expressions::{OverrideEvaluation, resolve_override_expressions};
 use super::program::ComputeProgram;
 use super::resolve::SemanticError;
@@ -449,7 +449,7 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
         )
     })?;
     let validated = validate(&module)?;
-    let entry = resolve_compute_entry(&module, entry_point, backend).map_err(carried)?;
+    let entry = resolve_compute_entry_located(&module, entry_point, backend)?;
     let evaluation = resolve_override_expressions(&module, &entry, constants).map_err(carried)?;
     let (unit, source, resolution) = module.parts();
     let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
@@ -701,8 +701,7 @@ fn check_binding_array<C: Capabilities + ?Sized>(
         .into_iter()
         .find(|v| v.name == variable.name.span);
     match found.and_then(|v| v.element.map(|element| (element, v.name))) {
-        Some((element, name)) => check_element_features(element, name, source, capabilities)
-            .map_err(|error| ValidationFailure::rejection(error, name.location(source))),
+        Some((element, name)) => check_element_features(element, name, source, capabilities),
         None => Ok(()),
     }
 }
@@ -721,7 +720,7 @@ fn check_acceptance<'a, C: Capabilities + ?Sized>(
 ) -> Result<(), ValidationFailure> {
     let (unit, source, resolution) = module.parts();
     let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
-    check_language_extensions(unit, source, capabilities).map_err(carried)?;
+    check_language_extensions_located(unit, source, capabilities)?;
     let rule_error = |e: RuleFailure| match e {
         RuleFailure::Semantic(e) => failed(e),
         RuleFailure::Rule { error, span } => ValidationFailure::located(error, span, source),
@@ -762,7 +761,7 @@ fn check_acceptance<'a, C: Capabilities + ?Sized>(
         capabilities,
     )
     .map_err(rule_error)?;
-    check_implicit_types(module, capabilities).map_err(carried)
+    check_implicit_types_located(module, capabilities)
 }
 
 #[cfg(test)]

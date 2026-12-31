@@ -5,9 +5,10 @@
 
 use super::ast::Declaration;
 use super::check::{CheckedModule, OverrideIndex};
-use super::entry::{REJECTION_KIND, artifact_rejected};
+use super::entry::REJECTION_KIND;
 use super::reachable::{overrides_in, reachable_declarations};
 use super::resolve::SemanticError;
+use super::validate::ValidationFailure;
 use crate::capability::BackendKind;
 use crate::error::ContractError;
 
@@ -148,8 +149,22 @@ pub fn resolve_compute_entry(
     entry_point: &str,
     backend: BackendKind,
 ) -> Result<ComputeEntry, ContractError> {
-    check_entry_point_name(entry_point)?;
-    super::workgroup_size::check_constant_workgroup_sizes(module)?;
+    resolve_compute_entry_located(module, entry_point, backend)
+        .map_err(|failure| failure.to_contract_error())
+}
+
+/// [`resolve_compute_entry`] の本体。段の合わない入口点の拒否は診断に関数の名前の位置を持つ。
+///
+/// compute の検証（`validate_compute`）が、位置を落とさずに運ぶために呼ぶ。
+/// `@workgroup_size` の定数の引数の拒否は診断に位置を持たない。
+pub(super) fn resolve_compute_entry_located(
+    module: &CheckedModule,
+    entry_point: &str,
+    backend: BackendKind,
+) -> Result<ComputeEntry, ValidationFailure> {
+    let unlocated = |error: ContractError| ValidationFailure::rejection(error, None);
+    check_entry_point_name(entry_point).map_err(unlocated)?;
+    super::workgroup_size::check_constant_workgroup_sizes(module).map_err(unlocated)?;
     let (unit, source, _) = module.parts();
     let found = unit
         .declarations
@@ -160,10 +175,10 @@ pub fn resolve_compute_entry(
             _ => None,
         });
     let Some((index, function)) = found else {
-        return Err(not_found());
+        return Err(unlocated(not_found()));
     };
     let located = |message: &'static str| {
-        artifact_rejected(&SemanticError::new(message, function.name.span).to_diagnostic(source))
+        ValidationFailure::semantic(SemanticError::new(message, function.name.span), source)
     };
     let stage = function
         .attributes
@@ -173,7 +188,7 @@ pub fn resolve_compute_entry(
         .unwrap_or(Stage::None);
     match stage {
         Stage::Compute => {
-            let declaration = u32::try_from(index).map_err(|_| not_found())?;
+            let declaration = u32::try_from(index).map_err(|_| unlocated(not_found()))?;
             let reached = reachable_declarations(module, declaration);
             Ok(ComputeEntry {
                 name: entry_point.to_string(),
@@ -183,10 +198,12 @@ pub fn resolve_compute_entry(
             })
         }
         Stage::None => Err(located(NOT_AN_ENTRY)),
-        Stage::Render(_) if backend == BackendKind::Cuda => Err(ContractError::Unsupported {
-            op: "create_pipeline",
-            backend,
-        }),
+        Stage::Render(_) if backend == BackendKind::Cuda => {
+            Err(unlocated(ContractError::Unsupported {
+                op: "create_pipeline",
+                backend,
+            }))
+        }
         Stage::Render(message) | Stage::Ray(message) => Err(located(message)),
     }
 }
