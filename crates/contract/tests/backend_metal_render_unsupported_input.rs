@@ -150,7 +150,14 @@ const ENTRIES: [&str; 4] = [
 const STAGES: [&str; 2] = ["vertex", "fragment"];
 
 /// 拒否の対象の variant の名前。
-const VARIANTS: [&str; 5] = ["SpirV", "CudaC", "CudaCWithOptions", "Ptx", "Dxil"];
+const VARIANTS: [&str; 6] = [
+    "SpirV",
+    "CudaC",
+    "CudaCWithOptions",
+    "Ptx",
+    "Dxil",
+    "Metallib",
+];
 
 /// 受け付ける入力の variant の名前。
 const ACCEPTED: [&str; 4] = [
@@ -232,6 +239,10 @@ fn well_formed(variant: &str, stage: &str) -> PipelineInput<'static> {
         },
         "Dxil" => PipelineInput::Dxil {
             bytes: &DXBC,
+            entry_point: "k",
+        },
+        "Metallib" => PipelineInput::Metallib {
+            bytes: b"MTLB",
             entry_point: "k",
         },
         other => panic!("unknown variant {other}"),

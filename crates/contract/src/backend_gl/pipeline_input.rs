@@ -58,6 +58,7 @@ pub(super) fn accept_pipeline_input<'a>(
         PipelineInput::CudaC { .. } => Err(rejected("CudaC")),
         PipelineInput::CudaCWithOptions { .. } => Err(rejected("CudaCWithOptions")),
         PipelineInput::Ptx { .. } => Err(rejected("Ptx")),
+        PipelineInput::Metallib { .. } => Err(rejected("Metallib")),
         _ => Err(unsupported()),
     }
 }
@@ -134,6 +135,13 @@ mod tests {
             (
                 "Dxil",
                 PipelineInput::Dxil {
+                    bytes: &[],
+                    entry_point,
+                },
+            ),
+            (
+                "Metallib",
+                PipelineInput::Metallib {
                     bytes: &[],
                     entry_point,
                 },

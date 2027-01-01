@@ -88,6 +88,11 @@ pub enum ShaderModuleSource<'a> {
         /// 実行時の検査の指定。
         options: WgslOptions,
     },
+    /// コンパイル済みの Metal のライブラリ（`metallib`）のバイト列。
+    Metallib {
+        /// `metallib` のファイルの中身。
+        bytes: &'a [u8],
+    },
 }
 
 impl ShaderModuleSource<'_> {
@@ -105,6 +110,7 @@ impl ShaderModuleSource<'_> {
             Self::MslSpecializedWithOptions { .. } => PipelineInputKind::MslSpecializedWithOptions,
             Self::CudaCWithOptions { .. } => PipelineInputKind::CudaCWithOptions,
             Self::WgslWithOptions { .. } => PipelineInputKind::WgslWithOptions,
+            Self::Metallib { .. } => PipelineInputKind::Metallib,
         }
     }
 }
@@ -402,6 +408,7 @@ mod tests {
                 entry_point,
                 options,
             },
+            S::Metallib { bytes } => P::Metallib { bytes, entry_point },
         }
     }
 
@@ -437,6 +444,7 @@ mod tests {
                 source,
                 options: WgslOptions::default(),
             },
+            S::Metallib { bytes: &[] },
         ];
         let kinds: Vec<_> = samples
             .into_iter()

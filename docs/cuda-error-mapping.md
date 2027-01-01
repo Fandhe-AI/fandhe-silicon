@@ -17,7 +17,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 受け付けない入力の理由と失敗の写し（1/3）
 
-`classify_pipeline_input` が受け付けない 6 つの入力に返す値は `ArtifactRejected { kind: "unsupported-input", reason }` で、`reason` は次のとおり。試験は `unsupported_inputs_name_the_variant_and_the_accepted_inputs` で、入力のソースの字句が `reason` に載らないことも照らす。
+`classify_pipeline_input` が受け付けない 7 つの入力に返す値は `ArtifactRejected { kind: "unsupported-input", reason }` で、`reason` は次のとおり。試験は `unsupported_inputs_name_the_variant_and_the_accepted_inputs` で、入力のソースの字句が `reason` に載らないことも照らす。
 
 | 入力 | `reason` |
 | ---- | -------- |
@@ -27,6 +27,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `MslSpecializedWithOptions` | `pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
 | `SpirV` | `pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
 | `Dxil` | `pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
+| `Metallib` | `pipeline input Metallib is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl` |
 
 失敗を写す関数が返す値と試験:
 
@@ -56,10 +57,10 @@ device に触る試験は `crates/contract/src/backend_cuda.rs` の `pipeline_er
 
 | 試験 | 呼ぶ口 | 照らす値 |
 | ---- | ------ | -------- |
-| `unsupported_inputs_are_rejected_without_entering_nvrtc_or_the_driver` | `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`・`SpirV`・`Dxil` の入力で `create_pipeline` を 1 回ずつ、続けて `CudaC` の入力で 1 回 | 6 つとも `ArtifactRejected { kind: "unsupported-input" }` で、理由は受けた variant の名前と `CudaC`・`Ptx` を含み、`Metal` の語は `MslSpecializedWithOptions` の理由だけが含む。6 つの後も表の件数は増えず、2 つの回数は 0。`CudaC` の 1 回の後は `compile_with_nvrtc` に入った回数が 1、もう 1 つの回数が 3 で、表の件数が 1 増える |
+| `unsupported_inputs_are_rejected_without_entering_nvrtc_or_the_driver` | `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`・`SpirV`・`Dxil`・`Metallib` の入力で `create_pipeline` を 1 回ずつ、続けて `CudaC` の入力で 1 回 | 7 つとも `ArtifactRejected { kind: "unsupported-input" }` で、理由は受けた variant の名前と `CudaC`・`Ptx` を含み、`Metal` の語は `MslSpecializedWithOptions` の理由だけが含む。7 つの後も表の件数は増えず、2 つの回数は 0。`CudaC` の 1 回の後は `compile_with_nvrtc` に入った回数が 1、もう 1 つの回数が 3 で、表の件数が 1 増える |
 | `artifact_failures_name_the_failed_call_and_add_no_pipeline` | コンパイルできない `CudaC`・無い入口名の `CudaC`・読めないテキストの `Ptx` の入力で `create_pipeline` を 1 回ずつ | 順に `ArtifactRejected` の `cuda-c`・`function`・`module` で、理由は `nvrtcCompileProgram: ` で始まる・`entry point "absent" is not declared in the PTX` と全文が同じ・`cuModuleLoadData: ` で始まる。表の件数は増えない。`compile_with_nvrtc` に入った回数は順に 1・2・2、もう 1 つの回数は順に 0・2・4（無い入口名は関数の取り出しの前に拒む） |
 
-`Msl` 系の入力のソースは Metal の背後実装の試験の `KERNEL`・`SPECIALIZED_KERNEL` と同じ文字列で、`SpirV` の入力は何もしない compute の入口 `k` の語の列、`Dxil` の入力は DXBC のコンテナの見出しだけの 32 バイト。
+`Msl` 系の入力のソースは Metal の背後実装の試験の `KERNEL`・`SPECIALIZED_KERNEL` と同じ文字列で、`SpirV` の入力は何もしない compute の入口 `k` の語の列、`Dxil` の入力は DXBC のコンテナの見出しだけの 32 バイト、`Metallib` の入力は先頭の 4 文字だけ。
 
 | 項目 | 値 |
 | ---- | -- |

@@ -409,6 +409,7 @@ fn classify_pipeline_input<'a>(
         PipelineInput::Ptx { .. } => Err(rejected("Ptx")),
         PipelineInput::Dxil { .. } => Err(rejected("Dxil")),
         PipelineInput::CudaCWithOptions { .. } => Err(rejected("CudaCWithOptions")),
+        PipelineInput::Metallib { .. } => Err(rejected("Metallib")),
         _ => Err(unsupported()),
     }
 }
@@ -8719,6 +8720,13 @@ mod render_pipeline_input_tests {
                     entry_point: "main_fn",
                 },
                 "Dxil",
+            ),
+            (
+                PipelineInput::Metallib {
+                    bytes: &[0],
+                    entry_point: "main_fn",
+                },
+                "Metallib",
             ),
             (
                 PipelineInput::CudaCWithOptions {
@@ -62710,6 +62718,13 @@ mod precheck_tests {
                 "Dxil",
             ),
             (
+                PipelineInput::Metallib {
+                    bytes: &bytes,
+                    entry_point: "k",
+                },
+                "Metallib",
+            ),
+            (
                 PipelineInput::CudaCWithOptions {
                     source: "s",
                     entry_point: "k",
@@ -63278,6 +63293,10 @@ mod precheck_tests {
                 entry_point: "k",
             },
             PipelineInput::Dxil {
+                bytes: &[],
+                entry_point: "k",
+            },
+            PipelineInput::Metallib {
                 bytes: &[],
                 entry_point: "k",
             },

@@ -2858,7 +2858,7 @@ impl Device for StubDevice {
         self.id
     }
 
-    /// 入力の種類を照らさないので、`compute()` があれば 11 種の全部、なければ空を返す。
+    /// 入力の種類を照らさないので、`compute()` があれば 12 種の全部、なければ空を返す。
     fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
         match self.compute() {
             Some(_) => ALL_PIPELINE_INPUT_KINDS,

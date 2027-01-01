@@ -2109,7 +2109,7 @@ impl Eq for AcceptedInput<'_> {}
 
 /// `create_pipeline` の入力を分類し、受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` の入力を返す。
 /// device にも下位の API にも触らない。`ComputeOps::create_pipeline` から最初に呼ばれる。
-/// `Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected { kind: "unsupported-input" }` で、理由に受け取った variant と
+/// `Msl` 系・`SpirV`・`Dxil`・`Metallib` は `ArtifactRejected { kind: "unsupported-input" }` で、理由に受け取った variant と
 /// 受け付ける `CudaC`・`CudaCWithOptions`・`Ptx`・`Wgsl` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
 fn classify_pipeline_input<'a>(
     input: &PipelineInput<'a>,
@@ -2156,6 +2156,7 @@ fn classify_pipeline_input<'a>(
         PipelineInput::Msl { .. } => ("Msl", ""),
         PipelineInput::SpirV { .. } => ("SpirV", ""),
         PipelineInput::Dxil { .. } => ("Dxil", ""),
+        PipelineInput::Metallib { .. } => ("Metallib", ""),
         PipelineInput::MslSpecialized { .. } => ("MslSpecialized", ""),
         PipelineInput::MslWithOptions { .. } => ("MslWithOptions", ""),
         PipelineInput::MslSpecializedWithOptions { .. } => {
@@ -10980,7 +10981,7 @@ impl ComputeOps for CudaDevice {
     ///
     /// - 順: ロスト。`Wgsl` は入口名の NUL、slot の重複、検証。ほかは入力の分類、ソースと入口名の NUL、slot の重複、`CudaCWithOptions` の列、NVRTC
     /// - 戻り値: コンパイル・検証の拒否は `Error` を含む一覧、成功は空の一覧
-    /// - エラー: `Ptx` と `Wgsl` の受けない束縛は `Unsupported`（機能の足りない `binding_array` を除く）、`Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected`、NUL・slot の
+    /// - エラー: `Ptx` と `Wgsl` の受けない束縛は `Unsupported`（機能の足りない `binding_array` を除く）、`Msl` 系・`SpirV`・`Dxil`・`Metallib` は `ArtifactRejected`、NUL・slot の
     ///   重複は `InvalidArgument`。NVRTC のコンパイルの失敗以外の失敗は `create_pipeline` と同じ値
     fn compile_diagnostics(
         &self,
@@ -14612,6 +14613,10 @@ mod tests {
                 bytes: &bytes,
                 entry_point: "main",
             },
+            PipelineInput::Metallib {
+                bytes: &bytes,
+                entry_point: "main",
+            },
             PipelineInput::Wgsl {
                 source: "s",
                 entry_point: "main",
@@ -15265,6 +15270,10 @@ mod tests {
                 entry_point: "e",
             },
             PipelineInput::Dxil {
+                bytes: &[],
+                entry_point: "e",
+            },
+            PipelineInput::Metallib {
                 bytes: &[],
                 entry_point: "e",
             },
@@ -23834,6 +23843,10 @@ mod compile_diagnostics_tests {
                 bytes: &[],
                 entry_point: "e",
             },
+            PipelineInput::Metallib {
+                bytes: &[],
+                entry_point: "e",
+            },
             PipelineInput::MslSpecialized {
                 source: "m",
                 entry_point: "e",
@@ -24230,6 +24243,13 @@ mod pipeline_error_tests {
                 },
                 "pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
+            (
+                PipelineInput::Metallib {
+                    bytes: &bytes,
+                    entry_point: "k",
+                },
+                "pipeline input Metallib is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
+            ),
         ];
         for (input, expected) in &cases {
             let Err(ContractError::ArtifactRejected { kind, reason }) =
@@ -24523,6 +24543,14 @@ mod pipeline_error_device_tests {
                         entry_point: "k",
                     },
                     "Dxil",
+                    false,
+                ),
+                (
+                    PipelineInput::Metallib {
+                        bytes: b"MTLB",
+                        entry_point: "k",
+                    },
+                    "Metallib",
                     false,
                 ),
             ];

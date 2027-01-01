@@ -118,8 +118,8 @@ fn unsupported() -> ContractError {
     }
 }
 
-/// `SpirV`・`Wgsl` のほかの 8 種。
-fn other_inputs() -> [PipelineInput<'static>; 8] {
+/// `SpirV`・`Wgsl` のほかの 9 種。
+fn other_inputs() -> [PipelineInput<'static>; 9] {
     [
         PipelineInput::Msl {
             source: "s",
@@ -159,6 +159,10 @@ fn other_inputs() -> [PipelineInput<'static>; 8] {
             entry_point: "k",
             options: CudaCOptions::new(),
         },
+        PipelineInput::Metallib {
+            bytes: b"MTLB",
+            entry_point: "k",
+        },
     ]
 }
 
@@ -193,7 +197,7 @@ fn spirv_and_wgsl_are_unsupported() {
     }
 }
 
-/// ほかの 8 種は `ArtifactRejected` で、10 種とも問合せの値と生成の成否が一致する。
+/// ほかの 9 種は `ArtifactRejected` で、11 種とも問合せの値と生成の成否が一致する。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn other_inputs_are_rejected_as_artifacts() {

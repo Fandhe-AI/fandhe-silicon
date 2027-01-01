@@ -337,6 +337,7 @@ pub(super) fn classify_pipeline_input<'a>(
         | PipelineInput::CudaCWithOptions { .. }
         | PipelineInput::Ptx { .. }
         | PipelineInput::Dxil { .. }
+        | PipelineInput::Metallib { .. }
         | PipelineInput::MslSpecialized { .. }
         | PipelineInput::MslWithOptions { .. } => "",
         PipelineInput::MslSpecializedWithOptions { .. } => " is Metal-only and",
@@ -1579,7 +1580,7 @@ pub(super) mod tests {
     pub(super) fn non_spirv_inputs<'a>(
         constants: &'a [FunctionConstant],
         bytes: &'a [u8],
-    ) -> [(PipelineInput<'a>, Option<&'static str>); 9] {
+    ) -> [(PipelineInput<'a>, Option<&'static str>); 10] {
         [
             (msl(), Some("Msl")),
             (
@@ -1602,6 +1603,13 @@ pub(super) mod tests {
                     entry_point: MARK,
                 },
                 Some("Dxil"),
+            ),
+            (
+                PipelineInput::Metallib {
+                    bytes,
+                    entry_point: MARK,
+                },
+                Some("Metallib"),
             ),
             (
                 PipelineInput::Wgsl {

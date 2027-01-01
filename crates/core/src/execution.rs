@@ -388,6 +388,16 @@ pub enum PipelineInput<'a> {
         /// 実行時の検査の指定。
         options: WgslOptions,
     },
+    /// コンパイル済みの Metal のライブラリ（`metallib`）のバイト列。
+    ///
+    /// ソースからはコンパイルし直さない。function constant の値は渡せない。
+    /// 受けない背後実装は、下位の API を呼ぶ前に `ContractError::ArtifactRejected`（`kind` は `"unsupported-input"`）を返す。
+    Metallib {
+        /// `metallib` のファイルの中身。
+        bytes: &'a [u8],
+        /// 入口の関数名。
+        entry_point: &'a str,
+    },
 }
 
 /// 引数 1 要素の型。
@@ -488,11 +498,12 @@ mod tests {
             PipelineInput::MslSpecializedWithOptions { .. } => 8,
             PipelineInput::CudaCWithOptions { .. } => 9,
             PipelineInput::WgslWithOptions { .. } => 10,
+            PipelineInput::Metallib { .. } => 11,
         }
     }
 
     #[test]
-    fn execution_pipeline_input_has_eleven_variants() {
+    fn execution_pipeline_input_has_twelve_variants() {
         let e = "main";
         let fc: &[FunctionConstant] = &[];
         let inputs = [
@@ -547,13 +558,17 @@ mod tests {
                 entry_point: e,
                 options: WgslOptions::new(),
             },
+            PipelineInput::Metallib {
+                bytes: &[],
+                entry_point: e,
+            },
         ];
-        let mut seen = [false; 11];
+        let mut seen = [false; 12];
         for input in &inputs {
             seen[pipeline_index(input)] = true;
         }
         assert!(seen.iter().all(|s| *s));
-        assert_eq!(inputs.len(), 11);
+        assert_eq!(inputs.len(), 12);
     }
 
     #[test]

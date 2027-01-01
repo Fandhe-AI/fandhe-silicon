@@ -29,7 +29,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | -- | ---------- | ------ |
 | 1 | device のロストの後 | `DeviceLost { generation }` |
 | 2 | 入力が `Wgsl` か知らない variant | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
-| 2 | 入力が `SpirV`・`Wgsl` のほかの 8 種 | `ArtifactRejected { kind: "unsupported-input" }` |
+| 2 | 入力が `SpirV`・`Wgsl` のほかの 9 種 | `ArtifactRejected { kind: "unsupported-input" }` |
 | 3 | `slots` の重複 | `InvalidArgument` |
 | 4 | `slots` の数が上限を超える | `InvalidArgument` |
 | 5 | `slots` の番号が 30 を超えるか、device の `maxPerSetDescriptors` 以上 | `InvalidArgument` |
@@ -98,7 +98,7 @@ device の要る試験は `crates/contract/tests/backend_vulkan_create_pipeline.
 | ---- | ------------ |
 | `compute_port_is_present_and_accepts_no_inputs` | `compute()` が `Some`、受け付ける種類が空、`compute_extension_values` が `ComputeExtensionValues::new()` |
 | `spirv_and_wgsl_are_unsupported` | `SpirV` と `Wgsl` が `Unsupported` で、その後も確保できる |
-| `other_inputs_are_rejected_as_artifacts` | 残り 8 種が `ArtifactRejected`。10 種とも問合せの値と成否が一致する |
+| `other_inputs_are_rejected_as_artifacts` | 残り 9 種が `ArtifactRejected`。11 種とも問合せの値と成否が一致する |
 | `layout_and_entry_point_are_checked_before_the_gate` | 重複した `slots` と NUL を含む入口名の拒否、入力の種類が重複より先 |
 | `create_pipeline_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
 
@@ -109,7 +109,7 @@ device の要る試験は `crates/contract/tests/backend_vulkan_create_pipeline.
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `create_pipeline_returns_a_handle` | `slots` が `[]`・`[0]`・`[0, 1, 4]` で `Ok`。識別子が全部違い、device の識別子を持つ |
-| `accepted_inputs_match_the_kind_check` | 受け付ける種類が `SpirV` だけで、10 種とも問合せの値と成否が一致する |
+| `accepted_inputs_match_the_kind_check` | 受け付ける種類が `SpirV` だけで、11 種とも問合せの値と成否が一致する |
 | `pipelines_are_released_with_the_device` | 64 個作り、投入の完了の後に device を落とせて、作り直した device でも `Ok` |
 | `create_pipeline_after_the_loss_leaves_the_table_unchanged`（feature `fault-injection`） | 模擬のロストの後は `DeviceLost` で、表の件数と最後の識別子が変わらない |
 

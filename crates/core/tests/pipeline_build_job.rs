@@ -175,12 +175,13 @@ fn failed_build_returns_the_same_error() {
     }
 }
 
-/// 11 種類の入力を順に渡す。借用元はこの関数を抜けると落ちる。
+/// 12 種類の入力を順に渡す。借用元はこの関数を抜けると落ちる。
 fn with_each_input(mut visit: impl FnMut(&PipelineInput<'_>)) {
     let (source, entry_point) = (String::from("source text"), String::from("entry"));
     let (source, entry_point) = (source.as_str(), entry_point.as_str());
     let words = vec![0x0723_0203_u32, 1, 2];
     let bytes = vec![0x44_u8, 0x58, 0x42, 0x43];
+    let library = vec![0x4d_u8, 0x54, 0x4c, 0x42];
     let function_constants = vec![
         FunctionConstant {
             index: 1,
@@ -249,6 +250,10 @@ fn with_each_input(mut visit: impl FnMut(&PipelineInput<'_>)) {
             options: WgslOptions::new()
                 .with_runtime_checks(ShaderRuntimeChecks::checked().with_bounds_checks(false)),
         },
+        PipelineInput::Metallib {
+            bytes: &library,
+            entry_point,
+        },
     ];
     for input in &inputs {
         visit(input);
@@ -264,7 +269,7 @@ fn run_uses_copies_after_the_originals_are_dropped() {
         let build = probe.build(7, input, &BindingLayout::new(vec![0, 3, 9]));
         started.push((probe, build, format!("{input:?}")));
     });
-    assert_eq!(started.len(), 11);
+    assert_eq!(started.len(), 12);
     for (probe, build, expected) in started {
         build.run().expect("build must complete");
         let received = probe.state().received.take();

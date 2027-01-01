@@ -18,7 +18,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 順 | 照らすもの | 返す値 |
 | -- | ---------- | ------ |
 | 1 | device のロストの後 | `DeviceLost { generation }` |
-| 2 | 頂点の入力の種類 | `Wgsl`・`WgslWithOptions` は `Unsupported { op, backend: Vulkan }`、`SpirV`・`Wgsl`・`WgslWithOptions` のほかの 8 種は `ArtifactRejected { kind: "unsupported-input" }` |
+| 2 | 頂点の入力の種類 | `Wgsl`・`WgslWithOptions` は `Unsupported { op, backend: Vulkan }`、`SpirV`・`Wgsl`・`WgslWithOptions` のほかの 9 種は `ArtifactRejected { kind: "unsupported-input" }` |
 | 3 | フラグメントの入力の種類 | 同上 |
 | 4 | `slots` の重複 | `InvalidArgument` |
 | 5 | `slots` の数が上限を超える | `InvalidArgument` |
@@ -155,7 +155,7 @@ device の要る試験は `crates/contract/tests/backend_vulkan_render_pipeline.
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `accepted_shapes_are_unsupported_through_both_entry_points` | `slots` が `[0]`・`[0, 1]` の `SpirV` の組が呼んだ操作の名前の `Unsupported` で、その後も描画先を作れる |
-| `other_inputs_are_rejected_with_the_stage` | ほかの 8 種は段の名前を持つ拒否、`Wgsl` は `Unsupported`、両方悪いときは頂点の段の値 |
+| `other_inputs_are_rejected_with_the_stage` | ほかの 9 種は段の名前を持つ拒否、`Wgsl` は `Unsupported`、両方悪いときは頂点の段の値 |
 | `layouts_without_slot_zero_are_invalid` | `[]`・`[1]`・`[0, 0]` が `InvalidArgument` |
 | `empty_requirements_reach_the_same_checks` | 宣言が空の `_with_requirements` の 2 つが同じ値を返す |
 | `creation_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
