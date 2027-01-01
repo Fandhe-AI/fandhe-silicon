@@ -325,6 +325,22 @@ fn strip_group_other_write(file: &File) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    /// 作るときの mode は umask で絞られるので、広げた mode を渡して照らす。絞られた mode は緩めない。
+    #[cfg(unix)]
+    #[test]
+    fn only_the_group_and_other_write_bits_are_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let work = crate::work::WorkDir::new("cuda-code-mode");
+        for (name, before, after) in [("a", 0o666, 0o644), ("b", 0o600, 0o600)] {
+            let file = File::create_new(work.path().join(name)).unwrap();
+            file.set_permissions(std::fs::Permissions::from_mode(before))
+                .unwrap();
+            strip_group_other_write(&file).unwrap();
+            let mode = file.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, after);
+        }
+    }
+
     #[test]
     fn a_failed_write_removes_the_file_it_created() {
         let work = crate::work::WorkDir::new("cuda-code-write");

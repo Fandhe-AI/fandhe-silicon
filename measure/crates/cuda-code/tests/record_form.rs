@@ -98,6 +98,23 @@ fn a_function_name_outside_the_rule_is_refused_when_read() {
     }
 }
 
+/// 見本の並びは要素が 1 つなので、同じ要素を足すと重複になる。名前だけを後ろへずらした要素なら読める。
+#[test]
+fn a_repeated_function_is_refused_when_read() {
+    for (field, name) in [
+        ("entries", "example_entry"),
+        ("other_functions", "example_helper"),
+    ] {
+        let start = RECORD.find(&format!("\"{field}\":[")).unwrap() + field.len() + 4;
+        let end = start + RECORD[start..].find(']').unwrap();
+        let with = |second: &str| format!("{},{second}{}", &RECORD[..end], &RECORD[end..]);
+        let item = &RECORD[start..end];
+        refused(&with(item));
+        let renamed = replaced(item, name, &format!("{name}_2"));
+        assert!(Record::parse(with(&renamed).as_bytes()).is_ok(), "{field}");
+    }
+}
+
 #[test]
 fn a_record_without_annotations_has_null_registers() {
     let text = replaced(RECORD, ",\"--annotate\"", "");
