@@ -744,9 +744,9 @@ impl RenderPipelineObjects {
             .collect()
     }
 
-    /// 描画の記録が照らす値。深度の形式（深度なしは `UNDEFINED`）と、頂点の段が使う資源。
-    pub(super) fn draw_facts(&self) -> (vk::Format, &'static RenderFacts) {
-        (self.depth_format, self.facts)
+    /// 描画の記録が照らす値。深度の形式（深度なしは `UNDEFINED`）、`slots` の写し、頂点の段が使う資源。
+    pub(super) fn draw_facts(&self) -> (vk::Format, Vec<u32>, &'static RenderFacts) {
+        (self.depth_format, self.slots.clone(), self.facts)
     }
 
     /// 作ったのと逆の順に破棄する。使う投入が残っていないときに、表から外した値で呼ぶ。
@@ -1804,6 +1804,10 @@ mod tests {
                 &ADMITTED_RENDER_PIPELINES[0].facts
             ));
             assert_eq!(entry.origin, PipelineOrigin::Caller);
+            let (depth_format, slots, facts) = table.draw_info(1).expect("the draw values");
+            assert!(depth_format == format);
+            assert_eq!(slots, [0, 1]);
+            assert!(std::ptr::eq(facts, entry.facts));
         }
     }
 
@@ -2119,19 +2123,19 @@ pub(super) mod render_pipeline_device_tests {
         }
     }
 
-    /// 描画の記録の試験が使うパイプライン。`plain` は定数を使わない組。
+    /// 描画の記録の試験が使うパイプライン。`plain` は定数を使わない組で `slots` は `[0]`、ほかは `[0, 1]`。
     pub(in super::super) fn admitted_render(
         d: &VulkanDevice,
         plain: bool,
         depth: Option<DepthFormat>,
     ) -> PipelineHandle {
-        let words: &'static [u32] = if plain {
-            &ADMITTED_PLAIN_VERTEX_WORDS
+        let (words, slots): (&'static [u32], &[u32]) = if plain {
+            (&ADMITTED_PLAIN_VERTEX_WORDS, &[0])
         } else {
-            &ADMITTED_VERTEX_WORDS
+            (&ADMITTED_VERTEX_WORDS, &[0, 1])
         };
         let (vs, fs) = (stage(words), stage(&ADMITTED_FRAGMENT_WORDS));
-        let layout = BindingLayout::new(vec![0]);
+        let layout = BindingLayout::new(slots.to_vec());
         match depth {
             None => d.create_render_pipeline(vs, fs, &layout),
             Some(format) => d.create_render_pipeline_with_depth(vs, fs, &layout, format),

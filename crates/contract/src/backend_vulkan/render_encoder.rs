@@ -228,6 +228,36 @@ pub(super) fn join_constants(
     Ok(joined)
 }
 
+/// 描画が使う slot（頂点バッファの 0、続けて渡した定数の slot）と、パイプラインの `BindingLayout` の slot を照らす。
+///
+/// 使う列の重複、配置に無い slot、使わない slot の順に当て、最初の原因を `InvalidArgument` で返す。
+/// 重複は [`join_constants`] を通った定数では起きないが、この関数だけでも断る。
+fn check_draw_layout(
+    op: &str,
+    layout_slots: &[u32],
+    constant_slots: &[u32],
+) -> Result<(), ContractError> {
+    let invalid = |cause: String| ContractError::InvalidArgument(format!("{op}: {cause}"));
+    let used: Vec<u32> = std::iter::once(VERTEX_BUFFER_SLOT)
+        .chain(constant_slots.iter().copied())
+        .collect();
+    let mut seen = BTreeSet::new();
+    for &slot in &used {
+        if !seen.insert(slot) {
+            return Err(invalid(format!("duplicate slot in draw: {slot}")));
+        }
+    }
+    if let Some(slot) = used.iter().find(|slot| !layout_slots.contains(slot)) {
+        return Err(invalid(format!("slot {slot} is not in the binding layout")));
+    }
+    if let Some(slot) = layout_slots.iter().find(|slot| !seen.contains(slot)) {
+        return Err(invalid(format!(
+            "slot {slot} of the binding layout is not used by the draw"
+        )));
+    }
+    Ok(())
+}
+
 /// 定数の合計がシェーダーの使うバイト数以上で、頂点の数 × 1 頂点のバイト数が頂点バッファの長さ以下であることを照らす。
 ///
 /// 固定のシェーダーは頂点の番号の範囲を自分で照らさないので、後ろの照らしが、頂点バッファを超える読みを止める。
@@ -394,7 +424,7 @@ impl VulkanDevice {
     /// 上限に当たったときの投入済みの表の回収は、fence の状態を取得することがある）。
     ///
     /// 照らす順は、ロスト、生成の門、3 つの値の device の識別子、記録先が持つ拒否の値、記録先・パイプライン・頂点バッファの
-    /// 表、頂点バッファの用途、定数、大きさ、描画先の形式、パイプラインが使う頂点バッファの数（終わっていない投入の分を含む）。
+    /// 表、頂点バッファの用途、定数の形、`BindingLayout` の `slots`、大きさ、描画先の形式、パイプラインが使う頂点バッファの数（終わっていない投入の分を含む）。
     /// 記録先の表の錠は、ほかの錠と同時に持たない。
     /// 失敗したときは表を変えず、記録先は使える。
     pub(super) fn record_draw(
@@ -430,7 +460,7 @@ impl VulkanDevice {
             .get(&encoder.__backend_id())
             .map(|entry| entry.record)
             .ok_or_else(|| unknown(op, "RenderEncoder"))?;
-        let (depth_format, facts) = self
+        let (depth_format, layout_slots, facts) = self
             .pipelines
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -449,8 +479,10 @@ impl VulkanDevice {
         };
         // 頂点は storage buffer として読む。
         check_vertex_usage(op, buffer.usage)?;
-        let constants: Vec<(u32, &[u8])> = constants.iter().map(|c| (c.slot, c.bytes)).collect();
-        let constants = join_constants(op, &constants)?;
+        let given: Vec<(u32, &[u8])> = constants.iter().map(|c| (c.slot, c.bytes)).collect();
+        let constants = join_constants(op, &given)?;
+        let constant_slots: Vec<u32> = given.iter().map(|&(slot, _)| slot).collect();
+        check_draw_layout(op, &layout_slots, &constant_slots)?;
         check_draw_sizes(op, facts, &constants, vertex_count, buffer.allocation_len)?;
         check_draw_formats(op, &record, depth_format)?;
         let draw = DrawRecord {
@@ -796,6 +828,71 @@ mod tests {
         );
         // `u32` の上端でも、頂点の数とバイト数の積は回り込まない。
         assert!(check_draw_sizes(OP, &facts(0), &none, u32::MAX, u64::from(u32::MAX)).is_err());
+    }
+
+    #[test]
+    fn layout_accepts_matching_slots() {
+        assert_eq!(check_draw_layout(OP, &[0], &[]), Ok(()));
+        assert_eq!(check_draw_layout(OP, &[0, 1], &[1]), Ok(()));
+        assert_eq!(check_draw_layout(OP, &[2, 0, 1], &[2, 1]), Ok(()));
+    }
+
+    #[test]
+    fn layout_rejects_a_used_slot_missing_from_the_layout() {
+        assert_eq!(
+            check_draw_layout(OP, &[0], &[5, 1]),
+            Err(rejected("slot 5 is not in the binding layout"))
+        );
+        assert_eq!(
+            check_draw_layout(OP, &[1], &[1]),
+            Err(rejected("slot 0 is not in the binding layout"))
+        );
+    }
+
+    #[test]
+    fn layout_rejects_a_layout_slot_the_draw_does_not_use() {
+        assert_eq!(
+            check_draw_layout(OP, &[0, 3, 2], &[]),
+            Err(rejected(
+                "slot 3 of the binding layout is not used by the draw"
+            ))
+        );
+    }
+
+    #[test]
+    fn layout_rejects_a_duplicate_used_slot() {
+        assert_eq!(
+            check_draw_layout(OP, &[0, 1], &[1, 1]),
+            Err(rejected("duplicate slot in draw: 1"))
+        );
+        assert_eq!(
+            check_draw_layout(OP, &[0], &[0]),
+            Err(rejected("duplicate slot in draw: 0"))
+        );
+    }
+
+    #[test]
+    fn layout_reports_the_first_cause() {
+        assert_eq!(
+            check_draw_layout(OP, &[2], &[1, 1]),
+            Err(rejected("duplicate slot in draw: 1"))
+        );
+        assert_eq!(
+            check_draw_layout(OP, &[0, 2], &[1]),
+            Err(rejected("slot 1 is not in the binding layout"))
+        );
+    }
+
+    #[test]
+    fn layout_messages_start_with_the_operation_name() {
+        for op in ["draw", "draw_ex"] {
+            assert_eq!(
+                check_draw_layout(op, &[0, 1], &[]),
+                Err(ContractError::InvalidArgument(format!(
+                    "{op}: slot 1 of the binding layout is not used by the draw"
+                )))
+            );
+        }
     }
 
     #[test]
@@ -1263,7 +1360,15 @@ mod device_tests {
         );
         assert_eq!(
             device.draw(&mut encoder, &transform, &buffer, 4),
-            invalid("constants total 0 bytes is less than the 64 bytes the shader uses")
+            invalid("slot 1 of the binding layout is not used by the draw")
+        );
+        let short = [ConstantBinding::new(1, &[0; 60])];
+        assert_eq!(
+            device.draw_ex(&mut encoder, &transform, &buffer, 4, &short),
+            Err(ContractError::InvalidArgument(
+                "draw_ex: constants total 60 bytes is less than the 64 bytes the shader uses"
+                    .into()
+            ))
         );
         assert_eq!(
             device.draw(&mut encoder, &with_depth, &buffer, 4),

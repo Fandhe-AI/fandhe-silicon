@@ -955,7 +955,8 @@ impl GraphicsOps for VulkanDevice {
         })
     }
 
-    /// 定数なしの `draw_ex` と同じ記録。頂点の段が定数を読むパイプラインは `InvalidArgument`。
+    /// 定数なしの `draw_ex` と同じ記録。頂点の段が定数を読むパイプラインと、`BindingLayout` の `slots` に 0 のほかの番号がある
+    /// パイプラインは `InvalidArgument`。
     fn draw(
         &self,
         encoder: &mut RenderEncoder,
@@ -971,7 +972,8 @@ impl GraphicsOps for VulkanDevice {
     ///
     /// 定数は `slot` の昇順に並べて連結する。ロストの後は `DeviceLost`、記録を持たないビルドは `Unsupported`、別の device の
     /// 値は `DeviceMismatch`、記録先が持つ拒否の値があればその値、表に無い値・用途に `STORAGE` の無いバッファ・定数の形・
-    /// 定数の不足と超過・頂点の数がバッファに収まらないこと・描画先とパイプラインの形式の違いは `InvalidArgument`、
+    /// 定数の不足と超過・使う slot（頂点バッファの 0 と渡した定数）と `BindingLayout` の `slots` の違い・頂点の数が
+    /// バッファに収まらないこと・描画先とパイプラインの形式の違いは `InvalidArgument`、
     /// 1 つのパイプラインが使う別々の頂点バッファ（開いている全部の記録先と、終わっていない投入の分）が上限を超えると、
     /// 終わった投入を回収して数え直し、それでも超えれば `CapacityExceeded`。失敗したときは何も覚えない。
     fn draw_ex(
