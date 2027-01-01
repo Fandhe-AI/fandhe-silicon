@@ -283,26 +283,98 @@ mod device_tests {
 
     use super::super::compute::RunKey;
     use super::super::compute::dispatch_device_tests::{
-        buffer_of, increment, increment_input, no_op_input, open, ramp, read, record_increment,
+        buffer_of, increment, increment_input, no_op_input, open, ramp, read, record,
+        record_increment, scale_add_input, scaled, wait,
     };
+    use super::super::compute::tests::replacement::refused_inputs;
     use super::*;
 
     const LEN: u32 = 8;
 
-    /// `increment` のパイプラインと、元・2 つの先のバッファ。
+    /// 束縛 0 を読んで束縛 1 へ書く 2 つのカーネル。配置はどちらも `[0, 1, 2, 3]` で、差し替え合える。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Writer {
+        /// 番号 2 の定数を掛け、番号 3 の定数を足す。
+        ScaleAdd,
+        /// 1 を足す。定数は読まない。
+        Increment,
+    }
+
+    impl Writer {
+        /// 差し替えの 2 つの向き。
+        const BOTH_WAYS: [[Self; 2]; 2] = [
+            [Self::ScaleAdd, Self::Increment],
+            [Self::Increment, Self::ScaleAdd],
+        ];
+
+        fn input(self) -> PipelineInput<'static> {
+            match self {
+                Self::ScaleAdd => scale_add_input(),
+                Self::Increment => increment_input(),
+            }
+        }
+
+        /// CPU で求めた出力。
+        fn output(self, input: &[u32], [mul, add]: [u32; 2]) -> Vec<u32> {
+            match self {
+                Self::ScaleAdd => scaled(input, mul, add),
+                Self::Increment => scaled(input, 1, 1),
+            }
+        }
+
+        /// `LEN` 要素ぶんの dispatch を積む。`LocalSize` が違うので、いまの中身が `self` でなければ断られる。
+        fn record(
+            self,
+            b: &Bench,
+            encoder: &mut CommandEncoder,
+            [src, dst]: [&BufferHandle; 2],
+            [mul, add]: [u32; 2],
+        ) {
+            let width = match self {
+                Self::ScaleAdd => 4,
+                Self::Increment => 1,
+            };
+            assert_eq!(
+                record(
+                    &b.d,
+                    encoder,
+                    &b.pipeline,
+                    &[(0, src, 0), (1, dst, 0)],
+                    &[(2, mul), (3, add)],
+                    LEN / width,
+                    [width, 1, 1],
+                ),
+                Ok(()),
+                "{self:?}"
+            );
+        }
+    }
+
+    /// `increment` か `Writer` のパイプラインと、元・3 つの先のバッファ。
     struct Bench {
         d: VulkanDevice,
         pipeline: PipelineHandle,
         src: BufferHandle,
-        dst: [BufferHandle; 2],
+        dst: [BufferHandle; 3],
     }
 
     impl Bench {
         fn new() -> Self {
             let d = open();
             let pipeline = increment(&d);
+            Self::with(d, pipeline)
+        }
+
+        fn writing(writer: Writer) -> Self {
+            let d = open();
+            let layout = BindingLayout::new(vec![0, 1, 2, 3]);
+            let pipeline = d.create_pipeline(writer.input(), &layout).expect("created");
+            Self::with(d, pipeline)
+        }
+
+        fn with(d: VulkanDevice, pipeline: PipelineHandle) -> Self {
             let src = buffer_of(&d, &ramp(10, LEN as usize));
-            let dst = [(); 2].map(|()| buffer_of(&d, &[0; LEN as usize]));
+            let dst = [(); 3].map(|()| buffer_of(&d, &[0; LEN as usize]));
             Self {
                 d,
                 pipeline,
@@ -325,6 +397,54 @@ mod device_tests {
                 self.d.replace_pipeline(&mut self.pipeline, no_op_input()),
                 Ok(())
             );
+        }
+
+        fn replace_with(&mut self, writer: Writer) {
+            assert_eq!(
+                self.d.replace_pipeline(&mut self.pipeline, writer.input()),
+                Ok(())
+            );
+        }
+
+        /// `writer` の dispatch を元から `dst[to]` へ積む。
+        fn write(
+            &self,
+            writer: Writer,
+            encoder: &mut CommandEncoder,
+            to: usize,
+            constants: [u32; 2],
+        ) {
+            writer.record(self, encoder, [&self.src, &self.dst[to]], constants);
+        }
+
+        /// `dst[to]` が、`writer` の出力と全要素で一致する。
+        fn assert_written(&self, writer: Writer, to: usize, constants: [u32; 2]) {
+            let expected = writer.output(&ramp(10, LEN as usize), constants);
+            assert_eq!(read(&self.d, &self.dst[to]), expected, "{writer:?} {to}");
+        }
+
+        /// いまの中身が `writer` で、元の値と定数を変えても、その出力だけを書く。
+        fn assert_runs(&self, writer: Writer) {
+            for (first, constants) in [(10, [3, 7]), (u32::MAX - 3, [5, 2]), (70_000, [2, 9])] {
+                let input = ramp(first, LEN as usize);
+                let [scaled, incremented] =
+                    [Writer::ScaleAdd, Writer::Increment].map(|w| w.output(&input, constants));
+                assert!(scaled.iter().zip(&incremented).all(|(a, b)| a != b));
+                let src = buffer_of(&self.d, &input);
+                let dst = buffer_of(&self.d, &ramp(9000, LEN as usize));
+                let mut encoder = self.d.create_encoder();
+                writer.record(self, &mut encoder, [&src, &dst], constants);
+                wait(&self.d, self.d.submit(encoder, &[]).expect("submit"));
+                let expected = writer.output(&input, constants);
+                assert_eq!(read(&self.d, &dst), expected, "{writer:?} {first}");
+                assert_eq!(read(&self.d, &src), input);
+            }
+        }
+
+        /// 鍵の中身を、表がまだ持っているか。
+        fn kept<const N: usize>(&self, keys: [RunKey; N]) -> [bool; N] {
+            let table = self.d.lock_pipelines();
+            keys.map(|key| table.origin_of(key).is_some())
         }
 
         /// 回収の入口を 1 回通した後の、置き換えられて残る中身の数。
@@ -357,7 +477,7 @@ mod device_tests {
             let mut encoder = self.d.create_encoder();
             self.record(&mut encoder, to);
             let token = self.d.submit(encoder, &[]).expect("submit");
-            assert_eq!(self.d.wait_blocking(token, None), Ok(()));
+            wait(&self.d, token);
         }
     }
 
@@ -399,11 +519,107 @@ mod device_tests {
             assert_eq!(pending, Some(1));
         }
         b.gate(HookFault::OpenGate);
-        assert_eq!(b.d.wait_blocking(token, None), Ok(()));
+        wait(&b.d, token);
         assert_eq!(b.pending(), Some(0));
         assert_eq!(read(&b.d, &b.dst[0]), ramp(11, LEN as usize));
         assert_eq!(read(&b.d, &b.dst[1]), [0; LEN as usize]);
         gated
+    }
+
+    /// 差し替えた後の dispatch は、どちらの向きでも、新しいカーネルの出力を書く。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_dispatch_after_the_replacement_writes_the_new_output() {
+        for [old, new] in Writer::BOTH_WAYS {
+            let mut b = Bench::writing(old);
+            b.assert_runs(old);
+            b.replace_with(new);
+            b.assert_runs(new);
+            b.replace_with(old);
+            b.assert_runs(old);
+            assert_eq!(b.pending(), Some(0));
+        }
+    }
+
+    /// 差し替えをまたいで同じ記録先に積んだ dispatch は、記録した時の中身の出力を書く。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn one_encoder_writes_the_output_of_both_contents() {
+        for [old, new] in Writer::BOTH_WAYS {
+            let mut b = Bench::writing(old);
+            let mut encoder = b.d.create_encoder();
+            b.write(old, &mut encoder, 0, [3, 7]);
+            b.replace_with(new);
+            b.write(new, &mut encoder, 1, [5, 2]);
+            assert_eq!(b.pending(), Some(1));
+            wait(&b.d, b.d.submit(encoder, &[]).expect("submit"));
+            b.assert_written(old, 0, [3, 7]);
+            b.assert_written(new, 1, [5, 2]);
+            assert_eq!(b.pending(), Some(0));
+        }
+    }
+
+    /// 3 世代を重ね、先の投入だけが完了した間は、その世代の中身だけが外れている。出力は、それぞれの世代の物。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_completed_submission_releases_only_its_own_generation() {
+        check_while_gated(complete_first_while_second_is_gated);
+    }
+
+    fn complete_first_while_second_is_gated() -> bool {
+        let (mut b, [first, second], keys) = three_generations();
+        let first = b.d.submit(first, &[]).expect("submit");
+        b.gate(HookFault::ArmGate);
+        let second = b.d.submit(second, &[]).expect("submit");
+        wait(&b.d, first);
+        let (pending, kept) = (b.pending(), b.kept(keys));
+        // 数を読んだ後もまだ終わっていなければ、読んだ時も走っていた。
+        let gated = b.d.lock_submit().submissions.is_unfinished(second.sequence);
+        if gated {
+            assert_eq!((pending, kept), (Some(1), [false, true, true]));
+        }
+        b.gate(HookFault::OpenGate);
+        wait(&b.d, second);
+        assert_eq!(b.pending(), Some(0));
+        assert_eq!(b.kept(keys), [false, false, true]);
+        assert_three_outputs(&mut b);
+        gated
+    }
+
+    /// 後の世代の投入が先に完了しても、投入していない古い世代の中身は残り、後から古い出力を書く。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_later_generation_completing_first_keeps_the_older_one() {
+        let (mut b, [first, second], keys) = three_generations();
+        wait(&b.d, b.d.submit(second, &[]).expect("submit"));
+        assert_eq!(b.pending(), Some(1));
+        assert_eq!(b.kept(keys), [true, false, true]);
+        wait(&b.d, b.d.submit(first, &[]).expect("submit"));
+        assert_eq!(b.pending(), Some(0));
+        assert_eq!(b.kept(keys), [false, false, true]);
+        assert_three_outputs(&mut b);
+    }
+
+    /// 2 回差し替え、置き換えた 2 世代をそれぞれ 1 つの記録先が使っている台と、3 世代の鍵。
+    fn three_generations() -> (Bench, [CommandEncoder; 2], [RunKey; 3]) {
+        let mut b = Bench::writing(Writer::ScaleAdd);
+        let [mut first, mut second] = [(); 2].map(|()| b.d.create_encoder());
+        let oldest = b.key();
+        b.write(Writer::ScaleAdd, &mut first, 0, [3, 7]);
+        b.replace_with(Writer::Increment);
+        let middle = b.key();
+        b.write(Writer::Increment, &mut second, 1, [5, 2]);
+        b.replace_with(Writer::ScaleAdd);
+        let keys = [oldest, middle, b.key()];
+        assert_eq!(b.pending(), Some(2));
+        assert_eq!(b.kept(keys), [true; 3]);
+        (b, [first, second], keys)
+    }
+
+    fn assert_three_outputs(b: &mut Bench) {
+        b.assert_written(Writer::ScaleAdd, 0, [3, 7]);
+        b.assert_written(Writer::Increment, 1, [5, 2]);
+        b.assert_runs(Writer::ScaleAdd);
     }
 
     /// 付け替えの後に失敗した投入の中身は、後の投入が完了しても device の破棄まで残る。番号は進まない。
@@ -504,19 +720,27 @@ mod device_tests {
     fn a_refused_replacement_changes_nothing() {
         let mut b = Bench::new();
         let (key, id) = (b.key(), b.pipeline.__backend_id());
-        let bad = || PipelineInput::SpirV {
-            words: &[0; 4],
-            entry_point: "main",
-        };
-        let msl = || PipelineInput::Msl {
-            source: "",
-            entry_point: "main",
+        // `refused_inputs` は、正しくない SPIR-V を生成の門が止めることを先に確かめる。
+        let inputs = || {
+            refused_inputs().into_iter().chain([PipelineInput::Msl {
+                source: "",
+                entry_point: "main",
+            }])
         };
         let layout = BindingLayout::new(vec![0, 1]);
-        for input in [bad as fn() -> PipelineInput<'static>, msl] {
-            let created = b.d.create_pipeline(input(), &layout).map(|_| ());
+        for (index, (input, again)) in inputs().zip(inputs()).enumerate() {
+            let created = b.d.create_pipeline(input, &layout).map(|_| ());
+            if index < 3 {
+                assert_eq!(created, Err(super::super::unsupported("create_pipeline")));
+            }
             assert!(created.is_err());
-            assert_eq!(b.d.replace_pipeline(&mut b.pipeline, input()), created);
+            assert_eq!(b.d.replace_pipeline(&mut b.pipeline, again), created);
+            assert_eq!((b.key(), b.pipeline.__backend_id()), (key, id));
+            assert_eq!(b.pending(), Some(0));
+            // 断った後も、古い中身の出力を書く。
+            b.dst[0] = buffer_of(&b.d, &ramp(9000, LEN as usize));
+            b.run(0);
+            assert_eq!(read(&b.d, &b.dst[0]), ramp(11, LEN as usize), "{index}");
         }
         let mut unknown = PipelineHandle::__backend_new(id + 1, b.pipeline.__backend_device_id());
         assert_eq!(

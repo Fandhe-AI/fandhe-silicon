@@ -73,6 +73,9 @@ Vulkan の生成の門は `create_pipeline` と同じ `PIPELINE_CREATION_ENABLED
 | 9 | 台帳の番号の残り | `BackendFailure` |
 
 - 配置は、いまの中身の `slots` を使う
+- 正しくない SPIR-V は、順 7 の生成の門が断る。値は作成と同じ `Unsupported` で、下位の API を呼ばない。次の dispatch は、断る前の中身の出力を書く
+- dispatch は、記録した時の中身で走る。差し替えをまたいで同じ記録先に積んだ dispatch も同じ
+- 古い中身は世代ごとに外れる。後の世代の投入が先に完了しても、前の世代の中身は、それを使う記録先と投入が無くなるまで残る
 - 下位の作成の間は、どの表の錠も持たない
 - compute の中身は台帳だけが持つ。記録・記述子セットの控え・上限の数え・出どころの照らしは、差し替えのたびに変わる成果物の番号（`RunKey`）で引く。描画のパイプラインの表は変わらない
 - 記述子セットの上限（4）は、成果物ごとに数える
@@ -174,9 +177,9 @@ Vulkan の生成の門は `create_pipeline` と同じ `PIPELINE_CREATION_ENABLED
 | 同 `a_bundled_kernel_is_not_replaceable` | `check_replaceable` の 2 つの値 |
 | 同 `a_submission_takes_over_its_artifacts_before_the_commit`・`a_collection_settles_under_both_locks_and_releases_under_one`・`a_replacement_builds_without_a_lock_and_swaps_without_a_callback` | 付け替えと確定の順・錠の順・通知の前に錠を放すこと・検証の指定の枝（ソースの字句） |
 | 同 `dropping_the_device_empties_the_ledger_after_waiting` | `Drop` が待った後に台帳を空にすること（ソースの字句） |
-| `crates/contract/src/backend_vulkan/compute.rs` の `mod replacement` | 偽の資源で、1 つの投入に前後の成果物が混ざったときのセット、成果物ごとの上限、破棄の順と回数、投入の答えごとに残る物、表が受け取らなかった物の破棄 |
+| `crates/contract/src/backend_vulkan/compute.rs` の `mod replacement` | 偽の資源で、1 つの投入に前後の成果物が混ざったときのセット、成果物ごとの上限、破棄の順と回数、投入の答えごとに残る物、表が受け取らなかった物の破棄、正しくない SPIR-V を門が断った時の下位の呼び出しの回数と表 |
 | `crates/contract/src/backend_vulkan/pipeline_replace.rs` の `mod tests` | 鍵の答え、`held` の番号と失敗した番号の答え、記録先の控え |
-| 同 `mod device_tests` | 門で止めた投入・付け替えの前後の失敗・`held` の投入・捨てた記録先・断り・ロストの後の、数と出力（device が要るので `#[ignore]`） |
+| 同 `mod device_tests` | 書き込む 2 つのカーネルの間の両方の向きの差し替えの出力、差し替えをまたいで同じ記録先に積んだ dispatch の出力、3 世代の外れる順と出力、断りの後の元の中身の出力。門で止めた投入・付け替えの前後の失敗・`held` の投入・捨てた記録先・ロストの後の数（device が要るので `#[ignore]`） |
 | `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 生成の門を作成と差し替えが共に通ること、付け替えと結び付けの位置、錠の順、`Drop` の待つ条件（ソースの字句） |
 
 ## 確かめ方
