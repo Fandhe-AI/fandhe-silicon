@@ -150,14 +150,14 @@ pub fn validate_complex_operands(
 
 /// 複素数の演算を記録先に積む操作の集まり。
 pub trait ComplexOps {
-    /// 演算を `encoder` に積む。投入も待ちもしない。
+    /// 演算を `encoder` に積む。
     ///
     /// 引数の意味と形は [`validate_complex_operands`] と同じ。能力は
     /// [`complex_feature`](super::complex_feature) の鍵を、演算の [`ComplexClass`](super::ComplexClass) と精度で引いて問う。
     ///
     /// # Errors
     ///
-    /// 引数の外れは `InvalidArgument`、提供しない組は `Unsupported`。失敗したら `encoder` に何も足さない。
+    /// 引数の外れは `InvalidArgument`、提供しない組は `Unsupported`。
     fn record_complex(
         &self,
         encoder: &mut CommandEncoder,

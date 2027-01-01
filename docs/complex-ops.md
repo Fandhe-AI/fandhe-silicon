@@ -78,6 +78,10 @@ base は `e7abb1f7`。コードと公開テストが示す事実だけを置く�
 cargo test -p fandhe-silicon-core --lib complex
 cargo test -p fandhe-silicon-core --test complex_capability_keys
 cargo test -p fandhe-silicon-core --features test-support --test complex_ops_stub
+cargo test -p fandhe-silicon-core --test device_trace_ops --test scoped_device_scopes --test scoped_device_strict
+cargo test -p fandhe-silicon-core --test query_set_device_default complex_defaults_to_none
+cargo test -p fandhe-silicon-core --lib execution_dtype_has_seven_variants
+cargo test -p fandhe-silicon-core --test execution_operand_spec execution_dtype_byte_sizes
 cargo test -p fandhe-silicon-core --features test-support --test complex_bytes --test complex_reference
 cargo test -p fandhe-silicon-core --lib entry_gate
 cargo test -p fandhe-silicon-core --lib buffer_check
