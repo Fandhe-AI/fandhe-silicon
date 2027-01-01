@@ -5,6 +5,7 @@ use super::dispatch_device_tests::{SCALE, pipeline, read_floats, within};
 use super::host_memory::HostMemory;
 use super::*;
 use fandhe_silicon_core::launch_attributes::LaunchAttributes;
+use std::sync::Weak;
 use std::sync::mpsc::channel;
 
 fn open() -> CudaDevice {
@@ -570,4 +571,88 @@ fn a_failed_cpu_visible_allocation_leaves_nothing() {
     let buffer = d.allocate_placed(&desc).expect("exactly the limit");
     free(&d, buffer);
     settle(&d);
+}
+
+/// 表にあるバッファの確保への弱い参照。落とされれば `strong_count` が 0 になり、落とさずに手放されれば 0 にならない。
+///
+/// 弱い参照がある間は確保を書き換えに借りられないので、書き込みと投入を終えてから取る。
+fn watch(d: &CudaDevice, h: &BufferHandle) -> Weak<BufferMemory> {
+    with_memory(d, h, |_| ());
+    Arc::downgrade(&d.lock().map[&h.__backend_id()].slice)
+}
+
+/// カーネルの投入と、それが使うバッファを残して device を落とすと、全部を解放し、失敗の記録は残らない。
+///
+/// 門を積めるビルドでは、カーネルが始まっていない間に落とす。門の無いビルドでは、投入が先に終わっていることがある。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn dropping_the_device_releases_cpu_visible_buffers_a_kernel_uses() {
+    within(|| {
+        let d = open();
+        let p = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
+        let (inp, _) = ramp(&d, 0, true);
+        let [mid, out] = [(); 2].map(|()| allocate(&d, u64::from(LEN) * 4, usage(), false));
+        let mut e = d.create_encoder();
+        let none = LaunchAttributes::new();
+        scale(&d, &mut e, &p, [&inp, &mid], 0, &none);
+        scale(&d, &mut e, &p, [&mid, &out], 0, &none);
+        let context = Arc::clone(d.stream.context());
+        #[cfg(feature = "fault-injection")]
+        let started = std::time::Instant::now();
+        #[cfg(feature = "fault-injection")]
+        assert_eq!(d.arm_gate(), Ok(()));
+        let _token = d.submit(e, &[]).expect("submit");
+        let watched = [&inp, &mid, &out].map(|h| watch(&d, h));
+        // `mid` は解放を保留した確保、残りの 2 本は表に残る確保として落とす。
+        free(&d, mid);
+        #[cfg(feature = "fault-injection")]
+        {
+            let alive = watched.each_ref().map(Weak::strong_count);
+            let held = d.pending_release_count();
+            assert_eq!(d.poll(_token), CompletionState::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY / 2, "read too late");
+            assert_eq!((alive, held), ([1; 3], Some(1)));
+        }
+        drop(d);
+        assert_eq!(watched.each_ref().map(Weak::strong_count), [0; 3]);
+        assert_eq!(context.check_err(), Ok(()));
+    });
+}
+
+/// 模擬のロストの後も、確保済みのバッファの `free` は表から外して解放し、残したバッファは device の破棄が解放する。
+/// 失敗の記録は残らない。
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_lost_device_releases_cpu_visible_buffers() {
+    let d = open();
+    let [src, dst, left] = [true, false, true].map(|wc| allocate(&d, 64, usage(), wc));
+    let mut e = d.create_encoder();
+    let copied = d.copy_buffer_to_buffer(&mut e, &src, 0, &dst, 0, 64);
+    assert_eq!(copied, Ok(()));
+    let token = d.submit(e, &[]).expect("submit");
+    assert_eq!(d.wait_blocking(token, None), Ok(()));
+    let watched = watch(&d, &left);
+    let context = Arc::clone(d.stream.context());
+    let before = returned(&d);
+    assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
+    let refused = d.allocate_placed(&descriptor(64, usage())).map(drop);
+    let generation = d.generation();
+    assert_eq!(refused, Err(ContractError::DeviceLost { generation }));
+    for buffer in [src, dst] {
+        let id = buffer.__backend_id();
+        free(&d, buffer);
+        assert!(!d.lock().map.contains_key(&id));
+    }
+    // ロストの後の `release_cached_memory` は回収の前に断るので、印の回収を直接呼ぶ。
+    d.stream.synchronize().expect("synchronize");
+    assert!(d.settle_retiring());
+    assert_eq!(d.pending_release_count(), Some(0));
+    assert_eq!(returned(&d) - before, 2);
+    assert_eq!(d.leaked_buffers.load(Ordering::SeqCst), 0);
+    assert_no_record(&d);
+    assert_eq!(watched.strong_count(), 1);
+    drop(d);
+    assert_eq!(watched.strong_count(), 0);
+    assert_eq!(context.check_err(), Ok(()));
 }
