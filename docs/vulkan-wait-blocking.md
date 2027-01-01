@@ -49,7 +49,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ほかの失敗 | `BackendFailure { op: "wait_for_fences", backend: Vulkan, detail: <VkResult の Debug> }` | 印を付ける（`WaitFailure::Marked`）。後の `wait_blocking` は同じ値、`poll` は `Lost` |
 | 門の見張りが残した失敗（`fault-injection`） | `BackendFailure { op: "wait_blocking", .. }` | 変わらない |
 
-印を付けると、その番号の fence と command buffer を投入済みの表から外して `Submissions::held` に移す。後の回収（`Submissions::reclaim`）は、`held` の 1 件ごとにその投入自身の fence の状態を取り、完了のものだけを表の資源と同じ解放（`release_submitted`）に渡す。未完了・状態の取得の失敗・`VK_ERROR_DEVICE_LOST` は残し、device のロストを知っている間（`VK_ERROR_DEVICE_LOST` の観測か模擬のロストの後。同じ回収の照らしで観測した分を含む）は完了のものも残し、`Drop` が `held` を表に戻してから、表の資源と同じく queue の仕事を待って解放する（待てなければ漏らす）。回収は印の付いた番号を越えて続き、`watermark` も進む。印の付いた番号は `watermark` 以下でも、`poll` は `Lost`、`wait_blocking` は最初の値を返す（印は `watermark` より先に照らす）。
+同じ印は、`vkQueueSubmit` がメモリ不足のほかの失敗を返した投入の番号にも付く（[vulkan-command-submit](vulkan-command-submit.md) の「今の値の補い（base eae6f9e4b）」）。印を付けると、その番号の fence と command buffer を投入済みの表から外して `Submissions::held` に移す。後の回収（`Submissions::reclaim`）は、`held` の 1 件ごとにその投入自身の fence の状態を取り、完了のものだけを表の資源と同じ解放（`release_submitted`）に渡す。未完了・状態の取得の失敗・`VK_ERROR_DEVICE_LOST` は残し、device のロストを知っている間（`VK_ERROR_DEVICE_LOST` の観測か模擬のロストの後。同じ回収の照らしで観測した分を含む）は完了のものも残し、`Drop` が `held` を表に戻してから、表の資源と同じく queue の仕事を待って解放する（待てなければ漏らす）。回収は印の付いた番号を越えて続き、`watermark` も進む。印の付いた番号は `watermark` 以下でも、`poll` は `Lost`、`wait_blocking` は最初の値を返す（印は `watermark` より先に照らす）。
 
 手放した番号を使ったバッファ・描画先などは使用中でなくなる。印は消さないので、次の値は手放す前後で変わらない。
 

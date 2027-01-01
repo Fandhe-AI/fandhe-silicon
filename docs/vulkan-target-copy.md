@@ -52,11 +52,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - `dst_offset` が 1 画素のバイト数の倍数なら、描画先から `dst` へ `vkCmdCopyImageToBuffer` で直接写す。ほかは、中間のバッファの先頭へ写し、`vkCmdCopyBuffer` で `dst` へ写す
 - どちらも、書くのは `dst_offset` から幅 × 高さ × 1 画素のバイト数だけで、行の間は空けない
 - どの写しの前にも、先の転送と dispatch の書き込みを見せるバリアを置く。描画先の layout は、描画と 0 で埋めるパスのどちらも、最後のバリアが写しの元の layout へ移す（[vulkan-render-submit.md](vulkan-render-submit.md)）
-- 中間のバッファは写しごとに 1 つで、使う投入が終わるまで持つ。使用中の `VkDeviceMemory` の数に数え、`pending_release_count` と確保の台帳には数えない。投入が失敗すれば、その場で破棄する
+- 中間のバッファは写しごとに 1 つで、使う投入が終わるまで持つ。使用中の `VkDeviceMemory` の数に数え、`pending_release_count` と確保の台帳には数えない。投入が失敗すれば、その場で破棄する。ただし、`vkQueueSubmit` がメモリ不足のほかの失敗を返したときは、使う投入が終わるまで持つ
 
 ## 描画先の中身
 
-- 作ったばかりの色の描画先には中身が無い。`submit_render` の投入が通ると、同じ錠の中で、色の描画先を、その通し番号の投入が全体を書いたものとして覚える。失敗した投入は何も変えない
+- 作ったばかりの色の描画先には中身が無い。`submit_render` の投入が通ると、同じ錠の中で、色の描画先を、その通し番号の投入が全体を書いたものとして覚える。失敗した投入は何も変えない。ただし、`vkQueueSubmit` がメモリ不足のほかの失敗を返した描画の投入は、最後に書いた投入として覚え、完了を確かめられないものとして扱う。前の中身は残らず、次の写しが 0 で埋め直す
 - 読む前に 0 で埋めるのは、書いた投入が無い描画先と、最後に書いた投入が完了でも走っている途中でもない描画先
 - 深度の描画先は、投入が結果を捨てるので、中身を覚えない
 
@@ -93,6 +93,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,native-
 | `direct_and_staged_copies_agree_for_a_drawn_image` | 描いた画像を 2 つの写し方で読んで、同じ並びになる |
 | `an_unwritten_target_reads_zero_and_the_submission_order_decides` | 書いた投入の無い描画先は 0。記録した順ではなく投入した順。後の描画は先の写しを変えない |
 | `a_target_whose_writer_failed_reads_zero` | 書いた投入の待ちが失敗した描画先は 0 で、描き直せば描いた画素になる |
+| `a_target_whose_last_draw_was_refused_reads_zero` | 描いた描画先に、実際に積んだ描画の投入が `VK_ERROR_UNKNOWN` を返した後の写しは 0 で、描き直せば描いた画素になる |
 | `copies_run_in_order_with_other_transfers_and_dispatches` | クリア・写し・dispatch・コピーが記録した順に効き、次の投入の dispatch も写しの結果を読む |
 | `a_copied_buffer_can_feed_the_next_draw` | 写したバッファを次の投入の描画が頂点として読み、その後の写しの上書きは描画に効かない |
 | `rejected_copies_leave_the_encoder_unchanged` | 拒否の値と順。拒否は記録先を変えず、通った写しだけが投入される |
@@ -100,7 +101,8 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,native-
 | `resources_in_use_are_released_after_the_submission` | 門で止めた写しの描画先・写し先・中間のバッファの解放を、投入が終わるまで遅らせる。数え方 |
 | `dropping_the_device_releases_a_staging_buffer_in_use` | 中間のバッファを持ったままの device の破棄 |
 | `staging_buffers_count_toward_the_allocation_limit` | 確保の数の上限に当たれば `AllocationFailed` で、何も投入せず、作り終えた分も残さない |
-| `a_failed_queue_submit_marks_nothing` | 下位の投入の失敗は、使った番号も書いた番号も付けず、中間のバッファを残さない |
+| `a_failed_queue_submit_marks_nothing` | 下位の投入のメモリ不足の失敗は、使った番号も書いた番号も付けず、中間のバッファを残さない |
+| `a_lost_result_of_a_queued_copy_keeps_the_staging_buffer` | 実際に積んだ写しの投入が `VK_ERROR_DEVICE_LOST` を返したら、中間のバッファを持ち続け、描画先に使った番号を付ける |
 | `after_a_simulated_loss_a_copy_returns_device_lost` | 模擬のロストの後は、引数を照らす前に `DeviceLost` |
 
 描画の画素（[vulkan-render-submit.md](vulkan-render-submit.md) の投入の結果を、写しで読む）:

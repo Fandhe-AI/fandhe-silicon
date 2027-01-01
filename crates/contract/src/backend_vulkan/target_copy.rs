@@ -218,7 +218,8 @@ impl TargetCopies<'_> {
         Some(raw.buffer)
     }
 
-    /// 投入が通った後に、描画先へ番号を付け、中間のバッファを投入が終わるまで持つ列へ移す。投入と同じ錠の中で呼ぶ。
+    /// 番号を払い出した後に、描画先へ番号を付け、中間のバッファを投入が終わるまで持つ列へ移す。投入と同じ錠の中で呼ぶ。
+    /// 積まれていないと言えない失敗の投入でも呼ぶ。呼ばずに落とすと、中間のバッファがその場で破棄される。
     pub(super) fn commit(mut self, buffers: &mut Buffers, sequence: u64, state: &QueueState) {
         for id in &self.copied {
             buffers
@@ -350,7 +351,7 @@ impl VulkanDevice {
 
 /// 色の描画先 1 つに中身があるかと、全体を最後に書いた投入。
 ///
-/// 記録の時点では変えない。投入が通ったのと同じ錠の中で `written` を呼ぶので、記録した順ではなく投入した順で決まる。
+/// 記録の時点では変えない。投入の番号を払い出したのと同じ錠の中で `written` を呼ぶので、記録した順ではなく投入した順で決まる。
 pub(super) struct TargetContents {
     /// この描画先の面だけを登録した台帳。
     ledger: AttachmentContents,
@@ -408,7 +409,7 @@ impl TargetContents {
         self.written_by
     }
 
-    /// 描画先の全体を書く投入が通った後に呼ぶ。
+    /// 描画先の全体を書く投入の番号を払い出した後に呼ぶ。
     pub(super) fn written(&mut self, sequence: u64) {
         // 面は `new` が登録しているので、`plan` は失敗しない。
         if let Ok(planned) = self
@@ -1134,6 +1135,41 @@ mod device_tests {
         assert_image(&pixels(&d, &target.color, len), &expected, "drawn again");
     }
 
+    /// 実際に積んだ描画の投入がメモリ不足のほかの失敗を返したら、次の写しは 0 で埋め直し、前に描いた中身は残らない。もう一度
+    /// 描けば、描いた画素になる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_target_whose_last_draw_was_refused_reads_zero() {
+        let d = open();
+        let target = pair(&d, 64, 32, RGBA8);
+        let expected = painted_image(64, 32);
+        let len = expected.len() as u64;
+        paint(&d, &target);
+        assert_image(&pixels(&d, &target.color, len), &expected, "drawn");
+        let encoder = clear_pass(&d, &target, CLEAR.0);
+        let inject = |code: Option<vk::Result>| {
+            let mut table = d.injected_results.lock().expect("injected_results");
+            table.clear();
+            table.extend(code.map(|code| ("queue_submit_result", code)));
+        };
+        inject(Some(vk::Result::ERROR_UNKNOWN));
+        let refused = d.submit_render(encoder, &[]).err();
+        inject(None);
+        assert!(
+            matches!(
+                refused,
+                Some(ContractError::BackendFailure {
+                    op: "queue_submit",
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+        assert!(pixels(&d, &target.color, len) == vec![0; len as usize]);
+        paint(&d, &target);
+        assert_image(&pixels(&d, &target.color, len), &expected, "drawn again");
+    }
+
     /// 1 つの記録先の中で、クリア・写し・dispatch・コピーは記録した順に効く。
     #[test]
     #[ignore = "requires a Vulkan device"]
@@ -1417,6 +1453,32 @@ mod device_tests {
         let lost = attempt().err();
         let generation = d.current_generation();
         assert_eq!(lost, Some(ContractError::DeviceLost { generation }));
+    }
+
+    /// 実際に積んだ写しの投入が `VK_ERROR_DEVICE_LOST` を返したら、中間のバッファを破棄せずに持ち、描画先にも番号を付ける。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_lost_result_of_a_queued_copy_keeps_the_staging_buffer() {
+        let d = open();
+        let target = color(&d, 4, 2);
+        let dst = guarded(&d, 40);
+        let mut encoder = d.create_encoder();
+        assert_eq!(
+            d.copy_target_to_buffer(&mut encoder, &target, &dst, 1),
+            Ok(())
+        );
+        d.injected_results
+            .lock()
+            .expect("injected_results")
+            .insert("queue_submit_result", vk::Result::ERROR_DEVICE_LOST);
+        let lost = d.submit(encoder, &[]).err();
+        let generation = d.current_generation();
+        assert_eq!(lost, Some(ContractError::DeviceLost { generation }));
+        assert_eq!((staging(&d), issued(&d)), (1, 1));
+        let last = d.lock().targets.last_submission(target.__backend_id());
+        assert_eq!(last, Some(1));
+        d.release_finished();
+        assert_eq!(staging(&d), 1);
     }
 
     /// 模擬のロストの後は、引数を照らす前に `DeviceLost`。

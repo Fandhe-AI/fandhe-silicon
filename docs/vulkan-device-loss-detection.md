@@ -35,7 +35,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | その後の操作 | 模擬のロストの後と同じ（[vulkan-device-lost](vulkan-device-lost.md)）。`Result` を返す操作は `DeviceLost`、`poll`・`poll_ex` は `Lost` |
 | 移した後の `Device::destroy`・`Drop` | ロストの通知を重ねて呼ばない |
 
-試験のビルドだけ、`VulkanDevice` の差し込みの表（`injected_results`）に置いた結果コードを、`vkGetFenceStatus`（本物の結果が signaled のときだけ）・`vkQueueSubmit`（下位の API を呼ばずに）・`vkWaitForFences` の結果として扱い、同じ印の判定（`note_loss`）に通す。製品のビルドには無い。
+試験のビルドだけ、`VulkanDevice` の差し込みの表（`injected_results`）に置いた結果コードを、`vkGetFenceStatus`（本物の結果が signaled のときだけ）・`vkQueueSubmit`（下位の API を呼ばずに）・`vkWaitForFences` の結果として扱い、同じ印の判定（`note_loss`）に通す。`queue_submit_result` の名前で置いた結果コードは、実際に積んだ後の `vkQueueSubmit` の結果を置き換える（メモリ不足の 2 つは当てない）。製品のビルドには無い。
 
 device に触らない試験（`loss_detection_tests`）は次のとおり。
 
@@ -64,6 +64,8 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib loss_detec
 | `a_lost_fence_status_notifies_once_and_later_operations_are_lost` | `vkGetFenceStatus` に `VK_ERROR_DEVICE_LOST` | `poll_ex` が `Lost`、世代が進む。その後の `allocate`・`upload`・`download_blocking`・`submit`・`submit_many`・`wait_blocking` が進んだ世代の `DeviceLost`、`poll`・`poll_ex` が `Lost` で、2 回繰り返しても世代は変わらず、通知の列は `Unknown` の 1 件 |
 | `each_entry_point_that_observes_a_lost_fence_moves_the_device` | 同上。入口（`poll`・`poll_ex`・`wait_blocking(None)`・`wait_blocking(Some(5 秒))`・`allocate`・`upload`・`download_blocking`・`submit`・`submit_many`）ごとに新しい device | その入口の最初の呼び出しが、`poll`・`poll_ex` は `Lost`、ほかは呼んだ後の世代の `DeviceLost` を返す。世代が進み、通知の列は 1 件 |
 | `a_lost_queue_submit_moves_the_device` | `vkQueueSubmit` に `VK_ERROR_DEVICE_LOST`。`submit` と `submit_many` ごとに新しい device | 呼んだ後の世代の `DeviceLost`。世代が進み、番号を払い出さず、通知の列は 1 件 |
+| `a_lost_result_of_a_queued_submission_keeps_what_it_uses` | 門で止めたコピーを実際に積んだ後の `vkQueueSubmit` の結果を `VK_ERROR_DEVICE_LOST` に置き換える | 呼んだ後の世代の `DeviceLost`、世代が進み、通知の列は 1 件。番号を 1 つ使い、投入の資源を待避させ、コピーの元と先の `free` は保留のまま残る |
+| `an_unknown_result_of_a_queued_submission_keeps_the_buffers_until_it_completes` | 同上で `VK_ERROR_UNKNOWN` に置き換える | `BackendFailure { op: "queue_submit", .. }`。世代は変わらず通知は 0 件。コピーの先の `upload` は門を開けて fence が完了するまで `InvalidArgument`、その後は通る。次の投入の番号は 2。`wait_device` は返した失敗と同じ値 |
 | `a_lost_fence_wait_moves_the_device` | 門で止めた投入の `vkWaitForFences` に `VK_ERROR_DEVICE_LOST` | `wait_blocking(Some(5 秒))` が呼んだ後の世代の `DeviceLost`、続く `poll` が `Lost`。世代が進み、通知の列は 1 件 |
 | `results_that_are_not_a_loss_keep_the_device_usable` | `ERROR_OUT_OF_HOST_MEMORY`・`ERROR_OUT_OF_DEVICE_MEMORY`・`ERROR_UNKNOWN` を `vkQueueSubmit`・`vkGetFenceStatus`・`vkWaitForFences` の順に | `submit` が `BackendFailure { op: "queue_submit", .. }` で番号を払い出さない。`poll` が `Pending` で、差し込みを外した後の `wait_blocking(None)` が通る。門で止めた投入の `wait_blocking` が `BackendFailure { op: "wait_for_fences", .. }`、続く `poll` が `Lost`。世代は変わらず通知は 0 件で、続く確保・`upload`・投入の `wait_blocking(None)` が通る |
 | `destroying_or_dropping_after_a_detected_loss_does_not_notify_again` | `vkGetFenceStatus` に `VK_ERROR_DEVICE_LOST` | `poll` が `Lost` を返して通知の列が 1 件になった後、`Device::destroy` と `Drop` のどちらでも、通知の列は 1 件のまま |

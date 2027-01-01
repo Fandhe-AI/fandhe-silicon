@@ -725,7 +725,7 @@ impl RenderPipelineObjects {
         Ok(target(slot.set))
     }
 
-    /// 投入が通った後に、頂点バッファ `buffer` を持つセットへ投入の通し番号を足す。終わった番号は、投入の前の
+    /// 番号を払い出した後に、頂点バッファ `buffer` を持つセットへ投入の通し番号を足す。終わった番号は、投入の前の
     /// `take_target` が外す。
     pub(super) fn mark_submitted(&mut self, buffer: u64, sequence: u64) {
         for slot in &mut self.sets {

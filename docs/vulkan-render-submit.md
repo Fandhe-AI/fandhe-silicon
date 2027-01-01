@@ -30,6 +30,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - 7 行目から、使ったバッファ・描画先・記述子セットに使った投入の番号を足すまでは、バッファの表と投入済みの表の錠を続けて握る
 - 命令の順は、前のバリア、動的な描画の開始、viewport、scissor、深度の 3 つの状態、記録した順の描画、動的な描画の終了、後のバリア
+- `vkQueueSubmit` がメモリ不足のほかの失敗を返したときは、使ったものに番号を付けてから失敗を返す。色の描画先の前の中身は残らない（[vulkan-target-copy.md](vulkan-target-copy.md)）
 - 色は消去して残し、深度は消去して捨てる。viewport は高さを負にして、clip 空間の y の上向きを画像の上に合わせる
 - 前のバリアは、先の投入のコピーと compute の書き込みを頂点の段の読みに見せ、同じ描画先への先の投入の書き込みと写しを待つ。後のバリアは、色の描画先を写しの元の layout へ移し、後の投入のコピーと compute を頂点の段の読みの後に置く
 
@@ -59,7 +60,7 @@ device の要る試験（`backend_vulkan::render_submit::device_tests`。画素�
 | `submissions_to_one_target_complete_in_order` | 同じ描画先への続けての投入と、間に挟んだ頂点バッファの塗りつぶしが、全部完了する |
 | `finished_submissions_free_their_descriptor_sets` | 終わった投入のセットを使い回し、上限より多い頂点バッファを順に描ける |
 | `unfinished_submissions_count_toward_the_set_capacity` | 門で止めた投入の頂点バッファも上限に数え、終わった後の `draw` が回収して通る（feature `fault-injection`） |
-| `a_failed_queue_submit_marks_nothing` | 下位の投入の失敗は使用の番号も書いた番号も付けず、通し番号を飛ばさない。`VK_ERROR_DEVICE_LOST` は `DeviceLost` |
+| `a_failed_queue_submit_marks_nothing` | 下位の投入のメモリ不足の失敗は使用の番号も書いた番号も付けず、通し番号を飛ばさない（ほかの失敗は [vulkan-command-submit](vulkan-command-submit.md) の「今の値の補い（base eae6f9e4b）」）。`VK_ERROR_DEVICE_LOST` は `DeviceLost` |
 | `after_a_simulated_loss_submission_returns_device_lost` | 模擬のロストの後は `DeviceLost`（feature `fault-injection`） |
 
 製品のビルドの値は、`crates/contract/tests/backend_vulkan_render_pipeline.rs` の `submission_is_unsupported_outside_unit_tests` が見る。

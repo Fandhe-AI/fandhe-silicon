@@ -797,7 +797,7 @@ impl DescriptorSets {
         Ok(Some(set))
     }
 
-    /// 投入が通った後に、使ったセットへ投入の通し番号を付ける。
+    /// 番号を払い出した後に、使ったセットへ投入の通し番号を付ける。
     fn mark_submitted(&mut self, used: &[vk::DescriptorSet], sequence: u64) {
         for slot in &mut self.slots {
             if used.contains(&slot.set) {
@@ -947,7 +947,7 @@ impl PipelineTable {
         })
     }
 
-    /// 投入が通った後に、`taken` のセットへ投入の通し番号を付ける。
+    /// 番号を払い出した後に、`taken` のセットへ投入の通し番号を付ける。
     pub(super) fn mark_submitted(&mut self, taken: &TakenSets, sequence: u64) {
         for (id, used) in taken {
             if let Some(objects) = self.map.get_mut(id) {
