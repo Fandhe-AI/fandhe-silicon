@@ -14,6 +14,7 @@
 //! 門の行の形に特殊値の 13 ケースを置いた入力と、流して比べる枠は `gemm_special_inputs`（TASK-1014）。
 //! 行列積の性能の run の 1 セルの枠は `gemm_perf`（TASK-1065）。
 //! 長さの平方根に比例する許容で f32 の行列積を f64 の参照と比べる道具は `sqrt_len_compare`（TASK-88）。
+//! 描画の頂点と行列の入力は `draw_inputs`（TASK-164 の 2/6）。
 //! 比べ方の追加（後続の作業）は、このモジュール配下にファイルを足して `pub mod` で束ねる。
 
 pub mod binary16;
@@ -25,6 +26,7 @@ pub mod complex_reference;
 pub mod cpu_reference;
 #[cfg(feature = "graphics")]
 pub mod depth_stencil_reference;
+pub mod draw_inputs;
 pub mod fallback_compare;
 pub mod fallback_inputs;
 pub mod fallback_reference;
