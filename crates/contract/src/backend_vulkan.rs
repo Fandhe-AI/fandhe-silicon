@@ -5565,7 +5565,7 @@ impl VulkanDevice {
     }
 
     /// 解放を保留したもののうち、使った投入が全部終わったものを手放す。バッファは再利用の一覧へ回し、描画先と中間のバッファは解放する。
-    /// 両方の錠を握って呼ぶ。
+    /// 両方の錠を握って呼ぶ。feature `hot-reload` のビルドでは、毎回パイプラインの表の錠も取り、置き換え済みの中身も破棄する。
     fn retire_finished(&self, buffers: &mut Buffers, state: &QueueState) {
         #[cfg(feature = "hot-reload")]
         self.release_artifacts(&mut self.lock_pipelines(), &state.submissions);
@@ -5972,7 +5972,8 @@ impl VulkanDevice {
         call: &'static str,
     ) -> Result<u64, ContractError> {
         // 製品のビルドでは、dispatch のパイプラインの出どころを、走らせてよい一覧に照らす。
-        // dispatch の無い投入は、パイプラインの表の錠を取らない。
+        // dispatch の無い投入は、この関数の中ではパイプラインの表の錠を取らない（feature `hot-reload` のビルドでは、
+        // この前の `retire_finished` が、どの投入でも取る）。
         if !compute::PIPELINE_CREATION_ENABLED {
             let mut used = groups
                 .iter()
@@ -6023,7 +6024,8 @@ impl VulkanDevice {
         let resolve_dsts = query::check_submission_resolves(groups, &buffers.resolves)?;
         #[cfg(feature = "graphics")]
         let copies = self.prepare_target_copies(buffers, state, &mut jobs)?;
-        // コピーだけの投入は、`create_pipeline` が握る錠を待たない。
+        // コピーだけの投入は、ここでは `create_pipeline` が握る錠を待たない（feature `hot-reload` のビルドでは、
+        // この前の `retire_finished` が待つ）。
         let mut pipelines = jobs
             .iter()
             .flatten()

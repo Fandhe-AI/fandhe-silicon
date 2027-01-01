@@ -152,7 +152,8 @@ impl VulkanDevice {
 
     /// 使う記録先と投入の無くなった、置き換え済みの中身を破棄する。投入済みの表とパイプラインの表の錠を握って呼ぶ。
     ///
-    /// 呼ぶのは、投入済みの表を回収した後。device の `Drop` は呼ばない（投入の表を手放した後は、完了と答えられない）。
+    /// 呼ぶのは、投入済みの表を回収した後。device の `Drop` からは呼ばない。投入の表を手放した後は、
+    /// 終わっていない投入にも誤って `Complete` と答えるので、使用中の中身を破棄してしまう。
     pub(super) fn release_artifacts(
         &self,
         table: &mut PipelineTable,
@@ -360,10 +361,28 @@ mod device_tests {
         }
     }
 
+    /// 門が先に開いた回をやり直す上限。
+    const GATE_ATTEMPTS: usize = 5;
+
+    /// 門は期限が来ると自分で開く。`attempt` は、門で止めている間の数を確かめたら真、先に開いていたら偽を返す。
+    /// 上限まで 1 度も確かめられなければ失敗とする。
+    fn check_while_gated(attempt: impl FnMut() -> bool) {
+        assert!(
+            std::iter::repeat_with(attempt)
+                .take(GATE_ATTEMPTS)
+                .any(|checked| checked),
+            "the gate opened too early in every attempt"
+        );
+    }
+
     /// 門で止めた投入の間は古い中身を持ち、完了の後に破棄する。差し替えの前後の記録は、それぞれの中身で走る。
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn the_old_contents_stays_until_the_running_submission_completes() {
+        check_while_gated(run_while_gated);
+    }
+
+    fn run_while_gated() -> bool {
         let mut b = Bench::new();
         let mut encoder = b.d.create_encoder();
         b.record(&mut encoder, 0);
@@ -373,18 +392,18 @@ mod device_tests {
         b.gate(HookFault::ArmGate);
         let token = b.d.submit(encoder, &[]).expect("submit");
         let pending = b.pending();
-        // 門は期限が来ると自分で開く。先に開いていたら、走っている間の数は確かめられない。
+        // 数を読んだ後もまだ終わっていなければ、読んだ時も走っていた。
         let sequence = token.sequence;
-        if b.d.lock_submit().submissions.is_unfinished(sequence) {
+        let gated = b.d.lock_submit().submissions.is_unfinished(sequence);
+        if gated {
             assert_eq!(pending, Some(1));
-        } else {
-            eprintln!("the gate opened too early: the count while running was not checked");
         }
         b.gate(HookFault::OpenGate);
         assert_eq!(b.d.wait_blocking(token, None), Ok(()));
         assert_eq!(b.pending(), Some(0));
         assert_eq!(read(&b.d, &b.dst[0]), ramp(11, LEN as usize));
         assert_eq!(read(&b.d, &b.dst[1]), [0; LEN as usize]);
+        gated
     }
 
     /// 付け替えの後に失敗した投入の中身は、後の投入が完了しても device の破棄まで残る。番号は進まない。
@@ -432,6 +451,10 @@ mod device_tests {
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn a_held_submission_keeps_the_contents_until_its_fence_completes() {
+        check_while_gated(hold_while_gated);
+    }
+
+    fn hold_while_gated() -> bool {
         let mut b = Bench::new();
         let mut encoder = b.d.create_encoder();
         b.record(&mut encoder, 0);
@@ -442,10 +465,9 @@ mod device_tests {
         b.clear_injected();
         let held = |b: &Bench| !b.d.lock_submit().submissions.held.is_empty();
         let pending = b.pending();
-        if held(&b) {
+        let gated = held(&b);
+        if gated {
             assert_eq!(pending, Some(1));
-        } else {
-            eprintln!("the gate opened too early: the count while held was not checked");
         }
         b.gate(HookFault::OpenGate);
         // 同じ queue の後の投入が完了すれば、待避した投入も終わっている。
@@ -453,6 +475,7 @@ mod device_tests {
         assert_eq!(b.pending(), Some(0));
         assert!(!held(&b));
         assert!(!b.d.lock_pipelines().has_unconfirmed());
+        gated
     }
 
     /// 使う側の無い中身は差し替えの中で破棄し、捨てた記録先の分は次の差し替えで破棄する。

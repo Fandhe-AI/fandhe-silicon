@@ -89,7 +89,7 @@ Vulkan の生成の門は `create_pipeline` と同じ `PIPELINE_CREATION_ENABLED
 | `vkQueueSubmit` のほかの失敗 | 使い切る | 結ぶ。資源が `held` にある間は使用中 | その投入自身の fence の完了を確かめた後の回収。確かめられなければ device の `Drop` |
 | 成功し、fence が完了 | 使う | 結ぶ | 完了を確かめた後の回収 |
 | 成功し、fence の状態の取得が `VK_ERROR_DEVICE_LOST` | 使う | 結ぶ。終わったと数えない | device の `Drop` |
-| `wait_blocking` の待ちの失敗 | 使う | 結んだまま。資源が `held` にある間は使用中 | その投入自身の fence の完了を確かめた後の回収 |
+| `wait_blocking` の待ちの失敗 | 使う | 結んだまま。資源が `held` にある間は使用中 | その投入自身の fence の完了を確かめた後の回収。確かめられなければ device の `Drop` |
 
 投入済みの表が空でも、台帳に完了の分からない投入が残っていれば、device の `Drop` は queue の仕事を待ってから全部の成果物を破棄する。
 待てなければ、台帳ごと破棄せずに手放す。

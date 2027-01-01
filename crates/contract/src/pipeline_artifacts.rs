@@ -174,6 +174,18 @@ impl<A> ArtifactUses<A> {
     }
 }
 
+#[cfg(test)]
+impl<A> ArtifactUses<A> {
+    /// 台帳が持つ成果物の数。台帳が振る番号を 1 から順に引いて数えるので、どのパイプラインからも引けない物も数える。
+    ///
+    /// 引くのは 1024 番まで。そこまで使う試験は、数え落とす前にここで落ちる。
+    pub(crate) fn held(&self) -> usize {
+        let numbers = artifact_numbers::<1024>();
+        assert!(self.get(numbers[1023]).is_none(), "too many artifacts");
+        numbers.iter().filter(|n| self.get(**n).is_some()).count()
+    }
+}
+
 /// もう投入されない記録先の識別子の控え。錠は葉で、持つ間にほかの錠を取らない。
 ///
 /// 投入せずに落ちた記録先の後始末と [`ClaimedEncoders`] が足し、取り出した側が [`ArtifactUses::settle`] へ渡す。

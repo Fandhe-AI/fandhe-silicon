@@ -612,9 +612,13 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 
     fn destroy_descriptor_set_layout(&self, set_layout: vk::DescriptorSetLayout) {
-        // SAFETY: `set_layout` は同じ device が作った値で、1 回だけ渡す。渡すのは、どの投入にも渡していない値か、表が
-        // 「使う投入は残っていない」と確かめて返した値だけ（`release_all` は `leak` のときは渡さず、差し替えた後の物は、使った
-        // 投入の全部の fence の完了を確かめた後にだけ渡す）。`Native` が device を破棄する前に呼ぶ。
+        // SAFETY: `set_layout` は同じ device が作った値で、1 回だけ渡す。渡すのは、次のどれかで、`Native` が
+        // device を破棄する前に呼ぶ。
+        // - どの投入にも渡していない値（作成の途中の失敗と、表に入れなかった物）。
+        // - 動作中の回収（`release_finished`）が返した、置き換え済みの物。使った投入の全部の fence の完了を確かめた後に渡す。
+        // - device の `Drop`（`release_all`）が渡す、compute と描画の残りの全部。fence の完了を確かめていない投入が使った物も
+        //   含む。渡すのは `vkDeviceWaitIdle` の戻り値が成功か `ERROR_DEVICE_LOST` のときで、ほかの失敗が続けば
+        //   渡さない（`leak`）。待たないのは、残る投入が無いとき（全部の fence が、完了か `ERROR_DEVICE_LOST` を返した後）だけ。
         unsafe { self.device.destroy_descriptor_set_layout(set_layout, None) }
     }
 
@@ -635,8 +639,8 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 
     fn destroy_pipeline_layout(&self, layout: vk::PipelineLayout) {
-        // SAFETY: `layout` は同じ device が作った値で、1 回だけ渡す。渡すのは、`destroy_descriptor_set_layout` と同じく、
-        // どの投入にも渡していない値か、使う投入が残っていないと表が確かめた値だけ。`Native` が device を破棄する前に呼ぶ。
+        // SAFETY: `layout` は同じ device が作った値で、1 回だけ渡す。渡してよい根拠は、同じ中身の set layout と同じ
+        // （`destroy_descriptor_set_layout` の 3 つの場合）。`Native` が device を破棄する前に呼ぶ。
         unsafe { self.device.destroy_pipeline_layout(layout, None) }
     }
 
@@ -672,8 +676,8 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 
     fn destroy_pipeline(&self, pipeline: vk::Pipeline) {
-        // SAFETY: `pipeline` は同じ device が作った値で、1 回だけ渡す。渡すのは、`destroy_descriptor_set_layout` と同じく、
-        // どの投入にも渡していない値か、使う投入が残っていないと表が確かめた値だけ。`Native` が device を破棄する前に呼ぶ。
+        // SAFETY: `pipeline` は同じ device が作った値で、1 回だけ渡す。渡してよい根拠は、同じ中身の set layout と同じ
+        // （`destroy_descriptor_set_layout` の 3 つの場合）。`Native` が device を破棄する前に呼ぶ。
         unsafe { self.device.destroy_pipeline(pipeline, None) }
     }
 
@@ -692,8 +696,8 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 
     fn destroy_descriptor_pool(&self, pool: vk::DescriptorPool) {
-        // SAFETY: `pool` は同じ device が作った値で、1 回だけ渡す。渡すのは、`destroy_descriptor_set_layout` と同じく、
-        // どの投入にも渡していない値か、この pool のセットを使う投入が残っていないと表が確かめた値だけ。表の物は、表の錠を
+        // SAFETY: `pool` は同じ device が作った値で、1 回だけ渡す。渡してよい根拠は、同じ中身の set layout と同じ
+        // （`destroy_descriptor_set_layout` の 3 つの場合）で、この pool のセットを使う投入も同じ投入。表の物は、表の錠を
         // 握る間か、`&mut` で表を持つ `Drop` の中で渡すので、確保と重ならない。`Native` が device を破棄する前に呼ぶ。
         unsafe { self.device.destroy_descriptor_pool(pool, None) }
     }
@@ -1012,11 +1016,10 @@ impl PipelineTable {
         self.map.release_all(!leak)
     }
 
-    /// 記録先 `encoder` が鍵 `key` の中身を使うと覚える。`id` のいまの中身が `key` でなければ偽。
+    /// 記録先 `encoder` が鍵 `key` の中身を使うと覚える。`id` のいまの中身が `key` でなければ、何も覚えずに偽。
     pub(super) fn record(&mut self, encoder: u64, id: u64, key: RunKey) -> bool {
-        self.map
-            .record(encoder, id)
-            .is_some_and(|(recorded, _)| recorded == key)
+        self.current(id).is_some_and(|(current, _)| current == key)
+            && self.map.record(encoder, id).is_some()
     }
 
     /// 記録先 `encoders` が使う中身を、1 回の投入の分に付け替える。`vkQueueSubmit` より前に呼ぶ。
@@ -1168,7 +1171,7 @@ pub(super) fn create_objects(
     }
 }
 
-/// 1 件の中身を破棄する。渡すのは、どの投入にも渡していない物か、使う投入が残っていないと確かめた物だけ。
+/// 1 件の中身を破棄する。渡してよい物は、`destroy_descriptor_set_layout` の SAFETY の 3 つの場合だけ。
 pub(super) fn destroy_objects(calls: &impl PipelineCalls, objects: PipelineObjects) {
     calls.destroy_descriptor_pool(objects.pool);
     calls.destroy_pipeline(objects.pipeline);
@@ -1426,11 +1429,12 @@ impl ComputeOps for VulkanDevice {
 
 #[cfg(test)]
 impl PipelineTable {
-    /// いまの中身を引ける compute のパイプラインの数。
+    /// compute の表が持つ中身の数。識別子から引けるかによらず、置き換えられて残る物も数える。
     fn len(&self) -> usize {
-        (1..=self.last_id.min(1 << 10))
-            .filter(|&id| self.current(id).is_some())
-            .count()
+        #[cfg(feature = "hot-reload")]
+        return self.map.held();
+        #[cfg(not(feature = "hot-reload"))]
+        return self.map.len();
     }
 }
 
@@ -2669,7 +2673,12 @@ pub(super) mod tests {
             let new = replace(&calls, &mut table);
             assert!(!table.record(5, 1, old));
             assert!(!table.record(5, 2, new));
-            assert!(table.record(5, 1, new));
+            // 断った記録先は、古い中身も、いまの中身も使う側に数えない。
+            let last = replace(&calls, &mut table);
+            table.release_finished(&calls, Vec::new(), |_| panic!("no submission"));
+            assert_eq!(calls.take(), [destroyed(1), destroyed(6)].concat());
+            assert_eq!((table.pending(), table.len()), (0, 1));
+            assert!(table.record(5, 1, last));
         }
 
         /// 使う側の無い中身は次の回収で、決まった順に 1 回だけ破棄する。いまの中身は破棄しない。
