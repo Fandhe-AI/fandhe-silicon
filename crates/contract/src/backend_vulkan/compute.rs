@@ -2566,11 +2566,96 @@ pub(super) mod tests {
 
     /// 差し替えた中身の、セット・付け替え・破棄を、偽の資源で見る試験（TASK-1773 のポインタ）。
     #[cfg(feature = "hot-reload")]
-    mod replacement {
+    pub(in super::super) mod replacement {
         use CompletionStateEx::{Complete, Lost, Pending, RuntimeError, Unknown};
 
         use super::super::super::pipeline_replace::Unplaced;
         use super::*;
+
+        /// `INCREMENT_WORDS` の id の上限を、使っている id より小さくした語の列。SPIR-V の決まりに外れる。
+        const SMALL_BOUND_WORDS: [u32; INCREMENT_WORDS.len()] = {
+            let mut words = INCREMENT_WORDS;
+            assert!(words[3] > 1, "the id bound");
+            words[3] = 1;
+            words
+        };
+
+        /// `ADMITTED_WORDS` の `OpReturn` を `OpNop` にした語の列。終わりの命令の無いブロックが残り、SPIR-V の決まりに外れる。
+        const UNTERMINATED_WORDS: [u32; ADMITTED_WORDS.len()] = {
+            let mut words = ADMITTED_WORDS;
+            assert!(words[32] == 0x0001_00FD, "OpReturn");
+            words[32] = 0x0001_0000;
+            words
+        };
+
+        /// 正しくない SPIR-V の入力。どれも生成の門が止めると確かめてから返すので、下位の API へ届かない。
+        pub(in super::super::super) fn refused_inputs() -> [PipelineInput<'static>; 3] {
+            [
+                (&SMALL_BOUND_WORDS[..], "main"),
+                (&UNTERMINATED_WORDS, "k"),
+                (&[0; 4], "main"),
+            ]
+            .map(|(words, entry_point)| {
+                let name = CString::new(entry_point).expect("no NUL");
+                for slots in [&[][..], &[0, 1], &[0, 1, 2, 3]] {
+                    assert!(
+                        gate_admits(true, words, &name, slots).is_none(),
+                        "{entry_point}"
+                    );
+                }
+                PipelineInput::SpirV { words, entry_point }
+            })
+        }
+
+        /// 差し替えの本体と同じ順（計画、門、作成、表への受け渡し）を、偽の資源で通す。
+        fn replace_through_the_gate(
+            calls: &Recorder,
+            table: &mut PipelineTable,
+            input: &PipelineInput<'_>,
+        ) -> Result<(), ContractError> {
+            let (_, slots, _) = table.dispatch_info(1).expect("registered");
+            let plan = plan_pipeline(input, &BindingLayout::new(slots), count_limit(8), true)?;
+            let kernel = gate_admits(true, plan.words, &plan.entry_point, &plan.bindings)
+                .ok_or_else(|| super::super::super::unsupported(OP))?;
+            let objects = create_objects(calls, &plan, &kernel.facts, PipelineOrigin::Caller)
+                .map_err(|(call, result)| pipeline_failure(call, result, 1))?;
+            Unplaced::new(calls, objects).place(table, OP, 1)
+        }
+
+        /// 正しくない SPIR-V は門が断り、下位を 1 回も呼ばず、表も、記録先が使う中身も変えない。
+        #[test]
+        fn an_invalid_spirv_is_refused_before_any_call_and_changes_nothing() {
+            let (calls, mut table) = bench();
+            let key = key_of(&table, 1);
+            assert!(table.record(5, 1, key));
+            for input in refused_inputs() {
+                assert_eq!(
+                    replace_through_the_gate(&calls, &mut table, &input),
+                    Err(super::super::super::unsupported("create_pipeline"))
+                );
+                assert_eq!(calls.take(), []);
+                assert_eq!((table.len(), table.last_id, table.pending()), (1, 1, 0));
+                assert_eq!(key_of(&table, 1), key);
+            }
+            // 同じ道で、門の表にある語の列は替わる。
+            let admitted = PipelineInput::SpirV {
+                words: &INCREMENT_WORDS,
+                entry_point: "main",
+            };
+            assert_eq!(
+                replace_through_the_gate(&calls, &mut table, &admitted),
+                Ok(())
+            );
+            assert_eq!(
+                calls.take(),
+                SUCCESS_EVENTS.map(|event| match event {
+                    Event::Destroy(kind, _) => Event::Destroy(kind, 6),
+                    create => create,
+                })
+            );
+            assert_ne!(key_of(&table, 1), key);
+            assert_eq!((table.len(), table.pending()), (2, 1));
+        }
 
         /// `register` が入れた中身と同じ形の、別の中身。
         fn made(calls: &Recorder) -> PipelineObjects {
@@ -3168,6 +3253,15 @@ pub(super) mod dispatch_device_tests {
         }
     }
 
+    /// `scale_add` の入力。
+    #[cfg(feature = "hot-reload")]
+    pub(in super::super) fn scale_add_input() -> PipelineInput<'static> {
+        PipelineInput::SpirV {
+            words: &SCALE_ADD_WORDS,
+            entry_point: "main",
+        }
+    }
+
     /// 何も書かないカーネルの入力。`LocalSize` は `increment` と同じ。
     #[cfg(feature = "hot-reload")]
     pub(in super::super) fn no_op_input() -> PipelineInput<'static> {
@@ -3213,7 +3307,7 @@ pub(super) mod dispatch_device_tests {
         (0..len as u32).map(|i| first.wrapping_add(i)).collect()
     }
 
-    fn scaled(values: &[u32], mul: u32, add: u32) -> Vec<u32> {
+    pub(in super::super) fn scaled(values: &[u32], mul: u32, add: u32) -> Vec<u32> {
         values
             .iter()
             .map(|v| v.wrapping_mul(mul).wrapping_add(add))
@@ -3221,7 +3315,7 @@ pub(super) mod dispatch_device_tests {
     }
 
     /// `(slot, バッファ, offset)` を束縛して `dispatch_ex` を呼ぶ。共有メモリは空。
-    fn record(
+    pub(in super::super) fn record(
         d: &VulkanDevice,
         encoder: &mut CommandEncoder,
         pipeline: &PipelineHandle,
@@ -3294,7 +3388,7 @@ pub(super) mod dispatch_device_tests {
         )
     }
 
-    fn wait(d: &VulkanDevice, token: SubmitToken) {
+    pub(in super::super) fn wait(d: &VulkanDevice, token: SubmitToken) {
         assert_eq!(
             d.wait_blocking(token, Some(Duration::from_secs(10))),
             Ok(())
