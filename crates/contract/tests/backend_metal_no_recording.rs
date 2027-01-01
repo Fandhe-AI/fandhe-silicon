@@ -1223,7 +1223,9 @@ fn backend_metal_wgsl_translation_follows_the_selection() {
         "PipelineInput::Wgsl{source,entry_point,}=>Some((source,entry_point,WgslOptions::new())),\
             PipelineInput::WgslWithOptions{source,entry_point,options,}=>Some((source,entry_point,options)),_=>None,",
         "letmsl=translate(&validated,bounds_checks).map_err(rejected)?;",
-        "letentry_name=match&wgsl{Some(wgsl)=>wgsl.entry_point.clone(),None=>function.name().to_string(),};",
+        "fnentry_name_of(function:&ProtocolObject<dynMTLFunction>,wgsl:Option<&WgslDispatch>,)->String{\
+            matchwgsl{Some(wgsl)=>wgsl.entry_point.clone(),None=>function.name().to_string(),}}",
+        "letentry_name=Self::entry_name_of(function,wgsl.as_ref());",
         "pipelines.entry_names.insert(id,entry_name);",
         // device の要る試験の、範囲の検査なしの投入は、選択つきの入力で作る。
         "letchecks=ShaderRuntimeChecks::checked().with_bounds_checks(false);\
@@ -1286,8 +1288,12 @@ fn backend_metal_wgsl_passes_only_the_used_slots() {
 fn backend_metal_wgsl_dispatch_check_runs_before_the_recording() {
     let code = compact_code();
     for line in [
-        "self.register_pipeline_entry(state,&function,layout,origin,wgsl,validated)",
-        "self.register_pipeline(state,&function,layout,wgsl,validated)",
+        "self.build_pipeline(input,layout,state_of,|state,function,wgsl|{\
+            self.register_pipeline_entry(state,function,layout,origin,wgsl,validated)})",
+        "letstate=state_of(&function)?;place(state,&function,wgsl)",
+        "self.build_pipeline_checked(input,layout,declared,reflect,|state,function,wgsl|{\
+            self.register_pipeline(state,function,layout,wgsl,validated)},)",
+        "&reflection_without_lengths(reflection,wgsl.as_ref()),)?;place(state,&function,wgsl)",
         "self.register_pipeline_requiring(state,&function,layout,merged,wgsl)",
         "self.register_pipeline_entry(state,function,layout,PipelineOrigin::Caller,wgsl,validated,)",
         "self.register_pipeline_entry(state,function,layout,PipelineOrigin::Caller,wgsl,false,)",

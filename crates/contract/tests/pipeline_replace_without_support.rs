@@ -1,13 +1,9 @@
-//! パイプラインの中身の差し替えの、公開の口から見た断り（TASK-1771 のポインタ）。
+//! パイプラインの中身の差し替えを持たない背後実装の、公開の口から見た断り（TASK-1771 のポインタ）。
 //!
 //! 公開の口だけで確かめる。どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
 #![cfg(all(
     feature = "hot-reload",
-    any(
-        all(feature = "backend-metal", target_os = "macos"),
-        feature = "backend-vulkan",
-        feature = "backend-cuda"
-    ),
+    any(feature = "backend-vulkan", feature = "backend-cuda"),
     not(target_arch = "wasm32")
 ))]
 
@@ -46,15 +42,6 @@ fn the_replacement_is_refused<P: DeviceProvider>(backend: BackendKind) {
     assert_eq!(pipeline.__backend_id(), 1);
     assert_eq!(pipeline.__backend_device_id(), 0);
     assert_eq!(compute.pending_pipeline_release_count(), None);
-}
-
-#[cfg(all(feature = "backend-metal", target_os = "macos"))]
-#[test]
-#[ignore = "requires a Metal device"]
-fn metal_refuses_the_replacement() {
-    the_replacement_is_refused::<fandhe_silicon_contract::backend_metal::MetalDeviceProvider>(
-        BackendKind::Metal,
-    );
 }
 
 #[cfg(feature = "backend-vulkan")]

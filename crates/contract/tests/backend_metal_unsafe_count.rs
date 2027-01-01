@@ -54,6 +54,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/pipeline_replace.rs",
+        source: include_str!("../src/backend_metal/imp/pipeline_replace.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/pipeline_validation.rs",
         source: include_str!("../src/backend_metal/imp/pipeline_validation.rs"),
         expected: UnsafeCounts {

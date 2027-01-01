@@ -29,13 +29,11 @@ impl<A> ArtifactUses<A> {
     }
 
     /// `pipeline` の中身を置き換える。登録が無いか、番号が尽きていれば `artifact` をそのまま返す。
-    #[cfg(test)]
     pub(super) fn replace(&mut self, pipeline: u64, artifact: A) -> Result<ArtifactNumber, A> {
         self.ledger.replace(pipeline, artifact)
     }
 
     /// 置き換えられ、まだ破棄していない成果物の数。
-    #[cfg(test)]
     pub(super) fn pending(&self) -> u64 {
         self.ledger.pending()
     }
@@ -44,6 +42,11 @@ impl<A> ArtifactUses<A> {
     pub(super) fn record(&mut self, encoder: u64, pipeline: u64) -> Option<(ArtifactNumber, &A)> {
         let number = self.ledger.record(encoder, pipeline)?;
         Some((number, self.ledger.get(number)?))
+    }
+
+    /// 台帳の `current` と `get` を続けて呼ぶ。使う側には数えない。
+    pub(super) fn current(&self, pipeline: u64) -> Option<&A> {
+        self.ledger.get(self.ledger.current(pipeline)?)
     }
 
     /// 番号の成果物。台帳の `get` と同じ。

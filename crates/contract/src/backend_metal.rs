@@ -963,7 +963,8 @@ const RENDER_EXECUTION_ENABLED: bool = cfg!(test);
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const TARGET_COPY_ENABLED: bool = cfg!(test);
 
-/// compute のパイプラインの中身の出どころ。作る口が device の表に 1 つずつ書き、書いた後は変えない。
+/// compute のパイプラインの中身の出どころ。作る口が device の表に 1 つずつ書く。
+/// 書き換えるのは `Pipelines::swap`（feature `hot-reload`）だけ。
 ///
 /// 公開の引数からは選べない。種類を足すときは、その種類を作る口を足す変更で一緒に足す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -974,6 +975,18 @@ enum PipelineOrigin {
     Bundled,
     /// 公開の作る口に渡された入力。
     Caller,
+}
+
+/// `replace_pipeline_with` が、作る前に出どころを照らす。`Caller` だけを通し、`Bundled` は `InvalidArgument`。
+#[cfg(feature = "hot-reload")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_replaceable(current: PipelineOrigin) -> Result<(), ContractError> {
+    match current {
+        PipelineOrigin::Caller => Ok(()),
+        PipelineOrigin::Bundled => Err(ContractError::InvalidArgument(
+            "a bundled pipeline cannot be replaced".into(),
+        )),
+    }
 }
 
 /// 製品のビルドで、投入の時に走らせてよい出どころの一覧。空なので、どの出どころも走らせない。
@@ -11310,7 +11323,7 @@ fn check_validation_read_back(op: &'static str, read: isize) -> Result<(), Contr
 /// 名前は記録先と問合せの組に付けられるので、`CUSTOM_PORT_AVAILABLE` と同じ値を返す。捕捉の値にも、名前を渡さない印にもよらない。
 /// 投入の捕捉の 2 つは、操作が `capture_unsupported` を返すので非対応。
 /// パイプラインの検証の指定は `metal_pipeline_validation_query` の値。
-/// パイプラインの中身の差し替えの鍵（feature `hot-reload`）は、捕捉の値によらず非対応。
+/// パイプラインの中身の差し替えの鍵（feature `hot-reload`）も `CUSTOM_PORT_AVAILABLE`。投入の門（`DISPATCH_EXECUTION_ENABLED`）の値は、この答えに入らない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_debug_query(
     snapshot: Option<&MetalCapabilitySnapshot>,
@@ -11318,11 +11331,7 @@ fn metal_debug_query(
 ) -> Option<CapabilityQuery> {
     #[cfg(feature = "hot-reload")]
     if feature == fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE {
-        return Some(CapabilityQuery {
-            level: CapabilityLevel::Unsupported,
-            unsupported_reason: Some(UnsupportedReason::NotSupported),
-            evidence: None,
-        });
+        return Some(CUSTOM_PORT_AVAILABLE);
     }
     if feature == LABEL_DELIVERY {
         Some(CUSTOM_PORT_AVAILABLE)
@@ -26296,9 +26305,34 @@ mod imp {
         /// `Pipelines::map` の項目と同じ値。
         entry: ComputeEntry,
         origin: PipelineOrigin,
-        /// 検証を有効にして作ったか。
         #[cfg(feature = "shader-validation")]
         validated: bool,
+    }
+
+    #[cfg(feature = "hot-reload")]
+    impl PipelineArtifact {
+        /// `validated` は検証を有効にして作ったか。検証を指定できないビルドでは読まない。
+        fn new(entry: ComputeEntry, origin: PipelineOrigin, validated: bool) -> Self {
+            #[cfg(not(feature = "shader-validation"))]
+            let _ = validated;
+            Self {
+                entry,
+                origin,
+                #[cfg(feature = "shader-validation")]
+                validated,
+            }
+        }
+
+        fn is_validated(&self) -> bool {
+            #[cfg(feature = "shader-validation")]
+            {
+                self.validated
+            }
+            #[cfg(not(feature = "shader-validation"))]
+            {
+                false
+            }
+        }
     }
 
     /// 番号（`DispatchRecord::run_key`）から引く読み手。`None` の記録は、投入が `InvalidArgument` か `Unsupported` で断る。
@@ -26323,7 +26357,7 @@ mod imp {
         fn is_validated(&self, key: RunKey) -> bool {
             self.artifacts
                 .get(key)
-                .is_some_and(|artifact| artifact.validated)
+                .is_some_and(PipelineArtifact::is_validated)
         }
     }
 
@@ -31946,6 +31980,29 @@ mod imp {
                 ContractError,
             >,
         ) -> Result<PipelineHandle, ContractError> {
+            self.build_pipeline(input, layout, state_of, |state, function, wgsl| {
+                self.register_pipeline_entry(state, function, layout, origin, wgsl, validated)
+            })
+        }
+
+        /// パイプライン状態を作って `place` に渡す。作成と中身の差し替えが分け合い、`place` が表に置く。
+        /// `place` は、どの錠も持たずに 1 回だけ呼ぶ。作るまでの失敗では呼ばない。
+        fn build_pipeline<T>(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            state_of: impl FnOnce(
+                &ProtocolObject<dyn MTLFunction>,
+            ) -> Result<
+                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                ContractError,
+            >,
+            place: impl FnOnce(
+                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                &ProtocolObject<dyn MTLFunction>,
+                Option<WgslDispatch>,
+            ) -> Result<T, ContractError>,
+        ) -> Result<T, ContractError> {
             self.check_not_lost()?;
             with_msl_input(
                 self.wgsl_translator(input.kind()),
@@ -31956,9 +32013,20 @@ mod imp {
                 |input, wgsl| {
                     let function = self.compile_function(input, layout)?;
                     let state = state_of(&function)?;
-                    self.register_pipeline_entry(state, &function, layout, origin, wgsl, validated)
+                    place(state, &function, wgsl)
                 },
             )
+        }
+
+        /// 作った入口の名前。WGSL から作ったものは WGSL の名前、ほかは関数の名前。
+        fn entry_name_of(
+            function: &ProtocolObject<dyn MTLFunction>,
+            wgsl: Option<&WgslDispatch>,
+        ) -> String {
+            match wgsl {
+                Some(wgsl) => wgsl.entry_point.clone(),
+                None => function.name().to_string(),
+            }
         }
 
         /// パイプライン状態を表に置き、要求の無い handle を返す。入口の名前（WGSL から作ったものは WGSL の名前、ほかは関数の名前）と出どころも別の表へ同時に置く。
@@ -31974,12 +32042,9 @@ mod imp {
             wgsl: Option<WgslDispatch>,
             validated: bool,
         ) -> Result<PipelineHandle, ContractError> {
-            #[cfg(not(all(feature = "hot-reload", feature = "shader-validation")))]
+            #[cfg(not(feature = "hot-reload"))]
             let _ = validated;
-            let entry_name = match &wgsl {
-                Some(wgsl) => wgsl.entry_point.clone(),
-                None => function.name().to_string(),
-            };
+            let entry_name = Self::entry_name_of(function, wgsl.as_ref());
             let mut pipelines = self.lock_pipelines();
             let id =
                 take_next(&pipelines.next_id).ok_or_else(|| ContractError::BackendFailure {
@@ -31991,15 +32056,7 @@ mod imp {
             #[cfg(feature = "hot-reload")]
             pipelines
                 .artifacts
-                .insert(
-                    id,
-                    PipelineArtifact {
-                        entry: entry.clone(),
-                        origin,
-                        #[cfg(feature = "shader-validation")]
-                        validated,
-                    },
-                )
+                .insert(id, PipelineArtifact::new(entry.clone(), origin, validated))
                 .map_err(|_| ContractError::BackendFailure {
                     op: "create_pipeline",
                     backend: BACKEND,
@@ -32028,6 +32085,38 @@ mod imp {
                 ContractError,
             >,
         ) -> Result<PipelineHandle, ContractError> {
+            self.build_pipeline_checked(
+                input,
+                layout,
+                declared,
+                reflect,
+                |state, function, wgsl| {
+                    self.register_pipeline(state, function, layout, wgsl, validated)
+                },
+            )
+        }
+
+        /// `build_pipeline` に、`create_pipeline_checked` と同じ宣言の照らしを足す。
+        fn build_pipeline_checked<T>(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            declared: &[OperandSpec<'_>],
+            reflect: impl FnOnce(
+                &ProtocolObject<dyn MTLFunction>,
+            ) -> Result<
+                (
+                    Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                    PipelineReflection,
+                ),
+                ContractError,
+            >,
+            place: impl FnOnce(
+                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                &ProtocolObject<dyn MTLFunction>,
+                Option<WgslDispatch>,
+            ) -> Result<T, ContractError>,
+        ) -> Result<T, ContractError> {
             self.check_not_lost()?;
             check_unique_slots(&layout.slots)?;
             validate_declared_operands(declared, layout)?;
@@ -32045,7 +32134,7 @@ mod imp {
                         &declared_for_kernel(declared, wgsl.as_ref()),
                         &reflection_without_lengths(reflection, wgsl.as_ref()),
                     )?;
-                    self.register_pipeline(state, &function, layout, wgsl, validated)
+                    place(state, &function, wgsl)
                 },
             )
         }
@@ -32602,31 +32691,37 @@ mod imp {
             self.create_pipeline_checked(input, layout, declared)
         }
 
-        /// 差し替えは持たない。ロストの照らしの後、引数を読まずに `Unsupported` を返す。表も handle も変えない。
+        /// パイプラインの中身を、`input` から作る物に差し替える。番号・device・要求の列は変わらない。
+        ///
+        /// 順は、ロスト、別の device の handle（`DeviceMismatch`）、表に無い handle と同梱のカーネル（`InvalidArgument`）、
+        /// handle の能力の要求、`create_pipeline` と同じ照らしとコンパイル、ロスト、入れ替え。
+        /// 配置と検証の指定は、表にある物を使う。拒否では表を変えない。
+        ///
+        /// 記録済みの dispatch は、`record_dispatch` が覚えた番号の中身を使う。戻る前に `release_artifacts` を呼ぶ。
         #[cfg(feature = "hot-reload")]
         fn replace_pipeline(
             &self,
-            _: &mut PipelineHandle,
-            _: PipelineInput<'_>,
+            pipeline: &mut PipelineHandle,
+            input: PipelineInput<'_>,
         ) -> Result<(), ContractError> {
-            crate::no_pipeline_replace::refuse_pipeline_replace(BACKEND, "replace_pipeline", || {
-                self.check_not_lost()
-            })
+            self.replace_pipeline_with("replace_pipeline", pipeline, input, None)
         }
 
-        /// 返しは `replace_pipeline` と同じ。宣言も照らさない。
+        /// `replace_pipeline` に、`create_pipeline_checked` と同じ宣言の照らしを足す。照らす配置は、作ったときの物。
         #[cfg(feature = "hot-reload")]
         fn replace_pipeline_checked(
             &self,
-            _: &mut PipelineHandle,
-            _: PipelineInput<'_>,
-            _: &[OperandSpec<'_>],
+            pipeline: &mut PipelineHandle,
+            input: PipelineInput<'_>,
+            declared: &[OperandSpec<'_>],
         ) -> Result<(), ContractError> {
-            crate::no_pipeline_replace::refuse_pipeline_replace(
-                BACKEND,
-                "replace_pipeline_checked",
-                || self.check_not_lost(),
-            )
+            self.replace_pipeline_with("replace_pipeline_checked", pipeline, input, Some(declared))
+        }
+
+        /// 台帳の `pending`。回収（`release_artifacts`）は呼ばない。
+        #[cfg(feature = "hot-reload")]
+        fn pending_pipeline_release_count(&self) -> Option<u64> {
+            Some(self.lock_pipelines().artifacts.pending())
         }
     }
 
@@ -36415,6 +36510,10 @@ mod imp {
         feature = "test-support"
     ))]
     mod shader_misc_device_tests;
+
+    // 作成済みのパイプラインの中身の差し替え（TASK-1772 のポインタ）。
+    #[cfg(feature = "hot-reload")]
+    mod pipeline_replace;
 
     // 指定したパイプラインにだけ検証を効かせる作成（TASK-1570 のポインタ）。
     #[cfg(feature = "shader-validation")]
@@ -59636,7 +59735,7 @@ mod precheck_tests {
 
     #[cfg(feature = "hot-reload")]
     #[test]
-    fn the_pipeline_replacement_is_unsupported_for_every_capture() {
+    fn the_pipeline_replacement_is_available_for_every_capture() {
         let snapshot = MetalCapabilitySnapshot {
             apple_family: Some(9),
             bc_texture_compression: true,
@@ -59645,13 +59744,14 @@ mod precheck_tests {
         let key = fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE;
         assert!(METAL_FEATURE_TABLE.iter().all(|row| row.feature != key));
         for captured in [None, Some(&snapshot)] {
-            let want = CapabilityQuery {
-                level: CapabilityLevel::Unsupported,
-                unsupported_reason: Some(UnsupportedReason::NotSupported),
-                evidence: None,
-            };
-            assert_eq!(metal_debug_query(captured, key), Some(want));
-            assert_eq!(metal_capability_with_ledger(captured, None, key), want);
+            assert_eq!(
+                metal_debug_query(captured, key),
+                Some(CUSTOM_PORT_AVAILABLE)
+            );
+            assert_eq!(
+                metal_capability_with_ledger(captured, None, key),
+                CUSTOM_PORT_AVAILABLE
+            );
         }
     }
 
@@ -65915,6 +66015,17 @@ mod pipeline_origin_tests {
         );
     }
 
+    /// `check_replaceable` の 2 つの値。
+    #[cfg(feature = "hot-reload")]
+    #[test]
+    fn a_bundled_kernel_is_not_replaceable() {
+        assert!(check_replaceable(PipelineOrigin::Caller).is_ok());
+        assert!(matches!(
+            check_replaceable(PipelineOrigin::Bundled),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+
     /// 一覧にある出どころだけを通し、1 件でも外れれば位置によらず全体を断る。表に無いものはどの一覧でも断る。
     #[test]
     fn only_listed_origins_pass_and_one_refused_pipeline_refuses_all() {
@@ -67941,6 +68052,72 @@ mod added_queue_order_tests {
         );
         let emptied = at(&text, ".artifacts.release_all(all_finished);");
         assert!(waited < judged && judged < emptied);
+    }
+
+    /// `imp/pipeline_replace.rs` の 3 つの関数の字句。錠の区間、照らしと作成の順、表に書く順を照らす。
+    #[test]
+    fn a_replacement_builds_without_a_lock_and_swaps_without_a_callback() {
+        let source = include_str!("backend_metal/imp/pipeline_replace.rs");
+        let body = |head: &str| -> String {
+            let text = &source[source.find(&format!("\n    {head}")).expect(head) + 1..];
+            text[..text.find("\n    }\n").expect("the end of the function")]
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.starts_with("//"))
+                .flat_map(|line| line.chars().filter(|c| !c.is_whitespace()))
+                .collect()
+        };
+        let build = body("pub(super) fn replace_pipeline_with(");
+        let lock = at(&build, "={letpipelines=self.lock_pipelines();");
+        let refused = at(&build, "check_replaceable(current.origin)?;");
+        let unlocked = at(&build, "current.is_validated())};");
+        assert!(at(&build, "self.check_not_lost()?;") < lock);
+        assert!(lock < refused && refused < unlocked);
+        assert_eq!(build.matches("lock_").count(), 1);
+        let required = at(
+            &build,
+            "check_requirements(self,pipeline.__backend_requirements())?;",
+        );
+        assert!(unlocked < required);
+        for call in ["self.build_pipeline(", "self.build_pipeline_checked("] {
+            assert!(required < at(&build, call));
+        }
+        // dispatch の引数の照らし（`check_wgsl_dispatch`）が読む値も、新しい入力の物に替える。
+        at(
+            &build,
+            "entry:(state,Arc::clone(&layout),wgsl.map(Arc::new)),",
+        );
+        // 表の検証の印が真なら、検証を有効にした作成だけを通る。
+        at(&build, "ifvalidated{self.check_validation_available(op)?;}");
+        at(
+            &build,
+            "ifvalidated{returnself.validated_state(op,function);}self.pipeline_state(function,None)",
+        );
+        at(
+            &build,
+            "ifvalidated{returnself.reflect_validated(op,function);}self.reflect_function(function)",
+        );
+
+        let place = body("fn place_replacement(");
+        let lock = at(&place, "letmutpipelines=self.lock_pipelines();");
+        let held = &place[lock..];
+        let released = at(held, "drop(pipelines);");
+        assert!(place.starts_with("fnplace_replacement("));
+        assert!(place[..lock].ends_with("self.check_not_lost()?;"));
+        assert!(released < at(held, "self.check_not_lost()?;"));
+        let swapped = at(held, "pipelines.swap(op,id,new)?;");
+        assert!(at(held, "self.lost.is_lost()") < released && released < swapped);
+        assert!(at(held, "self.current_generation()!=generation") < released);
+        assert!(swapped < at(held, "self.release_artifacts(&mutpipelines);"));
+
+        // `?` は台帳の `replace` の 1 つだけ。
+        let swap = body("fn swap(");
+        at(&swap, "letorigin=PipelineOrigin::Caller;");
+        let replaced = at(&swap, "self.artifacts.replace(");
+        for table in ["map", "entry_names", "origins"] {
+            assert!(replaced < at(&swap, &format!("self.{table}.insert(id,")));
+        }
+        assert_eq!(swap.matches('?').count(), 1);
     }
 
     /// 追加の queue は、作った記録先に自分の番号を付け、投入の 3 つの口は自分の queue へ積む。
