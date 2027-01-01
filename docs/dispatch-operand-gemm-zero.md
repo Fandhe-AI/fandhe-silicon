@@ -1,7 +1,7 @@
 # GEMM の 2 番目の次元が 0 の宣言の拒否の試験
 
 `validate_dispatch_operands` は、長さ 0 の次元を持つ宣言を、次元の位置によらず `C8` で拒む。
-宣言は並び順（`slot` の番号順ではない）に 1 件ずつ調べる。
+宣言は並び順に 1 件ずつ調べる。
 0 を持つ最初の宣言より前の宣言が、必要バイト数の `u64` のあふれも `max_buffer_bytes` の超過も起こさないとき、
 文言は `C8: slot {slot}: shape contains a zero-length dimension` で、`slot` はその最初の宣言のもの。
 対応は TASK-477（private spec 側の記録に従う。ポインタのみ）。
