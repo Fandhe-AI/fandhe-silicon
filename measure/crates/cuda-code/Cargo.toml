@@ -1,0 +1,16 @@
+# cuda-code: cubin の命令の件数を数えて記録にし、run の記録と結び付けてよいかを照らす道具
+# （TASK-2972 のポインタ）。共通の crate に path で依存する。向きは測定 → 製品の一方向だけにする。
+[package]
+name = "measure-cuda-code"
+version = "0.0.0"
+description = "cubin の命令の件数を数えて記録にし、記録どうしと run の記録を照らす道具"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+measure-perf = { path = "../perf" }
+
+[lints]
+workspace = true
