@@ -82,6 +82,7 @@ pool の大きさは storage buffer が `4 × slots の数` 個で、`slots` が
 
 ## device の破棄での解放
 
+feature `hot-reload` のビルドでは、差し替えで使わなくなった物を先に破棄する（[pipeline-replace](pipeline-replace.md)）。
 表の pool・パイプライン・pipeline layout・set layout は、device の `Drop` が queue の仕事を待った後、logical device を
 破棄する前に 1 回ずつ破棄する。待ちを確かめられなかったときは破棄せずに手放す。
 
@@ -116,7 +117,8 @@ device の要らない試験は `crates/contract/tests/backend_vulkan_pipeline_g
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `pipeline_creation_gate_stays_closed_outside_unit_tests` | 門の値の行、門の呼び出しと拒否の返却の行、門と表の照らしの本体があり、拒否の返却が作成の呼び出しより前にある |
+| `pipeline_creation_gate_stays_closed_outside_unit_tests` | 門の値の行、門の呼び出しと拒否の返却の行、門と表の照らしの本体がある。照らしは `admit_pipeline` に 1 つだけあり、作成がそれを下位の作成より前に通る |
+| `a_replacement_follows_the_creation_gate_and_builds_without_a_lock` | 中身の差し替えも同じ `admit_pipeline` を通る（[pipeline-replace](pipeline-replace.md)） |
 | `creation_loss_is_settled_after_the_table_lock` | ロストの印を立てる行が表の錠を持つブロックの中にあり、ロストへ移す行がそのブロックより後にある |
 | `pipelines_are_released_before_the_device_is_destroyed` | `VulkanDevice` の `Drop` で待ちの後にパイプラインの解放があり、logical device の破棄は `Native` の `Drop` にある |
 

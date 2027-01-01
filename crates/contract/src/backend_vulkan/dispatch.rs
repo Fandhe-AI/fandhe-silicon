@@ -8,6 +8,7 @@ use ash::vk;
 use fandhe_silicon_core::error::ContractError;
 
 use super::RecordedBuffer;
+use super::compute::RunKey;
 
 /// 1 つの dispatch に渡せる定数の合計のバイト数の上限。
 const MAX_CONSTANT_BYTES: usize = 128;
@@ -24,7 +25,8 @@ pub(super) struct DispatchConstants {
 /// 照らしを通った dispatch 1 件。`buffers` は `(slot, バッファ, offset)` で slot の昇順。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DispatchRecord {
-    pub(super) pipeline: u64,
+    /// 走らせる中身の鍵。パイプラインの識別子から引き直さない。
+    pub(super) pipeline: RunKey,
     pub(super) buffers: Vec<(u32, RecordedBuffer, u64)>,
     pub(super) constants: DispatchConstants,
     pub(super) dims: [u32; 3],
@@ -139,7 +141,7 @@ pub(super) fn check_constant_total(
 /// slot の誤り（重なり・配置に無い・渡されない）、定数の空・長さ、合計の順に `InvalidArgument`。
 /// `offset` と `dims` はここでは照らさない。
 pub(super) fn check_dispatch_record(
-    pipeline: u64,
+    pipeline: RunKey,
     layout_slots: &[u32],
     bindings: &[DispatchBufferArg],
     consts: &[(u32, &[u8])],
@@ -308,6 +310,11 @@ fn check_x_only_writes(facts: &KernelFacts, record: &DispatchRecord) -> Result<(
 mod tests {
     use super::*;
 
+    fn key() -> RunKey {
+        let [key] = super::super::compute::run_keys();
+        key
+    }
+
     const A: RecordedBuffer = RecordedBuffer {
         buffer_id: 1,
         generation: 10,
@@ -335,7 +342,7 @@ mod tests {
         bindings: &[DispatchBufferArg],
         consts: &[(u32, &[u8])],
     ) -> Result<DispatchRecord, ContractError> {
-        check_dispatch_record(7, layout, bindings, consts, [1, 1, 1])
+        check_dispatch_record(key(), layout, bindings, consts, [1, 1, 1])
     }
 
     fn constants_of(head: &[u8]) -> DispatchConstants {
@@ -398,7 +405,7 @@ mod tests {
         assert_eq!(
             record_of(&[3], &[], &[(3, &[1; 4])]),
             Ok(DispatchRecord {
-                pipeline: 7,
+                pipeline: key(),
                 buffers: vec![],
                 constants: constants_of(&[1; 4]),
                 dims: [1, 1, 1],
@@ -433,7 +440,7 @@ mod tests {
     #[test]
     fn record_orders_buffers_and_constants_by_slot() {
         let record = check_dispatch_record(
-            7,
+            key(),
             &[0, 1, 2, 3],
             &[arg(2, B, 8, 16), arg(0, A, 4, 16)],
             &[(3, &[5, 6, 7, 8]), (1, &[1, 2, 3, 4])],
@@ -442,7 +449,7 @@ mod tests {
         assert_eq!(
             record,
             Ok(DispatchRecord {
-                pipeline: 7,
+                pipeline: key(),
                 buffers: vec![(0, A, 4), (2, B, 8)],
                 constants: constants_of(&[1, 2, 3, 4, 5, 6, 7, 8]),
                 dims: [2, 3, 4],
@@ -606,7 +613,7 @@ mod tests {
 
     fn x_only_record(bindings: &[DispatchBufferArg], dims: [u32; 3]) -> DispatchRecord {
         let layout: Vec<u32> = bindings.iter().map(|b| b.slot).chain([9]).collect();
-        check_dispatch_record(7, &layout, bindings, &[(9, &[1; 4])], dims).unwrap()
+        check_dispatch_record(key(), &layout, bindings, &[(9, &[1; 4])], dims).unwrap()
     }
 
     fn check_x_only(facts: &KernelFacts, record: &DispatchRecord) -> Result<(), ContractError> {

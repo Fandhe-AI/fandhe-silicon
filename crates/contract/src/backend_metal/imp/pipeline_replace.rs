@@ -55,7 +55,7 @@ impl MetalDevice {
         let id = pipeline.__backend_id();
         let (layout, validated) = {
             let pipelines = self.lock_pipelines();
-            let Some(current) = pipelines.artifacts.current(id) else {
+            let Some((_, current)) = pipelines.artifacts.current(id) else {
                 return Err(ContractError::InvalidArgument(
                     "pipeline handle is not in this device's table".into(),
                 ));

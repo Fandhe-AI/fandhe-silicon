@@ -1,4 +1,4 @@
-# パイプラインの中身の差し替え（TASK-1771・TASK-1772）
+# パイプラインの中身の差し替え（TASK-1771・TASK-1772・TASK-1773）
 
 作成済みのパイプラインの中身を、新しい入力から作る成果物に差し替える口の、所在・返し・台帳・試験・確かめ方を置く。
 feature `hot-reload`（テスト・診断専用。既定は無効）のビルドにある。
@@ -11,8 +11,9 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 | 鍵 `cap:PIPELINE_REPLACE` | `crates/core/src/pipeline_replace_key.rs` |
 | 成果物の台帳 `PipelineArtifactLedger` と番号 `ArtifactNumber` | `crates/core/src/execution/pipeline_artifacts.rs` |
 | Metal の差し替え | `crates/contract/src/backend_metal/imp/pipeline_replace.rs` |
-| 記録と投入が使う成果物の数え（下位の API の型を持たない部品。使うのは Metal） | `crates/contract/src/pipeline_artifacts.rs` |
-| Vulkan・CUDA の断り | `crates/contract/src/no_pipeline_replace.rs` |
+| Vulkan の差し替え | `crates/contract/src/backend_vulkan/pipeline_replace.rs` |
+| 記録と投入が使う成果物の数え（下位の API の型を持たない部品。使うのは Metal と Vulkan） | `crates/contract/src/pipeline_artifacts.rs` |
+| CUDA の断り | `crates/contract/src/no_pipeline_replace.rs` |
 | 試験用の代役の device | `crates/core/tests/pipeline_replace/device.rs` |
 
 - 口の既定の本体は、引数を読まず、作成の口も呼ばずに `UnsupportedExtensionDefault { op }`。数の既定は `None`
@@ -21,11 +22,14 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 
 ## 背後実装の返し
 
-| もの | Metal | Vulkan・CUDA |
-| ---- | ----- | ------------ |
+| もの | Metal・生成の門が開いた Vulkan | 生成の門が閉じた Vulkan・CUDA |
+| ---- | ----------------------------- | ----------------------------- |
 | `replace_pipeline`・`replace_pipeline_checked` | 下の節の順に照らし、通れば中身を替えて `Ok(())` | 引数を読む前に、ロストなら `DeviceLost`、そうでなければ `Unsupported { op, backend }` |
 | `pending_pipeline_release_count` | 置き換えられ、まだ破棄していない成果物の数 | `None` |
 | 鍵 `cap:PIPELINE_REPLACE` の問合せ | `S2`（`CUSTOM_PORT_AVAILABLE`） | `Unsupported`（`NotSupported`） |
+
+Vulkan の生成の門は `create_pipeline` と同じ `PIPELINE_CREATION_ENABLED`（[vulkan-create-pipeline](vulkan-create-pipeline.md)）。
+開くのは契約の crate の単体試験のビルドだけで、ほかのビルドの差し替えは右の列になる。
 
 ## Metal の差し替え
 
@@ -51,6 +55,44 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 - `finish` を呼ぶのは、状態が `Complete` の投入だけ。ほかの値で終わった投入の中身は、`MetalDevice` の `Drop` まで数に入る
 - `close` を呼ぶのは、投入せずに落ちた記録先と、投入の口が取り出した記録先。次の回収で呼ぶ
 - 投入の門（`DISPATCH_EXECUTION_ENABLED`）は、この feature でも変わらない。製品のビルドでは、dispatch を含む `submit` が `Unsupported` になる
+
+## Vulkan の差し替え
+
+照らす順は次のとおり。断ったときは表も handle も変えず、作った物があれば破棄する。
+
+| 順 | 照らすもの | 断りの値 |
+| -- | ---------- | -------- |
+| 1 | device のロスト | `DeviceLost` |
+| 2 | 生成の門 | `Unsupported { op, backend }` |
+| 3 | 別の device の handle | `DeviceMismatch` |
+| 4 | compute の表に無い番号 | `InvalidArgument` |
+| 5 | 宣言（`replace_pipeline_checked` だけ） | `InvalidArgument` |
+| 6 | handle が持つ能力の要求 | `CapabilityInsufficient` |
+| 7 | `create_pipeline` と同じ入力の照らしと門（同じ `admit_pipeline` を通る）・下位の作成 | 作成と同じ値 |
+| 8 | もう一度、device のロストと世代 | `DeviceLost` |
+| 9 | 台帳の番号の残り | `BackendFailure` |
+
+- 配置は、いまの中身の `slots` を使う
+- 下位の作成の間は、どの表の錠も持たない
+- compute の中身は台帳だけが持つ。記録・記述子セットの控え・上限の数え・出どころの照らしは、差し替えのたびに変わる成果物の番号（`RunKey`）で引く。描画のパイプラインの表は変わらない
+- 記述子セットの上限（4）は、成果物ごとに数える
+- 回収は `release_artifacts`。投入の口（`retire_finished`）・`release_finished`・差し替えの最後に、投入済みの表とパイプラインの表の錠を持って呼ぶ
+- 投入が終わったと答えるのは、投入済みの表にも待避（`held`）にも無く、失敗として回収した番号でもないときだけ（`Submissions::artifact_state`）
+
+投入の道ごとの、台帳の状態は次のとおり。付け替えは `vkCreateFence` の後、`vkQueueSubmit` の前に 1 回だけ行う。
+
+| 投入の道 | 通し番号 | 台帳 | 古い成果物を破棄する時 |
+| -------- | -------- | ---- | ---------------------- |
+| 付け替えより前の失敗（解放済みのバッファ・セットの不足・command buffer や fence の作成の失敗など） | 使わない | 付け替えない。取り出した記録先を閉じる | 次の回収 |
+| 付け替えの失敗（台帳の番号が尽きた） | 使わない | 変えない。取り出した記録先を閉じる | 次の回収 |
+| 付け替えの後の、番号を払い出さない失敗（`vkQueueSubmit` を呼ぶ前の失敗と、そのメモリ不足の 2 つの失敗） | 使わない | 通し番号と結ばない。投入の資源はその場で解放する | device の `Drop` |
+| `vkQueueSubmit` のほかの失敗 | 使い切る | 結ぶ。資源が `held` にある間は使用中 | その投入自身の fence の完了を確かめた後の回収。確かめられなければ device の `Drop` |
+| 成功し、fence が完了 | 使う | 結ぶ | 完了を確かめた後の回収 |
+| 成功し、fence の状態の取得が `VK_ERROR_DEVICE_LOST` | 使う | 結ぶ。終わったと数えない | device の `Drop` |
+| `wait_blocking` の待ちの失敗 | 使う | 結んだまま。資源が `held` にある間は使用中 | その投入自身の fence の完了を確かめた後の回収。確かめられなければ device の `Drop` |
+
+投入済みの表が空でも、台帳に完了の分からない投入が残っていれば、device の `Drop` は queue の仕事を待ってから全部の成果物を破棄する。
+待てなければ、台帳ごと破棄せずに手放す。
 
 ## 包む型
 
@@ -123,7 +165,7 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 | `crates/core/src/execution/pipeline_artifacts.rs` の単体試験 | 台帳の呼び出しの組み合わせと、決まった乱数の列で並べた操作 |
 | `crates/core/tests/pipeline_replace_default.rs` | 既定の本体と鍵の名前 |
 | `crates/core/tests/scoped_device_forward.rs`・`scoped_device_strict.rs`・`device_trace_ops.rs`・`validation_layer_forward.rs` | 包む型の動き |
-| `crates/contract/tests/pipeline_replace_without_support.rs` | Vulkan・CUDA の、公開の口から見た断り（device が要るので `#[ignore]`） |
+| `crates/contract/tests/pipeline_replace_without_support.rs` | 生成の門が閉じた Vulkan・CUDA の、公開の口から見た断り（device が要るので `#[ignore]`） |
 | `crates/contract/tests/backend_metal_pipeline_replace.rs` | Metal の、公開の口から見た作成と差し替え（投入はしない。device が要るので `#[ignore]`） |
 | `crates/contract/src/pipeline_artifacts.rs` の単体試験 | 記録・付け替え・回収と、完了と確かめた投入の分だけが外れること。通し番号と結んでいない投入の分が残ること、番号を使い回さないこと、番号が尽きた後の `Err`、渡した成果物の全部が 1 回ずつ返ること |
 | `crates/contract/src/backend_metal.rs` の `the_same_pipeline_is_set_again_for_another_artifact` | 番号の違う記録が続いたときの、パイプラインを設定する位置 |
@@ -132,6 +174,10 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 | 同 `a_bundled_kernel_is_not_replaceable` | `check_replaceable` の 2 つの値 |
 | 同 `a_submission_takes_over_its_artifacts_before_the_commit`・`a_collection_settles_under_both_locks_and_releases_under_one`・`a_replacement_builds_without_a_lock_and_swaps_without_a_callback` | 付け替えと確定の順・錠の順・通知の前に錠を放すこと・検証の指定の枝（ソースの字句） |
 | 同 `dropping_the_device_empties_the_ledger_after_waiting` | `Drop` が待った後に台帳を空にすること（ソースの字句） |
+| `crates/contract/src/backend_vulkan/compute.rs` の `mod replacement` | 偽の資源で、1 つの投入に前後の成果物が混ざったときのセット、成果物ごとの上限、破棄の順と回数、投入の答えごとに残る物、表が受け取らなかった物の破棄 |
+| `crates/contract/src/backend_vulkan/pipeline_replace.rs` の `mod tests` | 鍵の答え、`held` の番号と失敗した番号の答え、記録先の控え |
+| 同 `mod device_tests` | 門で止めた投入・付け替えの前後の失敗・`held` の投入・捨てた記録先・断り・ロストの後の、数と出力（device が要るので `#[ignore]`） |
+| `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 生成の門を作成と差し替えが共に通ること、付け替えと結び付けの位置、錠の順、`Drop` の待つ条件（ソースの字句） |
 
 ## 確かめ方
 

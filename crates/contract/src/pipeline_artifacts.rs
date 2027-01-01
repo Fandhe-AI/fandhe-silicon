@@ -25,6 +25,12 @@ pub(crate) struct ArtifactUses<A> {
     failed: u64,
 }
 
+impl<A> Default for ArtifactUses<A> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// [`ArtifactUses::hand_over`] が振った番号。[`ArtifactUses::issued`] に 1 回だけ渡せる。
 ///
 /// 渡さずに捨てると、その投入が使う成果物は `release_all` まで残る。投入が失敗したときは、そのまま捨てる。
@@ -64,13 +70,19 @@ impl<A> ArtifactUses<A> {
     }
 
     /// 台帳の `current` と `get` を続けて呼ぶ。使う側には数えない。
-    pub(crate) fn current(&self, pipeline: u64) -> Option<&A> {
-        self.ledger.get(self.ledger.current(pipeline)?)
+    pub(crate) fn current(&self, pipeline: u64) -> Option<(ArtifactNumber, &A)> {
+        let number = self.ledger.current(pipeline)?;
+        Some((number, self.ledger.get(number)?))
     }
 
     /// 番号の成果物。台帳の `get` と同じ。
     pub(crate) fn get(&self, number: ArtifactNumber) -> Option<&A> {
         self.ledger.get(number)
+    }
+
+    /// 台帳の `get_mut` と同じ。
+    pub(crate) fn get_mut(&mut self, number: ArtifactNumber) -> Option<&mut A> {
+        self.ledger.get_mut(number)
     }
 
     /// 新しい番号で台帳の `submit` を呼ぶ。下位の API に 1 つ目の命令を渡す前に呼ぶ。
@@ -105,8 +117,6 @@ impl<A> ArtifactUses<A> {
     }
 
     /// `hand_over` を通し、`finish` を呼んでいない投入の数。結んでいない分と、失敗の答えを受けた分も数える。
-    // Metal は `Drop` で全部の列を待ち、この数を読まない。
-    #[allow(dead_code)]
     pub(crate) fn unconfirmed(&self) -> u64 {
         self.handed.len() as u64 + self.failed
     }
@@ -164,9 +174,22 @@ impl<A> ArtifactUses<A> {
     }
 }
 
+#[cfg(test)]
+impl<A> ArtifactUses<A> {
+    /// 台帳が持つ成果物の数。台帳が振る番号を 1 から順に引いて数えるので、どのパイプラインからも引けない物も数える。
+    ///
+    /// 引くのは 1024 番まで。そこまで使う試験は、数え落とす前にここで落ちる。
+    pub(crate) fn held(&self) -> usize {
+        let numbers = artifact_numbers::<1024>();
+        assert!(self.get(numbers[1023]).is_none(), "too many artifacts");
+        numbers.iter().filter(|n| self.get(**n).is_some()).count()
+    }
+}
+
 /// もう投入されない記録先の識別子の控え。錠は葉で、持つ間にほかの錠を取らない。
 ///
 /// 投入せずに落ちた記録先の後始末と [`ClaimedEncoders`] が足し、取り出した側が [`ArtifactUses::settle`] へ渡す。
+#[derive(Default)]
 pub(crate) struct ClosedEncoders {
     ids: Mutex<Vec<u64>>,
 }

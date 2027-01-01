@@ -117,6 +117,11 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_vulkan/pipeline_replace.rs",
+        source: include_str!("../src/backend_vulkan/pipeline_replace.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_vulkan/spirv_operands.rs",
         source: include_str!("../src/backend_vulkan/spirv_operands.rs"),
         expected: UnsafeCounts::ZERO,

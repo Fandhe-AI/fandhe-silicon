@@ -77,6 +77,8 @@ mod format_query;
 #[cfg(feature = "graphics")]
 mod graphics;
 mod physical_features;
+#[cfg(feature = "hot-reload")]
+mod pipeline_replace;
 mod query;
 mod readback;
 #[cfg(feature = "graphics")]
@@ -929,7 +931,8 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
 /// WebGPU の 2 つの口の鍵（`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`）は鍵の一覧の外にあり、
 /// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// 束縛の組・束縛の組の配置・パイプラインの配置の custom の 3 つの鍵も同じく、固定の `NATIVE_PORT_NO_API` を返す（TASK-440）。
-/// パイプラインの検証の指定の鍵と、中身の差し替えの鍵（feature `hot-reload`）は、固定の `Unsupported`（`NotSupported`）を返す。
+/// パイプラインの検証の指定の鍵は、固定の `Unsupported`（`NotSupported`）を返す。
+/// パイプラインの中身の差し替えの鍵（feature `hot-reload`）は、捕捉の値によらず、生成の門から `replace_query` で答える。
 /// WGSL の言語機能の口の鍵は、表を引かず捕捉の値によらず `CUSTOM_PORT_AVAILABLE` を返す（TASK-153）。
 /// 表示の拡張の 20 の鍵は、表を引かず、表示先の鍵の答えを渡した `surface_extension_query` の値を返す（TASK-2356）。
 fn vulkan_capability_of(
@@ -962,11 +965,7 @@ fn vulkan_capability_of(
     }
     #[cfg(feature = "hot-reload")]
     if feature == fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE {
-        return CapabilityQuery {
-            level: CapabilityLevel::Unsupported,
-            unsupported_reason: Some(UnsupportedReason::NotSupported),
-            evidence: None,
-        };
+        return pipeline_replace::replace_query(compute::PIPELINE_CREATION_ENABLED);
     }
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE
         || feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_SAMPLER
@@ -2423,7 +2422,10 @@ fn record_transfer_command(
             // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
             // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態で、
             // render pass の外。使う queue family は `COMPUTE` を持つ（`select_queue_family`）。`target.pipeline` は
-            // この device のパイプラインの表の compute パイプラインで、表は device の `Drop` まで破棄しない。
+            // この device のパイプラインの表の compute パイプラインで、呼ぶ側が握る表の錠の中で、記録が持つ鍵から引いた。
+            // 表がその中身を破棄するのは、この投入の完了を確かめた後だけ（feature `hot-reload` のビルドでは、
+            // `vkQueueSubmit` より前に投入の分へ付け替え、差し替えの後もこの投入の完了まで持つ。ほかのビルドでは device の
+            // `Drop` まで持つ）。
             unsafe {
                 device.cmd_bind_pipeline(
                     command_buffer,
@@ -2433,7 +2435,8 @@ fn record_transfer_command(
             };
             let sets = [target.set];
             // SAFETY: `command_buffer` の状態と外部同期は上の束縛と同じ。`target.layout` と `target.set` は束縛した
-            // パイプラインと表の同じ 1 件の値で、set 0 に 1 つだけ渡し、動的な offset は無い。セットは投入の前に書き終え、
+            // パイプラインと同じ鍵の 1 件の中身の値（差し替えの前後の値は混ざらない）で、set 0 に 1 つだけ渡し、動的な
+            // offset は無い。セットは投入の前に書き終え、
             // この投入が終わるまで書き換えない（`DescriptorSets::take` は終わっていない投入のセットを渡さない）。
             // 配列は呼び出しの間だけ生きる局所の値。
             unsafe {
@@ -3093,6 +3096,25 @@ impl<G> Submissions<G> {
         }
     }
 
+    /// 通し番号の投入の状態を、パイプラインの中身を破棄してよいかの判定に答える。
+    ///
+    /// 表と待避のどちらかにあれば `Pending`、失敗として回収した番号は `Lost`、払い出していない番号（0 を含む）は `Unknown`。
+    /// 残りは `Complete`。番号が表と待避から外れるのは、その投入自身の fence の完了を `reclaim` が確かめたときか、`failed` に
+    /// 移すときだけなので、残りの全部は完了を確かめてある。`watermark` は待避した番号を越えて進み、`state_of` は手放した後も
+    /// 印の値を返すので、どちらも使わない。表を手放す `Drop` の途中では呼ばない。
+    #[cfg(feature = "hot-reload")]
+    fn artifact_state(&self, sequence: u64) -> CompletionStateEx {
+        if self.is_unfinished(sequence) {
+            CompletionStateEx::Pending
+        } else if self.failed.contains(&sequence) {
+            CompletionStateEx::Lost
+        } else if sequence == 0 || sequence >= self.next_sequence {
+            CompletionStateEx::Unknown
+        } else {
+            CompletionStateEx::Complete
+        }
+    }
+
     /// 通し番号の投入が使用中か（終わりを確かめていないか）。呼ぶ前に `reclaim` しておく。
     ///
     /// 表に残る番号（回収が先頭で止まった後ろの完了したものを含む）と、待避した資源の残る番号は真。回収済み・失敗として
@@ -3541,6 +3563,9 @@ impl<F: FnMut() -> Option<PanicPayload>> Drop for OnReturn<F> {
 #[derive(Default)]
 struct OpenEncoders {
     ids: Mutex<BTreeMap<u64, Vec<TransferRecord>>>,
+    /// もう投入されない記録先の控え。パイプラインの中身の回収が取り出す。
+    #[cfg(feature = "hot-reload")]
+    closed: crate::pipeline_artifacts::ClosedEncoders,
 }
 
 impl OpenEncoders {
@@ -3574,14 +3599,12 @@ impl OpenEncoders {
         }
     }
 
-    /// 開いている全部の記録先にある、パイプライン `pipeline` の dispatch の件数。
-    fn dispatch_count(&self, pipeline: u64) -> usize {
+    /// 開いている全部の記録先にある、鍵 `key` の中身の dispatch の件数。
+    fn dispatch_count(&self, key: compute::RunKey) -> usize {
         self.lock()
             .values()
             .flatten()
-            .filter(
-                |record| matches!(record, TransferRecord::Dispatch(d) if d.pipeline == pipeline),
-            )
+            .filter(|record| matches!(record, TransferRecord::Dispatch(d) if d.pipeline == key))
             .count()
     }
 
@@ -3606,9 +3629,17 @@ impl OpenEncoders {
 }
 
 impl __BackendSharedEncoderCloser for OpenEncoders {
-    /// 投入されずに破棄された記録先を集合から外す。無ければ何もしない。
+    /// 投入されずに破棄された記録先を集合から外す。無ければ何もしない。どのスレッドからも呼ばれる。
+    ///
+    /// feature `hot-reload` のビルドでは、外した識別子を控える。投入の口が先に取り出した識別子は、その口が控える。
     fn close(&self, id: u64) {
-        self.lock().remove(&id);
+        let removed = self.lock().remove(&id);
+        #[cfg(feature = "hot-reload")]
+        if removed.is_some() {
+            self.closed.note(&[id]);
+        }
+        #[cfg(not(feature = "hot-reload"))]
+        drop(removed);
     }
 }
 
@@ -3864,7 +3895,15 @@ impl Drop for VulkanDevice {
         }
         // 待ちが `ERROR_DEVICE_LOST` を返したか。残る通知先の補正に使う。
         let mut lost_in_wait = false;
-        if !state.submissions.pending.is_empty()
+        // 表から外れた投入でも、完了を確かめていなければ、パイプラインの中身を破棄する前に待つ。門を開けられなかったときは、
+        // 待つと止まるので待たない（`leak`）。
+        let unconfirmed = self
+            .pipelines
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .has_unconfirmed();
+        if !self.native.leak
+            && (!state.submissions.pending.is_empty() || unconfirmed)
             && let Some(device) = &self.native.device
         {
             let mut settled = false;
@@ -5526,8 +5565,10 @@ impl VulkanDevice {
     }
 
     /// 解放を保留したもののうち、使った投入が全部終わったものを手放す。バッファは再利用の一覧へ回し、描画先と中間のバッファは解放する。
-    /// 両方の錠を握って呼ぶ。
+    /// 両方の錠を握って呼ぶ。feature `hot-reload` のビルドでは、毎回パイプラインの表の錠も取り、置き換え済みの中身も破棄する。
     fn retire_finished(&self, buffers: &mut Buffers, state: &QueueState) {
+        #[cfg(feature = "hot-reload")]
+        self.release_artifacts(&mut self.lock_pipelines(), &state.submissions);
         if buffers.queries.has_pending()
             && let Some(device) = self.native.device.as_ref()
         {
@@ -5565,6 +5606,8 @@ impl VulkanDevice {
         let idle = buffers.pending_releases() == 0 && !buffers.queries.has_pending();
         #[cfg(feature = "graphics")]
         let idle = idle && buffers.staging.is_empty();
+        #[cfg(feature = "hot-reload")]
+        let idle = idle && self.lock_pipelines().pending() == 0;
         if idle {
             return;
         }
@@ -5732,11 +5775,15 @@ impl VulkanDevice {
     /// 返す。`vkQueueSubmit` のほかの失敗は、失敗の値を `Submitted::refused` に付けた `Ok` で返すので、呼び出し側は、記録が
     /// 触った資源へ番号を付けた後に必ず `Submissions::confirm_queued` を通す。呼ぶのはバッファの表と投入済みの表の錠を握っている間
     /// （queue と command pool の外部同期、命令が指すバッファの生存）。
+    ///
+    /// `hand_over` は、`vkQueueSubmit` より前の準備が全部済んだ後に 1 回だけ呼ぶ。`Err` なら積まずにその値を返す。呼んだ後に
+    /// この関数が `Err` を返しても、付け替えは戻さない。
     fn submit_recorded(
         &self,
         queue: vk::Queue,
         count: usize,
         record: impl Fn(&ash::Device, usize, vk::CommandBuffer),
+        hand_over: impl FnOnce() -> Result<(), ContractError>,
         generation: u64,
         call: &'static str,
     ) -> Result<Submitted, ContractError> {
@@ -5800,6 +5847,10 @@ impl VulkanDevice {
                 release_submitted(device, pool, submitted);
                 return Err(fail("create_fence", e));
             }
+        }
+        if let Err(e) = hand_over() {
+            release_submitted(device, pool, submitted);
+            return Err(e);
         }
         // 試験のビルドで `queue_submit` に差し込みがあれば、投入せずにその結果コードの失敗として返す。下位の API を呼んで
         // いないので、どの結果コードでもその場で解放してよい。
@@ -5909,17 +5960,20 @@ impl VulkanDevice {
     /// 描画先を最初の command buffer の先頭で 0 で埋める。これらの失敗は番号を消費しない。投入が通れば、記録が触ったバッファと
     /// 取ったセットと描画先を使う投入としてこの番号を覚える。`vkQueueSubmit` が積まれていないと言えない失敗を返したときも、
     /// 同じ資源にこの番号を覚えさせてから番号を待避させ、失敗を返す（番号は使い切る）。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
-    /// パイプラインの表の錠は、セットを取る前から番号を付けるまで握る。
+    /// パイプラインの表の錠は、セットを取る前から番号を付けるまで握る。`ids` は `groups` の記録先の識別子で、dispatch があれば、
+    /// 記録先が使う中身をこの投入の分へ付け替える。
     fn issue_recorded(
         &self,
         buffers: &mut Buffers,
         state: &mut QueueState,
+        ids: &[u64],
         groups: &[Vec<TransferRecord>],
         generation: u64,
         call: &'static str,
     ) -> Result<u64, ContractError> {
         // 製品のビルドでは、dispatch のパイプラインの出どころを、走らせてよい一覧に照らす。
-        // dispatch の無い投入は、パイプラインの表の錠を取らない。
+        // dispatch の無い投入は、この関数の中ではパイプラインの表の錠を取らない（feature `hot-reload` のビルドでは、
+        // この前の `retire_finished` が、どの投入でも取る）。
         if !compute::PIPELINE_CREATION_ENABLED {
             let mut used = groups
                 .iter()
@@ -5936,7 +5990,7 @@ impl VulkanDevice {
                     .unwrap_or_else(PoisonError::into_inner);
                 compute::check_pipeline_origins(
                     used,
-                    |id| pipelines.origin_of(id),
+                    |key| pipelines.origin_of(key),
                     compute::PRODUCT_RUNNABLE_ORIGINS,
                 )?;
             }
@@ -5970,7 +6024,8 @@ impl VulkanDevice {
         let resolve_dsts = query::check_submission_resolves(groups, &buffers.resolves)?;
         #[cfg(feature = "graphics")]
         let copies = self.prepare_target_copies(buffers, state, &mut jobs)?;
-        // コピーだけの投入は、`create_pipeline` が握る錠を待たない。
+        // コピーだけの投入は、ここでは `create_pipeline` が握る錠を待たない（feature `hot-reload` のビルドでは、
+        // この前の `retire_finished` が待つ）。
         let mut pipelines = jobs
             .iter()
             .flatten()
@@ -6016,11 +6071,23 @@ impl VulkanDevice {
             .queries
             .forget_finished(&used, |sequence| state.submissions.is_unfinished(sequence));
         let first_used = buffers.queries.uninitialized(&used);
+        let mut handed = None;
+        let hand_over = || {
+            if let Some(table) = pipelines.as_deref_mut() {
+                handed = Some(table.hand_over(ids)?);
+            }
+            Ok(())
+        };
         let sequence = query::issue_marking(&mut buffers.queries, &used, || {
-            state
-                .submissions
-                .issue(|| self.submit_recorded(queue, commands.len(), record, generation, call))
+            state.submissions.issue(|| {
+                self.submit_recorded(queue, commands.len(), record, hand_over, generation, call)
+            })
         })?;
+        // 番号を払い出したら、積まれていないと言えない失敗でも結ぶ。その投入の fence の完了を確かめるまで残る。
+        // 払い出さなかった失敗では結ばずに捨て、中身は device の `Drop` まで残す。
+        if let (Some(table), Some(handed)) = (pipelines.as_deref_mut(), handed) {
+            table.issued(handed, sequence);
+        }
         mark_buffers(
             &mut buffers.map,
             jobs.iter().flatten().flat_map(TransferJob::buffer_ids),
@@ -6083,9 +6150,9 @@ impl VulkanDevice {
                 _ => None,
             })
             .collect::<Result<Vec<_>, _>>()?;
-        for (pipeline, writes, target) in planned {
+        for (key, writes, target) in planned {
             let found = table
-                .take_target(device, pipeline, &writes, taken, |sequence| {
+                .take_target(device, key, &writes, taken, |sequence| {
                     state.submissions.is_unfinished(sequence)
                 })
                 .map_err(|error| {
@@ -6120,7 +6187,11 @@ impl VulkanDevice {
         }
         check(generation)?;
         let groups = self.open.claim(ids)?;
-        let sequence = self.issue_recorded(&mut buffers, &mut state, &groups, generation, call)?;
+        // どの戻り道でも、取り出した記録先を控える。付け替えた分には効かない。
+        #[cfg(feature = "hot-reload")]
+        let _claimed = crate::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed, ids);
+        let sequence =
+            self.issue_recorded(&mut buffers, &mut state, ids, &groups, generation, call)?;
         Ok((generation, sequence))
     }
 }
@@ -6341,7 +6412,7 @@ impl CommandQueue for VulkanDevice {
     }
 
     /// 引数を照らし、全部を通れば dispatch を記録先に積む。GPU への記録と投入は `submit`・`submit_many` が行う。
-    /// 拒否では記録先もパイプラインの表も変えない。
+    /// 拒否では記録先もパイプラインの中身も変えない。
     ///
     /// 照らす順は、ロスト、生成の門（閉じたビルドは `Unsupported`）、記録先、パイプラインの device と表、束縛のハンドル
     /// （渡された順）、用途、`dispatch_dims`、slot と定数、`offset`、カーネルの事実、記述子セットの上限。
@@ -6369,7 +6440,7 @@ impl CommandQueue for VulkanDevice {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .dispatch_info(id);
-        let Some((slots, facts)) = info else {
+        let Some((key, slots, facts)) = info else {
             return Err(ContractError::InvalidArgument(
                 "dispatch_ex: unknown pipeline".into(),
             ));
@@ -6401,7 +6472,7 @@ impl CommandQueue for VulkanDevice {
         dispatch::check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
         let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
         let record =
-            dispatch::check_dispatch_record(id, &slots, &buffer_args, &const_args, dispatch_dims)?;
+            dispatch::check_dispatch_record(key, &slots, &buffer_args, &const_args, dispatch_dims)?;
         dispatch::check_binding_offsets(&buffer_args, self.min_storage_buffer_offset_alignment)?;
         let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
         dispatch::check_kernel_facts(facts, &record, threads_per_threadgroup, &memory)?;
@@ -6416,8 +6487,8 @@ impl CommandQueue for VulkanDevice {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     let in_flight = pipelines
-                        .unfinished_sets(id, |sequence| state.submissions.is_unfinished(sequence));
-                    self.open.dispatch_count(id).saturating_add(in_flight)
+                        .unfinished_sets(key, |sequence| state.submissions.is_unfinished(sequence));
+                    self.open.dispatch_count(key).saturating_add(in_flight)
                 },
                 |state| self.reclaim_submitted(state),
             )
@@ -6425,6 +6496,19 @@ impl CommandQueue for VulkanDevice {
                 if self.loss_seen.load(Ordering::Acquire) {
                     return Err(ContractError::DeviceLost {
                         generation: self.current_generation(),
+                    });
+                }
+                // 照らした `slots` と事実は鍵 `key` の中身の物なので、いまの中身が違えば記録しない。
+                if !self
+                    .pipelines
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .record(encoder.__backend_id(), id, key)
+                {
+                    return Err(ContractError::BackendFailure {
+                        op: "dispatch_ex",
+                        backend: BACKEND,
+                        detail: "the pipeline changed while the dispatch was checked".into(),
                     });
                 }
                 self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
@@ -8532,21 +8616,18 @@ mod tests {
         }
     }
 
-    // TASK-1771 のポインタ。
+    // TASK-1773 のポインタ。
+    /// 単体試験のビルドは生成の門が開いているので、捕捉の値によらず使えると答える。
     #[cfg(feature = "hot-reload")]
     #[test]
-    fn the_replace_key_is_unsupported_outside_every_table() {
+    fn the_replace_key_follows_the_creation_gate_outside_every_table() {
         let key = fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE;
         assert!(find_row(&VULKAN_FEATURE_TABLE, key).is_none());
         assert!(find_row(&VULKAN_SURFACE_TABLE, key).is_none());
         for (i, s) in webgpu_port_captures().iter().enumerate() {
             assert_eq!(
                 vulkan_capability_of(s.as_ref(), key),
-                CapabilityQuery {
-                    level: CapabilityLevel::Unsupported,
-                    unsupported_reason: Some(UnsupportedReason::NotSupported),
-                    evidence: None,
-                },
+                fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE,
                 "#{i}"
             );
         }
@@ -14472,7 +14553,10 @@ mod dispatch_plan_tests {
     }
 
     /// 束縛が `(slot, バッファ, offset)` の dispatch。
-    fn dispatch_of(pipeline: u64, buffers: &[(u32, u64, u64)]) -> dispatch::DispatchRecord {
+    fn dispatch_of(
+        pipeline: compute::RunKey,
+        buffers: &[(u32, u64, u64)],
+    ) -> dispatch::DispatchRecord {
         dispatch::DispatchRecord {
             pipeline,
             buffers: buffers
@@ -14487,8 +14571,13 @@ mod dispatch_plan_tests {
         }
     }
 
+    fn key() -> compute::RunKey {
+        let [key] = compute::run_keys();
+        key
+    }
+
     fn bound(buffers: &[(u32, u64, u64)]) -> TransferRecord {
-        TransferRecord::Dispatch(dispatch_of(7, buffers))
+        TransferRecord::Dispatch(dispatch_of(key(), buffers))
     }
 
     fn copy(src: u64, dst: u64) -> TransferRecord {
@@ -14567,7 +14656,7 @@ mod dispatch_plan_tests {
 
     #[test]
     fn dispatch_jobs_get_a_transfer_barrier_and_need_a_target() {
-        let record = dispatch_of(7, &[(0, 1, 0)]);
+        let record = dispatch_of(key(), &[(0, 1, 0)]);
         let target = dispatch::DispatchTarget {
             pipeline: vk::Pipeline::from_raw(1),
             layout: vk::PipelineLayout::from_raw(2),
@@ -14659,7 +14748,8 @@ mod dispatch_plan_tests {
         for id in [1, 2] {
             open.open(id);
         }
-        let record = |encoder: u64, pipeline: u64| {
+        let [key, other] = compute::run_keys();
+        let record = |encoder: u64, pipeline: compute::RunKey| {
             let record = TransferRecord::Dispatch(dispatch_of(pipeline, &[]));
             assert_eq!(open.record(encoder, record), Ok(()));
         };
@@ -14668,7 +14758,7 @@ mod dispatch_plan_tests {
             let mut state = (in_flight, 0);
             let result = check_set_limit(
                 &mut state,
-                |state| open.dispatch_count(7).saturating_add(state.0),
+                |state| open.dispatch_count(key).saturating_add(state.0),
                 |state| {
                     state.0 = state.0.saturating_sub(freed);
                     state.1 += 1;
@@ -14682,13 +14772,13 @@ mod dispatch_plan_tests {
             capacity: 4,
         });
         for encoder in [1, 1, 2] {
-            record(encoder, 7);
+            record(encoder, key);
         }
-        record(2, 8);
+        record(2, other);
         assert_eq!(check(0, 0), (Ok(()), 0));
         assert_eq!(check(1, 0), (full.clone(), 1));
         assert_eq!(check(1, 1), (Ok(()), 1));
-        record(2, 7);
+        record(2, key);
         assert_eq!(check(0, 0), (full.clone(), 1));
         assert_eq!(check(usize::MAX, 0), (full, 1));
         __BackendSharedEncoderCloser::close(&open, 2);

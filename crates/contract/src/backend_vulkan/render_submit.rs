@@ -535,7 +535,8 @@ impl VulkanDevice {
                     record_render_command(device, command_buffer, command);
                 }
             };
-            self.submit_recorded(queue, 1, record, generation, OP)
+            // 描画のパイプラインの中身は替わらないので、付け替える物は無い。
+            self.submit_recorded(queue, 1, record, || Ok(()), generation, OP)
         })?;
         let unfinished = |used| state.submissions.is_unfinished(used);
         mark_buffers(
