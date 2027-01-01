@@ -205,6 +205,14 @@ mod pipeline_replace;
     feature = "native-blocking-wait"
 ))]
 mod pipeline_replace_device_tests;
+// 差し替えの断り・失敗した投入・ロスト・並行する読み手を確かめる device の要る試験（TASK-1774 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "hot-reload",
+    feature = "fault-injection",
+    feature = "native-blocking-wait"
+))]
+mod pipeline_replace_failure_device_tests;
 mod pipeline_table;
 mod ptx_entries;
 mod query;
