@@ -13,9 +13,13 @@ use fandhe_silicon_core::execution::{
 
 use super::pipeline_table::{PipelineTable, UnloadCalls};
 use super::{
-    BACKEND, C2_OP_REPLACE_CHECKED, CudaDevice, CudaEvent, PipelineEntry, PipelineOrigin,
-    SubmissionSpan, Submissions, backend_failure, discard_panic, guard_memory_panic,
+    BACKEND, C2_OP_REPLACE_CHECKED, CudaDevice, CudaEvent, DriverError, PipelineEntry,
+    PipelineOrigin, SubmissionSpan, Submissions, backend_failure, discard_panic,
+    guard_memory_panic, sticky_lost_reason,
 };
+
+/// モジュールを外した時の失敗に付ける操作の名前。
+const UNLOAD: &str = "cuModuleUnload";
 
 /// 差し替えてよい出どころか。`Caller` だけを通し、`Bundled` は `InvalidArgument`。
 fn check_replaceable(current: PipelineOrigin) -> Result<(), ContractError> {
@@ -27,23 +31,47 @@ fn check_replaceable(current: PipelineOrigin) -> Result<(), ContractError> {
     }
 }
 
+/// 取り出した前の記録のうち、context に戻す物。sticky error は戻さない。取り出した側が device をロストへ移している。
+fn record_to_keep(taken: Result<(), DriverError>) -> Option<DriverError> {
+    taken.err().filter(|e| sticky_lost_reason(e.0).is_none())
+}
+
+/// 失敗は `ErrorRouter` の報告の列に積む。列は積むだけで、利用者の関数を呼ばない。provider が返す device が、操作から戻る前に配る。
 impl UnloadCalls for CudaDevice {
+    type Record = DriverError;
+    type Failure = ContractError;
+
     fn is_lost(&self) -> bool {
         Self::is_lost(self)
     }
 
-    fn discard_record(&self) {
-        let _ = self.take_record("cuModuleUnload");
+    fn take_earlier(&self) -> Option<DriverError> {
+        record_to_keep(self.take_record(UNLOAD))
     }
 
-    fn bind(&self) -> bool {
+    fn put_back(&self, earlier: DriverError) {
+        self.stream.context().record_err::<()>(Err(earlier));
+    }
+
+    fn bind(&self) -> Result<(), ContractError> {
         const OP: &str = "bind_to_thread";
         guard_memory_panic(OP, || {
             self.driver_result(OP, self.stream.context().bind_to_thread(), |e| {
                 backend_failure(OP, e)
             })
         })
-        .is_ok()
+    }
+
+    fn take_failure(&self) -> Option<ContractError> {
+        self.driver_result(UNLOAD, self.stream.context().check_err(), |e| {
+            backend_failure(UNLOAD, e)
+        })
+        .err()
+    }
+
+    /// `DeviceLost` は列が受けない。ロストは、今ある通知が伝える。
+    fn report(&self, failure: ContractError) {
+        self.errors.report_queue().push(failure);
     }
 }
 
@@ -123,6 +151,8 @@ impl CudaDevice {
 
     /// 使う記録先と投入の無くなった古い中身を表から外し、モジュールを外す。投入済みの表を回収した後に、その錠を持ったまま呼ぶ。
     ///
+    /// context を結べなかった失敗と、モジュールを外した時の失敗は、呼んだ操作の結果を変えずに報告の列へ積む。
+    ///
     /// device の `Drop` からは呼ばない（`Submissions::artifact_state`）。
     fn release_artifacts(
         &self,
@@ -157,6 +187,24 @@ mod tests {
             Err(ContractError::InvalidArgument(_))
         ));
         assert_eq!(C2_OP_REPLACE_CHECKED, "replace_pipeline_checked(C2)");
+    }
+
+    /// sticky error でない記録だけを戻す。
+    #[test]
+    fn only_a_record_that_does_not_lose_the_device_is_kept() {
+        use cudarc::driver::sys::CUresult as R;
+
+        // `DriverError` の `Debug` は driver を呼ぶので、値だけを比べる。
+        let kept_code = |taken| record_to_keep(taken).map(|e| e.0);
+        assert_eq!(kept_code(Ok(())), None);
+        for (code, kept) in [
+            (R::CUDA_ERROR_INVALID_VALUE, true),
+            (R::CUDA_ERROR_INVALID_HANDLE, true),
+            (R::CUDA_ERROR_ILLEGAL_ADDRESS, false),
+            (R::CUDA_ERROR_LAUNCH_FAILED, false),
+        ] {
+            assert_eq!(kept_code(Err(DriverError(code))), kept.then_some(code));
+        }
     }
 
     /// 払い出していない番号は `Unknown`、表に残る番号は `Pending`、失敗として回収した番号は `Lost`。

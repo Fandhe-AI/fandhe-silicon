@@ -94,15 +94,26 @@ fn exhausted(detail: &str) -> ContractError {
     }
 }
 
-/// `unload_idle` が、落とす前後に device へ頼む事。錠の中で呼ばれる。
+/// `unload_idle` が、落とす前後に device へ頼む事。錠の中で呼ばれるので、どれも利用者の関数を呼ばない。
 #[cfg(feature = "hot-reload")]
 pub(super) trait UnloadCalls {
+    /// 回収の前から context に残っていた失敗の記録。
+    type Record;
+    /// 回収の間に起きた失敗。
+    type Failure;
+
     /// device がロストしているか。
     fn is_lost(&self) -> bool;
-    /// context に残る失敗の記録を、残した操作によらず取り出して捨てる。sticky error なら device をロストへ移す。
-    fn discard_record(&self);
-    /// device の context を今のスレッドに結ぶ。結べたら真。
-    fn bind(&self) -> bool;
+    /// 前の操作が context に残した記録を取り出す。sticky error なら、device をロストへ移して `None`。
+    fn take_earlier(&self) -> Option<Self::Record>;
+    /// 取り出した記録を context に戻す。次に context を使う操作が受け取る。
+    fn put_back(&self, earlier: Self::Record);
+    /// device の context を今のスレッドに結ぶ。
+    fn bind(&self) -> Result<(), Self::Failure>;
+    /// モジュールを落とした後に context に残る失敗を取り出す。sticky error なら device をロストへ移す。
+    fn take_failure(&self) -> Option<Self::Failure>;
+    /// 戻り値の経路が無い失敗を、報告の列に積む。
+    fn report(&self, failure: Self::Failure);
 }
 
 /// 差し替えた後の中身も番号で引ける形。
@@ -167,16 +178,33 @@ impl<E: HoldsModule> PipelineTable<E> {
     /// `unloading` のうち、読み手の残らないモジュールを落とす。読み手が持つ物は残し、次の回に見る。
     ///
     /// ロストしているか、context を結べなければ、1 つも落とさない。失敗の記録は context に 1 つで、ほかのスレッドの操作と共有する。
-    /// 残っていると context を結べないので、落とす前に取り出して捨てる。ここより前の操作が残した記録も捨てる。落とした後にも
-    /// 取り出して捨てるが、その前に、並行する操作がここの失敗を受け取ることはある。
+    /// 残っていると context を結べないので、前の操作が残した記録は落とす前に取り出して控え、どこで終わっても戻す。
+    /// 結べなかった失敗と、落とした後に残る失敗は、前の記録と混ぜずに報告する。控えている間に並行する操作が残した失敗は、
+    /// ここの失敗として報告されることがあり、並行する操作がここの失敗を受け取ることもある。
     pub(super) fn unload_idle(&mut self, calls: &impl UnloadCalls) {
         if self.unloading.is_empty() || calls.is_lost() {
             return;
         }
-        calls.discard_record();
-        if calls.is_lost() || !calls.bind() {
-            return;
+        let earlier = calls.take_earlier();
+        if !calls.is_lost() {
+            let failure = match calls.bind() {
+                Ok(()) => {
+                    self.drop_unshared();
+                    calls.take_failure()
+                }
+                Err(failure) => Some(failure),
+            };
+            if let Some(failure) = failure {
+                calls.report(failure);
+            }
         }
+        if let Some(earlier) = earlier {
+            calls.put_back(earlier);
+        }
+    }
+
+    /// `unloading` のうち、持ち分が 1 つだけのモジュールを落とす。context を結んでから呼ぶ。
+    fn drop_unshared(&mut self) {
         for module in std::mem::take(&mut self.unloading) {
             match Arc::try_unwrap(module) {
                 Ok(module) => {
@@ -187,7 +215,6 @@ impl<E: HoldsModule> PipelineTable<E> {
                 Err(held) => self.unloading.push(held),
             }
         }
-        calls.discard_record();
     }
 
     /// 表が持つ中身の数。差し替えた後の古い中身も数える。
@@ -359,26 +386,64 @@ mod tests {
         log: Log,
         lost: Cell<bool>,
         binds: Cell<bool>,
-        /// あと何回の `discard_record` でロストへ移るか。
-        lost_at: Cell<Option<u32>>,
+        /// context に残る記録。`STICKY` は sticky error の代わり。
+        record: Cell<Option<&'static str>>,
+        /// モジュールを落とした時に残る記録。
+        on_unload: Cell<Option<&'static str>>,
+        reported: RefCell<Vec<&'static str>>,
+    }
+
+    const STICKY: &str = "sticky";
+
+    impl Calls {
+        /// 記録を取り出す。`STICKY` ならロストへ移る。
+        fn take(&self) -> Option<&'static str> {
+            let taken = self.record.take();
+            if taken == Some(STICKY) {
+                self.lost.set(true);
+                return None;
+            }
+            taken
+        }
     }
 
     impl UnloadCalls for Calls {
+        type Record = &'static str;
+        type Failure = &'static str;
+
         fn is_lost(&self) -> bool {
             self.lost.get()
         }
 
-        fn discard_record(&self) {
-            self.log.lock().unwrap().push("discard");
-            match self.lost_at.get() {
-                Some(1) => self.lost.set(true),
-                left => self.lost_at.set(left.map(|n| n - 1)),
+        fn take_earlier(&self) -> Option<&'static str> {
+            self.log.lock().unwrap().push("take");
+            self.take()
+        }
+
+        fn put_back(&self, earlier: &'static str) {
+            self.record.set(Some(earlier));
+        }
+
+        /// 記録が残っていると、結べずにそれを失敗として返す。
+        fn bind(&self) -> Result<(), &'static str> {
+            self.log.lock().unwrap().push("bind");
+            match self.record.take() {
+                Some(record) => Err(record),
+                None if self.binds.get() => Ok(()),
+                None => Err("bind"),
             }
         }
 
-        fn bind(&self) -> bool {
-            self.log.lock().unwrap().push("bind");
-            self.binds.get()
+        fn take_failure(&self) -> Option<&'static str> {
+            self.log.lock().unwrap().push("take");
+            if let Some(left) = self.on_unload.take() {
+                self.record.set(Some(left));
+            }
+            self.take()
+        }
+
+        fn report(&self, failure: &'static str) {
+            self.reported.borrow_mut().push(failure);
         }
     }
 
@@ -398,7 +463,9 @@ mod tests {
                     log: Arc::clone(&log),
                     lost: Cell::new(false),
                     binds: Cell::new(true),
-                    lost_at: Cell::new(None),
+                    record: Cell::new(None),
+                    on_unload: Cell::new(None),
+                    reported: RefCell::default(),
                 },
                 log,
             };
@@ -471,7 +538,7 @@ mod tests {
             asked.borrow_mut().push(sequence);
             Complete
         });
-        assert_eq!(calls, ["discard", "bind", "a", "discard"]);
+        assert_eq!(calls, ["take", "bind", "a", "take"]);
         assert_eq!(asked.into_inner(), [4]);
         assert_eq!((b.name_of(old), b.table.pending()), (None, 0));
         assert_eq!(b.release(&[], |_| Complete), NOTHING);
@@ -500,7 +567,7 @@ mod tests {
                 _ => Complete,
             };
             let calls = b.release(&[1, 2], state_of);
-            assert_eq!(calls, ["discard", "bind", "b", "discard"], "{answer:?}");
+            assert_eq!(calls, ["take", "bind", "b", "take"], "{answer:?}");
             assert_eq!(b.name_of(old), Some("a"), "{answer:?}");
             assert_eq!(b.release(&[], |_| Complete), NOTHING, "{answer:?}");
             assert_eq!(b.table.pending(), 1, "{answer:?}");
@@ -519,7 +586,7 @@ mod tests {
         assert_eq!(b.release(&[1], |_| Pending), NOTHING);
         assert_eq!(b.release(&[], |_| Complete), NOTHING);
         let calls = b.release(&[2], |_| Complete);
-        assert_eq!(calls, ["discard", "bind", "a", "discard"]);
+        assert_eq!(calls, ["take", "bind", "a", "take"]);
     }
 
     /// 照らした後に中身が替わっていれば記録を断り、断った記録先の分では何も残らない。
@@ -531,7 +598,7 @@ mod tests {
         assert!(!b.table.record(5, 1, checked));
         assert!(!b.table.record(5, 2, checked));
         let calls = b.release(&[], |_| Pending);
-        assert_eq!(calls, ["discard", "bind", "a", "discard"]);
+        assert_eq!(calls, ["take", "bind", "a", "take"]);
     }
 
     /// 読み手が写しを持つ間は外さない。読み手の側で最後の持ち分が落ちることも無い。
@@ -542,12 +609,12 @@ mod tests {
         let reader = Arc::clone(&entry.module);
         b.replace("b");
         let calls = b.release(&[], |_| Complete);
-        assert_eq!(calls, ["discard", "bind", "discard"]);
+        assert_eq!(calls, ["take", "bind", "take"]);
         assert_eq!(b.table.pending(), 1);
         drop(reader);
         assert_eq!(b.taken(), NOTHING, "the table still holds a share");
         let calls = b.release(&[], |_| Complete);
-        assert_eq!(calls, ["discard", "bind", "a", "discard"]);
+        assert_eq!(calls, ["take", "bind", "a", "take"]);
         assert_eq!(b.table.pending(), 0);
     }
 
@@ -560,12 +627,63 @@ mod tests {
         b.replace("b");
         b.replace("c");
         let calls = b.release(&[], |_| Complete);
-        assert_eq!(calls, ["discard", "bind", "b", "discard"]);
+        assert_eq!(calls, ["take", "bind", "b", "take"]);
         assert_eq!(b.table.pending(), 1);
         drop(reader);
     }
 
-    /// ロストしていれば device に触らず、記録を捨てる間にロストすれば結ばない。結べなければ外さず、次の回に外す。
+    /// 前の操作が残した記録は、外した後も、結べずに終わった後も context に残る。自分の失敗として報告しない。
+    #[test]
+    fn an_earlier_record_stays_in_the_context() {
+        for (binds, reported) in [(true, &[] as &[&str]), (false, &["bind"])] {
+            let mut b = Bench::new();
+            b.replace("b");
+            b.calls.binds.set(binds);
+            b.calls.record.set(Some("earlier"));
+            b.release(&[], |_| Complete);
+            assert_eq!(b.table.pending(), u64::from(!binds));
+            assert_eq!(b.calls.record.take(), Some("earlier"), "{binds}");
+            assert_eq!(*b.calls.reported.borrow(), reported, "{binds}");
+        }
+    }
+
+    /// sticky error の記録は、ロストへ移して戻さない。前の記録でも、外した時に残った物でも同じで、報告もしない。
+    #[test]
+    fn a_sticky_record_loses_the_device_and_is_not_put_back() {
+        for on_unload in [false, true] {
+            let mut b = Bench::new();
+            b.replace("b");
+            let slot = if on_unload {
+                &b.calls.on_unload
+            } else {
+                &b.calls.record
+            };
+            slot.set(Some(STICKY));
+            b.release(&[], |_| Complete);
+            assert!(b.calls.lost.get(), "{on_unload}");
+            assert_eq!(b.calls.record.take(), None, "{on_unload}");
+            assert_eq!(*b.calls.reported.borrow(), NOTHING, "{on_unload}");
+            assert_eq!(b.table.pending(), u64::from(!on_unload));
+        }
+    }
+
+    /// 外した時に残った失敗は 1 回だけ報告し、context には残さない。前の記録があれば、それだけを戻す。
+    #[test]
+    fn a_failed_unload_is_reported_apart_from_the_earlier_record() {
+        for earlier in [None, Some("earlier")] {
+            let mut b = Bench::new();
+            b.replace("b");
+            b.calls.record.set(earlier);
+            b.calls.on_unload.set(Some("unload"));
+            b.release(&[], |_| Complete);
+            b.release(&[], |_| Complete);
+            assert_eq!(*b.calls.reported.borrow(), ["unload"], "{earlier:?}");
+            assert_eq!(b.calls.record.take(), earlier);
+            assert_eq!(b.table.pending(), 0);
+        }
+    }
+
+    /// ロストしていれば device に触らず、前の記録でロストすれば結ばない。結べなければ外さず、次の回に外す。
     #[test]
     fn nothing_is_unloaded_on_a_lost_device_or_without_the_context() {
         let mut b = Bench::new();
@@ -573,16 +691,16 @@ mod tests {
         b.calls.lost.set(true);
         assert_eq!(b.release(&[], |_| Complete), NOTHING);
         b.calls.lost.set(false);
-        b.calls.lost_at.set(Some(1));
-        assert_eq!(b.release(&[], |_| Complete), ["discard"]);
+        b.calls.record.set(Some(STICKY));
+        assert_eq!(b.release(&[], |_| Complete), ["take"]);
+        assert!(b.calls.lost.get());
         b.calls.lost.set(false);
-        b.calls.lost_at.set(None);
         b.calls.binds.set(false);
-        assert_eq!(b.release(&[], |_| Complete), ["discard", "bind"]);
+        assert_eq!(b.release(&[], |_| Complete), ["take", "bind"]);
         assert_eq!(b.table.pending(), 1);
         b.calls.binds.set(true);
         let calls = b.release(&[], |_| Complete);
-        assert_eq!(calls, ["discard", "bind", "a", "discard"]);
+        assert_eq!(calls, ["take", "bind", "a", "take"]);
     }
 
     /// 表に無い識別子の差し替えは、渡した中身をそのまま返し、表も数も変えない。
@@ -603,7 +721,7 @@ mod tests {
         let mut b = Bench::new();
         b.replace("b");
         b.calls.binds.set(false);
-        assert_eq!(b.release(&[], |_| Complete), ["discard", "bind"]);
+        assert_eq!(b.release(&[], |_| Complete), ["take", "bind"]);
         b.record(1);
         let _unbound = b.table.hand_over(&[1]).expect("numbers remain");
         b.replace("c");

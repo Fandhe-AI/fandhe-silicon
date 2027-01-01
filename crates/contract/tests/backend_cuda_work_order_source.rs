@@ -185,3 +185,30 @@ fn modules_are_unloaded_only_by_dropping_the_last_share() {
     assert_eq!(product.matches("drop(module)").count(), 1);
     assert_eq!(product.matches(".take_released()").count(), 1);
 }
+
+/// 前の操作の記録は context に戻し、外した時の失敗は報告の列に積む。
+#[test]
+fn the_unload_keeps_the_earlier_record_and_reports_its_own_failure() {
+    let calls = between_in(REPLACE, "impl UnloadCalls for CudaDevice {", "\n}\n");
+    for (start, body) in [
+        (
+            "fn take_earlier(",
+            "record_to_keep(self.take_record(UNLOAD))",
+        ),
+        ("fn put_back(", ".context().record_err::<()>(Err(earlier));"),
+        (
+            "fn bind(",
+            "self.driver_result(OP, self.stream.context().bind_to_thread()",
+        ),
+        (
+            "fn take_failure(",
+            "self.driver_result(UNLOAD, self.stream.context().check_err()",
+        ),
+        ("fn report(", "self.errors.report_queue().push(failure);"),
+    ] {
+        assert!(
+            between_in(calls, start, "\n    }").contains(body),
+            "{start}"
+        );
+    }
+}
