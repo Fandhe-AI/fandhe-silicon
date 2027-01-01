@@ -10,6 +10,7 @@
 //! alignment 0 の宣言は C5 を判定せず、C4・C6 は判定することも確かめる（TASK-425・BIND-59 のポインタ）。
 //! 定数の側の C7 の文言の全体と、alignment 4・8・64 の C5 の倍数の判定も確かめる（TASK-476・ART-90・ART-92 のポインタ）。
 //! 配列を持つ宣言から作った入力の C7 も確かめる（TASK-422）。
+//! 2 番目の次元が 0 の宣言の C8 を、`slot` と文言の全体でも確かめる（TASK-477）。
 
 use core::num::NonZeroU32;
 
@@ -83,6 +84,54 @@ fn c8_gemm_zero_dimension_is_rejected() {
     let rejected = build(0);
     assert!(is_c8(&rejected), "{rejected:?}");
     assert_eq!(build(1), Ok(()));
+}
+
+/// A=[m, k]（slot 0）・B=[k, n]（slot 1）・C=[m, n]（slot 2）の GEMM の宣言を流す。
+fn check_gemm(m: u64, k: u64, n: u64) -> Result<(), ContractError> {
+    let a = [m, k];
+    let b = [k, n];
+    let c = [m, n];
+    check(
+        &[
+            spec(0, DType::F32, &a),
+            spec(1, DType::F32, &b),
+            spec(2, DType::F32, &c),
+        ],
+        u64::MAX,
+    )
+}
+
+/// `slot` の宣言の長さ 0 の次元を拒む結果（文言の全体）。
+fn zero_dimension_at(slot: u32) -> Result<(), ContractError> {
+    Err(ContractError::InvalidArgument(format!(
+        "C8: slot {slot}: shape contains a zero-length dimension"
+    )))
+}
+
+/// N=0 は、0 を持つ最初の宣言（B）の `slot` を示して拒否される。
+#[test]
+fn c8_gemm_zero_n_names_the_first_zero_slot() {
+    assert_eq!(check_gemm(3, 4, 0), zero_dimension_at(1));
+}
+
+/// K=0 は、0 を持つ最初の宣言（A）の `slot` を示して拒否される。
+#[test]
+fn c8_gemm_zero_k_names_the_first_zero_slot() {
+    assert_eq!(check_gemm(3, 0, 2), zero_dimension_at(0));
+}
+
+/// 先頭が 0 でなくても、2 番目の次元が 0 の宣言は拒否される。
+#[test]
+fn c8_zero_second_dimension_is_rejected() {
+    let shape = [3u64, 0];
+    let r = check(&[spec(0, DType::F32, &shape)], u64::MAX);
+    assert_eq!(r, zero_dimension_at(0));
+}
+
+/// 対照: どの次元も 0 でない GEMM の宣言は通る。
+#[test]
+fn c8_gemm_without_zero_dimension_is_accepted() {
+    assert_eq!(check_gemm(3, 4, 2), Ok(()));
 }
 
 /// 必要バイト数が `u64` をあふれる shape は、panic せず C8 で拒否される（`checked_mul` が `None` を返す）。

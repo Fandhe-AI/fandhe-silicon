@@ -2,10 +2,12 @@
 //!
 //! 契約の crate の単体試験のビルドの中にだけ置く。5 つの形ごとに f16 に丸めた入力と v2 の特殊値、
 //! 16 の倍数への詰め物と取り除き、CPU の参照、起動の形、little endian のバイト列、sha256 の行を作る。
+//! 乱数の v1・v2 のほかに、f32 の足し込みに丸めが出ない整数の入力 `int` を作る。
 //! 純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC で PTX にして `Ptx` のパイプラインで投入し、
 //! 出力をファイルへ書き出す（値は比べない）。`#[ignore]` 付き。
-//! `compare` module は書き出した出力を読み、詰め物を除いた M×N を CPU の参照と T1 で比べて行を出す
-//! （device にも NVRTC にも触れない）。`#[ignore]` 付き。
+//! `compare` module は書き出した出力を読み、詰め物を除いた M×N を CPU の参照と比べて行を出す
+//! （device にも NVRTC にも触れない）。`#[ignore]` 付き。v1・v2 は長さの平方根に比例する許容、
+//! `int` は完全一致で判定し、T1 の件数は行に残すだけで判定に使わない。
 //! エラーは固定の英語の文言で、値・パスを含めない。
 
 use std::fmt;
@@ -35,6 +37,13 @@ const F16_NEG_ZERO: u16 = 0x8000;
 /// 正のゼロ。
 const F16_POS_ZERO: u16 = 0x0000;
 
+/// 整数の入力の絶対値の下限。
+pub(super) const INT_MIN_ABS: u8 = 32;
+/// 整数の入力の絶対値の上限（下限から 32 個の値）。
+pub(super) const INT_MAX_ABS: u8 = INT_MIN_ABS + 31;
+/// 整数の入力の seed の流れの番号の始まり。乱数の入力が使う 1〜10 の次。
+const INT_SEED_BASE: u64 = 11;
+
 /// 部品の失敗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PartError {
@@ -48,6 +57,8 @@ pub(super) enum PartError {
     ShapeTooSmall,
     /// 共通の参照の道具が失敗した。
     Reference,
+    /// 整数の入力の積の和が f32 で正確に持てる範囲を超える長さ。
+    InexactInteger,
 }
 
 impl fmt::Display for PartError {
@@ -58,6 +69,7 @@ impl fmt::Display for PartError {
             Self::InvalidBytes => "byte length is not a multiple of 4",
             Self::ShapeTooSmall => "shape too small for the v2 special values",
             Self::Reference => "reference computation failed",
+            Self::InexactInteger => "integer inputs are not exact at this length",
         })
     }
 }
@@ -72,13 +84,19 @@ pub(super) enum Kind {
     V1,
     /// A に NaN・±Inf・±0 を置く。
     V2,
+    /// 整数の値。f32 の足し込みに丸めが出ず、完全一致で比べる。
+    Int,
 }
 
 impl Kind {
+    /// 流す順。
+    pub(super) const ALL: [Self; 3] = [Self::V1, Self::V2, Self::Int];
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::V1 => "v1",
             Self::V2 => "v2",
+            Self::Int => "int",
         }
     }
 }
@@ -125,6 +143,52 @@ pub(super) fn operand_seed(shape_index: usize, which: Operand) -> Result<u64, Pa
     Ok(GEMM_INPUT_SEED ^ (n << 40))
 }
 
+/// 整数の入力の流れの seed。乱数の入力の流れと別にする。
+pub(super) fn int_operand_seed(shape_index: usize, which: Operand) -> Result<u64, PartError> {
+    let w = match which {
+        Operand::A => 0u64,
+        Operand::B => 1u64,
+    };
+    let n = u64::try_from(shape_index)
+        .ok()
+        .and_then(|v| v.checked_mul(2))
+        .and_then(|v| v.checked_add(w))
+        .and_then(|v| v.checked_add(INT_SEED_BASE))
+        .ok_or(PartError::SizeOverflow)?;
+    Ok(GEMM_INPUT_SEED ^ (n << 40))
+}
+
+/// 長さ `k` の積の和の絶対値の上限 `INT_MAX_ABS² × k` が 2^24 未満なら真。
+pub(super) fn int_sums_are_exact(k: usize) -> bool {
+    let max = usize::from(INT_MAX_ABS);
+    (max * max).checked_mul(k).is_some_and(|sum| sum < 1 << 24)
+}
+
+/// seed の流れから、絶対値が `INT_MIN_ABS`〜`INT_MAX_ABS` の整数を行優先で `len` 個取る。
+/// `alternate_by_column` が `Some(列数)` なら奇数番の列を負にする。`None` は全部正。
+pub(super) fn int_values(
+    seed: u64,
+    len: usize,
+    alternate_by_column: Option<usize>,
+) -> Result<Vec<f32>, PartError> {
+    if alternate_by_column == Some(0) && len > 0 {
+        return Err(PartError::LengthMismatch);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)
+        .map_err(|_| PartError::SizeOverflow)?;
+    let mut rng = SplitMix64::new(seed);
+    out.extend((0..len).map(|i| {
+        let low = (rng.next_u64() & 31) as u8;
+        let value = f32::from(INT_MIN_ABS + low);
+        match alternate_by_column {
+            Some(cols) if (i % cols) % 2 == 1 => -value,
+            _ => value,
+        }
+    }));
+    Ok(out)
+}
+
 /// seed の流れから `[-1, 1)` の f32 を行優先で `len` 個取る。
 pub(super) fn signed_unit_values(seed: u64, len: usize) -> Result<Vec<f32>, PartError> {
     let mut out = Vec::new();
@@ -166,8 +230,22 @@ pub(super) fn inputs(shape_index: usize, kind: Kind) -> Result<CoopmatInputs, Pa
     let (m, k, n) = (shape.m(), shape.k(), shape.n());
     let a_len = m.checked_mul(k).ok_or(PartError::SizeOverflow)?;
     let b_len = k.checked_mul(n).ok_or(PartError::SizeOverflow)?;
-    let a_raw = signed_unit_values(operand_seed(shape_index, Operand::A)?, a_len)?;
-    let b_raw = signed_unit_values(operand_seed(shape_index, Operand::B)?, b_len)?;
+    let (a_raw, b_raw) = match kind {
+        Kind::V1 | Kind::V2 => (
+            signed_unit_values(operand_seed(shape_index, Operand::A)?, a_len)?,
+            signed_unit_values(operand_seed(shape_index, Operand::B)?, b_len)?,
+        ),
+        Kind::Int => {
+            if !int_sums_are_exact(k) {
+                return Err(PartError::InexactInteger);
+            }
+            // B の符号を出力の列ごとにそろえ、1 つの出力に足す項を全部同じ符号にする。
+            (
+                int_values(int_operand_seed(shape_index, Operand::A)?, a_len, None)?,
+                int_values(int_operand_seed(shape_index, Operand::B)?, b_len, Some(n))?,
+            )
+        }
+    };
     let mut a_f16 = round_slice_to_binary16(&a_raw).map_err(|_| PartError::Reference)?;
     let b_f16 = round_slice_to_binary16(&b_raw).map_err(|_| PartError::Reference)?;
     if kind == Kind::V2 {
@@ -276,6 +354,10 @@ pub(super) fn reference(shape_index: usize, kind: Kind) -> Result<Vec<f32>, Part
     let v1_ref = reference_v1(&v1.a_f32, &v1.b_f32, m, k, n)?;
     match kind {
         Kind::V1 => Ok(v1_ref),
+        Kind::Int => {
+            let int = inputs(shape_index, Kind::Int)?;
+            reference_v1(&int.a_f32, &int.b_f32, m, k, n)
+        }
         Kind::V2 => {
             let v2 = inputs(shape_index, Kind::V2)?;
             reference_v2_from_v1(&v1_ref, &v2.a_f32, &v2.b_f32, m, k, n)
@@ -642,7 +724,7 @@ pub(super) fn check_output_dir(dir: &str) -> Result<(), OutputDirError> {
     }
 }
 
-/// 出力のファイル名 `<形>-<v1|v2>-<入口名>.f32`。
+/// 出力のファイル名 `<形>-<v1|v2|int>-<入口名>.f32`。
 pub(super) fn output_file_name(shape: &str, kind: Kind, entry: &str) -> String {
     format!("{shape}-{}-{entry}.f32", kind.name())
 }
@@ -728,6 +810,7 @@ pub(super) fn padded(shape_index: usize) -> Result<Padded, PartError> {
 mod pure_tests {
     use super::*;
     use fandhe_silicon_core::parity::binary16::f32_to_binary16_bits;
+    use fandhe_silicon_core::parity::sqrt_len_compare::reference_gemm_sums;
 
     const ODD: usize = 4;
 
@@ -772,6 +855,116 @@ mod pure_tests {
         assert_eq!(
             operand_seed(usize::MAX, Operand::A),
             Err(PartError::SizeOverflow)
+        );
+    }
+
+    // ART-20
+    #[test]
+    fn int_operand_seeds_differ_from_the_random_streams() {
+        assert_eq!(
+            int_operand_seed(0, Operand::A),
+            Ok(GEMM_INPUT_SEED ^ (11 << 40))
+        );
+        assert_eq!(
+            int_operand_seed(4, Operand::B),
+            Ok(GEMM_INPUT_SEED ^ (20 << 40))
+        );
+        let mut all = std::collections::BTreeSet::new();
+        for i in 0..5 {
+            for which in [Operand::A, Operand::B] {
+                all.insert(operand_seed(i, which).unwrap());
+                all.insert(int_operand_seed(i, which).unwrap());
+            }
+        }
+        assert_eq!(all.len(), 20);
+        assert_eq!(
+            int_operand_seed(usize::MAX, Operand::A),
+            Err(PartError::SizeOverflow)
+        );
+    }
+
+    // ART-20
+    #[test]
+    fn int_inputs_are_in_range_exact_in_f16_and_one_sign_per_column() {
+        for idx in [0, ODD] {
+            let (k, n) = (SHAPES[idx].k(), SHAPES[idx].n());
+            let inp = inputs(idx, Kind::Int).unwrap();
+            assert_eq!(inp.a_f32.len(), SHAPES[idx].m() * k);
+            assert_eq!(inp.b_f32.len(), k * n);
+            for v in &inp.a_f32 {
+                assert!((32.0..=63.0).contains(v) && v.fract() == 0.0, "{v}");
+            }
+            for (i, v) in inp.b_f32.iter().enumerate() {
+                assert!((32.0..=63.0).contains(&v.abs()) && v.fract() == 0.0, "{v}");
+                assert_eq!(v.is_sign_negative(), (i % n) % 2 == 1, "{i}");
+            }
+            // 32〜63 の整数は f16 で正確。生成した整数の値がそのまま f16 と f32 の写しに残る。
+            let a_raw = int_values(
+                int_operand_seed(idx, Operand::A).unwrap(),
+                inp.a_f32.len(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(bits(&inp.a_f32), bits(&a_raw));
+            assert_eq!(
+                bits(&widen_binary16_slice(&inp.a_f16).unwrap()),
+                bits(&a_raw)
+            );
+            let b_raw = int_values(
+                int_operand_seed(idx, Operand::B).unwrap(),
+                inp.b_f32.len(),
+                Some(n),
+            )
+            .unwrap();
+            assert_eq!(
+                bits(&widen_binary16_slice(&inp.b_f16).unwrap()),
+                bits(&b_raw)
+            );
+            // 両端の値が実際に出る。
+            let abs = |v: &[f32]| v.iter().map(|x| x.abs() as u32).collect::<Vec<_>>();
+            for values in [abs(&inp.a_f32), abs(&inp.b_f32)] {
+                assert_eq!(values.iter().min(), Some(&32));
+                assert_eq!(values.iter().max(), Some(&63));
+            }
+        }
+        assert_eq!(int_values(1, 1, Some(0)), Err(PartError::LengthMismatch));
+    }
+
+    // ART-20
+    #[test]
+    fn int_sums_are_exact_below_2_pow_24() {
+        // 63 × 63 × 4227 = 16,776,963、63 × 63 × 4228 = 16,780,932、2^24 = 16,777,216。
+        assert!(int_sums_are_exact(4096));
+        assert!(int_sums_are_exact(4227));
+        assert!(!int_sums_are_exact(4228));
+        assert!(!int_sums_are_exact(usize::MAX));
+        assert!(SHAPES.iter().all(|s| int_sums_are_exact(s.k())));
+    }
+
+    // ART-20
+    #[test]
+    fn int_reference_is_the_integer_product_in_f32_and_f64() {
+        let shape = SHAPES[ODD];
+        let (m, k, n) = (shape.m(), shape.k(), shape.n());
+        let inp = inputs(ODD, Kind::Int).unwrap();
+        let mut exact = Vec::new();
+        for i in 0..m {
+            for j in 0..n {
+                let sum: i64 = (0..k)
+                    .map(|p| inp.a_f32[i * k + p] as i64 * inp.b_f32[p * n + j] as i64)
+                    .sum();
+                exact.push(sum);
+            }
+        }
+        let sums = reference_gemm_sums(&inp.a_f32, &inp.b_f32, m, k, n).unwrap();
+        let single: Vec<i64> = sums.f32_values().iter().map(|&v| v as i64).collect();
+        let double: Vec<i64> = sums.f64_values().iter().map(|&v| v as i64).collect();
+        assert_eq!(single, exact);
+        assert_eq!(double, exact);
+        assert!(sums.f64_values().iter().all(|v| v.fract() == 0.0));
+        assert_eq!(
+            bits(&reference(ODD, Kind::Int).unwrap()),
+            bits(sums.f32_values())
         );
     }
 
@@ -1213,7 +1406,7 @@ mod pure_tests {
         );
         let mut names = std::collections::BTreeSet::new();
         for shape in SHAPES {
-            for kind in [Kind::V1, Kind::V2] {
+            for kind in Kind::ALL {
                 for entry in [DIRECT_ENTRY, CHUNKED_ENTRY] {
                     let name = output_file_name(shape.name(), kind, entry);
                     assert!(!name.contains('/') && name.ends_with(".f32"));
@@ -1221,7 +1414,11 @@ mod pure_tests {
                 }
             }
         }
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), 30);
+        assert_eq!(
+            output_file_name("sq512", Kind::Int, CHUNKED_ENTRY),
+            "sq512-int-coopmat_gemm_chunked.f32"
+        );
     }
 
     #[test]
@@ -1355,6 +1552,7 @@ mod device {
             PartError::InvalidBytes => "invalid-bytes",
             PartError::ShapeTooSmall => "shape-too-small",
             PartError::Reference => "reference",
+            PartError::InexactInteger => "inexact-integer",
         };
         err(step, kind)
     }
@@ -1582,7 +1780,7 @@ mod device {
         Ok(())
     }
 
-    /// 1 つの形を、2 つの入口と v1・v2 で流す。失敗は固定の文言で panic にする。
+    /// 1 つの形を、2 つの入口と v1・v2・int で流す。失敗は固定の文言で panic にする。
     fn run_shape(shape_index: usize) {
         let include_dir = include_dir_from_value(std::env::var_os(INCLUDE_DIR_ENV).as_deref())
             .unwrap_or_else(|e| panic!("{e}"));
@@ -1614,7 +1812,7 @@ mod device {
         let pipelines: [(&'static str, PipelineHandle); 2] = pipelines
             .try_into()
             .unwrap_or_else(|_| panic!("pipeline count mismatch"));
-        for kind in [Kind::V1, Kind::V2] {
+        for kind in Kind::ALL {
             run_kind(device.as_ref(), shape_index, kind, &pipelines, &out_dir)
                 .unwrap_or_else(|e| panic!("{e}"));
         }
@@ -1677,22 +1875,30 @@ mod device {
         within(SHAPE_LIMITS[4], || run_shape(4));
     }
 }
-/// 書き出した出力を読み、詰め物を除いた M×N を CPU の参照と T1 で比べて行を出す。
+/// 書き出した出力を読み、詰め物を除いた M×N を CPU の参照と比べて行を出す。
+/// - v1・v2: 長さの平方根に比例する許容（長さは詰め物の前の K）で判定する。T1 の件数は記録に残すだけ。
+/// - int: f32 の参照との完全一致で判定する。
+///
 /// device にも NVRTC にも触れない。`#[ignore]` 付きの試験は出力のファイルを読む。
 mod compare {
     use std::fmt;
     use std::io::Read as _;
 
     use fandhe_silicon_core::hash::sha256_bytes;
+    use fandhe_silicon_core::parity::fallback_compare::{FallbackComparison, compare_bits_f32};
+    use fandhe_silicon_core::parity::gemm_inputs::GemmGateRow;
     use fandhe_silicon_core::parity::special_values::{
         SpecialComparison, compare_f32_with_special_values,
+    };
+    use fandhe_silicon_core::parity::sqrt_len_compare::{
+        SqrtLenComparison, compare_sqrt_len_abs_sum, reference_gemm_sums,
     };
     use fandhe_silicon_core::parity::tolerance::T1;
 
     use super::{
-        CHUNKED_ENTRY, DIRECT_ENTRY, Kind, OUTPUT_DIR_ENV, PartError, SHAPES, check_output_dir,
-        f32_from_le_bytes, f32_le_bytes, hex, inputs, output_dir_from_value, output_file_name,
-        padded, reference_v1, reference_v2_from_v1, unpad_f32,
+        CHUNKED_ENTRY, DIRECT_ENTRY, Kind, OUTPUT_DIR_ENV, PartError, SHAPES, V2_MIN_ROWS,
+        check_output_dir, f32_from_le_bytes, f32_le_bytes, hex, inputs, output_dir_from_value,
+        output_file_name, padded, unpad_f32,
     };
 
     /// 出力ファイルの読み取りの失敗。
@@ -1788,16 +1994,108 @@ mod compare {
         Ok(bytes)
     }
 
-    /// 詰めた M'×N' の出力のバイト列から左上の M×N を取り出し、参照と T1 で比べる。
+    /// v1・v2 の 1 種類の参照（どれも M×N、行優先）。
+    #[derive(Debug, Clone, PartialEq)]
+    struct FloatReference {
+        /// f32 で足した値（T1 の参照）。
+        f32_values: Vec<f32>,
+        /// f64 で足した値（許容の判定の参照）。
+        f64_values: Vec<f64>,
+        /// 出力ごとの Σ|a||b|。
+        abs_sums: Vec<f64>,
+    }
+
+    /// 1 つの形の参照。
+    struct ShapeReferences {
+        v1: FloatReference,
+        v2: FloatReference,
+        int: Vec<f32>,
+    }
+
+    fn float_reference(
+        a: &[f32],
+        b: &[f32],
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> Result<FloatReference, PartError> {
+        let (f32_values, f64_values, abs_sums) = reference_gemm_sums(a, b, m, k, n)
+            .map_err(|_| PartError::Reference)?
+            .into_parts();
+        Ok(FloatReference {
+            f32_values,
+            f64_values,
+            abs_sums,
+        })
+    }
+
+    /// v1 の参照の先頭 5 行を、v2 の A の先頭 5 行から計算し直した値で差し替える。
+    fn float_reference_v2_from_v1(
+        v1: &FloatReference,
+        a_v2_f32: &[f32],
+        b_f32: &[f32],
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> Result<FloatReference, PartError> {
+        if m < V2_MIN_ROWS {
+            return Err(PartError::ShapeTooSmall);
+        }
+        let head_a = V2_MIN_ROWS.checked_mul(k).ok_or(PartError::SizeOverflow)?;
+        let head_c = V2_MIN_ROWS.checked_mul(n).ok_or(PartError::SizeOverflow)?;
+        if v1.f32_values.len() != m.checked_mul(n).ok_or(PartError::SizeOverflow)?
+            || a_v2_f32.len() != m.checked_mul(k).ok_or(PartError::SizeOverflow)?
+        {
+            return Err(PartError::LengthMismatch);
+        }
+        let head = float_reference(&a_v2_f32[..head_a], b_f32, V2_MIN_ROWS, k, n)?;
+        let mut out = v1.clone();
+        out.f32_values[..head_c].copy_from_slice(&head.f32_values);
+        out.f64_values[..head_c].copy_from_slice(&head.f64_values);
+        out.abs_sums[..head_c].copy_from_slice(&head.abs_sums);
+        Ok(out)
+    }
+
+    /// 詰めた M'×N' の出力のバイト列から左上の M×N を取り出す。
+    fn actual_values(output_bytes: &[u8], m: usize, n: usize) -> Result<Vec<f32>, CompareFailure> {
+        let padded_values = f32_from_le_bytes(output_bytes)?;
+        Ok(unpad_f32(&padded_values, m, n)?)
+    }
+
+    /// v1・v2 の 1 本の出力の比べの結果。
+    struct FloatComparison {
+        /// 記録だけに使う。
+        t1: SpecialComparison,
+        /// 判定に使う。
+        bound: SqrtLenComparison,
+    }
+
+    /// v1・v2 の出力を参照と比べる。`k` は詰め物の前の長さ。
     fn compare_output(
+        reference: &FloatReference,
+        output_bytes: &[u8],
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> Result<FloatComparison, CompareFailure> {
+        let actual = actual_values(output_bytes, m, n)?;
+        let t1 = compare_f32_with_special_values(&reference.f32_values, &actual, T1)
+            .map_err(|_| CompareFailure::Compare)?;
+        let bound =
+            compare_sqrt_len_abs_sum(&reference.f64_values, &actual, &reference.abs_sums, k)
+                .map_err(|_| CompareFailure::Compare)?;
+        Ok(FloatComparison { t1, bound })
+    }
+
+    /// int の出力を参照と完全一致で比べる（零の符号は問わない）。
+    fn compare_int_output(
         reference: &[f32],
         output_bytes: &[u8],
         m: usize,
         n: usize,
-    ) -> Result<SpecialComparison, CompareFailure> {
-        let padded_values = f32_from_le_bytes(output_bytes)?;
-        let actual = unpad_f32(&padded_values, m, n)?;
-        compare_f32_with_special_values(reference, &actual, T1).map_err(|_| CompareFailure::Compare)
+    ) -> Result<FallbackComparison, CompareFailure> {
+        let actual = actual_values(output_bytes, m, n)?;
+        compare_bits_f32(reference, &actual).map_err(|_| CompareFailure::Compare)
     }
 
     /// 比べの結果のラベル。
@@ -1808,6 +2106,10 @@ mod compare {
     }
 
     impl Label {
+        fn from_match(matched: bool) -> Self {
+            if matched { Self::Ok } else { Self::Ng }
+        }
+
         fn name(self) -> &'static str {
             match self {
                 Self::Ok => "OK",
@@ -1816,66 +2118,102 @@ mod compare {
         }
     }
 
-    /// 外れた要素も有限でない値の食い違いも無いときだけ `Ok`。
-    fn label(cmp: &SpecialComparison) -> Label {
-        if cmp.is_match() { Label::Ok } else { Label::Ng }
-    }
-
-    /// 比べの行。`output_sha256` は M'×N' 全体のファイルのバイト列、`reference_sha256` は M×N の参照。
+    /// v1・v2 の比べの行。`output_sha256` は M'×N' 全体のファイルのバイト列、`reference_sha256` は
+    /// M×N の f32 の参照。`bound_max_at` は比が最大の要素の `行,列`。
     fn compare_line(
-        shape: &str,
+        shape: GemmGateRow,
         kind: Kind,
         entry: &str,
-        cmp: &SpecialComparison,
+        cmp: &FloatComparison,
+        reference: &FloatReference,
+        output_bytes: &[u8],
+    ) -> String {
+        let (shape, k, n) = (shape.name(), shape.k(), shape.n());
+        let max_at = match cmp.bound.max_ratio_at() {
+            Some(i) if n > 0 => format!("{},{}", i / n, i % n),
+            _ => "none".to_string(),
+        };
+        format!(
+            "compare shape={shape} kind={} entry={entry} compared={} exceeded={} non_finite_mismatch={} t1_label={} bound=sqrt_len_abs_sum bound_k={k} bound_exceeded={} bound_non_finite_mismatch={} bound_max_ratio={:.6} bound_max_at={max_at} bound_label={} reference_sha256={} output_sha256={}",
+            kind.name(),
+            cmp.t1.compared(),
+            cmp.t1.exceeded(),
+            cmp.t1.non_finite_mismatch(),
+            Label::from_match(cmp.t1.is_match()).name(),
+            cmp.bound.exceeded(),
+            cmp.bound.non_finite_mismatch(),
+            cmp.bound.max_ratio(),
+            Label::from_match(cmp.bound.is_match()).name(),
+            hex(&sha256_bytes(&f32_le_bytes(&reference.f32_values))),
+            hex(&sha256_bytes(output_bytes)),
+        )
+    }
+
+    /// int の比べの行。sha256 の 2 欄は [`compare_line`] と同じ。
+    fn int_compare_line(
+        shape: &str,
+        entry: &str,
+        cmp: &FallbackComparison,
         reference: &[f32],
         output_bytes: &[u8],
     ) -> String {
         format!(
-            "compare shape={shape} kind={} entry={entry} compared={} exceeded={} non_finite_mismatch={} label={} reference_sha256={} output_sha256={}",
-            kind.name(),
+            "compare shape={shape} kind={} entry={entry} compared={} mismatched={} exact_label={} reference_sha256={} output_sha256={}",
+            Kind::Int.name(),
             cmp.compared(),
-            cmp.exceeded(),
-            cmp.non_finite_mismatch(),
-            label(cmp).name(),
+            cmp.mismatched(),
+            Label::from_match(cmp.is_match()).name(),
             hex(&sha256_bytes(&f32_le_bytes(reference))),
             hex(&sha256_bytes(output_bytes)),
         )
     }
 
-    /// 形の v1・v2 の参照（M×N）。v1 の参照は 1 回だけ作る。
-    fn shape_references(shape_index: usize) -> Result<(Vec<f32>, Vec<f32>), PartError> {
+    /// 形の v1・v2・int の参照（M×N）。v1 の参照は 1 回だけ作る。
+    fn shape_references(shape_index: usize) -> Result<ShapeReferences, PartError> {
         let shape = *SHAPES.get(shape_index).ok_or(PartError::LengthMismatch)?;
         let (m, k, n) = (shape.m(), shape.k(), shape.n());
-        let v1 = inputs(shape_index, Kind::V1)?;
-        let v1_ref = reference_v1(&v1.a_f32, &v1.b_f32, m, k, n)?;
-        let v2 = inputs(shape_index, Kind::V2)?;
-        let v2_ref = reference_v2_from_v1(&v1_ref, &v2.a_f32, &v2.b_f32, m, k, n)?;
-        Ok((v1_ref, v2_ref))
+        let first = inputs(shape_index, Kind::V1)?;
+        let v1 = float_reference(&first.a_f32, &first.b_f32, m, k, n)?;
+        let second = inputs(shape_index, Kind::V2)?;
+        let v2 = float_reference_v2_from_v1(&v1, &second.a_f32, &second.b_f32, m, k, n)?;
+        let third = inputs(shape_index, Kind::Int)?;
+        let int = float_reference(&third.a_f32, &third.b_f32, m, k, n)?.f32_values;
+        Ok(ShapeReferences { v1, v2, int })
     }
 
-    /// 1 つの形の v1・v2 × 2 つの入口の出力を読んで比べ、(行, ラベル) を v1 direct・v1 chunked・
-    /// v2 direct・v2 chunked の順に返す。読み取りの失敗はその場で返す。
+    /// 1 つの形の v1・v2・int × 2 つの入口の出力を読んで比べ、(行, 判定のラベル) を
+    /// v1・v2・int の順（各 direct・chunked）に返す。読み取りの失敗はその場で返す。
     fn compare_shape(
         shape_index: usize,
         dir: &str,
-        refs: &(Vec<f32>, Vec<f32>),
+        refs: &ShapeReferences,
     ) -> Result<Vec<(String, Label)>, CompareFailure> {
         let shape = *SHAPES.get(shape_index).ok_or(PartError::LengthMismatch)?;
+        let (m, k, n) = (shape.m(), shape.k(), shape.n());
         let c_bytes = padded(shape_index)?.c_bytes;
+        let read = |kind: Kind, entry: &str| {
+            read_output(dir, &output_file_name(shape.name(), kind, entry), c_bytes)
+        };
         let mut rows = Vec::new();
-        for (kind, reference) in [(Kind::V1, &refs.0), (Kind::V2, &refs.1)] {
+        for (kind, reference) in [(Kind::V1, &refs.v1), (Kind::V2, &refs.v2)] {
             for entry in [DIRECT_ENTRY, CHUNKED_ENTRY] {
-                let name = output_file_name(shape.name(), kind, entry);
-                let bytes = read_output(dir, &name, c_bytes)?;
-                let cmp = compare_output(reference, &bytes, shape.m(), shape.n())?;
-                let line = compare_line(shape.name(), kind, entry, &cmp, reference, &bytes);
-                rows.push((line, label(&cmp)));
+                let bytes = read(kind, entry)?;
+                let cmp = compare_output(reference, &bytes, m, k, n)?;
+                let line = compare_line(shape, kind, entry, &cmp, reference, &bytes);
+                rows.push((line, Label::from_match(cmp.bound.is_match())));
             }
+        }
+        for entry in [DIRECT_ENTRY, CHUNKED_ENTRY] {
+            let bytes = read(Kind::Int, entry)?;
+            let cmp = compare_int_output(&refs.int, &bytes, m, n)?;
+            let line = int_compare_line(shape.name(), entry, &cmp, &refs.int, &bytes);
+            rows.push((line, Label::from_match(cmp.is_match())));
         }
         Ok(rows)
     }
 
-    /// 出力先のファイルを読んで 1 つの形を比べる。全部の行を出してから、`NG` が 1 つでもあれば失敗にする。
+    /// 出力先のファイルを読んで 1 つの形を比べる。全部の行を出してから、判定のラベルに `NG` が
+    /// 1 つでもあれば失敗にする。
     fn run_compare(shape_index: usize) {
         let dir = output_dir_from_value(std::env::var_os(OUTPUT_DIR_ENV).as_deref())
             .unwrap_or_else(|e| panic!("{e}"));
@@ -1929,7 +2267,8 @@ mod compare {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::cuda_coopmat_device_tests::round_up_16;
+        use crate::cuda_coopmat_device_tests::{reference, round_up_16};
+        use fandhe_silicon_core::parity::binary16::{binary16_bits_to_f32, f32_to_binary16_bits};
 
         const ODD: usize = 4;
 
@@ -1957,22 +2296,43 @@ mod compare {
             f32_le_bytes(&out)
         }
 
-        fn odd_dims() -> (usize, usize) {
-            (SHAPES[ODD].m(), SHAPES[ODD].n())
+        /// 詰め物の前の (M, K, N)。
+        fn odd_dims() -> (usize, usize, usize) {
+            (SHAPES[ODD].m(), SHAPES[ODD].k(), SHAPES[ODD].n())
+        }
+
+        /// 有限な要素のうち、比 |f64(実測) − 参照| / 許容 が最大の (比, 添字) を試験の側で求める。
+        fn largest_ratio(reference: &FloatReference, actual: &[f32], k: usize) -> (f64, usize) {
+            let coefficient = 8.0 * (k as f64).sqrt() * 2f64.powi(-24);
+            let mut best = (0.0f64, 0usize);
+            for (i, &a) in actual.iter().enumerate() {
+                let r = reference.f64_values[i];
+                if r.is_finite() && a.is_finite() && reference.abs_sums[i] > 0.0 {
+                    let ratio = (f64::from(a) - r).abs() / (coefficient * reference.abs_sums[i]);
+                    if ratio > best.0 {
+                        best = (ratio, i);
+                    }
+                }
+            }
+            best
         }
 
         #[test]
-        fn compare_line_carries_counts_label_and_the_two_sha256() {
-            let (m, n) = odd_dims();
+        fn compare_line_carries_counts_labels_and_the_two_sha256() {
+            let (m, k, n) = odd_dims();
             let refs = shape_references(ODD).unwrap();
-            let good = padded_bytes(&refs.0, m, n, 0.0);
-            let cmp = compare_output(&refs.0, &good, m, n).unwrap();
-            let line = compare_line("odd37x41x53", Kind::V1, DIRECT_ENTRY, &cmp, &refs.0, &good);
-            let ref_hex = hex(&sha256_bytes(&f32_le_bytes(&refs.0)));
+            let good = padded_bytes(&refs.v1.f32_values, m, n, 0.0);
+            let cmp = compare_output(&refs.v1, &good, m, k, n).unwrap();
+            let line = compare_line(SHAPES[ODD], Kind::V1, DIRECT_ENTRY, &cmp, &refs.v1, &good);
+            let ref_hex = hex(&sha256_bytes(&f32_le_bytes(&refs.v1.f32_values)));
             let out_hex = hex(&sha256_bytes(&good));
+            let (ratio, at) = largest_ratio(&refs.v1, &refs.v1.f32_values, 53);
+            assert!(ratio > 0.0 && ratio < 1.0);
             let expected = format!(
-                "compare shape=odd37x41x53 kind=v1 entry={DIRECT_ENTRY} compared={} exceeded=0 non_finite_mismatch=0 label=OK reference_sha256={ref_hex} output_sha256={out_hex}",
-                m * n
+                "compare shape=odd37x41x53 kind=v1 entry={DIRECT_ENTRY} compared={} exceeded=0 non_finite_mismatch=0 t1_label=OK bound=sqrt_len_abs_sum bound_k=53 bound_exceeded=0 bound_non_finite_mismatch=0 bound_max_ratio={ratio:.6} bound_max_at={},{} bound_label=OK reference_sha256={ref_hex} output_sha256={out_hex}",
+                m * n,
+                at / n,
+                at % n,
             );
             assert_eq!(line, expected);
             for h in [&ref_hex, &out_hex] {
@@ -1982,15 +2342,30 @@ mod compare {
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 );
             }
-            let mut bad_values = refs.0.clone();
+            let mut bad_values = refs.v1.f32_values.clone();
             let finite = bad_values.iter().position(|v| v.is_finite()).unwrap();
             bad_values[finite] += 1.0e3;
             let bad = padded_bytes(&bad_values, m, n, 0.0);
-            let cmp = compare_output(&refs.0, &bad, m, n).unwrap();
-            let line = compare_line("odd37x41x53", Kind::V1, CHUNKED_ENTRY, &cmp, &refs.0, &bad);
-            assert!(line.contains("exceeded=1 non_finite_mismatch=0 label=NG "));
+            let cmp = compare_output(&refs.v1, &bad, m, k, n).unwrap();
+            let line = compare_line(SHAPES[ODD], Kind::V1, CHUNKED_ENTRY, &cmp, &refs.v1, &bad);
+            assert!(line.contains("exceeded=1 non_finite_mismatch=0 t1_label=NG "));
+            assert!(line.contains("bound_exceeded=1 bound_non_finite_mismatch=0 "));
+            assert!(line.contains("bound_label=NG "));
             assert!(line.contains(&format!("entry={CHUNKED_ENTRY} ")));
             assert!(line.contains(&hex(&sha256_bytes(&bad))));
+
+            let int = padded_bytes(&refs.int, m, n, 0.0);
+            let cmp = compare_int_output(&refs.int, &int, m, n).unwrap();
+            let line = int_compare_line("odd37x41x53", DIRECT_ENTRY, &cmp, &refs.int, &int);
+            let int_ref_hex = hex(&sha256_bytes(&f32_le_bytes(&refs.int)));
+            assert_eq!(
+                line,
+                format!(
+                    "compare shape=odd37x41x53 kind=int entry={DIRECT_ENTRY} compared={} mismatched=0 exact_label=OK reference_sha256={int_ref_hex} output_sha256={}",
+                    m * n,
+                    hex(&sha256_bytes(&int))
+                )
+            );
         }
 
         #[test]
@@ -2020,63 +2395,98 @@ mod compare {
 
         #[test]
         fn padded_output_matches_the_reference_and_one_element_off_is_ng() {
-            let (m, n) = odd_dims();
+            let (m, k, n) = odd_dims();
             let refs = shape_references(ODD).unwrap();
-            for reference in [&refs.0, &refs.1] {
+            for reference in [&refs.v1, &refs.v2] {
+                let values = &reference.f32_values;
                 for fill in [f32::NAN, 1.0e30] {
-                    let ok = padded_bytes(reference, m, n, fill);
-                    let cmp = compare_output(reference, &ok, m, n).unwrap();
-                    assert_eq!(cmp.compared(), m * n);
-                    assert_eq!(label(&cmp), Label::Ok);
+                    let ok = padded_bytes(values, m, n, fill);
+                    let cmp = compare_output(reference, &ok, m, k, n).unwrap();
+                    assert_eq!(cmp.bound.compared(), m * n);
+                    assert!(cmp.t1.is_match() && cmp.bound.is_match());
                 }
 
-                let finite = reference.iter().position(|v| v.is_finite()).unwrap();
-                let mut off = reference.clone();
+                let finite = values.iter().position(|v| v.is_finite()).unwrap();
+                let mut off = values.clone();
                 off[finite] += 1.0e3;
-                let cmp = compare_output(reference, &padded_bytes(&off, m, n, 0.0), m, n).unwrap();
-                assert_eq!((cmp.exceeded(), label(&cmp)), (1, Label::Ng));
+                let bytes = padded_bytes(&off, m, n, 0.0);
+                let cmp = compare_output(reference, &bytes, m, k, n).unwrap();
+                assert_eq!((cmp.t1.exceeded(), cmp.bound.exceeded()), (1, 1));
 
-                let mut nan = reference.clone();
+                let mut nan = values.clone();
                 nan[finite] = f32::NAN;
-                let cmp = compare_output(reference, &padded_bytes(&nan, m, n, 0.0), m, n).unwrap();
-                assert_eq!((cmp.non_finite_mismatch(), label(&cmp)), (1, Label::Ng));
+                let bytes = padded_bytes(&nan, m, n, 0.0);
+                let cmp = compare_output(reference, &bytes, m, k, n).unwrap();
+                assert_eq!(cmp.t1.non_finite_mismatch(), 1);
+                assert_eq!(cmp.bound.non_finite_mismatch(), 1);
             }
             assert_eq!(
-                compare_output(&refs.0, &[0u8; 6], m, n).map(|_| ()),
+                compare_output(&refs.v1, &[0u8; 6], m, k, n).map(|_| ()),
                 Err(CompareFailure::Part(PartError::InvalidBytes))
             );
             assert_eq!(
-                compare_output(&refs.0, &[0u8; 8], m, n).map(|_| ()),
+                compare_output(&refs.v1, &[0u8; 8], m, k, n).map(|_| ()),
                 Err(CompareFailure::Part(PartError::LengthMismatch))
             );
         }
 
         #[test]
-        fn shape_compare_writes_four_rows_and_fails_on_a_missing_file() {
-            let (m, n) = odd_dims();
+        fn v2_float_reference_matches_a_full_recompute() {
+            let (m, k, n) = odd_dims();
+            let refs = shape_references(ODD).unwrap();
+            let v2 = inputs(ODD, Kind::V2).unwrap();
+            let full = float_reference(&v2.a_f32, &v2.b_f32, m, k, n).unwrap();
+            let bits32 = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            let bits64 = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits32(&refs.v2.f32_values), bits32(&full.f32_values));
+            assert_eq!(bits64(&refs.v2.f64_values), bits64(&full.f64_values));
+            assert_eq!(bits64(&refs.v2.abs_sums), bits64(&full.abs_sums));
+            assert_eq!(
+                bits32(&refs.v2.f32_values),
+                bits32(&reference(ODD, Kind::V2).unwrap())
+            );
+            assert!(refs.v2.f64_values[..n].iter().all(|v| v.is_nan()));
+        }
+
+        /// 1 つの形の 6 本の出力を `dir` に書く。
+        fn write_shape(dir: &std::path::Path, refs: &ShapeReferences) {
+            let (m, _, n) = odd_dims();
+            for (kind, values) in [
+                (Kind::V1, &refs.v1.f32_values),
+                (Kind::V2, &refs.v2.f32_values),
+                (Kind::Int, &refs.int),
+            ] {
+                for entry in [DIRECT_ENTRY, CHUNKED_ENTRY] {
+                    write_values(dir, kind, entry, &padded_bytes(values, m, n, 0.0));
+                }
+            }
+        }
+
+        fn write_values(dir: &std::path::Path, kind: Kind, entry: &str, bytes: &[u8]) {
+            let name = output_file_name("odd37x41x53", kind, entry);
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+
+        fn labels(rows: &[(String, Label)]) -> Vec<Label> {
+            rows.iter().map(|(_, l)| *l).collect()
+        }
+
+        #[test]
+        fn shape_compare_writes_six_rows_and_fails_on_a_missing_file() {
+            let (m, _, n) = odd_dims();
             let refs = shape_references(ODD).unwrap();
             let dir = scratch_dir("shape");
             let text = dir.to_str().unwrap().to_string();
-            let name_of = |kind: Kind, entry: &str| output_file_name("odd37x41x53", kind, entry);
-            let write = |kind: Kind, entry: &str, values: &[f32]| {
-                std::fs::write(
-                    dir.join(name_of(kind, entry)),
-                    padded_bytes(values, m, n, 0.0),
-                )
-                .unwrap();
-            };
-            for entry in [DIRECT_ENTRY, CHUNKED_ENTRY] {
-                write(Kind::V1, entry, &refs.0);
-                write(Kind::V2, entry, &refs.1);
-            }
+            write_shape(&dir, &refs);
             let rows = compare_shape(ODD, &text, &refs).unwrap();
-            assert_eq!(rows.len(), 4);
-            assert!(rows.iter().all(|(_, l)| *l == Label::Ok));
+            assert_eq!(labels(&rows), [Label::Ok; 6]);
             let order = [
                 ("v1", DIRECT_ENTRY),
                 ("v1", CHUNKED_ENTRY),
                 ("v2", DIRECT_ENTRY),
                 ("v2", CHUNKED_ENTRY),
+                ("int", DIRECT_ENTRY),
+                ("int", CHUNKED_ENTRY),
             ];
             for ((line, _), (kind, entry)) in rows.iter().zip(order) {
                 assert!(
@@ -2085,21 +2495,154 @@ mod compare {
                 );
             }
 
-            let mut off = refs.1.clone();
+            let mut off = refs.v2.f32_values.clone();
             let finite = off.iter().position(|v| v.is_finite()).unwrap();
             off[finite] += 1.0e3;
-            write(Kind::V2, CHUNKED_ENTRY, &off);
+            let bytes = padded_bytes(&off, m, n, 0.0);
+            write_values(&dir, Kind::V2, CHUNKED_ENTRY, &bytes);
             let rows = compare_shape(ODD, &text, &refs).unwrap();
-            assert_eq!(rows.len(), 4);
-            let labels: Vec<Label> = rows.iter().map(|(_, l)| *l).collect();
-            assert_eq!(labels, [Label::Ok, Label::Ok, Label::Ok, Label::Ng]);
+            use Label::{Ng, Ok as Good};
+            assert_eq!(labels(&rows), [Good, Good, Good, Ng, Good, Good]);
 
-            std::fs::remove_file(dir.join(name_of(Kind::V1, CHUNKED_ENTRY))).unwrap();
+            let mut int_off = refs.int.clone();
+            int_off[0] += 1.0;
+            let bytes = padded_bytes(&int_off, m, n, 0.0);
+            write_values(&dir, Kind::Int, CHUNKED_ENTRY, &bytes);
+            let rows = compare_shape(ODD, &text, &refs).unwrap();
+            assert_eq!(labels(&rows), [Good, Good, Good, Ng, Good, Ng]);
+
+            std::fs::remove_file(dir.join(output_file_name(
+                "odd37x41x53",
+                Kind::Int,
+                CHUNKED_ENTRY,
+            )))
+            .unwrap();
             assert_eq!(
                 compare_shape(ODD, &text, &refs).map(|_| ()),
                 Err(CompareFailure::Read(ReadError::Missing))
             );
             std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        /// 許容の内側で最も参照から離れる f32 と、その 1 つ外側の f32。長さは詰め物の前の 53。
+        #[test]
+        fn one_element_just_inside_the_bound_is_ok_and_just_outside_is_ng() {
+            let (m, _, n) = odd_dims();
+            let refs = shape_references(ODD).unwrap();
+            let dir = scratch_dir("edge");
+            let text = dir.to_str().unwrap().to_string();
+            write_shape(&dir, &refs);
+            for (kind, reference) in [(Kind::V1, &refs.v1), (Kind::V2, &refs.v2)] {
+                // v2 の先頭 5 行は有限でない値と零なので、行 5 以降の要素を使う。
+                let i = 5 * n + 1;
+                let r = reference.f64_values[i];
+                let tolerance = 8.0 * 53f64.sqrt() * 2f64.powi(-24) * reference.abs_sums[i];
+                let mut inside = (r + tolerance) as f32;
+                if f64::from(inside) - r > tolerance {
+                    inside = inside.next_down();
+                }
+                let outside = inside.next_up();
+                assert!(f64::from(inside) - r <= tolerance);
+                assert!(f64::from(outside) - r > tolerance);
+                // 詰め物の後の長さ 64 の許容なら外側も通る値であること。
+                assert!(f64::from(outside) - r <= tolerance * (64f64 / 53.0).sqrt());
+                for (value, expected) in [(inside, "bound_label=OK"), (outside, "bound_label=NG")] {
+                    let mut values = reference.f32_values.clone();
+                    values[i] = value;
+                    let bytes = padded_bytes(&values, m, n, 0.0);
+                    write_values(&dir, kind, DIRECT_ENTRY, &bytes);
+                    let rows = compare_shape(ODD, &text, &refs).unwrap();
+                    let row = if kind == Kind::V1 { 0 } else { 2 };
+                    assert!(rows[row].0.contains(expected), "{}", rows[row].0);
+                    assert_eq!(rows[row].1 == Label::Ok, value == inside);
+                }
+                let bytes = padded_bytes(&reference.f32_values, m, n, 0.0);
+                write_values(&dir, kind, DIRECT_ENTRY, &bytes);
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        /// 行の判定は許容のラベルで決め、T1 のラベルでは決めない。
+        #[test]
+        fn row_label_follows_the_bound_and_not_t1() {
+            let mut refs = shape_references(ODD).unwrap();
+            let dir = scratch_dir("t1");
+            let text = dir.to_str().unwrap().to_string();
+            write_shape(&dir, &refs);
+            // T1 の参照だけをずらすと、T1 は NG、許容は OK。
+            refs.v1.f32_values[0] += 1.0;
+            let rows = compare_shape(ODD, &text, &refs).unwrap();
+            assert!(rows[0].0.contains(" t1_label=NG "), "{}", rows[0].0);
+            assert!(rows[0].0.contains(" bound_label=OK "), "{}", rows[0].0);
+            assert_eq!(rows[0].1, Label::Ok);
+            // 許容の参照だけをずらすと、T1 は OK、行は NG。
+            refs.v1.f32_values[0] -= 1.0;
+            refs.v1.f64_values[0] += 1.0;
+            let rows = compare_shape(ODD, &text, &refs).unwrap();
+            assert!(rows[0].0.contains(" t1_label=OK "), "{}", rows[0].0);
+            assert!(rows[0].0.contains(" bound_label=NG "), "{}", rows[0].0);
+            assert_eq!(rows[0].1, Label::Ng);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        /// device を使わない陰性の確かめ。CPU の値から 1 項だけ引いた出力は NG。
+        #[test]
+        fn cpu_value_with_one_term_removed_is_ng() {
+            let (m, k, n) = odd_dims();
+            let refs = shape_references(ODD).unwrap();
+            let inp = inputs(ODD, Kind::V1).unwrap();
+            let term = |p: usize| inp.a_f32[p] * inp.b_f32[p * n];
+            let largest = (0..k)
+                .max_by(|&x, &y| term(x).abs().total_cmp(&term(y).abs()))
+                .unwrap();
+            let mut values = refs.v1.f32_values.clone();
+            values[0] -= term(largest);
+            let bytes = padded_bytes(&values, m, n, 0.0);
+            let cmp = compare_output(&refs.v1, &bytes, m, k, n).unwrap();
+            assert_eq!(cmp.bound.exceeded(), 1);
+            assert_eq!(cmp.bound.max_ratio_at(), Some(0));
+        }
+
+        /// int の入力で、項の足し忘れ・f16 の足し込み・最下位の 1 つのずれがどれも NG になる。
+        #[test]
+        fn int_comparison_rejects_a_dropped_term_f16_accumulation_and_one_ulp() {
+            let (m, k, n) = odd_dims();
+            let refs = shape_references(ODD).unwrap();
+            let inp = inputs(ODD, Kind::Int).unwrap();
+            let mismatched = |values: &[f32]| {
+                let bytes = padded_bytes(values, m, n, 0.0);
+                compare_int_output(&refs.int, &bytes, m, n)
+                    .unwrap()
+                    .mismatched()
+            };
+            // 比べの参照は、int の入力の積和そのもの。
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&refs.int), bits(&reference(ODD, Kind::Int).unwrap()));
+            assert_eq!(mismatched(&refs.int), 0);
+
+            // 真ん中の 1 項を全要素で引く。0 の項が無いので全部変わる。
+            let dropped: Vec<f32> = (0..m * n)
+                .map(|c| {
+                    let p = k / 2;
+                    refs.int[c] - inp.a_f32[c / n * k + p] * inp.b_f32[p * n + c % n]
+                })
+                .collect();
+            assert_eq!(mismatched(&dropped), m * n);
+
+            // 足し込みを 1 項ごとに binary16 へ丸める。
+            let to_f16 = |x: f32| binary16_bits_to_f32(f32_to_binary16_bits(x));
+            let narrow: Vec<f32> = (0..m * n)
+                .map(|c| {
+                    (0..k).fold(0.0f32, |acc, p| {
+                        to_f16(acc + inp.a_f32[c / n * k + p] * inp.b_f32[p * n + c % n])
+                    })
+                })
+                .collect();
+            assert!(mismatched(&narrow) > m * n / 2);
+
+            let mut one_ulp = refs.int.clone();
+            one_ulp[0] = one_ulp[0].next_up();
+            assert_eq!(mismatched(&one_ulp), 1);
         }
     }
 }

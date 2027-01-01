@@ -112,3 +112,11 @@
 | 節 | 記録の値 → 今の値 | 確かめ方 |
 | -- | ----------------- | -------- |
 | 上の節の `make darwin-clippy` | `--all-features` の 1 回 → `--features backend-metal` の組を足した 2 回 | `grep -n -- "--features backend-metal" scripts/darwin-clippy.sh` |
+
+## 今の値の補い（`make darwin-clippy` の Vulkan を含む組）
+
+記録時点の表と既存の節は書き換えない。`scripts/darwin-clippy.sh` は、上の 2 回の後に、契約の crate の Vulkan を含む 3 組（`--no-default-features --features <組>`）の clippy（`-D warnings`）も流す。組は同じスクリプトの `CONTRACT_SETS` に並べている。CI のステップ・check 名・`ci-complete` の `needs` は変えていない。
+
+| 節 | 記録の値 → 今の値 | 確かめ方 |
+| -- | ----------------- | -------- |
+| 上の節の `make darwin-clippy` | 2 回 → 契約の crate の 3 組を足した 5 回 | `grep -n -A6 "CONTRACT_SETS=(" scripts/darwin-clippy.sh` |
