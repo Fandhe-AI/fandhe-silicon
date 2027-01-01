@@ -149,6 +149,7 @@ pub(super) fn dynamic_kind(entry: &BindingDeclaration) -> Option<&BufferBindingT
         BindingType::Buffer {
             ty,
             has_dynamic_offset: true,
+            ..
         } => Some(ty),
         _ => None,
     }

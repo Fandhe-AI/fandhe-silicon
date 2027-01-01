@@ -18,7 +18,7 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureHandle, TextureOps, TextureUsage, TextureView,
-    validate_texture_descriptor,
+    TextureViewDescriptor, validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 
@@ -345,7 +345,7 @@ impl CudaDevice {
     }
 }
 
-/// テクスチャの作成と破棄を行う。`destroy_view` は何もせず、`create_sampler` は `Unsupported`。
+/// テクスチャの作成と破棄を行う。`destroy_view` は何もせず、`create_view` と `create_sampler` は `Unsupported`。
 impl TextureOps for CudaDevice {
     /// ロストの照らし、記述子の検査、作る形の照らしの順に照らしてから、配列を 1 つ作る。
     ///
@@ -403,6 +403,17 @@ impl TextureOps for CudaDevice {
                 })
             });
         }
+    }
+
+    fn create_view<'t>(
+        &self,
+        _texture: &'t TextureHandle,
+        _desc: &TextureViewDescriptor,
+    ) -> Result<TextureView<'t>, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "create_view",
+            backend: BACKEND,
+        })
     }
 
     fn destroy_view<'t>(&self, view: TextureView<'t>) {

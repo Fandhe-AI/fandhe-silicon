@@ -612,3 +612,31 @@ fn the_records_can_be_passed_as_a_trait_object() {
     let result = validate_bind_group_resources(&layout, &entries, facts, None);
     assert_eq!(result, Ok(vec![resolved(0, 0, 16)]));
 }
+
+/// 大きさの下限は、`limits` の有無と動的なオフセットの有無によらず照らす。
+#[test]
+fn a_buffer_below_the_declared_minimum_is_refused() {
+    let h = Handles::new();
+    let facts = Facts::new();
+    for dynamic in [false, true] {
+        for limits in [None, Some(&LIMITS)] {
+            // 長さ 16 の記録で、開始位置 8 から末尾までは 8 バイト。
+            let check = |min| {
+                let ty = BindingType::buffer_with_min_binding_size(
+                    BufferBindingType::Uniform,
+                    dynamic,
+                    NonZeroU64::new(min).unwrap(),
+                );
+                let resource = BindingResource::Buffer(BufferBinding::new(&h.buffer, 8, None));
+                let entries = [BindGroupEntry::new(0, resource)];
+                validate_bind_group_resources(&layout(&[declare(0, ty)]), &entries, &facts, limits)
+            };
+            assert_eq!(check(7), Ok(vec![resolved(0, 8, 8)]));
+            assert_eq!(check(8), Ok(vec![resolved(0, 8, 8)]));
+            assert_refused(
+                check(9),
+                "binding 0 has a size 8 that is smaller than the minimum 9",
+            );
+        }
+    }
+}

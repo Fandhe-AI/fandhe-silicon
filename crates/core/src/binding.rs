@@ -201,6 +201,8 @@ pub enum BindingType {
         ty: BufferBindingType,
         /// 束縛の組を設定するときに動的なオフセットを受けるなら `true`。
         has_dynamic_offset: bool,
+        /// 束縛できる大きさの下限（バイト）。`None` なら宣言しない。束縛の組の項目を照らす関数が、解決した大きさと比べる。
+        min_binding_size: Option<NonZeroU64>,
     },
     /// サンプラーの束縛。
     #[non_exhaustive]
@@ -240,19 +242,45 @@ pub enum BindingType {
 }
 
 impl BindingType {
-    /// 動的なオフセットを持たないバッファの束縛の種類を作る。外の crate が `Buffer` を組み立てる口。
+    /// 動的なオフセットを持たず、大きさの下限も宣言しないバッファの束縛の種類を作る。外の crate が `Buffer` を組み立てる口。
     pub const fn buffer(ty: BufferBindingType) -> Self {
         Self::Buffer {
             ty,
             has_dynamic_offset: false,
+            min_binding_size: None,
         }
     }
 
-    /// 動的なオフセットを持つバッファの束縛の種類を作る。検査はしない。
+    /// 動的なオフセットを持ち、大きさの下限を宣言しないバッファの束縛の種類を作る。検査はしない。
     pub const fn buffer_with_dynamic_offset(ty: BufferBindingType) -> Self {
         Self::Buffer {
             ty,
             has_dynamic_offset: true,
+            min_binding_size: None,
+        }
+    }
+
+    /// 束縛できる大きさの下限を宣言するバッファの束縛の種類を作る。検査はしない。
+    ///
+    /// 束縛の組の項目を照らす関数（[`validate_bind_group_buffers`] など）は、
+    /// 解決した大きさが `min_binding_size` より小さい項目を拒む。
+    ///
+    /// ```
+    /// use core::num::NonZeroU64;
+    /// use fandhe_silicon_core::binding::{BindingType, BufferBindingType};
+    /// let min = NonZeroU64::new(64).unwrap();
+    /// let t = BindingType::buffer_with_min_binding_size(BufferBindingType::Uniform, false, min);
+    /// assert!(matches!(t, BindingType::Buffer { min_binding_size, .. } if min_binding_size == Some(min)));
+    /// ```
+    pub const fn buffer_with_min_binding_size(
+        ty: BufferBindingType,
+        has_dynamic_offset: bool,
+        min_binding_size: NonZeroU64,
+    ) -> Self {
+        Self::Buffer {
+            ty,
+            has_dynamic_offset,
+            min_binding_size: Some(min_binding_size),
         }
     }
 

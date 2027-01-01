@@ -84,6 +84,7 @@ pub struct ResolvedBufferBinding {
 /// - 解決した大きさが 0 でない。
 /// - `offset` が、宣言の種類の整列の倍数。
 /// - 解決した大きさが、宣言の種類の上限以下。storage では [`STORAGE_BINDING_SIZE_ALIGNMENT`] の倍数でもある。
+/// - 宣言が大きさの下限を持つなら、解決した大きさが下限以上。
 pub fn validate_bind_group_buffers<F>(
     layout: &BindGroupLayout,
     entries: &[BindGroupEntry<'_>],
@@ -128,6 +129,7 @@ where
 /// - `offset` と大きさの和があふれず、`byte_len` の返した長さ以下。
 /// - 解決した大きさが 0 でない。
 /// - storage では、解決した大きさが [`STORAGE_BINDING_SIZE_ALIGNMENT`] の倍数。
+/// - 宣言が大きさの下限を持つなら、解決した大きさが下限以上。
 pub fn validate_bind_group_entries<F>(
     layout: &BindGroupLayout,
     entries: &[BindGroupEntry<'_>],
@@ -156,11 +158,12 @@ where
             let BindingResource::Buffer(buffer) = &entry.resource else {
                 return Err(refused(entry.binding, "is not given a buffer"));
             };
-            let kind = single_buffer_kind(declarations[&entry.binding])?;
+            let (kind, min_size) = single_buffer_declaration(declarations[&entry.binding])?;
             resolve(
                 entry.binding,
                 buffer,
                 kind,
+                min_size,
                 byte_len(buffer.buffer)?,
                 limits,
             )
@@ -205,12 +208,16 @@ pub(super) fn refused(binding: u32, reason: &str) -> ContractError {
     ContractError::InvalidArgument(format!("binding {binding} {reason}"))
 }
 
-/// 配列でないバッファの宣言から、バッファの種類を取り出す。
-fn single_buffer_kind(
+/// 配列でないバッファの宣言から、バッファの種類と大きさの下限を取り出す。
+fn single_buffer_declaration(
     declaration: &BindingDeclaration,
-) -> Result<&BufferBindingType, ContractError> {
+) -> Result<(&BufferBindingType, Option<NonZeroU64>), ContractError> {
     match &declaration.ty {
-        BindingType::Buffer { ty, .. } if declaration.count.is_none() => Ok(ty),
+        BindingType::Buffer {
+            ty,
+            min_binding_size,
+            ..
+        } if declaration.count.is_none() => Ok((ty, *min_binding_size)),
         BindingType::Buffer { .. } => Err(refused(
             declaration.binding,
             "is declared as an array and cannot take a single buffer",
@@ -219,11 +226,12 @@ fn single_buffer_kind(
     }
 }
 
-/// 1 件の範囲を解決し、長さと storage の大きさの倍数に照らす。`limits` があれば整列と上限にも照らす。
+/// 1 件の範囲を解決し、長さ・storage の大きさの倍数・宣言の大きさの下限に照らす。`limits` があれば整列と上限にも照らす。
 pub(super) fn resolve(
     binding: u32,
     buffer: &BufferBinding<'_>,
     kind: &BufferBindingType,
+    min_size: Option<NonZeroU64>,
     byte_len: u64,
     limits: Option<&BufferBindingLimits>,
 ) -> Result<ResolvedBufferBinding, ContractError> {
@@ -255,6 +263,12 @@ pub(super) fn resolve(
         return Err(refused(
             binding,
             &format!("has a size {size} that is not a multiple of {size_alignment}"),
+        ));
+    }
+    if let Some(min_size) = min_size.filter(|min_size| size < *min_size) {
+        return Err(refused(
+            binding,
+            &format!("has a size {size} that is smaller than the minimum {min_size}"),
         ));
     }
     Ok(ResolvedBufferBinding {

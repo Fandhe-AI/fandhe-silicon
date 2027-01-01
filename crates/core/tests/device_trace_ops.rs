@@ -28,6 +28,7 @@ use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::scoped_device::{
     __backend_scoped, __backend_scoped_with_trace, __backend_unscoped,
 };
+use fandhe_silicon_core::texture::TextureViewDescriptor;
 
 use scoped_device::{Counted, Ports, failable, others, port_failable, timed};
 
@@ -308,6 +309,26 @@ fn the_numbers_of_a_line_come_from_the_arguments_and_the_result() {
             format!("memory.free ok buffer={id}"),
             "device.destroy ok".to_string(),
         ]
+    );
+}
+
+// TASK-372
+#[test]
+fn a_view_creation_is_written_with_the_texture_and_the_ranges() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let textures = device.textures().unwrap();
+    let texture = textures
+        .create_texture(&scoped_device::texture_desc())
+        .unwrap();
+    let mut desc = TextureViewDescriptor::new();
+    desc.base_mip_level = 2;
+    desc.base_array_layer = 3;
+    recording.take();
+    textures.create_view(&texture, &desc).unwrap();
+    assert_eq!(
+        recording.take(),
+        ["textures.create_view ok texture=61 base_mip_level=2 base_array_layer=3 id=64"]
     );
 }
 

@@ -30,7 +30,7 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    109 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    110 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 35 * usize::from(cfg!(feature = "graphics"))
@@ -40,7 +40,7 @@ fn all_ops() -> usize {
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    78 + 2 * usize::from(cfg!(feature = "shader-validation"))
+    79 + 2 * usize::from(cfg!(feature = "shader-validation"))
         + 2 * usize::from(cfg!(feature = "hot-reload"))
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
@@ -915,6 +915,7 @@ fn port_values(
     use fandhe_silicon_core::pipeline_cache::{PipelineCacheDescriptor, PipelineCreationOptions};
     use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QueryType};
     use fandhe_silicon_core::sampler::SamplerDescriptor;
+    use fandhe_silicon_core::texture::TextureViewDescriptor;
 
     let input = || PipelineInput::Wgsl {
         source: "s",
@@ -1012,13 +1013,15 @@ fn port_values(
     }
 
     let textures = device.textures().unwrap();
-    assert_eq!(
-        textures
-            .create_texture(&scoped_device::texture_desc())
-            .unwrap()
-            .__backend_id(),
-        61
-    );
+    let texture = textures
+        .create_texture(&scoped_device::texture_desc())
+        .unwrap();
+    assert_eq!(texture.__backend_id(), 61);
+    let view = textures
+        .create_view(&texture, &TextureViewDescriptor::new())
+        .unwrap();
+    assert_eq!(view.__backend_id(), 64);
+    assert!(std::ptr::eq(view.texture(), &texture));
     assert_eq!(
         textures
             .create_sampler(&SamplerDescriptor::default())

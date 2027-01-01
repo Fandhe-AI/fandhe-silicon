@@ -143,9 +143,17 @@ pub fn validate_bind_group_resources<F: BindGroupFacts + ?Sized>(
             ));
         }
         match (&entry.resource, &declaration.ty) {
-            (BindingResource::Buffer(buffer), BindingType::Buffer { ty, .. }) => {
+            (
+                BindingResource::Buffer(buffer),
+                BindingType::Buffer {
+                    ty,
+                    min_binding_size,
+                    ..
+                },
+            ) => {
                 let byte_len = facts.buffer_byte_len(buffer.buffer)?;
-                ranges.push(resolve(binding, buffer, ty, byte_len, limits)?);
+                let min = *min_binding_size;
+                ranges.push(resolve(binding, buffer, ty, min, byte_len, limits)?);
             }
             (BindingResource::Sampler(sampler), BindingType::Sampler { ty, .. }) => {
                 let record = facts.sampler(sampler)?;
