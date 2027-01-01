@@ -71,7 +71,7 @@
 //!
 //! feature `shader-validation` を有効にしたときだけ、パイプラインごとの検証の指定の型（`execution::PipelineShaderValidation`）と、それを受ける `execution::ComputeOps` の 2 つの作成の口が公開される。
 //!
-//! feature `hot-reload` を有効にしたときだけ、作成済みのパイプラインの中身を差し替える `execution::ComputeOps` の 2 つの操作・解放を待つ成果物の数の取得と、差し替えの能力の鍵（`pipeline_replace_key` モジュール）が公開される。
+//! feature `hot-reload` を有効にしたときだけ、作成済みのパイプラインの中身を差し替える `execution::ComputeOps` の 2 つの操作・解放を待つ成果物の数の取得と、差し替えの能力の鍵（`pipeline_replace_key` モジュール）、古い成果物の解放を遅らせる台帳（`execution::PipelineArtifactLedger`）が公開される。
 //!
 //! feature `api-validation` を有効にしたときだけ、device を包む検証の層の型（`validation_layer` モジュール）が公開される。
 #![forbid(unsafe_code)]
