@@ -197,6 +197,14 @@ mod encoder_handoff_device_tests;
 mod nvrtc_options;
 #[cfg(feature = "hot-reload")]
 mod pipeline_replace;
+// 差し替えの出力と、古いモジュールを外す時を確かめる device の要る試験（TASK-1774 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "hot-reload",
+    feature = "fault-injection",
+    feature = "native-blocking-wait"
+))]
+mod pipeline_replace_device_tests;
 mod pipeline_table;
 mod ptx_entries;
 mod query;
