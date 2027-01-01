@@ -53,6 +53,22 @@ cargo test -p fandhe-silicon-core --doc binding::bind_group_check
 make public-api-check
 ```
 
+## 束縛の大きさの下限
+
+`BindingType::Buffer` の欄 `min_binding_size`（`crates/core/src/binding.rs`）が下限を持つ。作る関数 `BindingType::buffer_with_min_binding_size` で宣言する。`BindingType::buffer` と `BindingType::buffer_with_dynamic_offset` は下限を宣言しない。
+
+- `validate_bind_group_buffers`・`validate_bind_group_entries`・`validate_bind_group_resources` は、解決した大きさが下限より小さい項目を `InvalidArgument` で拒む。大きさを省いた束縛では、開始位置から末尾までの大きさを比べる。
+- 上限を受けないときも下限は照らす。動的なオフセットを持つ宣言でも、束縛の組を作るときの大きさを比べる。
+- `validate_bind_group_entries` を通る共通の `create_bind_group` は、下限に届かない組を作らない。
+- 下限だけが違う 2 つの配置は等しくない。
+
+| 試験の所在 | 確かめること |
+| ---------- | ------------ |
+| `crates/core/tests/binding_group_check.rs` | 下限より小さい・等しい・大きい、大きさを省いた束縛、配列の宣言 |
+| `crates/core/tests/binding_resource_check.rs` の `a_buffer_below_the_declared_minimum_is_refused` | `limits` と動的なオフセットの有無によらない同じ結果 |
+| `crates/core/tests/binding_types.rs` の `the_minimum_binding_size_is_part_of_the_declaration` | 作る関数が持たせる値と、宣言の等しさ |
+| `crates/contract/src/binding_ops.rs` の `a_range_below_the_declared_minimum_is_refused` | 共通の `create_bind_group` |
+
 ## 資源の種類ごとの照らし
 
 `crates/core/src/binding/resource_check.rs`（`fandhe_silicon_core::binding`。feature の条件なし）。

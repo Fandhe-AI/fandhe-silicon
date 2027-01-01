@@ -505,6 +505,27 @@ mod tests {
     }
 
     #[test]
+    fn a_range_below_the_declared_minimum_is_refused() {
+        let buffer = handle(2, DEVICE, 64, BufferUsage::UNIFORM);
+        // 表の長さは 64 なので、開始位置 48 から末尾までは 16 バイト。
+        let run = |min| {
+            let ty = BindingType::buffer_with_min_binding_size(
+                BufferBindingType::Uniform,
+                false,
+                core::num::NonZeroU64::new(min).unwrap(),
+            );
+            let declarations = [BindingDeclaration::new(0, ShaderStageSet::COMPUTE, ty)];
+            let layout = BindGroupLayout::__backend_new(
+                DEVICE,
+                &BindGroupLayoutDescriptor::new(&declarations),
+            );
+            group(&host(), &layout, &[entry(0, &buffer, 48)])
+        };
+        assert_eq!(run(16), Ok(()));
+        assert_invalid(run(17));
+    }
+
+    #[test]
     fn a_released_buffer_is_refused() {
         let layout = layout_on(DEVICE, 1);
         let buffer = handle(9, DEVICE, 64, BufferUsage::STORAGE);
