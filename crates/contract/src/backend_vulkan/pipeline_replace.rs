@@ -350,12 +350,12 @@ mod device_tests {
         }
     }
 
-    /// `increment` か `Writer` のパイプラインと、元・3 つの先のバッファ。
+    /// `increment` か `Writer` のパイプラインと、元・2 つの先のバッファ。
     struct Bench {
         d: VulkanDevice,
         pipeline: PipelineHandle,
         src: BufferHandle,
-        dst: [BufferHandle; 3],
+        dst: [BufferHandle; 2],
     }
 
     impl Bench {
@@ -374,7 +374,7 @@ mod device_tests {
 
         fn with(d: VulkanDevice, pipeline: PipelineHandle) -> Self {
             let src = buffer_of(&d, &ramp(10, LEN as usize));
-            let dst = [(); 3].map(|()| buffer_of(&d, &[0; LEN as usize]));
+            let dst = [(); 2].map(|()| buffer_of(&d, &[0; LEN as usize]));
             Self {
                 d,
                 pipeline,
@@ -729,8 +729,9 @@ mod device_tests {
         };
         let layout = BindingLayout::new(vec![0, 1]);
         for (index, (input, again)) in inputs().zip(inputs()).enumerate() {
+            let spirv = matches!(input, PipelineInput::SpirV { .. });
             let created = b.d.create_pipeline(input, &layout).map(|_| ());
-            if index < 3 {
+            if spirv {
                 assert_eq!(created, Err(super::super::unsupported("create_pipeline")));
             }
             assert!(created.is_err());

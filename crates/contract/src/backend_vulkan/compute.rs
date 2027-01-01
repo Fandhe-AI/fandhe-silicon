@@ -2575,6 +2575,7 @@ pub(super) mod tests {
         /// `INCREMENT_WORDS` の id の上限を、使っている id より小さくした語の列。SPIR-V の決まりに外れる。
         const SMALL_BOUND_WORDS: [u32; INCREMENT_WORDS.len()] = {
             let mut words = INCREMENT_WORDS;
+            assert!(words[3] > 1, "the id bound");
             words[3] = 1;
             words
         };
@@ -2582,6 +2583,7 @@ pub(super) mod tests {
         /// `ADMITTED_WORDS` の `OpReturn` を `OpNop` にした語の列。終わりの命令の無いブロックが残り、SPIR-V の決まりに外れる。
         const UNTERMINATED_WORDS: [u32; ADMITTED_WORDS.len()] = {
             let mut words = ADMITTED_WORDS;
+            assert!(words[32] == 0x0001_00FD, "OpReturn");
             words[32] = 0x0001_0000;
             words
         };
