@@ -203,6 +203,10 @@ mod texture;
 mod transient_memory;
 #[cfg(test)]
 mod transient_memory_device_tests;
+mod unnumbered_work;
+// カーネルを積んだ後に失敗した投入と、後の読み戻しの順を確かめる device の要る試験（TASK-2070 のポインタ）。
+#[cfg(all(test, feature = "fault-injection"))]
+mod unnumbered_work_device_tests;
 
 use self::buffer_map::{BufferMaps, MapReads, cancelled_map};
 use self::buffer_map_ops::{MAP_ASYNC, cancelled_callback, is_mapping};
@@ -211,6 +215,7 @@ use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_
 use self::managed_memory::ManagedSlice;
 use self::ptx_entries::{EntryLookup, lookup_entry};
 use self::transient_memory::TransientPlaces;
+use self::unnumbered_work::{UnnumberedWork, follow as follow_unnumbered};
 use crate::placement_support::{
     ManagedMemory, ManagedParadigm, flag_of, managed_paradigm_of, unified_memory_query,
 };
@@ -1197,6 +1202,7 @@ fn open_device_with(
             in_flight: Mutex::new(Vec::new()),
             delivering: Mutex::new(Vec::new()),
             readback_stream: Mutex::new(None),
+            unnumbered_work: std::sync::atomic::AtomicBool::new(false),
             held: std::sync::atomic::AtomicUsize::new(0),
             retiring: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -5992,6 +5998,8 @@ struct CudaDevice {
     delivering: Mutex<Vec<DeliveringRead>>,
     /// 配達の読み戻しの転送に使う stream。最初に要るときに 1 本だけ作り、以後は使い回す。作れなければ `None` のまま。
     readback_stream: Mutex<Option<Arc<CudaStream>>>,
+    /// 番号を持たずに終わった投入の仕事が、device の stream に残りうるか。バッファの表の錠の中で立て、下ろさない（`UnnumberedWork`）。
+    unnumbered_work: std::sync::atomic::AtomicBool,
     /// 解放を保留しているバッファの数。バッファの表の錠の中で書き、回収の点は錠を取らずに 0 かを読む。
     held: std::sync::atomic::AtomicUsize,
     /// `Buffers::retiring` の件数。錠を取らずに読む。
@@ -7332,6 +7340,7 @@ impl CudaDevice {
     ///
     /// `jobs` を記録の順に積み、通れば各バッファが使った投入にこの番号を足す。積む途中と event の記録の失敗は
     /// `BackendFailure`（sticky error は `DeviceLost`）で、番号を消費せず使った投入を変えない。完了は待たない。
+    /// 積み始めてから失敗か panic で終わると `unnumbered_work` を立て、後の配達の読み戻しを、残った仕事の後ろに並べる。
     /// グループの数をバッファから読む dispatch があれば、完了を待たないのは自分の投入だけで、その dispatch の手前までに
     /// stream に積んだ仕事の完了は、2 つの錠を持ったまま待つ。
     /// `fault-injection` のビルドで門を仕込んであれば、event の前に門を積む。グループの数をバッファから読む dispatch がある投入では、
@@ -7359,6 +7368,7 @@ impl CudaDevice {
         let mut resolves = Vec::new();
         #[cfg(feature = "fault-injection")]
         let gate_first = !indirect_dispatch::waits_for_groups(jobs);
+        let work = UnnumberedWork::watch(&self.unnumbered_work);
         let sequence = subs.issue(|| {
             #[cfg(feature = "fault-injection")]
             if gate_first {
@@ -7392,6 +7402,7 @@ impl CudaDevice {
             buffers.resolve_writes.insert(sequence, resolves);
             subs.host_writes_due.insert(sequence);
         }
+        work.numbered();
         Ok(SubmitToken::__backend_new(generation, sequence, self.id))
     }
 
@@ -8980,7 +8991,8 @@ impl CudaDevice {
     /// 登録した読み戻しを駆動の点で配達するときだけ使う。待つ投入の完了は確かめ済みで、そのバッファを触る後続の投入は印で
     /// 拒まれているので、device の stream に積まれた別のバッファの未完了の仕事を待たずに読める。ただし一時資源
     /// （`BufferMemory::Placed`）は同じ領域の一時資源と順序の印を共有するので、同じ領域の別の一時資源へ先に積んだ書き込みを
-    /// GPU の上で待つことがある。stream・領域・転送・印のどれかが失敗したらその失敗を返す。積んだ転送がある場合、固定した
+    /// GPU の上で待つことがある。番号を持たずに終わった投入があった device では、転送を device の stream の今の先頭に続けるので、
+    /// 先に積まれた仕事の全部を GPU の上で待つ。stream・続ける呼び出し・領域・転送・印のどれかが失敗したらその失敗を返す。積んだ転送がある場合、固定した
     /// 領域は転送の終わりを確かめられたときだけ解放される（`SettledOnDrop`）。
     fn enqueue_transfer(
         &self,
@@ -8992,6 +9004,12 @@ impl CudaDevice {
         let settled = std::cell::Cell::new(true);
         let result = guard_memory_panic("memcpy_dtoh", || {
             let stream = self.readback_stream()?;
+            // 続けられなければ、転送を積まずに失敗を返す。
+            follow_unnumbered(&self.unnumbered_work, || {
+                self.driver_result("join_stream", stream.join(&self.stream), |e| {
+                    backend_failure("join_stream", e)
+                })
+            })?;
             // SAFETY: `alloc_pinned_with_flags` の条件は「確保した領域が未初期化」だけ（flags は 0 で、型は `u8`）。
             // 未初期化のまま読む経路は無い。読む口は `collect_transfer` の `as_slice` だけで、呼ぶのは `classify_event` が、
             // 転送の後の記録に成功した完了の印の完了を返した後に限る。終わりの確かめ（`transfer_ended`）は領域に触らない。
