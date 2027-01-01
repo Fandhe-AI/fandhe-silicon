@@ -10,7 +10,11 @@ use fandhe_silicon_core::binding::{
 };
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
-use fandhe_silicon_core::texture::{StorageTextureAccess, TextureViewDimension};
+use fandhe_silicon_core::sampler::SamplerHandle;
+use fandhe_silicon_core::texture::{
+    StorageTextureAccess, TextureDescriptor, TextureDimension, TextureExtent, TextureHandle,
+    TextureUsage, TextureView, TextureViewDimension,
+};
 use fandhe_silicon_core::texture_format::TextureFormat;
 
 type Checked = Result<Vec<ResolvedBufferBinding>, ContractError>;
@@ -413,6 +417,51 @@ fn small_values_match_an_independent_calculation_without_limits() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn views_and_samplers_are_refused_by_the_buffer_checks() {
+    let size = TextureExtent {
+        width: 8,
+        height: 8,
+        depth_or_array_layers: 1,
+    };
+    let desc = TextureDescriptor::new(
+        TextureDimension::D2,
+        size,
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::TEXTURE_BINDING,
+    );
+    let texture = TextureHandle::__backend_new(0, 1, 7, &desc);
+    let view = TextureView::__backend_new(&texture, 0, 2, 7);
+    let sampler = SamplerHandle::__backend_new(0, 3, 7);
+    let declared = [
+        STORAGE,
+        BindingType::sampler(SamplerBindingType::Filtering),
+        BindingType::texture(
+            TextureSampleType::Float { filterable: true },
+            TextureViewDimension::D2,
+            false,
+        ),
+    ];
+    for ty in declared {
+        let layout = layout(&[declare(0, ty)]);
+        for resource in [
+            BindingResource::Sampler(&sampler),
+            BindingResource::TextureView(&view),
+        ] {
+            let entries = [BindGroupEntry::new(0, resource)];
+            let never = |_: &BufferHandle| -> Result<u64, ContractError> { unreachable!() };
+            assert_refused(
+                validate_bind_group_buffers(&layout, &entries, never, &LIMITS),
+                "binding 0 is not given a buffer",
+            );
+            assert_refused(
+                validate_bind_group_entries(&layout, &entries, never),
+                "binding 0 is not given a buffer",
+            );
         }
     }
 }

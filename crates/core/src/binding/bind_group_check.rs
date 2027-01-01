@@ -45,6 +45,7 @@ pub struct ResolvedBufferBinding {
 /// [`BufferHandle::size`] は使わない。バッファの用途・device の識別子・可視性・シェーダーが要る大きさは照らさない。
 ///
 /// 配置がバッファでない宣言か配列の宣言を持つと、どの項目の並びも通らない。
+/// バッファでない資源の項目も通らない。
 ///
 /// ```
 /// use core::num::NonZeroU64;
@@ -78,6 +79,7 @@ pub struct ResolvedBufferBinding {
 ///
 /// - 配置の宣言と項目の束縛の番号が、どちらも重ならず、1 対 1 に対応する。
 /// - 宣言がバッファで、配列でない。
+/// - 資源がバッファである。
 /// - `offset` と大きさの和があふれず、`byte_len` の返した長さ以下。
 /// - 解決した大きさが 0 でない。
 /// - `offset` が、宣言の種類の整列の倍数。
@@ -122,6 +124,7 @@ where
 ///
 /// - 配置の宣言と項目の束縛の番号が、どちらも重ならず、1 対 1 に対応する。
 /// - 宣言がバッファで、配列でない。
+/// - 資源がバッファである。
 /// - `offset` と大きさの和があふれず、`byte_len` の返した長さ以下。
 /// - 解決した大きさが 0 でない。
 /// - storage では、解決した大きさが [`STORAGE_BINDING_SIZE_ALIGNMENT`] の倍数。
@@ -146,6 +149,30 @@ fn check_entries<F>(
 where
     F: FnMut(&BufferHandle) -> Result<u64, ContractError>,
 {
+    let declarations = match_entries(layout, entries)?;
+    entries
+        .iter()
+        .map(|entry| {
+            let BindingResource::Buffer(buffer) = &entry.resource else {
+                return Err(refused(entry.binding, "is not given a buffer"));
+            };
+            let kind = single_buffer_kind(declarations[&entry.binding])?;
+            resolve(
+                entry.binding,
+                buffer,
+                kind,
+                byte_len(buffer.buffer)?,
+                limits,
+            )
+        })
+        .collect()
+}
+
+/// 宣言と項目の束縛の番号が 1 対 1 に対応することを照らし、番号から宣言への対応を返す。
+pub(super) fn match_entries<'l>(
+    layout: &'l BindGroupLayout,
+    entries: &[BindGroupEntry<'_>],
+) -> Result<HashMap<u32, &'l BindingDeclaration>, ContractError> {
     let mut declarations = HashMap::new();
     for declaration in layout.entries() {
         if declarations
@@ -170,24 +197,11 @@ where
     if let Some(missing) = layout.entries().iter().find(|d| !seen.contains(&d.binding)) {
         return Err(refused(missing.binding, "has no entry"));
     }
-    entries
-        .iter()
-        .map(|entry| {
-            let BindingResource::Buffer(buffer) = &entry.resource;
-            let kind = single_buffer_kind(declarations[&entry.binding])?;
-            resolve(
-                entry.binding,
-                buffer,
-                kind,
-                byte_len(buffer.buffer)?,
-                limits,
-            )
-        })
-        .collect()
+    Ok(declarations)
 }
 
 /// 束縛の番号を頭に置いた `InvalidArgument` を作る。
-fn refused(binding: u32, reason: &str) -> ContractError {
+pub(super) fn refused(binding: u32, reason: &str) -> ContractError {
     ContractError::InvalidArgument(format!("binding {binding} {reason}"))
 }
 
@@ -206,7 +220,7 @@ fn single_buffer_kind(
 }
 
 /// 1 件の範囲を解決し、長さと storage の大きさの倍数に照らす。`limits` があれば整列と上限にも照らす。
-fn resolve(
+pub(super) fn resolve(
     binding: u32,
     buffer: &BufferBinding<'_>,
     kind: &BufferBindingType,
