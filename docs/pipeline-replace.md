@@ -202,11 +202,19 @@ Vulkan の生成の門は `create_pipeline` と同じ `PIPELINE_CREATION_ENABLED
 | `a_failed_submission_keeps_the_contents_it_used` | `simulate_runtime_error` で失敗にした投入の後の、差し替えと別の投入の完了を挟んだ数 |
 | `a_lost_device_refuses_the_replacement_and_still_collects` | `simulate_device_lost` の後の `DeviceLost` と、投入が終わる前後の数 |
 | `a_rejected_source_keeps_the_old_contents` | 作成と同じ `Err` と、その後の出力 |
+| `a_replacement_without_the_required_constants_keeps_the_old_contents` | 必須の function constant の全部か一部を渡さない差し替えの `Err` と、そのたびの数と出力。全部を渡した差し替えの後の出力 |
 | `chained_submissions_on_two_queues_run_the_contents_of_their_time` | 追加の queue と `after` で連ねた 3 件が走った順 |
 | `a_completion_callback_can_replace_the_contents` | `on_complete` の中で呼んだ差し替えの返しと、前後の出力 |
 | `a_wgsl_input_replaces_the_contents_and_its_argument_checks` | WGSL と MSL を行き来した 3 件の出力と、`@workgroup_size` と違うスレッド数の記録の返し |
 | `the_command_buffers_of_both_queues_retain_their_references` | 2 つの queue の command buffer の `retainedReferences()`。値は 1 行で標準出力にも出す |
 | `validation::a_replacement_keeps_the_shader_validation_of_the_creation` | 検証を有効にして作ったパイプラインの、差し替えの後の投入が返す `ValidationFailed`。検証の変数を付けた子プロセス（`validation::child`）で流す |
+
+実行時に受ける GEMM の差し替えは、`crates/contract/src/metal_g9_device_tests.rs` の `device::replace` にある。
+macOS で `hot-reload`・`native-blocking-wait`・`test-support` がそろうときだけ組む。ソースの受け取り方は [metal-compile-options](metal-compile-options.md) の `G9` の節と同じで、環境変数が無ければ落ちる。
+
+| 試験 | assert する値 |
+| ---- | ------------- |
+| `a_gemm_f32_without_its_constants_is_not_replaced`・`a_gemm_f16_without_its_constants_is_not_replaced` | 定数なしの `Msl`・`MslWithOptions` の差し替えの `Err` の種類と、数。差し替えの前・断りの後・定数つきの差し替えの後の 3 回の出力と CPU の参照との比べ（`run_cell`） |
 
 ## 確かめ方
 
@@ -222,4 +230,6 @@ device の要る試験は、macOS で次のように流す。
 ```bash
 cargo test -p fandhe-silicon-contract --all-features --lib -- --ignored --nocapture --test-threads=1 pipeline_replace_device_tests
 cargo test -p fandhe-silicon-contract --all-features --test backend_metal_pipeline_replace -- --ignored --test-threads=1
+FANDHE_SILICON_KERNEL_MANIFEST=<一覧の絶対パス> FANDHE_SILICON_KERNEL_DIR=<ソースのディレクトリ> \
+  cargo test -p fandhe-silicon-contract --all-features --lib -- --ignored --nocapture --test-threads=1 metal_g9_device_tests::device::replace
 ```

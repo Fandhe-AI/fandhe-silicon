@@ -562,8 +562,8 @@ mod device {
     };
     use fandhe_silicon_core::error::{CompletionState, ContractError};
     use fandhe_silicon_core::execution::{
-        Binding, BindingLayout, ConstantBinding, MslFloatFunctions, MslMathMode, PipelineInput,
-        ThreadgroupMemory,
+        Binding, BindingLayout, ConstantBinding, MslFloatFunctions, MslMathMode, PipelineHandle,
+        PipelineInput, ThreadgroupMemory,
     };
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
     use fandhe_silicon_core::parity::gemm_gate::{
@@ -679,32 +679,42 @@ mod device {
         dispatches: usize,
     }
 
-    /// 確保した 3 つのバッファ（A・B・出力）を `held` に積んだまま、1 回の投入を流して出力のバイト列を返す。
-    /// 解放は呼ぶ側の `run_g9` が成否に関わらず行う。
-    fn run_held(
+    /// `launch` の起動の形で、数学モード `Safe`・関数の精度 `Precise`・function constant を付けた入力。
+    fn g9_input<'a>(launch: &'a G9Launch, source: &'a G9Source) -> PipelineInput<'a> {
+        PipelineInput::MslSpecializedWithOptions {
+            source: &source.text,
+            entry_point: launch.entry,
+            function_constants: &launch.function_constants,
+            math_mode: MslMathMode::Safe,
+            float_functions: MslFloatFunctions::Precise,
+        }
+    }
+
+    fn g9_pipeline(
         device: &dyn Device,
         launch: &G9Launch,
         source: &G9Source,
+    ) -> Result<PipelineHandle, RunError> {
+        device
+            .compute()
+            .ok_or_else(|| err("compute", "no-compute"))?
+            .create_pipeline(
+                g9_input(launch, source),
+                &BindingLayout::new(launch.layout.clone()),
+            )
+            .map_err(|e| err("pipeline", error_kind(&e)))
+    }
+
+    /// 確保した 3 つのバッファ（A・B・出力）を `held` に積んだまま、1 回の投入を流して出力のバイト列を返す。
+    /// 解放は呼ぶ側の `run_with` が成否に関わらず行う。
+    fn run_held(
+        device: &dyn Device,
+        launch: &G9Launch,
+        pipeline: &PipelineHandle,
         operands: (&[u8], &[u8]),
         out_bytes: u64,
         held: &mut Vec<BufferHandle>,
     ) -> Result<Vec<u8>, RunError> {
-        let compute = device
-            .compute()
-            .ok_or_else(|| err("compute", "no-compute"))?;
-        let pipeline = compute
-            .create_pipeline(
-                PipelineInput::MslSpecializedWithOptions {
-                    source: &source.text,
-                    entry_point: launch.entry,
-                    function_constants: &launch.function_constants,
-                    math_mode: MslMathMode::Safe,
-                    float_functions: MslFloatFunctions::Precise,
-                },
-                &BindingLayout::new(launch.layout.clone()),
-            )
-            .map_err(|e| err("pipeline", error_kind(&e)))?;
-
         let memory = device.memory();
         let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
         let lens = [
@@ -745,7 +755,7 @@ mod device {
         queue
             .dispatch_ex(
                 &mut encoder,
-                &pipeline,
+                pipeline,
                 &bindings,
                 &constants,
                 launch.groups,
@@ -778,18 +788,31 @@ mod device {
         source: &G9Source,
     ) -> Result<(GateOutput, Facts), RunError> {
         let launch = g9_launch(cell).map_err(|e| part("check", e))?;
-        check_padding(cell, &launch).map_err(|e| part("check", e))?;
-        let (a, b) = padded_operands(cell, &launch, inputs).map_err(|e| part("check", e))?;
-        let out_bytes = output_bytes(&launch).map_err(|e| part("check", e))?;
+        let pipeline = g9_pipeline(device, &launch, source)?;
+        let output = run_with(device, cell, inputs, &launch, &pipeline)?;
+        Ok((output, Facts { dispatches: 1 }))
+    }
+
+    /// `pipeline` を `launch` の起動の形で 1 回投入し、出力（M×N、行優先）を返す。確保したバッファは成否に関わらず解放する。
+    fn run_with(
+        device: &dyn Device,
+        cell: GemmGateCell,
+        inputs: &GateInputs,
+        launch: &G9Launch,
+        pipeline: &PipelineHandle,
+    ) -> Result<GateOutput, RunError> {
+        check_padding(cell, launch).map_err(|e| part("check", e))?;
+        let (a, b) = padded_operands(cell, launch, inputs).map_err(|e| part("check", e))?;
+        let out_bytes = output_bytes(launch).map_err(|e| part("check", e))?;
         let row = cell.row();
         let mut held: Vec<BufferHandle> = Vec::new();
-        let raw = run_held(device, &launch, source, (&a, &b), out_bytes, &mut held);
+        let raw = run_held(device, launch, pipeline, (&a, &b), out_bytes, &mut held);
         for buffer in held {
             device.memory().free(buffer);
         }
         let raw = raw?;
         let (eff_m, eff_n, _) = launch.eff;
-        let output = if launch.binary16 {
+        Ok(if launch.binary16 {
             let padded = u16s_from_ne_bytes(&raw).map_err(|e| part("convert", e))?;
             GateOutput::Binary16(
                 crop_matrix(&padded, eff_m, eff_n, row.m(), row.n())
@@ -801,8 +824,7 @@ mod device {
                 crop_matrix(&padded, eff_m, eff_n, row.m(), row.n())
                     .map_err(|e| part("convert", e))?,
             )
-        };
-        Ok((output, Facts { dispatches: 1 }))
+        })
     }
 
     /// 試験の枠で判定して書き出し、OK でなければ失敗にする。
@@ -1035,6 +1057,100 @@ mod device {
     #[ignore = "touches the Metal device; run only in a dedicated device session"]
     fn g9_special_odd37x41x53_f16acc_matches_reference() {
         special_case(GemmGateRow::Odd37x41x53, GemmInputDtype::F16Acc);
+    }
+
+    /// 作成済みの GEMM のパイプラインの中身の差し替え（TASK-1772 のポインタ）。
+    ///
+    /// 定数つきで作って流し、必須の定数を渡さない差し替えが断られた後と、定数つきの差し替えの後に、同じ handle で流し直す。
+    /// 3 回の出力は、どれも `run_cell` が CPU の参照と T-1 で比べる。前の出力とのビットの一致は標準出力に出すだけにする。
+    #[cfg(feature = "hot-reload")]
+    mod replace {
+        use super::super::function_constant_precheck::{
+            is_missing_required_reason, unspecialized_msl, unspecialized_msl_safe,
+        };
+        use super::*;
+
+        fn is_missing_constant(result: &Result<(), ContractError>) -> bool {
+            matches!(
+                result,
+                Err(ContractError::ArtifactRejected { kind: "msl", reason })
+                    if is_missing_required_reason(reason)
+            )
+        }
+
+        /// 差し替えの返しを、値を含まない固定の語に写す。
+        fn kind_of(result: &Result<(), ContractError>) -> &'static str {
+            result.as_ref().map_or_else(error_kind, |()| "ok")
+        }
+
+        fn bits(output: &GateOutput) -> Vec<u32> {
+            match output {
+                GateOutput::F32(values) => values.iter().map(|v| v.to_bits()).collect(),
+                GateOutput::Binary16(values) => values.iter().map(|v| u32::from(*v)).collect(),
+            }
+        }
+
+        fn replaced_case(dtype: GemmInputDtype) {
+            let cell = g9_cell(GemmGateRow::Sq512, dtype).expect("g9 cell");
+            let source = G9Source::from_lookup(&|n| std::env::var_os(n))
+                .unwrap_or_else(|e| panic!("kernel setup failed: {e}"));
+            let launch = g9_launch(cell).expect("launch");
+            within(move || {
+                let device = open_device().unwrap_or_else(|e| panic!("{e}"));
+                let compute = device.compute().expect("compute");
+                let mut pipeline =
+                    g9_pipeline(&*device, &launch, &source).unwrap_or_else(|e| panic!("{e}"));
+                // 1 回流して CPU の参照と比べ、出力のビットを返す。
+                let run = |step: &str, pipeline: &PipelineHandle| {
+                    let mut output = Vec::new();
+                    let result = run_cell(cell, ValidationLayerSetting::from_env(), |inputs| {
+                        let out = run_with(&*device, cell, inputs, &launch, pipeline)?;
+                        output = bits(&out);
+                        Ok::<_, RunError>(out)
+                    })
+                    .unwrap_or_else(|e| panic!("{step}: {e}"));
+                    assert!(result.comparison().is_match(), "{step}: mismatch");
+                    output
+                };
+                let before = run("before", &pipeline);
+
+                for input in [
+                    unspecialized_msl(&source.text, &launch),
+                    unspecialized_msl_safe(&source.text, &launch),
+                ] {
+                    let refused = compute.replace_pipeline(&mut pipeline, input);
+                    assert!(
+                        is_missing_constant(&refused),
+                        "not rejected as a missing required constant: kind={}",
+                        kind_of(&refused)
+                    );
+                }
+                assert_eq!(compute.pending_pipeline_release_count(), Some(0));
+                let kept = run("after the rejections", &pipeline);
+
+                let replaced = compute.replace_pipeline(&mut pipeline, g9_input(&launch, &source));
+                assert_eq!(kind_of(&replaced), "ok");
+                assert_eq!(compute.pending_pipeline_release_count(), Some(0));
+                let after = run("after the replacement", &pipeline);
+                println!(
+                    "g9_replace dtype={dtype:?} kept_bitwise_equal={} replaced_bitwise_equal={}",
+                    before == kept,
+                    before == after
+                );
+            });
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_gemm_f32_without_its_constants_is_not_replaced() {
+            replaced_case(GemmInputDtype::F32);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_gemm_f16_without_its_constants_is_not_replaced() {
+            replaced_case(GemmInputDtype::F16Acc);
+        }
     }
 }
 
@@ -1596,7 +1712,7 @@ mod function_constant_precheck {
     use super::G9Launch;
 
     /// 定数を渡さない `Msl` の入力。
-    fn unspecialized_msl<'a>(source: &'a str, launch: &G9Launch) -> PipelineInput<'a> {
+    pub(super) fn unspecialized_msl<'a>(source: &'a str, launch: &G9Launch) -> PipelineInput<'a> {
         PipelineInput::Msl {
             source,
             entry_point: launch.entry,
@@ -1604,7 +1720,10 @@ mod function_constant_precheck {
     }
 
     /// 定数を渡さず、数学モード `Safe` を付けた入力。
-    fn unspecialized_msl_safe<'a>(source: &'a str, launch: &G9Launch) -> PipelineInput<'a> {
+    pub(super) fn unspecialized_msl_safe<'a>(
+        source: &'a str,
+        launch: &G9Launch,
+    ) -> PipelineInput<'a> {
         PipelineInput::MslWithOptions {
             source,
             entry_point: launch.entry,
@@ -1622,7 +1741,7 @@ mod function_constant_precheck {
     }
 
     /// 必須の定数が渡っていないことを示す拒否の理由の形か。番号の並びは見ない。
-    fn is_missing_required_reason(reason: &str) -> bool {
+    pub(super) fn is_missing_required_reason(reason: &str) -> bool {
         reason.starts_with("required function constant at index ")
             && reason.ends_with(" was not provided")
     }

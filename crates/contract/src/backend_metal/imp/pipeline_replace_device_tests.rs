@@ -12,7 +12,9 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use fandhe_silicon_core::execution::{Binding, QueueDescriptor};
+use fandhe_silicon_core::execution::{
+    Binding, FunctionConstant, FunctionConstantValue, QueueDescriptor,
+};
 use fandhe_silicon_core::parity::tolerance::{T1, compare_f32};
 
 use super::*;
@@ -527,6 +529,62 @@ fn a_rejected_source_keeps_the_old_contents() {
         assert_eq!(refused.err(), created.err());
         assert_eq!(pending(&d), 0);
         assert_eq!(run(&d, &pipeline), [1; WORDS]);
+    });
+}
+
+/// 必須の function constant を渡さない差し替えは断り、中身を替えない。全部を渡した差し替えは通る。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_replacement_without_the_required_constants_keeps_the_old_contents() {
+    within(|| {
+        const SOURCE: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            constant uint N [[function_constant(0)]];\n\
+            constant uint M [[function_constant(1)]];\n\
+            kernel void k(device uint* a [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n\
+                a[i] = a[i] * 10u + N * M;\n\
+            }\n";
+        fn specialized(function_constants: &[FunctionConstant]) -> PipelineInput<'_> {
+            PipelineInput::MslSpecialized {
+                source: SOURCE,
+                entry_point: "k",
+                function_constants,
+            }
+        }
+        let constant = |index, value| FunctionConstant {
+            index,
+            value: FunctionConstantValue::U32(value),
+        };
+        let d = device();
+        let layout = BindingLayout::new(vec![0]);
+        let (old, new) = (
+            [constant(0, 2), constant(1, 3)],
+            [constant(0, 2), constant(1, 4)],
+        );
+        let mut pipeline = d
+            .create_pipeline(specialized(&old), &layout)
+            .expect("create");
+        assert_eq!(run(&d, &pipeline), [6; WORDS]);
+        for (input, missing) in [
+            (msl(SOURCE), "0, 1"),
+            (specialized(&new[..1]), "1"),
+            (specialized(&new[1..]), "0"),
+        ] {
+            assert_eq!(
+                d.replace_pipeline(&mut pipeline, input),
+                Err(ContractError::ArtifactRejected {
+                    kind: "msl",
+                    reason: format!(
+                        "required function constant at index {missing} was not provided"
+                    ),
+                })
+            );
+            assert_eq!(pending(&d), 0);
+            assert_eq!(run(&d, &pipeline), [6; WORDS]);
+        }
+        assert_eq!(d.replace_pipeline(&mut pipeline, specialized(&new)), Ok(()));
+        assert_eq!(pending(&d), 0);
+        assert_eq!(run(&d, &pipeline), [8; WORDS]);
     });
 }
 
