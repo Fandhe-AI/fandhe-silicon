@@ -312,3 +312,30 @@ fn a_group_keeps_the_borrowed_view_and_sampler() {
         BindingResource::Sampler(s) if core::ptr::eq(s, &sampler)
     ));
 }
+
+/// 下限だけが違う宣言は等しくない。今ある 2 つの作る関数は下限を宣言しない。
+#[test]
+fn the_minimum_binding_size_is_part_of_the_declaration() {
+    use core::num::NonZeroU64;
+
+    let minimum = |ty: &BindingType| match ty {
+        BindingType::Buffer {
+            min_binding_size, ..
+        } => *min_binding_size,
+        _ => panic!("unexpected variant"),
+    };
+    let kind = BufferBindingType::Uniform;
+    let plain = BindingType::buffer(kind.clone());
+    let dynamic = BindingType::buffer_with_dynamic_offset(kind.clone());
+    assert_eq!(minimum(&plain), None);
+    assert_eq!(minimum(&dynamic), None);
+
+    let sixteen = NonZeroU64::new(16).unwrap();
+    let thirty_two = NonZeroU64::new(32).unwrap();
+    let with = |offset, min| BindingType::buffer_with_min_binding_size(kind.clone(), offset, min);
+    assert_eq!(minimum(&with(false, sixteen)), Some(sixteen));
+    assert_ne!(with(false, sixteen), plain);
+    assert_ne!(with(true, sixteen), dynamic);
+    assert_ne!(with(false, sixteen), with(false, thirty_two));
+    assert_ne!(with(false, sixteen), with(true, sixteen));
+}

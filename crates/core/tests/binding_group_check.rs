@@ -421,6 +421,60 @@ fn small_values_match_an_independent_calculation_without_limits() {
     }
 }
 
+/// 大きさの下限が `min` の宣言。
+fn with_min(kind: BufferBindingType, dynamic: bool, min: u64) -> BindingType {
+    BindingType::buffer_with_min_binding_size(kind, dynamic, NonZeroU64::new(min).unwrap())
+}
+
+/// 下限より 1 小さい・等しい・1 大きい大きさを、指定した大きさと、省いた大きさ（開始位置から末尾まで）で照らす。
+/// storage は大きさが 4 の倍数なので、下限の側を動かして差を 1 にする。
+#[test]
+fn a_size_below_the_declared_minimum_is_refused() {
+    let storage = BufferBindingType::Storage { read_only: false };
+    let read_only = BufferBindingType::Storage { read_only: true };
+    for kind in [BufferBindingType::Uniform, storage, read_only] {
+        for dynamic in [false, true] {
+            for (min, accepted) in [(7, true), (8, true), (9, false)] {
+                let ty = with_min(kind.clone(), dynamic, min);
+                let buffer = handle(1, u64::MAX);
+                // (byte_len, offset, size)。size の 0 は省略。どれも解決した大きさは 8。
+                for (byte_len, offset, size) in [(32, 0, 8), (16, 8, 0), (8, 0, 0)] {
+                    let expected = if accepted {
+                        Ok(vec![resolved(0, offset, 8)])
+                    } else {
+                        Err(ContractError::InvalidArgument(
+                            "binding 0 has a size 8 that is smaller than the minimum 9".to_string(),
+                        ))
+                    };
+                    let layout = layout(&[declare(0, ty.clone())]);
+                    let entries = [entry(0, &buffer, offset, size)];
+                    let with =
+                        validate_bind_group_buffers(&layout, &entries, |_| Ok(byte_len), &LIMITS);
+                    let without = validate_bind_group_entries(&layout, &entries, |_| Ok(byte_len));
+                    assert_eq!(with, expected, "{kind:?} {dynamic} {min} {offset} {size}");
+                    assert_eq!(
+                        without, expected,
+                        "{kind:?} {dynamic} {min} {offset} {size}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_minimum_does_not_let_an_array_take_a_single_buffer() {
+    let ty = with_min(BufferBindingType::Uniform, false, 1);
+    let array = BindingDeclaration::array(0, ShaderStageSet::COMPUTE, ty, NonZeroU32::MIN);
+    let buffer = handle(1, 8);
+    let result =
+        validate_bind_group_entries(&layout(&[array]), &[entry(0, &buffer, 0, 8)], |_| Ok(8));
+    assert_refused(
+        result,
+        "binding 0 is declared as an array and cannot take a single buffer",
+    );
+}
+
 #[test]
 fn views_and_samplers_are_refused_by_the_buffer_checks() {
     let size = TextureExtent {

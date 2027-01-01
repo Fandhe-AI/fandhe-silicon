@@ -15,6 +15,7 @@
 | ---- | ---- | ---- |
 | `BindingType::Buffer` の欄 `has_dynamic_offset` | `binding.rs` | 束縛の組を設定するときに動的なオフセットを受けるか。`BindingType::buffer` は `false` を作る |
 | `BindingType::buffer_with_dynamic_offset` | `binding.rs` | 欄が `true` の種類を作る。検査はしない |
+| `BindingType::Buffer` の欄 `min_binding_size` と `BindingType::buffer_with_min_binding_size` | `binding.rs` | 束縛の大きさの下限。照らしは [bind-group-buffer-check.md](bind-group-buffer-check.md)（TASK-2001） |
 | `BindingLayoutLimits` | `binding/layout_limits_check.rs` | 照らす device の値の 6 欄 |
 | `validate_bind_group_layout_limits` | 同上 | 1 つの配置の宣言の数・番号・動的なオフセットの数・配列の要素の数を上限に照らす |
 | `validate_pipeline_layout_limits` | 同上 | 並べる配置の全部を照らす。動的なオフセットの数と配列の要素の数は、全部のグループの和で比べる |
