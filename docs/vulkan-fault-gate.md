@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_vulkan.rs` の 1 ファイル | `crates/contract/src/backend_vulkan.rs` |
 | 口 | `VulkanDevice` の `FaultHooks` の `arm_gate`・`open_gate` | `grep -n 'fn arm_gate\|fn open_gate' crates/contract/src/backend_vulkan.rs` |
-| cfg | feature `backend-vulkan` と `fault-injection`、かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan` と `fault-injection`、かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 非公開の型と関数 | `GateValues`・`GateInner`・`signal_gate`・`spawn_gate_expiry`・`gate_available`・`GATE_EXPIRY` | `grep -n 'struct GateValues\|struct GateInner\|fn signal_gate\|fn spawn_gate_expiry\|fn gate_available\|const GATE_EXPIRY' crates/contract/src/backend_vulkan.rs` |
 | 試験 | 同じファイルの `gate_value_tests` module。device に触らない | `cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::gate_value_tests` |
 

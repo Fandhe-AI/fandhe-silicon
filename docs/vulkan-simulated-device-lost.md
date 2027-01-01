@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_vulkan.rs` の 1 ファイル | ファイルを開く |
-| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 非公開の関数 | `VulkanDevice::current_generation` | `git grep -n "fn current_generation" -- crates/contract/src/backend_vulkan.rs` |
 
 ## 世代の読み方（1/4）

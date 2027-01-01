@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | テクスチャの口 | `crates/contract/src/backend_vulkan/texture.rs` の `impl TextureOps for VulkanDevice`。子モジュールは非公開 | 同ファイル |
-| cfg | feature `backend-vulkan`、かつ `not(target_arch = "wasm32")`。`graphics` などの feature によらない | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan`、かつ `not(target_arch = "wasm32")`。`graphics` などの feature によらない。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 作る形の照らし | 同じファイルの `plan_texture`（形式の表 `FORMATS`・用途・`view_formats`・サンプル数）と `check_texture_limits`（形式ごとの上限）。後者を通った値が `CheckedTexture` で、非公開の module `checked` の `new` だけが作り、image の作成はこの値だけを受ける | 同ファイル |
 | 作成と後始末 | 同じファイルの `check_texture_request`・`create_and_register`・`create_raw_texture`・`release_texture_parts` | 同ファイル |
 | 下位の呼び出し | 同じファイルの `TextureCalls` と、その実物の `VulkanTextureCalls`。`unsafe` はこの実物の中だけにある | 同ファイル |

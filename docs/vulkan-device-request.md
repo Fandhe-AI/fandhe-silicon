@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_vulkan.rs` | `crates/contract/src/backend_vulkan.rs` |
 | 公開の型 | `VulkanDeviceProvider` | `grep -n 'pub ' crates/contract/src/backend_vulkan.rs` |
-| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 試験 | `crates/contract/tests/backend_vulkan_request.rs`。device に触らない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_request` |
 
 ## request の検査（1/5）
@@ -83,7 +83,7 @@ device の値:
 
 ## 初期化の失敗の差し込み（3/5）
 
-feature `fault-injection` を有効にした `backend-vulkan` のビルド（wasm32 以外）には、初期化の失敗を差し込む 7 個の
+feature `fault-injection` を有効にした `backend-vulkan` のビルド（wasm32 以外。Apple の target では `backend-vulkan-portability` も要る。[vulkan-apple-build](vulkan-apple-build.md)）には、初期化の失敗を差し込む 7 個の
 公開の provider がある。どれも `request` で要求の検査（上の表と同じ順）を通した後に、固定の失敗を返す。
 device は作らず、ローダにも物理 device にも触れない。返すのは `DeviceUnavailable` で、
 `failure_class()` は `FailureClass::Initialization`、文字列の末尾は `(injected)`。
@@ -108,7 +108,7 @@ device は作らず、ローダにも物理 device にも触れない。返す�
 
 ## device の要る試験（4/5）
 
-置き場は `crates/contract/tests/backend_vulkan_device.rs`。feature `backend-vulkan` のビルド（wasm32 以外）にあり、
+置き場は `crates/contract/tests/backend_vulkan_device.rs`。feature `backend-vulkan` のビルド（wasm32 以外。Apple の target では `backend-vulkan-portability` も要る。[vulkan-apple-build](vulkan-apple-build.md)）にあり、
 どの試験も `#[ignore = "requires a Vulkan device"]` を付けていて、`--ignored` を付けたときだけ走る。
 
 | 試験 | 確かめること |

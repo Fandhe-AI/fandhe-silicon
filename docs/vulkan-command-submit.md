@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_vulkan.rs` の 1 ファイル | `crates/contract/src/backend_vulkan.rs` |
 | 口 | `VulkanDevice` の `CommandQueue` の `create_encoder`・`submit` | `grep -n 'fn submit\|fn create_encoder' crates/contract/src/backend_vulkan.rs` |
-| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 非公開の型と関数 | `Submissions`・`Submitted`・`QueueState`・`OpenEncoders`・`GroupState`・`submit_failure`・`reject_wait`・`release_submitted` | `grep -n 'struct Submissions\|struct OpenEncoders\|fn submit_failure\|fn reject_wait' crates/contract/src/backend_vulkan.rs` |
 | 試験 | 同じファイルの `tests` module。device に触らない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests` |
 

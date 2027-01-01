@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_vulkan.rs` の 1 ファイル | `crates/contract/src/backend_vulkan.rs` |
 | 部品 | `instance_api_version`・`CapabilitySnapshot`・`VulkanRule`・`VULKAN_FEATURE_TABLE`・`vulkan_capability_of` | `grep -n 'instance_api_version\|CapabilitySnapshot\|VULKAN_FEATURE_TABLE\|vulkan_capability_of' crates/contract/src/backend_vulkan.rs` |
-| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 試験 | 同じファイルの `tests` module。device に触るのは `#[ignore = "requires a Vulkan device"]` 付きの 1 本だけで、通常の `cargo test` では流れない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan` |
 
 ## 能力の表と問合せ（1/3）

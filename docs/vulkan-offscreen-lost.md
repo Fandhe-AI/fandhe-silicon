@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 作成の 2 つの口 | `crates/contract/src/backend_vulkan/graphics.rs` の `impl GraphicsOps for VulkanDevice` の `create_offscreen_target`・`create_offscreen_target_with_depth`。どちらも `create_targets` から `check_target_request` を通り、最初にロストを照らす | 同左 |
 | lib の試験 | 同じファイルの `device_tests::after_a_simulated_loss_creation_is_rejected_and_earlier_targets_are_released`。cfg は `feature = "fault-injection"`。`#[ignore]` | `git grep -n after_a_simulated_loss_creation_is_rejected_and_earlier_targets_are_released -- crates/contract/src` |
-| 統合試験 | `crates/contract/tests/backend_vulkan_offscreen_lost.rs` の `create_offscreen_target_after_a_simulated_loss_returns_device_lost`。`#![cfg(not(target_arch = "wasm32"))]`、feature は `backend-vulkan`・`graphics`・`fault-injection` の 3 つ。`#[ignore = "requires a Vulkan device"]` | `grep -n '^#\[ignore' crates/contract/tests/backend_vulkan_offscreen_lost.rs` |
+| 統合試験 | `crates/contract/tests/backend_vulkan_offscreen_lost.rs` の `create_offscreen_target_after_a_simulated_loss_returns_device_lost`。`#![cfg(not(target_arch = "wasm32"))]`、feature は `backend-vulkan`・`graphics`・`fault-injection` の 3 つ。`#[ignore = "requires a Vulkan device"]`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `grep -n '^#\[ignore' crates/contract/tests/backend_vulkan_offscreen_lost.rs` |
 
 関連の頁: [vulkan-offscreen-target](vulkan-offscreen-target.md)・[vulkan-device-lost](vulkan-device-lost.md)。
 

@@ -44,7 +44,7 @@ native の資源には触れない。
 
 ## 差し込みの入口
 
-`VulkanNoDynamicRenderingProvider` は、feature `fault-injection` を有効にした `backend-vulkan` のビルド（wasm32 以外）にある。
+`VulkanNoDynamicRenderingProvider` は、feature `fault-injection` を有効にした `backend-vulkan` のビルド（wasm32 以外。Apple の target では `backend-vulkan-portability` も要る。[vulkan-apple-build](vulkan-apple-build.md)）にある。
 `request` は要求の検査を先に走らせ、通った要求には固定の `DeviceUnavailable` を返す。文字列の頭は
 `get_physical_device_features2: `、末尾は `(injected)`。ローダにも物理 device にも触れない。
 

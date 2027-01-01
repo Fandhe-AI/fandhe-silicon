@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 試験のファイル | `crates/contract/tests/backend_vulkan_request_combinations.rs` | 同ファイル |
 | `[[test]]` の `required-features` | `backend-vulkan`・`fault-injection` | `crates/contract/Cargo.toml` |
-| cfg | wasm32 以外。1 本は加えて `feature = "graphics"` | 同ファイルの先頭と該当の試験 |
+| cfg | wasm32 以外。1 本は加えて `feature = "graphics"`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | 同ファイルの先頭と該当の試験 |
 | 試験 | 3 本（`graphics` を付けないビルドでは 2 本） | 下の「確かめ方」 |
 | `DeviceUnavailable` の試験 | 差し込みの provider（feature `fault-injection`）で確かめる。`crates/contract/tests/backend_vulkan_fault.rs`（TASK-159） | 同ファイル |
 | request の試験 | `crates/contract/tests/backend_vulkan_request.rs`（TASK-159） | 同ファイル |
@@ -48,7 +48,7 @@ Vulkan の `request` の失敗の後に、CUDA・Metal の provider の `request
 | `vulkan_request_failures_call_no_other_backend_provider`（`crates/contract/tests/backend_vulkan_request_no_other_provider.rs`） | `VulkanLoaderMissingProvider`・`VulkanDeviceProvider`・`CudaDeviceProvider`・macOS の `MetalDeviceProvider` | `ComputeOnly`・`ProductIndependent` の要求。fail-fast と縮退の利用コードの模擬で、Vulkan の差し込みの失敗と Cuda の要求の拒否を受ける | Vulkan・CUDA の数が `[0, 0]` → `[5, 0]` → `[5, 1]`。macOS かつ `backend-metal` のビルドでは Metal の数が 0 → 0 → 1 |
 
 - `[[test]]` の `required-features` は `backend-vulkan`・`backend-cuda`・`fault-injection`
-- cfg は wasm32 以外。Metal の数は macOS かつ `backend-metal` のビルドでだけ照らす
+- cfg は wasm32 以外（Apple の target では `backend-vulkan-portability` も要る。[vulkan-apple-build](vulkan-apple-build.md)）。Metal の数は macOS かつ `backend-metal` のビルドでだけ照らす
 - 数は値そのもので照らし、エラーの照合は種類だけ（`matches!`）
 
 確かめ方:
