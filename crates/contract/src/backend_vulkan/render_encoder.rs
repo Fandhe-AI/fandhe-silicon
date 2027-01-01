@@ -1026,7 +1026,9 @@ mod device_tests {
     use fandhe_silicon_core::memory::MemoryOps;
 
     use super::super::compute::pipeline_device_tests::create as create_compute;
-    use super::super::render_pipeline::render_pipeline_device_tests::admitted_render;
+    use super::super::render_pipeline::render_pipeline_device_tests::{
+        admitted_render, admitted_render_with_slots,
+    };
     use super::super::{GroupState, open_device};
     use super::*;
     use std::time::{Duration, Instant};
@@ -1395,6 +1397,162 @@ mod device_tests {
             device.draw(&mut encoder, &compute, &unknown_buffer, 3),
             invalid("RenderEncoder is not in this device's table")
         );
+    }
+
+    /// `slots` との違いで断る描画は何も覚えず、同じ記録先へ続けて描ける。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn draws_that_do_not_match_the_layout_record_nothing() {
+        let device = open();
+        let buffer = vertices(&device, BufferUsage::STORAGE);
+        let matrix = [7_u8; 64];
+        let first = [ConstantBinding::new(1, &matrix)];
+        let second = [ConstantBinding::new(2, &matrix)];
+        let invalid = |cause: &str| Err(ContractError::InvalidArgument(cause.into()));
+        for depth in [None, Some(DepthFormat::Depth32Float)] {
+            let plain = admitted_render(&device, true, depth);
+            let transform = admitted_render(&device, false, depth);
+            let mut encoder = match depth {
+                None => device.create_render_encoder(&color(&device)),
+                Some(_) => {
+                    let (target, depth_target) = pair(&device, 32, 1.0);
+                    device.create_render_encoder_with_depth(&target, &depth_target, CLEAR)
+                }
+            };
+            let nothing_recorded = |encoder: &RenderEncoder| {
+                assert_eq!(draws(&device, encoder), []);
+                assert!(
+                    device.renders.lock().map[&encoder.__backend_id()]
+                        .pairs
+                        .is_empty()
+                );
+            };
+
+            assert_eq!(
+                device.draw_ex(&mut encoder, &plain, &buffer, 3, &first),
+                invalid("draw_ex: slot 1 is not in the binding layout")
+            );
+            nothing_recorded(&encoder);
+            assert_eq!(
+                device.draw_ex(&mut encoder, &transform, &buffer, 3, &second),
+                invalid("draw_ex: slot 2 is not in the binding layout")
+            );
+            nothing_recorded(&encoder);
+            assert_eq!(
+                device.draw(&mut encoder, &transform, &buffer, 3),
+                invalid("draw: slot 1 of the binding layout is not used by the draw")
+            );
+            nothing_recorded(&encoder);
+            assert_eq!(
+                device.draw_ex(&mut encoder, &transform, &buffer, 3, &[]),
+                invalid("draw_ex: slot 1 of the binding layout is not used by the draw")
+            );
+            nothing_recorded(&encoder);
+
+            assert_eq!(device.draw(&mut encoder, &plain, &buffer, 3), Ok(()));
+            assert_eq!(
+                device.draw_ex(&mut encoder, &transform, &buffer, 3, &first),
+                Ok(())
+            );
+            assert_eq!(
+                draws(&device, &encoder),
+                [
+                    recorded_draw(&plain, &buffer, 3, &[]),
+                    recorded_draw(&transform, &buffer, 3, &[(1, &matrix)]),
+                ]
+            );
+        }
+    }
+
+    /// `slots` の照らしは、用途と定数の照らしの後、大きさと描画先の形式の照らしの前に当たる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_layout_check_comes_after_the_constants_and_before_the_sizes() {
+        let device = open();
+        let plain = admitted_render(&device, true, None);
+        let transform = admitted_render(&device, false, None);
+        let buffer = vertices(&device, BufferUsage::STORAGE);
+        let vertex_only = vertices(&device, BufferUsage::VERTEX);
+        let mut encoder = device.create_render_encoder(&color(&device));
+        let (paired, depth) = pair(&device, 32, 1.0);
+        let mut with_depth = device.create_render_encoder_with_depth(&paired, &depth, CLEAR);
+        let bytes = [0_u8; 68];
+        let one = [ConstantBinding::new(1, &bytes[..4])];
+        let uneven = [ConstantBinding::new(1, &bytes[..3])];
+        let long = [ConstantBinding::new(1, &bytes)];
+        let two = [ConstantBinding::new(2, &bytes[..4])];
+        let invalid =
+            |cause: &str| Err(ContractError::InvalidArgument(format!("draw_ex: {cause}")));
+        let outside = invalid("slot 1 is not in the binding layout");
+
+        assert_eq!(
+            device.draw_ex(&mut encoder, &plain, &vertex_only, 3, &one),
+            check_vertex_usage("draw_ex", BufferUsage::VERTEX)
+        );
+        assert_eq!(
+            device.draw_ex(&mut encoder, &plain, &buffer, 3, &uneven),
+            invalid("constant slot 1 length is not a multiple of 4")
+        );
+        assert_eq!(
+            device.draw_ex(&mut encoder, &plain, &buffer, 3, &long),
+            invalid("constants exceed the 64 bytes of the push constant range")
+        );
+        // 定数の不足にも当たる。
+        assert_eq!(
+            device.draw_ex(&mut encoder, &transform, &buffer, 3, &two),
+            invalid("slot 2 is not in the binding layout")
+        );
+        // 頂点の数の超過にも当たる。
+        assert_eq!(
+            device.draw_ex(&mut encoder, &plain, &buffer, 4, &one),
+            outside
+        );
+        // 深度の有無の違いにも当たる。
+        assert_eq!(
+            device.draw_ex(&mut with_depth, &plain, &buffer, 3, &one),
+            outside
+        );
+        for encoder in [&encoder, &with_depth] {
+            assert_eq!(draws(&device, encoder), []);
+        }
+    }
+
+    /// 定数の合計は 64 バイトちょうどまで記録し、超えた描画は覚えない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn constants_fill_the_push_constant_range_but_do_not_exceed_it() {
+        let device = open();
+        let transform = admitted_render_with_slots(&device, false, &[0, 1, 2], None);
+        let buffer = vertices(&device, BufferUsage::STORAGE);
+        let mut encoder = device.create_render_encoder(&color(&device));
+        let (low, high) = ([1_u8; 32], [2_u8; 36]);
+        let full = [
+            ConstantBinding::new(1, &low),
+            ConstantBinding::new(2, &high[..32]),
+        ];
+        let over = [
+            ConstantBinding::new(1, &low),
+            ConstantBinding::new(2, &high),
+        ];
+        let recorded = recorded_draw(&transform, &buffer, 3, &[(1, &low), (2, &high[..32])]);
+
+        assert_eq!(
+            device.draw_ex(&mut encoder, &transform, &buffer, 3, &full),
+            Ok(())
+        );
+        assert_eq!(draws(&device, &encoder), [recorded]);
+        assert_eq!(
+            device.draw_ex(&mut encoder, &transform, &buffer, 3, &over),
+            Err(ContractError::InvalidArgument(
+                "draw_ex: constants exceed the 64 bytes of the push constant range".into()
+            ))
+        );
+        assert_eq!(draws(&device, &encoder), [recorded]);
+        assert_eq!(
+            device.draw_ex(&mut encoder, &transform, &buffer, 3, &full),
+            Ok(())
+        );
+        assert_eq!(draws(&device, &encoder), [recorded, recorded]);
     }
 
     #[test]

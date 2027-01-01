@@ -816,7 +816,9 @@ mod device_tests {
 
     use super::super::compute::dispatch_device_tests::{increment, record_increment};
     use super::super::open_device;
-    use super::super::render_pipeline::render_pipeline_device_tests::admitted_render;
+    use super::super::render_pipeline::render_pipeline_device_tests::{
+        admitted_render, admitted_render_with_slots,
+    };
     use super::*;
 
     const RGBA8: PixelFormat = PixelFormat::Rgba8Unorm;
@@ -1515,14 +1517,25 @@ mod device_tests {
         buffer: &BufferHandle,
         matrix: [f32; 16],
     ) -> Vec<u8> {
+        let bytes: Vec<u8> = matrix.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let constants = [ConstantBinding::new(1, &bytes)];
+        draw_constants_with_depth(d, pipeline, config, buffer, &constants)
+    }
+
+    /// `draw_ex` で `buffer` の 3 頂点を `constants` と描いた、深度つきの描画先の画素。
+    fn draw_constants_with_depth(
+        d: &VulkanDevice,
+        pipeline: &PipelineHandle,
+        config: DepthConfig,
+        buffer: &BufferHandle,
+        constants: &[ConstantBinding<'_>],
+    ) -> Vec<u8> {
         let (target, depth) = d
             .create_offscreen_target_with_depth(64, 32, RGBA8, config)
             .expect("create_offscreen_target_with_depth");
         let mut encoder = d.create_render_encoder_with_depth(&target, &depth, CLEAR.0);
-        let bytes: Vec<u8> = matrix.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        let constants = [ConstantBinding::new(1, &bytes)];
         assert_eq!(
-            d.draw_ex(&mut encoder, pipeline, buffer, 3, &constants),
+            d.draw_ex(&mut encoder, pipeline, buffer, 3, constants),
             Ok(())
         );
         submit_render(d, encoder);
@@ -1604,5 +1617,32 @@ mod device_tests {
         ] {
             assert_image(&draw(matrix), &expected, name);
         }
+    }
+
+    /// 64 バイトの定数を 2 つの slot に分けて渡すと、引数の順によらず slot の昇順に連結され、1 つで渡した画像と同じになる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn constants_split_over_two_slots_draw_the_same_image() {
+        let d = open();
+        let depth = Some(DepthFormat::Depth32Float);
+        let whole = admitted_render(&d, false, depth);
+        let split = admitted_render_with_slots(&d, false, &[3, 0, 1], depth);
+        let buffer = vertices(&d, &TOP_LEFT);
+        let config = depth_config(1.0, CompareFunction::Less);
+        // 左右の反転は前半の 32 バイト、右へのずらしは後半の 32 バイトにある。
+        let mut matrix = IDENTITY;
+        matrix[0] = -1.0;
+        matrix[12] = 1.0;
+        let bytes: Vec<u8> = matrix.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let (low, high) = bytes.split_at(32);
+
+        let one = draw_with_depth(&d, &whole, config, &buffer, matrix);
+        let expected = image(64, 32, CLEAR.1, |x, y| {
+            x >= 32 && top_left(95 - x, y, 64, 32)
+        });
+        assert_image(&one, &expected, "one slot");
+        let constants = [ConstantBinding::new(3, high), ConstantBinding::new(1, low)];
+        let two = draw_constants_with_depth(&d, &split, config, &buffer, &constants);
+        assert_eq!(two, one);
     }
 }
