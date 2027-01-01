@@ -106,6 +106,8 @@ dependencies = [
 name = "measure-cuda-code"
 version = "0.0.0"
 dependencies = [
+ "fandhe-silicon-core",
+ "measure-detect",
  "measure-perf",
 ]
 

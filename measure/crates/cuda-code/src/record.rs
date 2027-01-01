@@ -322,16 +322,12 @@ fn strip_group_other_write(file: &File) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-#[path = "../../perf/tests/common/mod.rs"]
-mod work;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_failed_write_removes_the_file_it_created() {
-        let work = work::WorkDir::new("cuda-code-write");
+        let work = crate::work::WorkDir::new("cuda-code-write");
         let path = work.path().join("record.json");
         let file = File::create_new(&path).unwrap();
         let failed = write_or_remove(&path, file, |f| {
