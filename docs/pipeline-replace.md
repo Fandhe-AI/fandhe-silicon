@@ -53,6 +53,7 @@ Vulkan の生成の門は `create_pipeline` と同じ `PIPELINE_CREATION_ENABLED
 - 台帳に渡す投入の番号は、部品の `hand_over` が振る。`issued` が通し番号と結び、回収はその通し番号の状態を尋ねる
 - 回収は `release_artifacts`。`release_finished` の最後と、差し替えが表を書き換えた後に呼ぶ
 - `finish` を呼ぶのは、状態が `Complete` の投入だけ。ほかの値で終わった投入の中身は、`MetalDevice` の `Drop` まで数に入る
+- この状態は、投入ごとの command buffer の終わり方から決まる。device のロストの後に `poll` が返す `Lost` とは別で、ロストの後でも、`Complete` になった投入には `finish` を呼ぶ
 - `close` を呼ぶのは、投入せずに落ちた記録先と、投入の口が取り出した記録先。次の回収で呼ぶ
 - 投入の門（`DISPATCH_EXECUTION_ENABLED`）は、この feature でも変わらない。製品のビルドでは、dispatch を含む `submit` が `Unsupported` になる
 
