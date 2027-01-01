@@ -15,6 +15,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 参照の実装 | `crates/core/src/parity/complex_reference.rs` |
 | 参照の公開のパス | `fandhe_silicon_core::parity::complex_reference`（feature `test-support`） |
 
+複素数の演算（TASK-2803）で使う物と CUDA の同梱のカーネルの作り方は [complex-ops](complex-ops.md)。
+
 ## 値の型と並び（1/6）
 
 | 型 | 成分の型 | `BYTE_SIZE` |
