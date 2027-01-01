@@ -273,6 +273,10 @@ name = "parity_fallback_shape"
 required-features = ["test-support"]
 
 [[test]]
+name = "parity_sqrt_len_compare"
+required-features = ["test-support"]
+
+[[test]]
 name = "parity_small_matmul"
 required-features = ["test-support"]
 

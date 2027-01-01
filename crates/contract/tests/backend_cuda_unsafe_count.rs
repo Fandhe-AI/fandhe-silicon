@@ -105,6 +105,16 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_cuda/pipeline_replace_device_tests.rs",
+        source: include_str!("../src/backend_cuda/pipeline_replace_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/pipeline_replace_failure_device_tests.rs",
+        source: include_str!("../src/backend_cuda/pipeline_replace_failure_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/pipeline_table.rs",
         source: include_str!("../src/backend_cuda/pipeline_table.rs"),
         expected: UnsafeCounts::ZERO,
