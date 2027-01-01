@@ -34,18 +34,34 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 5. パイプライン状態を作る。`create_pipeline_checked` は reflection を宣言と照らす
 6. 表に置く。読み込み・入口の名前・関数の種類・必須の定数・宣言の照らしのどれで断っても、表は変わらない
 
-中身の妥当性は Metal の読み込みに任せ、ソースからは作り直さない。
-3・4 は feature `artifact-inspection` の `create_pipeline_checked_from_metallib`（[metal-artifact-hooks](metal-artifact-hooks.md)）と同じ部品を通る。
+読み込みの前に中身の形を照らし（[下の節](#読み込みの前の検査)）、通った中身の妥当性は Metal の読み込みに任せる。ソースからは作り直さない。
+バイト列は信頼できる `metallib` だけを渡す。3・4 は feature `artifact-inspection` の `create_pipeline_checked_from_metallib`（[metal-artifact-hooks](metal-artifact-hooks.md)）と同じ部品を通る。
 
 | 失敗 | 返す値 |
 | ---- | ------ |
 | 一時ファイルを作れない・書けない・読み込みが成功したのに消せない | `BackendFailure { op: "create_pipeline", backend: Metal, detail }` |
+| 読み込みの前の検査の拒否 | `ArtifactRejected { kind: "metallib" }`。`reason` は `metallib format check failed: ` の後に、照らした項目の文 |
 | 読み込みの拒否 | `ArtifactRejected { kind: "metallib" }`。`reason` は `metallib loading failed: ` の後に Metal の説明文 |
 | 入口の名前が無い | `ArtifactRejected { kind: "metallib" }`。``entry point `<名前>` was not found in the metallib`` |
 | compute の関数でない | `ArtifactRejected { kind: "metallib" }`。``entry point `<名前>` is not a kernel function`` |
 | 必須の function constant がある | `ArtifactRejected { kind: "metallib" }`。文は [metal-function-constant-check](metal-function-constant-check.md) |
 | パイプライン状態の作成の失敗 | `ArtifactRejected { kind: "compute-pipeline" }` |
 | reflection が宣言と違う | `InvalidArgument`（`C2:` で始まる） |
+
+## 読み込みの前の検査
+
+`crates/contract/src/metallib_check.rs` の `check_metallib`。Metal にも device にもファイルにも触らず、どの OS でも試験が流れる。
+`metallib` の形式に公式の文書は無く、非公式の解析と観察に基づく。読めない形と分からない値は全部断る（正しい `metallib` でも、ここで扱わない形なら断る）。
+通った中身が安全だとは保証しない。ファイルのパスを受ける口には掛からない。
+
+| 照らすもの | 断る形 |
+| ---------- | ------ |
+| 先頭 | 固定の部分（88 バイト）より短い、`MTLB` で始まらない |
+| ファイルの種類 | 実行のライブラリでない（動的ライブラリなど） |
+| 全体の大きさ | 欄の値がバイト列の長さと違う |
+| 4 つの区画 | 位置と大きさの和があふれる、ファイルからはみ出る、互いに重なる |
+| 関数の一覧 | 件数ぶんの群れが、それぞれ `ENDT` で終わって一覧をちょうど埋めない、群れの大きさの欄がその長さ（欄自身の 4 バイトを数える形か数えない形）と違う。一覧の後のタグの列が `ENDT` で終わらない |
+| 関数 | `NAME`・`TYPE`・`OFFT` が無い、同じタグが 2 つある。`TYPE` が通す値（vertex・fragment・kernel・visible・intersection）でない。`OFFT` の値や `MDSZ` が対応する区画の外を指す。public metadata のタグの列が `ENDT` で終わらない |
 
 ## 一時ファイル
 

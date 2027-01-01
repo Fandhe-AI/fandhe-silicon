@@ -391,6 +391,9 @@ pub enum PipelineInput<'a> {
     /// コンパイル済みの Metal のライブラリ（`metallib`）のバイト列。
     ///
     /// ソースからはコンパイルし直さない。function constant の値は渡せない。
+    /// Metal の背後実装には、信頼できる `metallib` だけを渡す。この形式には公式の文書が無い。背後実装は渡された中身の
+    /// 形を先に照らして、読めない形を `ContractError::ArtifactRejected`（`kind` は `"metallib"`）で断るが、
+    /// 通った中身が安全だとは保証しない。壊れた中身を読み込んだプロセスが、値を返さずに止まることがある。
     /// 受けない背後実装は、下位の API を呼ぶ前に `ContractError::ArtifactRejected`（`kind` は `"unsupported-input"`）を返す。
     Metallib {
         /// `metallib` のファイルの中身。

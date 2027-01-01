@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::metal_cache_scratch::{with_temporary_file, without_scratch_path};
+use crate::metallib_check::check_metallib;
 
 /// 一時の置き場に書くファイルの名前。
 const FILE_NAME: &str = "library.metallib";
@@ -20,6 +21,8 @@ fn rejected(reason: String) -> ContractError {
 impl MetalDevice {
     /// `bytes` を一時ファイルに書いて読み込み、`entry_point` の関数を取り出す。
     ///
+    /// 先に `check_metallib` で中身を照らし、通らなければファイルも作らず Metal にも渡さずに
+    /// `ArtifactRejected { kind: "metallib" }` を返す。
     /// 一時ファイルは読み込みが戻った直後、関数を取り出す前に消す。作る・書く・消すの失敗は `BackendFailure`、
     /// 読み込みの拒否は `ArtifactRejected { kind: "metallib" }` で、どちらの文にも一時ファイルのパスを載せない。
     pub(super) fn function_from_metallib(
@@ -27,6 +30,8 @@ impl MetalDevice {
         bytes: &[u8],
         entry_point: &str,
     ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
+        check_metallib(bytes)
+            .map_err(|why| rejected(format!("metallib format check failed: {why}")))?;
         let library = with_temporary_file(FILE_NAME, bytes, |file| {
             self.load_metallib(file, |e| {
                 without_scratch_path(&describe(e), file).unwrap_or_else(|| error_number(e))
