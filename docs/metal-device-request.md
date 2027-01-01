@@ -20,22 +20,25 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 振る舞い
 
-`request` が要求を照らす順（device を作る前。最初に当たったものを返す）:
+`request` が要求を照らす順（最初に当たったものを返す。device を得た後の照らしも続けて並べる）:
 
 | 順 | 条件 | 返す値 |
 | -- | ---- | ------ |
 | 1 | 背後実装が Metal でない | `InvalidCombination` |
-| 2 | `Graphics` で、contract の feature `graphics` が無効 | `InvalidCombination` |
-| 3 | `CpuOnly` | `InvalidCombination` |
-| 4 | `Shared` | 検査では拒まず、既定の device の取得へ進む。同じスレッド・同じ `profile` の生きている device があれば、それを共有して返す |
-| 4 | `Imported` の中身が Metal の device への参照を保持する値でない | `InvalidCombination`（取り込む型を名指す。device を作る前） |
-| 5 | 既定の device が得られない（合う `Imported` では既定の device を取らないので、この行は当たらない） | `DeviceUnavailable` |
-| 6 | コマンドキューが得られない | `DeviceUnavailable` |
+| 2 | ビルドに含まれない背後実装の要求（`check_backend_in_build`） | `InvalidCombination` |
+| 3 | `Graphics` で、contract の feature `graphics` が無効 | `InvalidCombination` |
+| 4 | `CpuOnly`・未知の `profile` | `InvalidCombination` |
+| 5 | `Shared` | 検査では拒まず、既定の device の取得へ進む。同じスレッド・同じ `profile` の生きている device があれば、それを共有して返す |
+| 6 | `Imported` の中身が Metal の device への参照を保持する値でない | `InvalidCombination`（取り込む型を名指す。device を作る前） |
+| 7 | ログの指定の照らし（`log_buffer_of`。`request` は既定の指定を渡す） | 同関数が返す値 |
+| 8 | 既定の device が得られない（合う `Imported` では既定の device を取らないので、この行は当たらない） | `DeviceUnavailable` |
+| 9 | 閾値の値を読めるかの照らし（`check_thresholds_readable`） | 同関数が返す値 |
+| 10 | コマンドキューが得られない | `DeviceUnavailable` |
 
 - `ProductIndependent` は呼ぶたびに新しい device とコマンドキューを作り、共有しない
 - device の識別子はプロセスの中で device ごとに別の値、世代は Metal の背後実装の中で後に作った device ほど大きい値（1 以上）
 - `diagnostics()` は `adapter_name`（`MTLDevice` の名前）と `backend_name: "metal"`
-- `Capabilities`: `query` は常に `Unsupported`、`query_ex` は理由 `UnknownFeature` を添える（この段の問合せは、どの機能も未知として扱う）。`limits()` の `max_buffer_bytes` は `MTLDevice` の `maxBufferLength`、`max_dispatch_dims` は `[u32::MAX; 3]`、`max_texture_size` は 16384
+- `Capabilities`: `query` と `query_ex` は、作成のときに捕捉した能力の材料と、機能ごとの行の表（`METAL_FEATURE_TABLE`）から答え、問合せのときに Metal の API を呼ばない。表に行も専用の答えも無い機能は `Unsupported`（理由 `UnknownFeature`）。`limits()` の `max_buffer_bytes` は `MTLDevice` の `maxBufferLength`、`max_dispatch_dims` は `[u32::MAX; 3]`、`max_texture_size` は 16384
 - `MemoryOps`: shared の storage で確保する（`allocate_placed` の `GpuOnly` を除く。[memory-placement](memory-placement.md)）。確保の上限（`limits().max_buffer_bytes`）を超えると `InvalidArgument`。バッファの識別子は device ごとに払い出す（別々の device の最初のバッファは同じ識別子を持つ）。返すハンドルの `size`・`usage` は確保で渡した値
 - `allocate` は長さ 0 を `InvalidArgument` で拒む（`imp` の非公開の関数 `validate_allocation_request` が 0 の判定のあとに共通の `validate_allocation_size` を呼ぶ。共通の関数は 0 を見ないままで、この拒否は Metal の背後実装の中だけ）
 - 再利用の一覧（pool）とゼロ化（`MemoryOps::allocate`・`free`）:
