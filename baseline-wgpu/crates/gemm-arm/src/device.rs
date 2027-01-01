@@ -660,7 +660,7 @@ fn nanos(elapsed: Duration) -> Result<u64, ArmError> {
 }
 
 /// device の error scope 2 つと、未捕捉のエラーの受け口。
-struct ErrorWatch {
+pub(crate) struct ErrorWatch {
     uncaptured: Arc<AtomicBool>,
     // 欄は宣言の順に drop される。scope は開いた順の逆に閉じるので、後に開く `validation` を先に置く。
     validation: wgpu::ErrorScopeGuard,
@@ -669,7 +669,7 @@ struct ErrorWatch {
 
 impl ErrorWatch {
     /// 受け口を付けて、確保と検証の error scope を開く。
-    fn start(device: &wgpu::Device) -> Self {
+    pub(crate) fn start(device: &wgpu::Device) -> Self {
         let uncaptured = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&uncaptured);
         device.on_uncaptured_error(Arc::new(move |_e: wgpu::Error| {
@@ -685,7 +685,7 @@ impl ErrorWatch {
     }
 
     /// 完了を待ってから scope を閉じ、どれかに失敗が届いていれば `true`。
-    fn failed(self, device: &wgpu::Device) -> bool {
+    pub(crate) fn failed(self, device: &wgpu::Device) -> bool {
         // pop の future は poll が進める。poll の失敗はここでは見ない。
         let _ = device.poll(wgpu::PollType::Wait {
             submission_index: None,

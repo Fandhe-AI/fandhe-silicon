@@ -13,9 +13,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_vulkan/format_query.rs`（表・捕捉・値の関数）と、`crates/contract/src/backend_vulkan.rs`（`request` での捕捉と `vulkan_capability_of` の引き分け） | `grep -n 'format_query' crates/contract/src/backend_vulkan.rs` |
 | 部品 | `TEXTURE_FORMAT_TABLE`・`FormatRule`・`FormatSnapshot`・`capture_format_features`・`format_query_of` | `grep -n 'TEXTURE_FORMAT_TABLE\|capture_format_features\|format_query_of' crates/contract/src/backend_vulkan/format_query.rs` |
-| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 試験 | `format_query.rs` と `backend_vulkan.rs` の `tests` module。device に触れない | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` |
-| device の要る試験 | `crates/contract/tests/backend_vulkan_texture_format_query.rs`（`[[test]]` は feature `backend-vulkan` と `test-support`。cfg は `not(target_arch = "wasm32")`）。どの試験も `#[ignore = "requires a Vulkan device"]` | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query` |
+| device の要る試験 | `crates/contract/tests/backend_vulkan_texture_format_query.rs`（`[[test]]` は feature `backend-vulkan` と `test-support`。cfg は `not(target_arch = "wasm32")`）。どの試験も `#[ignore = "requires a Vulkan device"]`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query` |
 
 ## 主題ごとの頁
 

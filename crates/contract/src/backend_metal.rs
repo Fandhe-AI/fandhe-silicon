@@ -60653,7 +60653,10 @@ mod precheck_tests {
     #[cfg(all(
         any(
             target_os = "macos",
-            feature = "backend-vulkan",
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
             feature = "backend-cuda",
             feature = "backend-gl"
         ),

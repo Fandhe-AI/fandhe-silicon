@@ -82,6 +82,7 @@ NATIVE_SETS=(
   "backend-metal,hot-reload"                                                       # spec TASK-1772（Metal の組に hot-reload を足した組）
   "backend-vulkan,hot-reload"                                                      # spec TASK-1773（Vulkan の組に hot-reload を足した組）
   "backend-cuda,hot-reload"                                                        # spec TASK-1774（CUDA の組に hot-reload を足した組）
+  "backend-vulkan-portability"                                                     # spec TASK-1514
 )
 
 # wasm32 の組

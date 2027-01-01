@@ -3,6 +3,7 @@
 //! `Profile::Graphics` の device の `graphics()` が描画先の作成の口を持つこと、作った handle の device の識別子と世代が
 //! 同じ device の別の操作の値と等しいこと、`Bgra8Unorm`・`Rgba32Float` の描画先も作れること（TASK-395）、`Profile::ComputeOnly` の device には口が無いことを確かめる。
 //! Vulkan の device が要る。どの試験も `#[ignore]` を付けていて、`--ignored` を付けたときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

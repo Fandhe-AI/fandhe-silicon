@@ -5,7 +5,13 @@
 #![cfg(any(
     all(feature = "backend-metal", target_os = "macos"),
     all(
-        any(feature = "backend-vulkan", feature = "backend-cuda"),
+        any(
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
+            feature = "backend-cuda"
+        ),
         not(target_arch = "wasm32")
     )
 ))]
@@ -46,7 +52,13 @@ fn both_operations_are_refused<P: DeviceProvider>(
 /// 総数の dispatch を上書きしない背後実装の返し。印は見ない。
 #[cfg(any(
     all(feature = "backend-metal", target_os = "macos"),
-    all(feature = "backend-vulkan", not(target_arch = "wasm32"))
+    all(
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
+        not(target_arch = "wasm32")
+    )
 ))]
 fn no_thread_grid() -> ContractError {
     ContractError::UnsupportedExtensionDefault {
@@ -57,7 +69,13 @@ fn no_thread_grid() -> ContractError {
 /// 最大のスレッド数の問合せを持たない背後実装の返し。
 #[cfg(any(
     all(feature = "backend-metal", target_os = "macos"),
-    all(feature = "backend-vulkan", not(target_arch = "wasm32"))
+    all(
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
+        not(target_arch = "wasm32")
+    )
 ))]
 fn no_maximum(backend: BackendKind) -> ContractError {
     ContractError::Unsupported {
@@ -77,7 +95,13 @@ fn metal_refuses_both_operations() {
     );
 }
 
-#[cfg(all(feature = "backend-vulkan", not(target_arch = "wasm32")))]
+#[cfg(all(
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    not(target_arch = "wasm32")
+))]
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn vulkan_refuses_both_operations() {

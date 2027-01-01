@@ -8,7 +8,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 項目 | 事実 |
 | ---- | ---- |
 | 実装 | `crates/contract/src/backend_vulkan.rs` の `check_request`・`created_ownership`・`SHARED_DEVICES` と `VulkanDeviceProvider::request`。`Shared` の表と、分け合う device の値は `crates/contract/src/shared_device.rs` |
-| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） |
 | 契約の文 | `VulkanDeviceProvider` の rustdoc |
 
 ## 所有形態ごとの戻り

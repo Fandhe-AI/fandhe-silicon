@@ -1,6 +1,7 @@
 //! Vulkan の device で、`on_complete` の通知の回数と値を公開の口から照らす試験（TASK-601 のポインタ）。
 //!
 //! どの試験も device に触り、`#[ignore]` を付ける。どの試験も本体を別のスレッドで流し、上限の時間で打ち切る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

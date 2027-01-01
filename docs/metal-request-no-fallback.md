@@ -98,7 +98,7 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 数の持ち方 | 背後実装ごとにプロセスに 1 つ。読む関数だけで、戻す口は無い | 各 module の `REQUEST_CALLS` と `request_call_count` |
 | 試験 | `crates/contract/tests/backend_request_call_count.rs` の 1 本 `each_backend_counts_only_its_own_provider_requests` | 同ファイル |
 | `[[test]]` の `required-features` | `backend-vulkan`・`backend-cuda`・`fault-injection` | `crates/contract/Cargo.toml` |
-| cfg | wasm32 以外。macOS かつ `backend-metal` のビルドでは Metal の 3 つの provider も呼ぶ（それ以外では Metal の欄は 0 のまま） | 同ファイルの先頭と `counts` |
+| cfg | wasm32 以外。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)）。macOS かつ `backend-metal` のビルドでは Metal の 3 つの provider も呼ぶ（それ以外では Metal の欄は 0 のまま） | 同ファイルの先頭と `counts` |
 
 試験は、最初に 3 つの数が `[0, 0, 0]` であることを確かめる。続けて、検査で拒まれる要求を渡して、Vulkan の 8 つの provider（`Cuda` の要求）、CUDA の 6 つの provider（`Vulkan` の要求）、macOS かつ `backend-metal` のビルドでは Metal の 3 つの provider（`Vulkan` の要求）を 1 回ずつ呼ぶ。呼ぶたびに、その背後実装の数だけがちょうど 1 増え、ほかの数は変わらないことを値そのもので照らす。device には触らない。
 
@@ -116,13 +116,13 @@ Metal の `request` の失敗の後に、Vulkan・CUDA の provider の `request
 | `metal_request_failures_call_no_other_backend_provider`（`crates/contract/tests/backend_metal_request_no_other_provider.rs`） | `MetalDefaultDeviceNoneProvider`・`MetalDeviceProvider`・`VulkanDeviceProvider`・`CudaDeviceProvider` | Metal の provider に `Metal`・`Vulkan` の要求（fail-fast の模擬 3 回と縮退の模擬 2 回）、続けて Vulkan・CUDA の provider に `Metal` の要求（検査で拒まれる） | Metal・Vulkan・CUDA の数が `[0, 0, 0]` → `[5, 0, 0]` → `[5, 1, 1]` |
 
 - `[[test]]` の `required-features`: `backend-metal`・`backend-vulkan`・`backend-cuda`・`fault-injection`（`crates/contract/Cargo.toml`）
-- cfg は `target_os = "macos"`。macOS 以外では 0 件
+- cfg は `target_os = "macos"` と、feature `backend-vulkan-portability`（[vulkan-apple-build](vulkan-apple-build.md)）。macOS 以外と、この feature を付けない組では 0 件
 - 数は値そのもので照らし、エラーの照合は値の種類だけ（`matches!`）
 
 確かめ方。
 
-- macOS: `cargo test -p fandhe-silicon-contract --features backend-metal,backend-vulkan,backend-cuda,fault-injection --test backend_metal_request_no_other_provider`
-- Linux での型検査: `cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,backend-vulkan,backend-cuda,fault-injection -- -D warnings`
+- macOS: `cargo test -p fandhe-silicon-contract --features backend-metal,backend-vulkan-portability,backend-cuda,fault-injection --test backend_metal_request_no_other_provider`
+- Linux での型検査: `cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,backend-vulkan-portability,backend-cuda,fault-injection -- -D warnings`
 
 ## 完了の条件の確かめ（5/5）
 

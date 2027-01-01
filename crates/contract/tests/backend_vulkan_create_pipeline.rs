@@ -3,6 +3,7 @@
 //! compute の口と問合せの値、入力の種類・`BindingLayout`・入口名の拒否、生成の門、模擬のロストの後の値を、
 //! 公開の口だけで確かめる。
 //! どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

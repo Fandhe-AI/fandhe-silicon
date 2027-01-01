@@ -6,6 +6,7 @@
 //! Vulkan の device が要る。どの試験も `#[ignore]` を付けていて、`--ignored` を付けたときだけ走る。
 //! 上限ちょうどの大きさの描画先を作る試験が 1 本あり、作れた場合・`InvalidArgument`・`AllocationFailed` のどれだったかを 1 行で出す。
 //! 上限の大きさを確保するので、その試験は単独で（`--test-threads=1` で）流す。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

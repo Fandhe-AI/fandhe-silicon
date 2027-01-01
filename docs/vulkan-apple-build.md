@@ -7,12 +7,36 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 対象 | 条件 | 確かめ方 |
 | ---- | ---- | -------- |
-| module `backend_vulkan` | feature `backend-vulkan` かつ wasm32 でない | `grep -n -B2 "pub mod backend_vulkan;" crates/contract/src/lib.rs` |
-| `enabled_backends()` が Vulkan を数える | 同じ | `grep -n -A1 'feature = "backend-vulkan"' crates/contract/src/build_backends.rs` |
+| module `backend_vulkan` | feature `backend-vulkan` かつ wasm32 でない。Apple の target（`target_vendor = "apple"`）では feature `backend-vulkan-portability` も要る | `grep -n -B3 "pub mod backend_vulkan;" crates/contract/src/lib.rs` |
+| `enabled_backends()` が Vulkan を数える | 同じ | `sed -n '/fn enabled_backends/,/^}/p' crates/contract/src/build_backends.rs` |
 
-## macOS で `backend-vulkan` だけを有効にしたとき
+`backend-vulkan-portability` は `backend-vulkan` を有効にするだけで、依存を足さない。`default` には入らない。
+Apple の target で `backend-vulkan` だけを有効にすると、module を含めずにビルドが通り、`BackendKind::Vulkan` の要求は含まれない背後実装の要求と同じく `InvalidCombination` になる。
+この組でも依存 `ash` は依存グラフに残るので、`lib.rs` の `use ash as _;` で cargo の使わない依存の警告を防ぐ。
 
-module `backend_vulkan` が見え、`enabled_backends()` に Vulkan が入る。
+## 組ごとの含まれ方
+
+| 有効な feature | Apple の target | ほかの target（wasm32 以外） | wasm32 |
+| -------------- | --------------- | ---------------------------- | ------ |
+| `backend-vulkan`（`backend-vulkan-portability` なし） | 含まれない | 含まれる | 含まれない |
+| `backend-vulkan-portability` | 含まれる | 含まれる | 含まれない |
+| `--all-features` | 含まれる | 含まれる | 含まれない |
+| どちらもなし | 含まれない | 含まれない | 含まれない |
+
+macOS で Vulkan の試験を流すときは、コマンドの feature に `backend-vulkan-portability` を足す。付けないと、Vulkan の試験は組み立てられず 0 件になる。
+
+## 条件の抜けを見る試験
+
+`crates/contract/tests/vulkan_apple_gate_source.rs` は `crates/contract` の `src/` と `tests/` 直下のソースの文字列を読み、どの feature の組でも流れる。
+
+Vulkan の試験を足すときは、次のどちらかを置く。
+
+- Vulkan だけの試験のファイル: `#![cfg(...)]` の上に `#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]` の 1 行
+- ほかの背後実装の試験も持つファイル: `feature = "backend-vulkan"` の項を、すべて `all(feature = "backend-vulkan", any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))` に置き換える
+
+## feature を足す前の含まれ方（記録）
+
+`backend-vulkan-portability` を足す前は、macOS で `backend-vulkan` だけを有効にすると、module `backend_vulkan` が見え、`enabled_backends()` に Vulkan が入った。今の条件は上の表。
 
 CI の run `53158818509`（commit `b363717b`）の job `make verify + build-profiles (macos-latest)` は、次のコマンドを流している。
 
@@ -43,3 +67,5 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-v
 | 5 | 契約の crate | `backend-vulkan,hot-reload`（既定の feature なし） |
 
 3 の組の中身は、`scripts/darwin-clippy.sh` の `CONTRACT_SETS` の 1 つ目。
+
+3〜5 の組は `backend-vulkan-portability` を含まないので、module `backend_vulkan` が無い形を見る。module が入る形は 1 の `--all-features` が見る。

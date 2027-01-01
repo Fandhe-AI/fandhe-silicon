@@ -115,7 +115,7 @@
 
 ## 今の値の補い（`make darwin-clippy` の Vulkan を含む組）
 
-記録時点の表と既存の節は書き換えない。`scripts/darwin-clippy.sh` は、上の 2 回の後に、契約の crate の Vulkan を含む 3 組（`--no-default-features --features <組>`）の clippy（`-D warnings`）も流す。組は同じスクリプトの `CONTRACT_SETS` に並べている。CI のステップ・check 名・`ci-complete` の `needs` は変えていない。
+記録時点の表と既存の節は書き換えない。`scripts/darwin-clippy.sh` は、上の 2 回の後に、契約の crate の `backend-vulkan` を含む 3 組（`--no-default-features --features <組>`）の clippy（`-D warnings`）も流す。組は同じスクリプトの `CONTRACT_SETS` に並べている。CI のステップ・check 名・`ci-complete` の `needs` は変えていない。
 
 | 節 | 記録の値 → 今の値 | 確かめ方 |
 | -- | ----------------- | -------- |

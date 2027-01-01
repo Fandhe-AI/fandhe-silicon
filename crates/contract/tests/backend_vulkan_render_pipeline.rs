@@ -2,6 +2,7 @@
 //!
 //! 入力の種類・`BindingLayout` の拒否、照らしを通った入力の値、模擬のロストの後の値を、公開の口だけで確かめる。
 //! どの試験も device に触るので、`--ignored` のときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

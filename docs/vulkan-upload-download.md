@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_vulkan.rs` の 1 ファイル | `crates/contract/src/backend_vulkan.rs` |
 | 関数 | `access_range`・`VulkanDevice::entry_mut`・`upload`・`download_blocking` | `grep -n 'fn access_range\|fn entry_mut\|fn upload\|fn download_blocking' crates/contract/src/backend_vulkan.rs` |
-| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。`download_blocking` は feature `native-blocking-wait` の下 | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。`download_blocking` は feature `native-blocking-wait` の下。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 試験 | 同じファイルの `tests` module の 5 本。device に触らない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests::access_range` |
 | 確保・ゼロ化 | [vulkan-buffer-pool.md](./vulkan-buffer-pool.md)（TASK-327） | 同頁 |
 | 用途と操作の対応 | [buffer-usage-check.md](./buffer-usage-check.md)（TASK-1796） | 同頁 |

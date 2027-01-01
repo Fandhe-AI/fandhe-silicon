@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 試験 | `crates/contract/tests/backend_vulkan_decision_policies.rs` | 下の「確かめ方」 |
 | `required-features` | `backend-vulkan`（`crates/contract/Cargo.toml` の `[[test]]`） | `grep -n -A1 'name = "backend_vulkan_decision_policies"' crates/contract/Cargo.toml` |
-| cfg | `not(target_arch = "wasm32")` | 同ファイル |
+| cfg | `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | 同ファイル |
 | 利用コードの模擬と決定表を呼ぶ口 | `crates/contract/tests/policy_mocks/mod.rs`（試験のファイルが `mod policy_mocks;` で取り込む） | [decision-policy-mocks](decision-policy-mocks.md)（TASK-219） |
 | 決定表 | `crates/core/src/decision.rs` の `decide` | [decision-table](decision-table.md) |
 | 能力の問合せ | `crates/contract/src/backend_vulkan.rs` の `query_ex` | [vulkan-capability-query](vulkan-capability-query.md) |

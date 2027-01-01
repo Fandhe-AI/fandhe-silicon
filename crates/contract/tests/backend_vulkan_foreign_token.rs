@@ -3,6 +3,7 @@
 //!
 //! どの試験も device に触るので `#[ignore]` を付け、`--ignored` を付けたときだけ走る。
 //! どの試験も本体を別のスレッドで流し、上限の時間で打ち切る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::sync::{Arc, Mutex, mpsc};

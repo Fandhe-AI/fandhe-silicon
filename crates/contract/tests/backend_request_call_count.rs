@@ -3,6 +3,7 @@
 //!
 //! 検査で拒まれる要求と差し込みの provider だけを呼ぶので、device には触らない。
 //! 数はプロセスに 1 つなので、このファイルの試験は 1 本だけにする。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::{backend_cuda, backend_vulkan};

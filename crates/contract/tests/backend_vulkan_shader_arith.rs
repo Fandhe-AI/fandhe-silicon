@@ -1,5 +1,6 @@
 //! feature `vulkan-shader-arith` を付けた Vulkan の device の作成が、公開の口の基本の経路を壊さないことの試験
 //! （TASK-942 のポインタ）。どの試験も device に触るので `#[ignore]` を付ける。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

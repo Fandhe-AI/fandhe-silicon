@@ -13,6 +13,7 @@
 | ---- | ---- | -------- |
 | 置き場 | `baseline-wgpu/crates/gemm-arm`。package は `baseline-wgpu-gemm-arm`、lib は `baseline_wgpu_gemm_arm` | `baseline-wgpu/crates/gemm-arm/Cargo.toml` |
 | 依存 | `wgpu`（`=30.0.1`）と、製品の `crates/core`（feature `test-support`）への path の 2 つだけ。`[dev-dependencies]` は無い | `baseline-wgpu/crates/gemm-arm/Cargo.toml`、`make deny` |
+| 描画の参照 | この crate には、行列積の腕とは別に、描画の参照の画像を作る `scene` の module と bin `scene-reference` もある（TASK-164。所在は [baseline-wgpu](baseline-wgpu.md)） | `baseline-wgpu/crates/gemm-arm/src/scene.rs` |
 | lints | crate の自前の表（下の節「unsafe の所在」） | `baseline-wgpu/crates/gemm-arm/Cargo.toml` |
 | 流れる場所 | `make baseline-verify`（fmt --check / clippy `-D warnings` / test）に含まれる。device は使わない | `scripts/baseline-verify.sh` |
 | 門の run の枠 | `fandhe_silicon_core::parity::gemm_gate`（TASK-1005 の所在は [gemm-test-inputs](gemm-test-inputs.md)） | 同左 |

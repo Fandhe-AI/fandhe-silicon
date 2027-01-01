@@ -18,7 +18,13 @@ use fandhe_silicon_core::memory::{
 pub(crate) enum ManagedMemory {
     /// managed のメモリの口が無い。4 つの鍵とも、確かめた非対応。
     #[cfg_attr(
-        not(any(feature = "backend-vulkan", feature = "backend-metal")),
+        not(any(
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
+            feature = "backend-metal"
+        )),
         allow(dead_code)
     )]
     NoApi,
@@ -121,7 +127,13 @@ pub(crate) fn unified_memory_query(
 }
 
 /// `allocate_placed`・`is_write_combined` を `Unsupported` で返す。`$backend` は背後実装の種類。
-#[cfg_attr(not(feature = "backend-vulkan"), allow(unused_macros))]
+#[cfg_attr(
+    not(all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    )),
+    allow(unused_macros)
+)]
 macro_rules! refuse_placed_allocation {
     ($backend:expr) => {
         /// 置き場を指定した確保を扱わない。
@@ -318,7 +330,13 @@ pub(crate) fn assert_managed_memory_ops(
 
 /// 置き場つきの確保と、それに続く操作が、どれも `Unsupported` を返し、能力の鍵の答えが非対応であることを照らす。
 #[cfg(test)]
-#[cfg_attr(not(feature = "backend-vulkan"), allow(dead_code))]
+#[cfg_attr(
+    not(all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    )),
+    allow(dead_code)
+)]
 pub(crate) fn assert_placement_is_refused<D>(
     memory: &D,
     backend: fandhe_silicon_core::capability::BackendKind,
@@ -362,7 +380,13 @@ pub(crate) fn assert_placement_is_refused<D>(
 /// ヒープと大きさの問合せの操作が `Unsupported` を返し、能力の鍵の答えが非対応であることを照らす。
 #[cfg(test)]
 #[cfg_attr(
-    not(any(feature = "backend-vulkan", feature = "backend-cuda")),
+    not(any(
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
+        feature = "backend-cuda"
+    )),
     allow(dead_code)
 )]
 pub(crate) fn assert_heap_is_refused<D>(
