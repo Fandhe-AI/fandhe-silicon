@@ -281,6 +281,11 @@ mod validation_cost;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod render_descriptor;
 
+// 記録と投入が使う成果物の数え（TASK-1772 のポインタ）。
+#[cfg(feature = "hot-reload")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod pipeline_artifacts;
+
 use self::indirect_dispatch::DispatchGrid;
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
@@ -958,7 +963,8 @@ const RENDER_EXECUTION_ENABLED: bool = cfg!(test);
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const TARGET_COPY_ENABLED: bool = cfg!(test);
 
-/// compute のパイプラインの中身の出どころ。作る口が device の表に 1 つずつ書き、書いた後は変えない。
+/// compute のパイプラインの中身の出どころ。作る口が device の表に 1 つずつ書く。
+/// 書き換えるのは `Pipelines::swap`（feature `hot-reload`）だけ。
 ///
 /// 公開の引数からは選べない。種類を足すときは、その種類を作る口を足す変更で一緒に足す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -971,6 +977,18 @@ enum PipelineOrigin {
     Caller,
 }
 
+/// `replace_pipeline_with` が、作る前に出どころを照らす。`Caller` だけを通し、`Bundled` は `InvalidArgument`。
+#[cfg(feature = "hot-reload")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_replaceable(current: PipelineOrigin) -> Result<(), ContractError> {
+    match current {
+        PipelineOrigin::Caller => Ok(()),
+        PipelineOrigin::Bundled => Err(ContractError::InvalidArgument(
+            "a bundled pipeline cannot be replaced".into(),
+        )),
+    }
+}
+
 /// 製品のビルドで、投入の時に走らせてよい出どころの一覧。空なので、どの出どころも走らせない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];
@@ -979,9 +997,9 @@ const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];
 ///
 /// 一覧に無い出どころと、出どころを引けないパイプラインは `Unsupported`（`op` は `submit`）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn check_pipeline_origins(
-    pipelines: impl IntoIterator<Item = u64>,
-    origin_of: impl Fn(u64) -> Option<PipelineOrigin>,
+fn check_pipeline_origins<K>(
+    pipelines: impl IntoIterator<Item = K>,
+    origin_of: impl Fn(K) -> Option<PipelineOrigin>,
     runnable: &[PipelineOrigin],
 ) -> Result<(), ContractError> {
     for id in pipelines {
@@ -995,6 +1013,15 @@ fn check_pipeline_origins(
     Ok(())
 }
 
+/// 記録した dispatch が走らせる物の番号。投入のときに、パイプライン状態・出どころ・検証の印を引く鍵で、積み方の計画も比べる。
+///
+/// feature `hot-reload` のビルドでは、台帳（`ArtifactUses`）が振る成果物の番号。
+#[cfg(feature = "hot-reload")]
+type RunKey = fandhe_silicon_core::execution::ArtifactNumber;
+/// 記録した dispatch が走らせる物の番号。パイプラインの識別子。
+#[cfg(not(feature = "hot-reload"))]
+type RunKey = u64;
+
 /// 記録した dispatch 1 件。`dispatch_ex` が検査の後に積み、投入の時に取り出して compute encoder に積む。
 ///
 /// 定数の bytes は写しを持ち、encoder に設定する物だけを入れる。Objective-C の型を持たないので、記録先の表は `Send + Sync` のままになる。
@@ -1002,12 +1029,29 @@ fn check_pipeline_origins(
 #[derive(Debug, PartialEq, Eq)]
 struct DispatchRecord {
     pipeline: u64,
+    /// `Pipelines::record_use` が返した番号。
+    #[cfg(feature = "hot-reload")]
+    artifact: RunKey,
     bindings: Vec<RecordedBinding>,
     constants: Vec<(u32, Vec<u8>)>,
     /// グループの数か、それを読むバッファ。後者も、触るバッファに数える。
     grid: DispatchGrid,
     threads_per_threadgroup: [u32; 3],
     threadgroup_memory: Vec<(u32, u32)>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl DispatchRecord {
+    fn run_key(&self) -> RunKey {
+        #[cfg(feature = "hot-reload")]
+        {
+            self.artifact
+        }
+        #[cfg(not(feature = "hot-reload"))]
+        {
+            self.pipeline
+        }
+    }
 }
 
 /// 記録したバッファ 1 本。識別子と払い出しの世代で指し、Objective-C の型を持たない。
@@ -1774,24 +1818,24 @@ fn check_recorded_buffers(
 /// 記録先ごとの記録の列を、compute encoder 1 つ分の並び（run）に分ける純粋な計画。
 ///
 /// 各要素は（記録, `setComputePipelineState` を呼ぶか）。空の記録先は run を作らず、記録先どうしは run を共有しない。
-/// run の中で直前の記録とパイプラインが同じなら呼ばない。それまでの記録が設定した共有メモリの index の
+/// run の中で直前の記録と `pipeline_of` の値が同じなら呼ばない。それまでの記録が設定した共有メモリの index の
 /// どれかを次の記録が持たないときは、その記録の前で run を切り、新しい run の先頭として呼ぶ。
 /// 記録を run に移して返すので、実行する側は run ごとに開く・各記録を積む・閉じるを順に回すだけでよい。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn encode_plan<T>(
+fn encode_plan<T, K: PartialEq>(
     groups: Vec<Vec<T>>,
-    pipeline_of: impl Fn(&T) -> u64,
+    pipeline_of: impl Fn(&T) -> K,
     threadgroup_indices_of: impl Fn(&T) -> &[u32],
 ) -> Vec<Vec<(T, bool)>> {
     let mut runs = Vec::new();
     for group in groups {
         let mut run: Vec<(T, bool)> = Vec::new();
-        let mut last_pipeline = 0;
+        let mut last_pipeline: Option<K> = None;
         let mut set_indices: HashSet<u32> = HashSet::new();
         for record in group {
             let indices = threadgroup_indices_of(&record);
             let covers = set_indices.iter().all(|i| indices.contains(i));
-            let pipeline = pipeline_of(&record);
+            let pipeline = Some(pipeline_of(&record));
             let set_pipeline = if run.is_empty() {
                 true
             } else if covers {
@@ -3375,6 +3419,9 @@ struct OpenEncoders {
     labels: Mutex<IdMap<String>>,
     /// 追加の queue で作った記録先の queue の番号。無い識別子は `Device::queue()` の queue。錠は葉。
     owners: Mutex<IdMap<multi_queue::QueueId>>,
+    /// もう投入されない記録先の控え。`MetalDevice::release_artifacts` が取り出す。錠は葉。
+    #[cfg(feature = "hot-reload")]
+    closed: pipeline_artifacts::ClosedEncoders,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -3384,6 +3431,8 @@ impl OpenEncoders {
             ids: Mutex::new(IdMap::default()),
             labels: Mutex::new(IdMap::default()),
             owners: Mutex::new(IdMap::default()),
+            #[cfg(feature = "hot-reload")]
+            closed: pipeline_artifacts::ClosedEncoders::new(),
         }
     }
 
@@ -3508,6 +3557,10 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
     /// 投入されずに破棄された記録先を、積んだ記録ごと表から外す。無ければ何もしない。
     fn close(&self, id: u64) {
         let removed = self.lock().remove(&id);
+        #[cfg(feature = "hot-reload")]
+        if removed.is_some() {
+            self.closed.note(&[id]);
+        }
         drop(removed);
         let label = self.lock_labels().remove(&id);
         drop(label);
@@ -11270,7 +11323,7 @@ fn check_validation_read_back(op: &'static str, read: isize) -> Result<(), Contr
 /// 名前は記録先と問合せの組に付けられるので、`CUSTOM_PORT_AVAILABLE` と同じ値を返す。捕捉の値にも、名前を渡さない印にもよらない。
 /// 投入の捕捉の 2 つは、操作が `capture_unsupported` を返すので非対応。
 /// パイプラインの検証の指定は `metal_pipeline_validation_query` の値。
-/// パイプラインの中身の差し替えの鍵（feature `hot-reload`）は、捕捉の値によらず非対応。
+/// パイプラインの中身の差し替えの鍵（feature `hot-reload`）も `CUSTOM_PORT_AVAILABLE`。投入の門（`DISPATCH_EXECUTION_ENABLED`）の値は、この答えに入らない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_debug_query(
     snapshot: Option<&MetalCapabilitySnapshot>,
@@ -11278,11 +11331,7 @@ fn metal_debug_query(
 ) -> Option<CapabilityQuery> {
     #[cfg(feature = "hot-reload")]
     if feature == fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE {
-        return Some(CapabilityQuery {
-            level: CapabilityLevel::Unsupported,
-            unsupported_reason: Some(UnsupportedReason::NotSupported),
-            evidence: None,
-        });
+        return Some(CUSTOM_PORT_AVAILABLE);
     }
     if feature == LABEL_DELIVERY {
         Some(CUSTOM_PORT_AVAILABLE)
@@ -20255,6 +20304,8 @@ mod resolve_record_tests {
     fn dispatch(id: u64) -> DispatchRecord {
         DispatchRecord {
             pipeline: 1,
+            #[cfg(feature = "hot-reload")]
+            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: vec![RecordedBinding {
                 slot: 0,
                 buffer_id: id,
@@ -20948,6 +20999,8 @@ mod timestamp_record_tests {
     fn dispatch(buffer_id: u64) -> DispatchRecord {
         DispatchRecord {
             pipeline: 1,
+            #[cfg(feature = "hot-reload")]
+            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: vec![RecordedBinding {
                 slot: 0,
                 buffer_id,
@@ -23817,8 +23870,8 @@ mod imp {
     };
     use super::{
         DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, PRODUCT_RUNNABLE_ORIGINS,
-        PipelineOrigin, cache_key_version, check_pipeline_origins, fingerprint_of, host_range,
-        metal_cache_key, usage_access_range,
+        PipelineOrigin, RunKey, cache_key_version, check_pipeline_origins, fingerprint_of,
+        host_range, metal_cache_key, usage_access_range,
     };
     use super::{InFlightUses, only_buffer_copies_and_clears, touched_buffer_ids};
     use super::{
@@ -26234,12 +26287,99 @@ mod imp {
         /// 破棄の口も上限も無いのは `map` と同じ。
         origins: HashMap<u64, PipelineOrigin>,
         /// 検証を有効にして作ったパイプラインの識別子。これを使う投入だけ、完了の後にログを読む（TASK-1570 のポインタ）。
-        #[cfg(feature = "shader-validation")]
+        /// feature `hot-reload` のビルドでは `PipelineArtifact::validated`。
+        #[cfg(all(feature = "shader-validation", not(feature = "hot-reload")))]
         validated: HashSet<u64>,
+        /// 成果物と、それを使う記録先・投入（TASK-1772 のポインタ）。項目は `map`・`entry_names`・`origins` と一緒に増える。
+        #[cfg(feature = "hot-reload")]
+        artifacts: super::pipeline_artifacts::ArtifactUses<PipelineArtifact>,
         /// 識別子から描画のパイプラインへの表（TASK-842 のポインタ）。`map` とは別なので、描画の handle を
         /// dispatch に渡すと `map` に無い handle として拒まれる。破棄の口も上限も無いのは `map` と同じ。
         #[cfg(feature = "graphics")]
         render: HashMap<u64, RenderPipelineEntry>,
+    }
+
+    /// パイプラインの 1 つの中身。作った後は変えない。
+    #[cfg(feature = "hot-reload")]
+    struct PipelineArtifact {
+        /// `Pipelines::map` の項目と同じ値。
+        entry: ComputeEntry,
+        origin: PipelineOrigin,
+        #[cfg(feature = "shader-validation")]
+        validated: bool,
+    }
+
+    #[cfg(feature = "hot-reload")]
+    impl PipelineArtifact {
+        /// `validated` は検証を有効にして作ったか。検証を指定できないビルドでは読まない。
+        fn new(entry: ComputeEntry, origin: PipelineOrigin, validated: bool) -> Self {
+            #[cfg(not(feature = "shader-validation"))]
+            let _ = validated;
+            Self {
+                entry,
+                origin,
+                #[cfg(feature = "shader-validation")]
+                validated,
+            }
+        }
+
+        fn is_validated(&self) -> bool {
+            #[cfg(feature = "shader-validation")]
+            {
+                self.validated
+            }
+            #[cfg(not(feature = "shader-validation"))]
+            {
+                false
+            }
+        }
+    }
+
+    /// 番号（`DispatchRecord::run_key`）から引く読み手。`None` の記録は、投入が `InvalidArgument` か `Unsupported` で断る。
+    #[cfg(feature = "hot-reload")]
+    impl Pipelines {
+        /// `encoder` を使う側に数え、番号と中身を返す。
+        fn record_use(&mut self, encoder: u64, pipeline: u64) -> Option<(RunKey, &ComputeEntry)> {
+            self.artifacts
+                .record(encoder, pipeline)
+                .map(|(number, artifact)| (number, &artifact.entry))
+        }
+
+        fn entry_of(&self, key: RunKey) -> Option<&ComputeEntry> {
+            self.artifacts.get(key).map(|artifact| &artifact.entry)
+        }
+
+        fn origin_of(&self, key: RunKey) -> Option<PipelineOrigin> {
+            self.artifacts.get(key).map(|artifact| artifact.origin)
+        }
+
+        #[cfg(feature = "shader-validation")]
+        fn is_validated(&self, key: RunKey) -> bool {
+            self.artifacts
+                .get(key)
+                .is_some_and(PipelineArtifact::is_validated)
+        }
+    }
+
+    /// 記録した dispatch のパイプラインの識別子から引く物。
+    #[cfg(not(feature = "hot-reload"))]
+    impl Pipelines {
+        fn record_use(&mut self, _encoder: u64, pipeline: u64) -> Option<(RunKey, &ComputeEntry)> {
+            self.map.get(&pipeline).map(|entry| (pipeline, entry))
+        }
+
+        fn entry_of(&self, key: RunKey) -> Option<&ComputeEntry> {
+            self.map.get(&key)
+        }
+
+        fn origin_of(&self, key: RunKey) -> Option<PipelineOrigin> {
+            self.origins.get(&key).copied()
+        }
+
+        #[cfg(feature = "shader-validation")]
+        fn is_validated(&self, key: RunKey) -> bool {
+            self.validated.contains(&key)
+        }
     }
 
     /// 描画のパイプラインの表の項目。形式と `layout` は作成の時点の値で、後から変わらない。
@@ -26654,7 +26794,11 @@ mod imp {
     /// 変換で失敗しうる処理（`usize` への変換・表の引き直し）は `prepare_groups` が済ませる。
     /// 積む側（`encode_run`）は、この値を順に渡すだけで失敗しない。
     struct PreparedDispatch {
+        #[cfg(not(feature = "hot-reload"))]
         pipeline_id: u64,
+        /// `DispatchRecord::run_key` の値。1 バイトずつ写すカーネル（`prepare_target_copy`）は `None`。
+        #[cfg(feature = "hot-reload")]
+        artifact: Option<RunKey>,
         state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         /// （バッファ, offset, index）。バッファは `Retained` で持つ。
         bindings: Vec<(MetalBuffer, usize, usize)>,
@@ -26666,6 +26810,20 @@ mod imp {
         threadgroup_indices: Vec<u32>,
         grid: PreparedGrid,
         threads: MTLSize,
+    }
+
+    impl PreparedDispatch {
+        /// 走らせる物の番号。積み方の計画が、前の物と同じかを比べる。
+        fn run_key(&self) -> Option<RunKey> {
+            #[cfg(feature = "hot-reload")]
+            {
+                self.artifact
+            }
+            #[cfg(not(feature = "hot-reload"))]
+            {
+                Some(self.pipeline_id)
+            }
+        }
     }
 
     /// 積む dispatch のグループの数。バッファから読むときは、バッファを `Retained` で持つ。
@@ -27014,7 +27172,10 @@ mod imp {
                     depth: 1,
                 };
                 let dispatch = PreparedDispatch {
+                    #[cfg(not(feature = "hot-reload"))]
                     pipeline_id: 0,
+                    #[cfg(feature = "hot-reload")]
+                    artifact: None,
                     state: state.clone(),
                     bindings: vec![(staging.clone(), 0, 0), (dst, to_usize(binding_offset)?, 1)],
                     constants: vec![(shape.iter().flat_map(|v| v.to_ne_bytes()).collect(), 2)],
@@ -27110,7 +27271,7 @@ mod imp {
         for group in records {
             let mut prepared = Vec::with_capacity(group.len());
             for record in group {
-                let Some((state, _, _)) = pipelines.map.get(&record.pipeline) else {
+                let Some((state, _, _)) = pipelines.entry_of(record.run_key()) else {
                     return Err(ContractError::InvalidArgument(
                         "pipeline handle is not in this device's table".into(),
                     ));
@@ -27143,7 +27304,10 @@ mod imp {
                     }
                 };
                 prepared.push(PreparedDispatch {
+                    #[cfg(not(feature = "hot-reload"))]
                     pipeline_id: record.pipeline,
+                    #[cfg(feature = "hot-reload")]
+                    artifact: Some(record.artifact),
                     state: state.clone(),
                     bindings,
                     constants,
@@ -28264,6 +28428,7 @@ mod imp {
         /// 記録を、確かめ・積み・登録・確定の順で投入し、通し番号の印を返す。`submit`・`submit_many` が共有する。
         ///
         /// - 前提: `records` は記録先ごとの記録の列（渡した順）。写さず、区切りへ分けて `commit_records_inner` へ貸す。
+        ///   `encoders` はその記録先の識別子。feature `hot-reload` のビルドだけが、使う成果物の付け替えに読む。
         /// - エラー: 記録したバッファや問合せの組が無効か、写しの元の描画先が破棄されていれば、command buffer も通し番号も作らずに拒む。
         /// - 順序: command buffer 1 つに記録の順で積む。使う各バッファと組と写しの元の描画先への通し番号の登録、
         ///   0 で埋めた描画先の中身の印は、確定の前に行う。
@@ -28275,8 +28440,10 @@ mod imp {
         /// - 待ち: 別の queue の先の投入（`after` の印と、それに覆われた使用）は、全部の錠を放してから終わりを待ち、
         ///   照らしを最初からやり直す。期限は無い。待つ相手はもう確定した投入だけなので、待ちは循環しない。
         ///   待ち直すたびに相手は減る（相手になりうるのは `after` の番号以下の投入だけ）。
+        #[allow(clippy::too_many_arguments)]
         fn commit_records(
             &self,
+            encoders: &[u64],
             target: Target<'_>,
             after: &[u64],
             generation: u64,
@@ -28299,6 +28466,7 @@ mod imp {
                 // 1 回の試みで作る autorelease の物は、その試みの終わりに放す。
                 let result = autoreleasepool(|_| {
                     self.commit_records_inner(
+                        encoders,
                         target,
                         after,
                         &mut earlier,
@@ -28324,6 +28492,7 @@ mod imp {
         #[allow(clippy::too_many_arguments)]
         fn commit_records_inner(
             &self,
+            encoders: &[u64],
             target_queue: Target<'_>,
             after: &[u64],
             earlier: &mut EarlierWaits,
@@ -28425,8 +28594,8 @@ mod imp {
                     RecordSegment::TargetCopy(_) => &[],
                 });
                 check_pipeline_origins(
-                    used.map(|dispatch| dispatch.pipeline),
-                    |id| pipelines.origins.get(&id).copied(),
+                    used.map(DispatchRecord::run_key),
+                    |key| pipelines.origin_of(key),
                     PRODUCT_RUNNABLE_ORIGINS,
                 )?;
             }
@@ -28523,7 +28692,11 @@ mod imp {
             let mut written_in_submission: HashSet<(u64, u32)> = HashSet::new();
             // この投入の完了の後に CPU が行う解決。記録の順。
             let mut cpu_resolves: Vec<CpuResolve> = Vec::new();
+            // feature `hot-reload` では、この錠を `commit` の後まで持つ。
+            #[cfg(feature = "hot-reload")]
+            let mut pipelines = self.lock_pipelines();
             {
+                #[cfg(not(feature = "hot-reload"))]
                 let pipelines = self.lock_pipelines();
                 for segment in std::mem::take(records).into_iter().flatten() {
                     match segment {
@@ -28531,13 +28704,15 @@ mod imp {
                             let groups = prepare_groups(&buffers, &pipelines, vec![dispatches])?;
                             #[cfg(feature = "shader-validation")]
                             {
-                                validated |= groups.iter().flatten().any(|dispatch| {
-                                    pipelines.validated.contains(&dispatch.pipeline_id)
-                                });
+                                validated |= groups
+                                    .iter()
+                                    .flatten()
+                                    .filter_map(PreparedDispatch::run_key)
+                                    .any(|key| pipelines.is_validated(key));
                             }
                             steps.push(Step::Compute(encode_plan(
                                 groups,
-                                |dispatch| dispatch.pipeline_id,
+                                PreparedDispatch::run_key,
                                 |dispatch| dispatch.threadgroup_indices.as_slice(),
                             )));
                         }
@@ -28599,6 +28774,8 @@ mod imp {
                 drop(subs);
                 drop(buffers);
                 // 通知先が問合せの組の操作や poll を呼んでも錠を取り直せるよう、ここで放す。
+                #[cfg(feature = "hot-reload")]
+                drop(pipelines);
                 drop(sets);
                 drop(residency);
                 #[cfg(feature = "graphics")]
@@ -28768,6 +28945,12 @@ mod imp {
                 .cloned()
                 .collect()
             };
+            // Metal で命令を背後実装へ渡すのは下の `commit` で、上の encode はまだ渡していない。ここまでの失敗は `commit` していないので、記録先は `close` でよい。
+            // 台帳の `submit`。この行から `commit` までに `?` と `return` を置かない（ソースの字句の試験が照らす）。
+            #[cfg(feature = "hot-reload")]
+            pipelines.artifacts.hand_over(encoders, sequence);
+            #[cfg(not(feature = "hot-reload"))]
+            let _ = encoders;
             subs.next_sequence = next;
             let mut group = vec![buffer.clone()];
             group.extend(upstream);
@@ -28921,8 +29104,10 @@ mod imp {
                     map: IdMap::default(),
                     entry_names: HashMap::new(),
                     origins: HashMap::new(),
-                    #[cfg(feature = "shader-validation")]
+                    #[cfg(all(feature = "shader-validation", not(feature = "hot-reload")))]
                     validated: HashSet::new(),
+                    #[cfg(feature = "hot-reload")]
+                    artifacts: super::pipeline_artifacts::ArtifactUses::new(),
                     #[cfg(feature = "graphics")]
                     render: HashMap::new(),
                 }),
@@ -29442,6 +29627,7 @@ mod imp {
         /// ビューを貸しているバッファは、使った投入が終わっていても残し、ビューが戻った後の回収で外す。
         /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
+        /// feature `hot-reload` のビルドでは、最後に `release_artifacts` を呼ぶ。
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`submit_render`・`allocate`・`allocate_transient`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// 待ちの中で `poll` と同じ求め方を通り、各回の先頭で回収する。回収は完了の判定より前なので、期限付きの待ちが完了を見て戻った時点では
@@ -29489,6 +29675,23 @@ mod imp {
                 };
                 drop(targets);
             }
+            #[cfg(feature = "hot-reload")]
+            self.release_artifacts(&mut self.lock_pipelines());
+        }
+
+        /// `ArtifactUses` の `settle` と `release` を続けて呼ぶ。
+        ///
+        /// 錠の順は、パイプラインの表（呼ぶ側が持つ）、投入済みの表。後の錠は `settle` の間だけ持つ。
+        #[cfg(feature = "hot-reload")]
+        fn release_artifacts(&self, pipelines: &mut Pipelines) {
+            let closed = self.open.closed.take();
+            {
+                let subs = self.lock_submissions();
+                pipelines.artifacts.settle(closed, |sequence| {
+                    subs.state_ex_of(sequence, |group| self.group_state_settled(group))
+                });
+            }
+            pipelines.artifacts.release();
         }
 
         /// device が統合メモリか。能力の捕捉に失敗したときは `None`。
@@ -29743,6 +29946,20 @@ mod imp {
             // 待っていた投入は全部終わった。残る読み戻しにも 1 回ずつ渡す。
             self.finish_reads();
             self.keep_lent_memory();
+            // 上で待った列の状態を読み直して渡す。表から外れた列は、`submission_state_of` が外す前に全部の終わりを見ている。
+            #[cfg(feature = "hot-reload")]
+            {
+                let subs = self
+                    .submissions
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner());
+                let all_finished = subs.pending.values().flatten().all(dep_finished);
+                self.pipelines
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .artifacts
+                    .release_all(all_finished);
+            }
             // 投入が全部終わった後に、届いているシェーダーのログを渡す。以後に届くログは利用者へ渡さない。
             if let Some(log) = &self.shader_log
                 && let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -31027,9 +31244,19 @@ mod imp {
             let ids = [commands.__backend_id()];
             self.open.check_queue(ids[0], target.id)?;
             let records = self.open.claim(&ids)?;
+            #[cfg(feature = "hot-reload")]
+            let _claimed = super::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed, &ids);
             commands.__backend_disarm_closer();
             let label = self.open.take_label(&ids);
-            self.commit_records(target, &[], generation, records, label.as_deref(), &[])
+            self.commit_records(
+                &ids,
+                target,
+                &[],
+                generation,
+                records,
+                label.as_deref(),
+                &[],
+            )
         }
 
         /// `dispatch_ex` の本体。queue の照らしは呼び出し側が済ませる。
@@ -31217,6 +31444,7 @@ mod imp {
         /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
         /// 最後に、束縛のバッファが `download_async`・`download_blocking` の読み戻しの待ちの間なら `InvalidArgument`。
         /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
+        /// feature `hot-reload` のビルドでは例外が 1 つあり、パイプラインを引いた時点で、記録先が台帳の使う側に入る。
         /// 照らしは全部の引数に掛ける。WGSL から作ったパイプラインでは、WGSL がバッファとして使わない番号の引数を
         /// encoder に設定しない（束縛は記録に残り、投入の完了まで使用中に数える）。変換した MSL がバッファの長さの列を受けるなら、
         /// 投入ごとに束縛から計算した列を定数の最後に足す。
@@ -31248,15 +31476,25 @@ mod imp {
             if pipeline.__backend_device_id() != self.id {
                 return Err(ContractError::DeviceMismatch);
             }
-            let (layout, wgsl, pipeline_max_total_threads, pipeline_static_threadgroup_memory) = {
-                let pipelines = self.lock_pipelines();
-                let Some((state, layout, wgsl)) = pipelines.map.get(&pipeline.__backend_id())
+            // 番号と、下の照らしが読む値は、1 つの錠の区間で引く。
+            #[cfg_attr(not(feature = "hot-reload"), allow(unused_variables))]
+            let (
+                run_key,
+                layout,
+                wgsl,
+                pipeline_max_total_threads,
+                pipeline_static_threadgroup_memory,
+            ) = {
+                let mut pipelines = self.lock_pipelines();
+                let Some((run_key, (state, layout, wgsl))) =
+                    pipelines.record_use(encoder.__backend_id(), pipeline.__backend_id())
                 else {
                     return Err(ContractError::InvalidArgument(
                         "pipeline handle is not in this device's table".into(),
                     ));
                 };
                 (
+                    run_key,
                     Arc::clone(layout),
                     wgsl.clone(),
                     to_u64(state.maxTotalThreadsPerThreadgroup())?,
@@ -31359,6 +31597,8 @@ mod imp {
                 record_arguments(bindings, args.bindings, consts, wgsl.as_deref())?;
             let record = DispatchRecord {
                 pipeline: pipeline.__backend_id(),
+                #[cfg(feature = "hot-reload")]
+                artifact: run_key,
                 bindings: recorded,
                 constants,
                 grid: size.recorded(),
@@ -31670,15 +31910,23 @@ mod imp {
             Ok(function)
         }
 
-        /// パイプライン状態を `layout` の写しと一緒に表に置き、handle を返す。
+        /// パイプライン状態を `layout` の写しと一緒に表に置き、handle を返す。`validated` は `register_pipeline_entry` へ渡す。
         fn register_pipeline(
             &self,
             state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
             function: &ProtocolObject<dyn MTLFunction>,
             layout: &BindingLayout,
             wgsl: Option<WgslDispatch>,
+            validated: bool,
         ) -> Result<PipelineHandle, ContractError> {
-            self.register_pipeline_requiring(state, function, layout, Vec::new(), wgsl)
+            self.register_pipeline_entry(
+                state,
+                function,
+                layout,
+                PipelineOrigin::Caller,
+                wgsl,
+                validated,
+            )
         }
 
         /// `register_pipeline` に、まとめた能力の要求の列を持たせた handle を返す（TASK-176 のポインタ）。
@@ -31696,6 +31944,7 @@ mod imp {
                 layout,
                 PipelineOrigin::Caller,
                 wgsl,
+                false,
             )?;
             Ok(PipelineHandle::__backend_new_with_requirements(
                 handle.__backend_id(),
@@ -31712,17 +31961,18 @@ mod imp {
             origin: PipelineOrigin,
             cache: Option<&MetalPipelineCache>,
         ) -> Result<PipelineHandle, ContractError> {
-            self.create_pipeline_by(input, layout, origin, |function| {
+            self.create_pipeline_by(input, layout, origin, false, |function| {
                 self.pipeline_state(function, cache)
             })
         }
 
-        /// `create_pipeline_of` の、パイプライン状態の作り方を `state_of` で受ける形。
+        /// `create_pipeline_of` の、パイプライン状態の作り方を `state_of` で受ける形。`validated` は `register_pipeline_entry` へ渡す。
         fn create_pipeline_by(
             &self,
             input: PipelineInput<'_>,
             layout: &BindingLayout,
             origin: PipelineOrigin,
+            validated: bool,
             state_of: impl FnOnce(
                 &ProtocolObject<dyn MTLFunction>,
             ) -> Result<
@@ -31730,6 +31980,29 @@ mod imp {
                 ContractError,
             >,
         ) -> Result<PipelineHandle, ContractError> {
+            self.build_pipeline(input, layout, state_of, |state, function, wgsl| {
+                self.register_pipeline_entry(state, function, layout, origin, wgsl, validated)
+            })
+        }
+
+        /// パイプライン状態を作って `place` に渡す。作成と中身の差し替えが分け合い、`place` が表に置く。
+        /// `place` は、どの錠も持たずに 1 回だけ呼ぶ。作るまでの失敗では呼ばない。
+        fn build_pipeline<T>(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            state_of: impl FnOnce(
+                &ProtocolObject<dyn MTLFunction>,
+            ) -> Result<
+                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                ContractError,
+            >,
+            place: impl FnOnce(
+                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                &ProtocolObject<dyn MTLFunction>,
+                Option<WgslDispatch>,
+            ) -> Result<T, ContractError>,
+        ) -> Result<T, ContractError> {
             self.check_not_lost()?;
             with_msl_input(
                 self.wgsl_translator(input.kind()),
@@ -31740,12 +32013,26 @@ mod imp {
                 |input, wgsl| {
                     let function = self.compile_function(input, layout)?;
                     let state = state_of(&function)?;
-                    self.register_pipeline_entry(state, &function, layout, origin, wgsl)
+                    place(state, &function, wgsl)
                 },
             )
         }
 
+        /// 作った入口の名前。WGSL から作ったものは WGSL の名前、ほかは関数の名前。
+        fn entry_name_of(
+            function: &ProtocolObject<dyn MTLFunction>,
+            wgsl: Option<&WgslDispatch>,
+        ) -> String {
+            match wgsl {
+                Some(wgsl) => wgsl.entry_point.clone(),
+                None => function.name().to_string(),
+            }
+        }
+
         /// パイプライン状態を表に置き、要求の無い handle を返す。入口の名前（WGSL から作ったものは WGSL の名前、ほかは関数の名前）と出どころも別の表へ同時に置く。
+        ///
+        /// `validated` は検証を有効にして作ったか。読むのは feature `hot-reload` のビルドだけで、ほかのビルドは `note_validated` が覚える。
+        /// 失敗では表を変えない。
         fn register_pipeline_entry(
             &self,
             state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
@@ -31753,11 +32040,11 @@ mod imp {
             layout: &BindingLayout,
             origin: PipelineOrigin,
             wgsl: Option<WgslDispatch>,
+            validated: bool,
         ) -> Result<PipelineHandle, ContractError> {
-            let entry_name = match &wgsl {
-                Some(wgsl) => wgsl.entry_point.clone(),
-                None => function.name().to_string(),
-            };
+            #[cfg(not(feature = "hot-reload"))]
+            let _ = validated;
+            let entry_name = Self::entry_name_of(function, wgsl.as_ref());
             let mut pipelines = self.lock_pipelines();
             let id =
                 take_next(&pipelines.next_id).ok_or_else(|| ContractError::BackendFailure {
@@ -31765,16 +32052,52 @@ mod imp {
                     backend: BACKEND,
                     detail: "pipeline id space is exhausted".into(),
                 })?;
+            let entry = (state, Arc::new(layout.clone()), wgsl.map(Arc::new));
+            #[cfg(feature = "hot-reload")]
             pipelines
-                .map
-                .insert(id, (state, Arc::new(layout.clone()), wgsl.map(Arc::new)));
+                .artifacts
+                .insert(id, PipelineArtifact::new(entry.clone(), origin, validated))
+                .map_err(|_| ContractError::BackendFailure {
+                    op: "create_pipeline",
+                    backend: BACKEND,
+                    detail: "pipeline artifact number space is exhausted".into(),
+                })?;
+            pipelines.map.insert(id, entry);
             pipelines.entry_names.insert(id, entry_name);
             pipelines.origins.insert(id, origin);
             Ok(PipelineHandle::__backend_new(id, self.id))
         }
 
-        /// `create_pipeline_checked` の、パイプライン状態と reflection の作り方を `reflect` で受ける形。
+        /// `create_pipeline_checked` の、パイプライン状態と reflection の作り方を `reflect` で受ける形。`validated` は `register_pipeline_entry` へ渡す。
         fn create_pipeline_checked_by(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            declared: &[OperandSpec<'_>],
+            validated: bool,
+            reflect: impl FnOnce(
+                &ProtocolObject<dyn MTLFunction>,
+            ) -> Result<
+                (
+                    Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                    PipelineReflection,
+                ),
+                ContractError,
+            >,
+        ) -> Result<PipelineHandle, ContractError> {
+            self.build_pipeline_checked(
+                input,
+                layout,
+                declared,
+                reflect,
+                |state, function, wgsl| {
+                    self.register_pipeline(state, function, layout, wgsl, validated)
+                },
+            )
+        }
+
+        /// `build_pipeline` に、`create_pipeline_checked` と同じ宣言の照らしを足す。
+        fn build_pipeline_checked<T>(
             &self,
             input: PipelineInput<'_>,
             layout: &BindingLayout,
@@ -31788,7 +32111,12 @@ mod imp {
                 ),
                 ContractError,
             >,
-        ) -> Result<PipelineHandle, ContractError> {
+            place: impl FnOnce(
+                Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+                &ProtocolObject<dyn MTLFunction>,
+                Option<WgslDispatch>,
+            ) -> Result<T, ContractError>,
+        ) -> Result<T, ContractError> {
             self.check_not_lost()?;
             check_unique_slots(&layout.slots)?;
             validate_declared_operands(declared, layout)?;
@@ -31806,7 +32134,7 @@ mod imp {
                         &declared_for_kernel(declared, wgsl.as_ref()),
                         &reflection_without_lengths(reflection, wgsl.as_ref()),
                     )?;
-                    self.register_pipeline(state, &function, layout, wgsl)
+                    place(state, &function, wgsl)
                 },
             )
         }
@@ -32118,7 +32446,7 @@ mod imp {
             layout: &BindingLayout,
             declared: &[OperandSpec<'_>],
         ) -> Result<PipelineHandle, ContractError> {
-            self.create_pipeline_checked_by(input, layout, declared, |function| {
+            self.create_pipeline_checked_by(input, layout, declared, false, |function| {
                 self.reflect_function(function)
             })
         }
@@ -32363,31 +32691,37 @@ mod imp {
             self.create_pipeline_checked(input, layout, declared)
         }
 
-        /// 差し替えは持たない。ロストの照らしの後、引数を読まずに `Unsupported` を返す。表も handle も変えない。
+        /// パイプラインの中身を、`input` から作る物に差し替える。番号・device・要求の列は変わらない。
+        ///
+        /// 順は、ロスト、別の device の handle（`DeviceMismatch`）、表に無い handle と同梱のカーネル（`InvalidArgument`）、
+        /// handle の能力の要求、`create_pipeline` と同じ照らしとコンパイル、ロスト、入れ替え。
+        /// 配置と検証の指定は、表にある物を使う。拒否では表を変えない。
+        ///
+        /// 記録済みの dispatch は、`record_dispatch` が覚えた番号の中身を使う。戻る前に `release_artifacts` を呼ぶ。
         #[cfg(feature = "hot-reload")]
         fn replace_pipeline(
             &self,
-            _: &mut PipelineHandle,
-            _: PipelineInput<'_>,
+            pipeline: &mut PipelineHandle,
+            input: PipelineInput<'_>,
         ) -> Result<(), ContractError> {
-            crate::no_pipeline_replace::refuse_pipeline_replace(BACKEND, "replace_pipeline", || {
-                self.check_not_lost()
-            })
+            self.replace_pipeline_with("replace_pipeline", pipeline, input, None)
         }
 
-        /// 返しは `replace_pipeline` と同じ。宣言も照らさない。
+        /// `replace_pipeline` に、`create_pipeline_checked` と同じ宣言の照らしを足す。照らす配置は、作ったときの物。
         #[cfg(feature = "hot-reload")]
         fn replace_pipeline_checked(
             &self,
-            _: &mut PipelineHandle,
-            _: PipelineInput<'_>,
-            _: &[OperandSpec<'_>],
+            pipeline: &mut PipelineHandle,
+            input: PipelineInput<'_>,
+            declared: &[OperandSpec<'_>],
         ) -> Result<(), ContractError> {
-            crate::no_pipeline_replace::refuse_pipeline_replace(
-                BACKEND,
-                "replace_pipeline_checked",
-                || self.check_not_lost(),
-            )
+            self.replace_pipeline_with("replace_pipeline_checked", pipeline, input, Some(declared))
+        }
+
+        /// 台帳の `pending`。回収（`release_artifacts`）は呼ばない。
+        #[cfg(feature = "hot-reload")]
+        fn pending_pipeline_release_count(&self) -> Option<u64> {
+            Some(self.lock_pipelines().artifacts.pending())
         }
     }
 
@@ -32437,7 +32771,7 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
-            self.register_pipeline(state, &function, layout, None)
+            self.register_pipeline(state, &function, layout, None, false)
         }
     }
 
@@ -32594,7 +32928,7 @@ mod imp {
             };
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
-            self.register_pipeline(state, &function, &layout, None)
+            self.register_pipeline(state, &function, &layout, None, false)
         }
     }
 
@@ -35868,12 +36202,22 @@ mod imp {
                 self.open.check_queue(*id, target.id)?;
             }
             let records = self.open.claim(&ids)?;
+            #[cfg(feature = "hot-reload")]
+            let _claimed = super::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed, &ids);
             for command in &mut commands {
                 command.__backend_disarm_closer();
             }
             let label = self.open.take_label(&ids);
             let after: Vec<u64> = after.iter().map(|token| token.sequence).collect();
-            self.commit_records(target, &after, generation, records, label.as_deref(), &sets)
+            self.commit_records(
+                &ids,
+                target,
+                &after,
+                generation,
+                records,
+                label.as_deref(),
+                &sets,
+            )
         }
 
         /// 閾値の照らしに使う予算。`recommendedMaxWorkingSetSize` のこの時点の値。
@@ -36166,6 +36510,10 @@ mod imp {
         feature = "test-support"
     ))]
     mod shader_misc_device_tests;
+
+    // 作成済みのパイプラインの中身の差し替え（TASK-1772 のポインタ）。
+    #[cfg(feature = "hot-reload")]
+    mod pipeline_replace;
 
     // 指定したパイプラインにだけ検証を効かせる作成（TASK-1570 のポインタ）。
     #[cfg(feature = "shader-validation")]
@@ -38151,7 +38499,7 @@ mod imp {
                 );
                 assert_eq!(device.lock_pipelines().map.len(), before);
                 let handle = device
-                    .register_pipeline(state, &function, &layout, None)
+                    .register_pipeline(state, &function, &layout, None, false)
                     .expect("register");
                 assert_eq!(device.lock_pipelines().map.len(), before + 1);
                 assert_eq!(handle.__backend_device_id(), device.id);
@@ -39908,7 +40256,7 @@ mod imp {
                     .newComputePipelineStateWithFunction_error(&function)
                     .expect("pipeline state");
                 let p = device
-                    .register_pipeline(state, &function, &layout, None)
+                    .register_pipeline(state, &function, &layout, None, false)
                     .expect("register");
                 assert_eq!(run_two_words(&device, &p), [11, 22]);
             }
@@ -41046,7 +41394,8 @@ mod imp {
                     .expect("resolve");
                 device.submit(earlier, &[]).expect("submit");
 
-                let records = device.open.claim(&[later.__backend_id()]).expect("claim");
+                let later_id = later.__backend_id();
+                let records = device.open.claim(&[later_id]).expect("claim");
                 later.__backend_disarm_closer();
                 let mut records: Vec<Vec<RecordSegment>> =
                     records.into_iter().map(split_record_segments).collect();
@@ -41058,6 +41407,7 @@ mod imp {
 
                 let retry = std::cell::Cell::new(false);
                 let r = device.commit_records_inner(
+                    &[later_id],
                     device.default_target(),
                     &[],
                     &mut EarlierWaits::default(),
@@ -41076,6 +41426,7 @@ mod imp {
                 device.settle_unsettled_resolves(Some(&touch));
                 retry.set(false);
                 let r = device.commit_records_inner(
+                    &[later_id],
                     device.default_target(),
                     &[],
                     &mut EarlierWaits::default(),
@@ -59295,6 +59646,8 @@ mod precheck_tests {
     fn record_of(pipeline: u64) -> DispatchRecord {
         DispatchRecord {
             pipeline,
+            #[cfg(feature = "hot-reload")]
+            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: Vec::new(),
             constants: Vec::new(),
             grid: DispatchGrid::Direct([1, 1, 1]),
@@ -59382,7 +59735,7 @@ mod precheck_tests {
 
     #[cfg(feature = "hot-reload")]
     #[test]
-    fn the_pipeline_replacement_is_unsupported_for_every_capture() {
+    fn the_pipeline_replacement_is_available_for_every_capture() {
         let snapshot = MetalCapabilitySnapshot {
             apple_family: Some(9),
             bc_texture_compression: true,
@@ -59391,13 +59744,14 @@ mod precheck_tests {
         let key = fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE;
         assert!(METAL_FEATURE_TABLE.iter().all(|row| row.feature != key));
         for captured in [None, Some(&snapshot)] {
-            let want = CapabilityQuery {
-                level: CapabilityLevel::Unsupported,
-                unsupported_reason: Some(UnsupportedReason::NotSupported),
-                evidence: None,
-            };
-            assert_eq!(metal_debug_query(captured, key), Some(want));
-            assert_eq!(metal_capability_with_ledger(captured, None, key), want);
+            assert_eq!(
+                metal_debug_query(captured, key),
+                Some(CUSTOM_PORT_AVAILABLE)
+            );
+            assert_eq!(
+                metal_capability_with_ledger(captured, None, key),
+                CUSTOM_PORT_AVAILABLE
+            );
         }
     }
 
@@ -59679,6 +60033,31 @@ mod precheck_tests {
         assert!(open.lock().is_empty());
     }
 
+    /// 控えに載るのは、`close` で表から外れた識別子と、番人が落ちたときの識別子だけ。取り出すと空になる。
+    #[cfg(feature = "hot-reload")]
+    #[test]
+    fn an_encoder_that_is_not_submitted_is_handed_to_the_next_collection_once() {
+        let open = OpenEncoders::new();
+        for id in 1..=4 {
+            open.lock().insert(id, Vec::new());
+        }
+        open.close(2);
+        open.close(2);
+        open.close(9);
+        assert_eq!(open.closed.take(), [2]);
+        assert_eq!(open.closed.take(), [0; 0]);
+
+        let ids = [3, 1];
+        open.claim(&ids).expect("claim");
+        // 取り出した後の記録先の破棄は、表に無いので控えない。
+        open.close(3);
+        let claimed = pipeline_artifacts::ClaimedEncoders::new(&open.closed, &ids);
+        assert_eq!(open.closed.take(), [0; 0]);
+        drop(claimed);
+        open.close(4);
+        assert_eq!(open.closed.take(), [3, 1, 4]);
+    }
+
     /// 束縛 1 件だけを持つ記録（slot・識別子・世代を指定する）。
     fn bound(slot: u32, buffer_id: u64, generation: u64) -> DispatchRecord {
         DispatchRecord {
@@ -59746,6 +60125,22 @@ mod precheck_tests {
         runs.iter()
             .map(|run| run.iter().map(|(s, set)| (s.0, *set)).collect())
             .collect()
+    }
+
+    /// 識別子が同じでも、番号が直前の記録と違えば `setComputePipelineState` を呼ぶ。
+    #[cfg(feature = "hot-reload")]
+    #[test]
+    fn the_same_pipeline_is_set_again_for_another_artifact() {
+        let [old, new] = pipeline_artifacts::artifact_numbers();
+        let record = |artifact| DispatchRecord {
+            artifact,
+            ..record_of(1)
+        };
+        let records = [old, old, new, new, old].map(record).into();
+        let runs = encode_plan(vec![records], DispatchRecord::run_key, |_| &[]);
+        let set: Vec<bool> = runs.iter().flatten().map(|(_, set)| *set).collect();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(set, [true, false, true, false, true]);
     }
 
     #[test]
@@ -61841,6 +62236,8 @@ mod copy_clear_check_tests {
     fn dispatch(pipeline: u64) -> DispatchRecord {
         DispatchRecord {
             pipeline,
+            #[cfg(feature = "hot-reload")]
+            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: Vec::new(),
             constants: Vec::new(),
             grid: DispatchGrid::Direct([1, 1, 1]),
@@ -61964,6 +62361,8 @@ mod copy_clear_check_tests {
         assert!(touched_buffer_ids(&[Vec::new(), Vec::new()]).is_empty());
         let bound = |ids: &[u64]| DispatchRecord {
             pipeline: 1,
+            #[cfg(feature = "hot-reload")]
+            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: ids
                 .iter()
                 .zip(0..)
@@ -65616,6 +66015,17 @@ mod pipeline_origin_tests {
         );
     }
 
+    /// `check_replaceable` の 2 つの値。
+    #[cfg(feature = "hot-reload")]
+    #[test]
+    fn a_bundled_kernel_is_not_replaceable() {
+        assert!(check_replaceable(PipelineOrigin::Caller).is_ok());
+        assert!(matches!(
+            check_replaceable(PipelineOrigin::Bundled),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+
     /// 一覧にある出どころだけを通し、1 件でも外れれば位置によらず全体を断る。表に無いものはどの一覧でも断る。
     #[test]
     fn only_listed_origins_pass_and_one_refused_pipeline_refuses_all() {
@@ -66382,6 +66792,8 @@ mod wgsl_input_tests {
                 record_arguments(&bindings, &args, &constants, wgsl).expect("recorded");
             DispatchRecord {
                 pipeline: 1,
+                #[cfg(feature = "hot-reload")]
+                artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
                 bindings,
                 constants,
                 grid: DispatchGrid::Direct([1, 1, 1]),
@@ -67338,6 +67750,47 @@ mod added_queue_order_tests {
         assert_eq!(chain.state(b), CompletionState::Complete);
     }
 
+    /// 状態は本物の `Submissions::state_ex_of` が答える。`RuntimeError` の 2 件は、表から外れる前も後も数に残る。
+    #[cfg(feature = "hot-reload")]
+    #[test]
+    fn only_a_completed_submission_lets_go_of_its_artifacts() {
+        let mut chain = Chain::new();
+        let mut uses = super::pipeline_artifacts::ArtifactUses::new();
+        let done = std::rc::Rc::new(());
+        let count = |done: &std::rc::Rc<()>| std::rc::Rc::strong_count(done) - 1;
+        // 順に、完了する投入、解決に失敗する投入、それに連なる投入、走り続ける投入。
+        let first = chain.submit(&[], None);
+        let failed = chain.submit(&[], Some((false, &[])));
+        let inherited = chain.submit(&[failed], None);
+        let running = chain.submit(&[], None);
+        for sequence in [first, failed, inherited, running] {
+            assert!(uses.insert(sequence, done.clone()).is_ok());
+            assert!(uses.record(sequence, sequence).is_some());
+            assert!(uses.replace(sequence, done.clone()).is_ok());
+            uses.hand_over(&[sequence], sequence);
+        }
+        let collect = |uses: &mut super::pipeline_artifacts::ArtifactUses<_>, chain: &Chain| {
+            uses.settle([], |sequence| {
+                chain.table.state_ex_of(sequence, chain.classify())
+            });
+            uses.release();
+        };
+        collect(&mut uses, &chain);
+        assert_eq!((count(&done), uses.pending()), (8, 4));
+        chain.finish(&[first, failed, inherited]);
+        collect(&mut uses, &chain);
+        assert_eq!((count(&done), uses.pending()), (7, 3));
+        chain.reclaim_and_prune();
+        assert!(chain.table.failed.contains(&failed));
+        assert!(chain.table.failed.contains(&inherited));
+        collect(&mut uses, &chain);
+        assert_eq!((count(&done), uses.pending()), (7, 3));
+        chain.finish(&[running]);
+        chain.reclaim_and_prune();
+        collect(&mut uses, &chain);
+        assert_eq!((count(&done), uses.pending()), (6, 2));
+    }
+
     #[test]
     fn a_callback_behind_a_failed_cpu_resolve_receives_lost() {
         let mut chain = Chain::new();
@@ -67511,6 +67964,160 @@ mod added_queue_order_tests {
         let check = at(&render, "multi_queue::earlier_to_wait(0,uses,&[],");
         assert!(check < at(&render, "subs.next_sequence=next;"));
         assert!(!render.contains("waitUntilCompleted"));
+    }
+
+    /// `commit_records_inner` の字句。番号で引く読み手、`hand_over` から `commit` まで、ロストの道の 3 つを照らす。
+    #[test]
+    fn a_submission_takes_over_its_artifacts_before_the_commit() {
+        let inner = body("fn commit_records_inner(");
+        at(&inner, "used.map(DispatchRecord::run_key),");
+        at(&inner, "encode_plan(groups,PreparedDispatch::run_key,");
+        at(
+            &inner,
+            ".filter_map(PreparedDispatch::run_key).any(|key|pipelines.is_validated(key));",
+        );
+        assert!(!inner.contains("pipelines.map"), "{inner}");
+        let prepare = include_str!("backend_metal.rs")
+            .split("\n    fn prepare_groups(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .expect("the function");
+        at(prepare, "pipelines.entry_of(record.run_key())");
+        assert!(!prepare.contains("pipelines.map"), "{prepare}");
+
+        let locked = at(
+            &inner,
+            "#[cfg(feature=\"hot-reload\")]letmutpipelines=self.lock_pipelines();{",
+        );
+        let submissions = at(&inner, "letmutsubs=self.lock_submissions();");
+        let taken = at(&inner, "pipelines.artifacts.hand_over(encoders,sequence);");
+        let committed = at(&inner, "self.commit_or_hold(&buffer);");
+        assert!(locked < submissions && submissions < taken && taken < committed);
+        let after = &inner[taken..committed];
+        for word in ["?", "return", "drop("] {
+            assert!(!after.contains(word), "{word}: {after}");
+        }
+        // `check_not_lost` は利用者の callback を呼びうる。
+        let held = &inner[locked..];
+        let released = at(held, "drop(pipelines);");
+        let callback = at(held, "self.check_not_lost()?;");
+        assert!(released < callback && callback < taken - locked);
+        for guard in ["subs", "buffers", "sets", "residency", "targets"] {
+            assert!(at(held, &format!("drop({guard});")) < callback, "{guard}");
+        }
+    }
+
+    /// `release_artifacts` の錠の区間と、番人・`record_use` の置き場所の字句。
+    #[test]
+    fn a_collection_settles_under_both_locks_and_releases_under_one() {
+        let collect = body("fn release_artifacts(");
+        let settled = at(&collect, "{letsubs=self.lock_submissions();");
+        let released = at(&collect, "});}pipelines.artifacts.release();");
+        assert!(at(&collect, "self.open.closed.take();") < settled && settled < released);
+        assert!(at(&collect, "subs.state_ex_of(sequence,") > settled);
+        at(
+            &body("fn release_finished("),
+            "self.release_artifacts(&mutself.lock_pipelines());",
+        );
+        for head in ["fn submit_one(", "fn submit_records("] {
+            let text = body(head);
+            let claimed = at(
+                &text,
+                "let_claimed=super::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed,&ids);",
+            );
+            assert!(at(&text, "self.open.claim(&ids)?;") < claimed);
+            assert!(claimed < at(&text, "self.commit_records("));
+        }
+        // 定義が 1 つだけの照らし（`backend_metal_no_recording.rs`）に数えられないよう、名前を分けて書く。
+        let record = body(concat!("fn record_", "dispatch("));
+        assert_eq!(record.matches("lock_pipelines()").count(), 1);
+        at(&record, "pipelines.record_use(");
+        at(&record, "artifact:run_key,");
+    }
+
+    /// `Drop` の字句。台帳を空にするのは全部の列を待った後で、渡す値は残る列の状態から決める。
+    #[test]
+    fn dropping_the_device_empties_the_ledger_after_waiting() {
+        let source = include_str!("backend_metal.rs");
+        let head = "\n    impl Drop for MetalDevice {\n";
+        let text = &source[source.find(head).expect("the impl")..];
+        let text: String = text[..text.find("\n    }\n").expect("the end")]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let waited = at(&text, "finish_all(subs,");
+        let judged = at(
+            &text,
+            "letall_finished=subs.pending.values().flatten().all(dep_finished);",
+        );
+        let emptied = at(&text, ".artifacts.release_all(all_finished);");
+        assert!(waited < judged && judged < emptied);
+    }
+
+    /// `imp/pipeline_replace.rs` の 3 つの関数の字句。錠の区間、照らしと作成の順、表に書く順を照らす。
+    #[test]
+    fn a_replacement_builds_without_a_lock_and_swaps_without_a_callback() {
+        let source = include_str!("backend_metal/imp/pipeline_replace.rs");
+        let body = |head: &str| -> String {
+            let text = &source[source.find(&format!("\n    {head}")).expect(head) + 1..];
+            text[..text.find("\n    }\n").expect("the end of the function")]
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.starts_with("//"))
+                .flat_map(|line| line.chars().filter(|c| !c.is_whitespace()))
+                .collect()
+        };
+        let build = body("pub(super) fn replace_pipeline_with(");
+        let lock = at(&build, "={letpipelines=self.lock_pipelines();");
+        let refused = at(&build, "check_replaceable(current.origin)?;");
+        let unlocked = at(&build, "current.is_validated())};");
+        assert!(at(&build, "self.check_not_lost()?;") < lock);
+        assert!(lock < refused && refused < unlocked);
+        assert_eq!(build.matches("lock_").count(), 1);
+        let required = at(
+            &build,
+            "check_requirements(self,pipeline.__backend_requirements())?;",
+        );
+        assert!(unlocked < required);
+        for call in ["self.build_pipeline(", "self.build_pipeline_checked("] {
+            assert!(required < at(&build, call));
+        }
+        // dispatch の引数の照らし（`check_wgsl_dispatch`）が読む値も、新しい入力の物に替える。
+        at(
+            &build,
+            "entry:(state,Arc::clone(&layout),wgsl.map(Arc::new)),",
+        );
+        // 表の検証の印が真なら、検証を有効にした作成だけを通る。
+        at(&build, "ifvalidated{self.check_validation_available(op)?;}");
+        at(
+            &build,
+            "ifvalidated{returnself.validated_state(op,function);}self.pipeline_state(function,None)",
+        );
+        at(
+            &build,
+            "ifvalidated{returnself.reflect_validated(op,function);}self.reflect_function(function)",
+        );
+
+        let place = body("fn place_replacement(");
+        let lock = at(&place, "letmutpipelines=self.lock_pipelines();");
+        let held = &place[lock..];
+        let released = at(held, "drop(pipelines);");
+        assert!(place.starts_with("fnplace_replacement("));
+        assert!(place[..lock].ends_with("self.check_not_lost()?;"));
+        assert!(released < at(held, "self.check_not_lost()?;"));
+        let swapped = at(held, "pipelines.swap(op,id,new)?;");
+        assert!(at(held, "self.lost.is_lost()") < released && released < swapped);
+        assert!(at(held, "self.current_generation()!=generation") < released);
+        assert!(swapped < at(held, "self.release_artifacts(&mutpipelines);"));
+
+        // `?` は台帳の `replace` の 1 つだけ。
+        let swap = body("fn swap(");
+        at(&swap, "letorigin=PipelineOrigin::Caller;");
+        let replaced = at(&swap, "self.artifacts.replace(");
+        for table in ["map", "entry_names", "origins"] {
+            assert!(replaced < at(&swap, &format!("self.{table}.insert(id,")));
+        }
+        assert_eq!(swap.matches('?').count(), 1);
     }
 
     /// 追加の queue は、作った記録先に自分の番号を付け、投入の 3 つの口は自分の queue へ積む。

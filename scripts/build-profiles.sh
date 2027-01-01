@@ -79,6 +79,7 @@ NATIVE_SETS=(
   "api-validation"                                                                 # spec TASK-1563（検証の層の feature だけを足した組）
   "shader-validation"                                                              # spec TASK-1570（パイプラインの検証の指定の feature だけを足した組）
   "hot-reload"                                                                     # spec TASK-1771（パイプラインの中身の差し替えの feature だけを足した組）
+  "backend-metal,hot-reload"                                                       # spec TASK-1772（Metal の組に hot-reload を足した組）
 )
 
 # wasm32 の組

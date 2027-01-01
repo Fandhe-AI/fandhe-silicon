@@ -81,6 +81,7 @@ fn child() {
         },
         &BindingLayout::new(vec![0, 1]),
         PipelineOrigin::Caller,
+        true,
         |function| {
             let descriptor = validated_descriptor(function);
             descriptor.setLabel(Some(&NSString::from_str(LABEL)));

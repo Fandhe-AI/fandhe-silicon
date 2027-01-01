@@ -1,6 +1,6 @@
 //! パイプラインの中身の差し替えの断り（TASK-1771 のポインタ）。
 //!
-//! Metal・Vulkan・CUDA の `ComputeOps` の上書きが、表にも下位の API にも触れずに呼ぶ。
+//! 差し替えを持たない Vulkan・CUDA の `ComputeOps` の上書きが、表にも下位の API にも触れずに呼ぶ。
 
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
@@ -22,7 +22,7 @@ mod tests {
     #[test]
     fn the_replacement_is_refused_after_the_loss_check() {
         let lost = ContractError::DeviceLost { generation: 3 };
-        for backend in [BackendKind::Metal, BackendKind::Vulkan, BackendKind::Cuda] {
+        for backend in [BackendKind::Vulkan, BackendKind::Cuda] {
             for op in ["replace_pipeline", "replace_pipeline_checked"] {
                 assert_eq!(
                     refuse_pipeline_replace(backend, op, || Ok(())),

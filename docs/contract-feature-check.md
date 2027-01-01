@@ -217,3 +217,11 @@ feature の一覧は `[features]` を正とし、本書に全部を列挙し直�
 | ------ | --------------- | -------------- |
 | テスト・診断専用の feature の数 | 6 つ → 7 つ目として `hot-reload = ["fandhe-silicon-core/hot-reload"]`（`crates/contract/Cargo.toml`）が加わる。`default` と本番の組の含意の閉包に入らない点は変わらず、`feature_default_scope.rs` が検査する | `git grep -n 'hot-reload' -- crates/contract/Cargo.toml crates/contract/tests/feature_default_scope.rs` |
 | `NATIVE_SETS` の組の数と `cargo test -p fandhe-silicon-contract` の回数 | 26 組・28 回 → 27 組（`"hot-reload"` の 1 行が加わる）・29 回（既定の組 1 回、`NATIVE_SETS` の 27 組、`--all-features` 1 回） | `awk '/^NATIVE_SETS=\(/{f=1;next} f&&/^\)/{exit} f&&/^  "/{c++} END{print c}' scripts/build-profiles.sh`（27） |
+
+## 今の値の補い（`backend-metal,hot-reload` の組を足した後）
+
+記録時点の表と既存の節は書き換えない。`NATIVE_SETS` の最後に `backend-metal,hot-reload` の組が加わった。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| `NATIVE_SETS` の組の数と `cargo test -p fandhe-silicon-contract` の回数 | 27 組・29 回 → 28 組（`"backend-metal,hot-reload"` の 1 行が加わる）・30 回（既定の組 1 回、`NATIVE_SETS` の 28 組、`--all-features` 1 回） | `awk '/^NATIVE_SETS=\(/{f=1;next} f&&/^\)/{exit} f&&/^  "/{c++} END{print c}' scripts/build-profiles.sh`（28） |

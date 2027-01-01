@@ -1,4 +1,4 @@
-# パイプラインの中身の差し替え（TASK-1771）
+# パイプラインの中身の差し替え（TASK-1771・TASK-1772）
 
 作成済みのパイプラインの中身を、新しい入力から作る成果物に差し替える口の、所在・返し・台帳・試験・確かめ方を置く。
 feature `hot-reload`（テスト・診断専用。既定は無効）のビルドにある。
@@ -10,7 +10,9 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 | 口 `ComputeOps::replace_pipeline`・`replace_pipeline_checked`・`pending_pipeline_release_count` | `crates/core/src/execution/compute.rs` |
 | 鍵 `cap:PIPELINE_REPLACE` | `crates/core/src/pipeline_replace_key.rs` |
 | 成果物の台帳 `PipelineArtifactLedger` と番号 `ArtifactNumber` | `crates/core/src/execution/pipeline_artifacts.rs` |
-| Metal・Vulkan・CUDA の断り | `crates/contract/src/no_pipeline_replace.rs` |
+| Metal の差し替え | `crates/contract/src/backend_metal/imp/pipeline_replace.rs` |
+| Metal の、成果物の参照の数え | `crates/contract/src/backend_metal/pipeline_artifacts.rs` |
+| Vulkan・CUDA の断り | `crates/contract/src/no_pipeline_replace.rs` |
 | 試験用の代役の device | `crates/core/tests/pipeline_replace/device.rs` |
 
 - 口の既定の本体は、引数を読まず、作成の口も呼ばずに `UnsupportedExtensionDefault { op }`。数の既定は `None`
@@ -19,11 +21,35 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 
 ## 背後実装の返し
 
-| もの | Metal・Vulkan・CUDA |
-| ---- | ------------------- |
-| `replace_pipeline`・`replace_pipeline_checked` | 引数を読む前に、ロストなら `DeviceLost`、そうでなければ `Unsupported { op, backend }` |
-| `pending_pipeline_release_count` | `None` |
-| 鍵 `cap:PIPELINE_REPLACE` の問合せ | `Unsupported`（`NotSupported`） |
+| もの | Metal | Vulkan・CUDA |
+| ---- | ----- | ------------ |
+| `replace_pipeline`・`replace_pipeline_checked` | 下の節の順に照らし、通れば中身を替えて `Ok(())` | 引数を読む前に、ロストなら `DeviceLost`、そうでなければ `Unsupported { op, backend }` |
+| `pending_pipeline_release_count` | 置き換えられ、まだ破棄していない成果物の数 | `None` |
+| 鍵 `cap:PIPELINE_REPLACE` の問合せ | `S2`（`CUSTOM_PORT_AVAILABLE`） | `Unsupported`（`NotSupported`） |
+
+## Metal の差し替え
+
+照らす順は次のとおり。断ったときは表を変えない。
+
+| 順 | 照らすもの | 断りの値 |
+| -- | ---------- | -------- |
+| 1 | device のロスト | `DeviceLost` |
+| 2 | 別の device の handle | `DeviceMismatch` |
+| 3 | 表に無い番号・基盤が同梱するカーネル | `InvalidArgument` |
+| 4 | handle が持つ能力の要求 | `CapabilityInsufficient` |
+| 5 | 検証を指定して作ったパイプラインだけ、検証を指定できる device か（`check_validation_available`） | `Unsupported { op, backend }` |
+| 6 | `create_pipeline`（`_checked` は `create_pipeline_checked`）と同じ入力の照らし・コンパイル（同じ関数を通る）。検証を指定して作ったパイプラインは、検証の値の読み戻しも同じ | 作成と同じ値 |
+| 7 | もう一度、device のロストと世代 | `DeviceLost` |
+| 8 | 台帳の番号の残り（`Pipelines::swap` の最初） | `BackendFailure` |
+
+- 配置と、`create_pipeline_with_validation` の指定は、表にある物を使う
+- 宣言を照らすのは `replace_pipeline_checked` だけ。作った口は見ない
+- コンパイルの間は、パイプラインの表の錠を持たない
+- 投入は、`record_dispatch` が覚えた番号で台帳から中身を引く
+- 回収は `release_artifacts`。`release_finished` の最後と、差し替えが表を書き換えた後に呼ぶ
+- `finish` を呼ぶのは、状態が `Complete` の投入だけ。ほかの値で終わった投入の中身は、`MetalDevice` の `Drop` まで数に入る
+- `close` を呼ぶのは、投入せずに落ちた記録先と、投入の口が取り出した記録先。次の回収で呼ぶ
+- 投入の門（`DISPATCH_EXECUTION_ENABLED`）は、この feature でも変わらない。製品のビルドでは、dispatch を含む `submit` が `Unsupported` になる
 
 ## 包む型
 
@@ -96,7 +122,15 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 | `crates/core/src/execution/pipeline_artifacts.rs` の単体試験 | 台帳の呼び出しの組み合わせと、決まった乱数の列で並べた操作 |
 | `crates/core/tests/pipeline_replace_default.rs` | 既定の本体と鍵の名前 |
 | `crates/core/tests/scoped_device_forward.rs`・`scoped_device_strict.rs`・`device_trace_ops.rs`・`validation_layer_forward.rs` | 包む型の動き |
-| `crates/contract/tests/pipeline_replace_without_support.rs` | 公開の口から見た断り（device が要るので `#[ignore]`） |
+| `crates/contract/tests/pipeline_replace_without_support.rs` | Vulkan・CUDA の、公開の口から見た断り（device が要るので `#[ignore]`） |
+| `crates/contract/tests/backend_metal_pipeline_replace.rs` | Metal の、公開の口から見た作成と差し替え（投入はしない。device が要るので `#[ignore]`） |
+| `crates/contract/src/backend_metal/pipeline_artifacts.rs` の単体試験 | 記録・付け替え・回収・破棄と、完了と確かめた投入の分だけが外れること |
+| `crates/contract/src/backend_metal.rs` の `the_same_pipeline_is_set_again_for_another_artifact` | 番号の違う記録が続いたときの、パイプラインを設定する位置 |
+| 同 `only_a_completed_submission_lets_go_of_its_artifacts` | `Submissions` が `RuntimeError` と答えた 2 件の後の数 |
+| 同 `an_encoder_that_is_not_submitted_is_handed_to_the_next_collection_once` | `close` と番人が控えた識別子 |
+| 同 `a_bundled_kernel_is_not_replaceable` | `check_replaceable` の 2 つの値 |
+| 同 `a_submission_takes_over_its_artifacts_before_the_commit`・`a_collection_settles_under_both_locks_and_releases_under_one`・`a_replacement_builds_without_a_lock_and_swaps_without_a_callback` | 付け替えと確定の順・錠の順・通知の前に錠を放すこと・検証の指定の枝（ソースの字句） |
+| 同 `dropping_the_device_empties_the_ledger_after_waiting` | `Drop` が待った後に台帳を空にすること（ソースの字句） |
 
 ## 確かめ方
 
@@ -104,5 +138,5 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 cargo test -p fandhe-silicon-core --all-features --test pipeline_replace --test pipeline_replace_default
 cargo test -p fandhe-silicon-core --all-features --lib -- pipeline_artifacts
 cargo test -p fandhe-silicon-core --all-features --doc -- replace_pipeline
-cargo test -p fandhe-silicon-contract --all-features --lib -- replace
+cargo test -p fandhe-silicon-contract --all-features --lib -- replace artifact
 ```

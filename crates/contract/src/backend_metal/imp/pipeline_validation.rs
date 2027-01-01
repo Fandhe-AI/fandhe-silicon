@@ -91,7 +91,7 @@ impl MetalDevice {
             self.pipeline_validation_enabled,
         )?;
         let handle =
-            self.create_pipeline_by(input, layout, PipelineOrigin::Caller, |function| {
+            self.create_pipeline_by(input, layout, PipelineOrigin::Caller, true, |function| {
                 self.create_read_back_state(OP, &validated_descriptor(function))
             })?;
         Ok(self.note_validated(handle))
@@ -134,16 +134,58 @@ impl MetalDevice {
             self.capabilities.as_ref(),
             self.pipeline_validation_enabled,
         )?;
-        let handle = self.create_pipeline_checked_by(input, layout, declared, |function| {
-            self.reflect_descriptor(&validated_descriptor(function), |state| {
-                check_created_state(OP, state)
-            })
-        })?;
+        let handle =
+            self.create_pipeline_checked_by(input, layout, declared, true, |function| {
+                self.reflect_descriptor(&validated_descriptor(function), |state| {
+                    check_created_state(OP, state)
+                })
+            })?;
         Ok(self.note_validated(handle))
     }
 
+    /// 中身の差し替えの前に呼ぶ、検証を指定できるかの照らし。
+    #[cfg(feature = "hot-reload")]
+    pub(super) fn check_validation_available(&self, op: &'static str) -> Result<(), ContractError> {
+        check_pipeline_validation_available(
+            op,
+            self.capabilities.as_ref(),
+            self.pipeline_validation_enabled,
+        )
+    }
+
+    /// 中身の差し替えの、検証を有効にした状態の作成。`check_validation_available` を通した後に呼ぶ。
+    #[cfg(feature = "hot-reload")]
+    pub(super) fn validated_state(
+        &self,
+        op: &'static str,
+        function: &ProtocolObject<dyn MTLFunction>,
+    ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, ContractError> {
+        self.create_read_back_state(op, &validated_descriptor(function))
+    }
+
+    /// `validated_state` に reflection を足す。`check_validation_available` を通した後に呼ぶ。
+    #[cfg(feature = "hot-reload")]
+    pub(super) fn reflect_validated(
+        &self,
+        op: &'static str,
+        function: &ProtocolObject<dyn MTLFunction>,
+    ) -> Result<
+        (
+            Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+            PipelineReflection,
+        ),
+        ContractError,
+    > {
+        self.reflect_descriptor(&validated_descriptor(function), |state| {
+            check_created_state(op, state)
+        })
+    }
+
     /// 作ったパイプラインを、投入の完了の後にログを読む物として覚える。handle を返す前に呼ぶ。
+    ///
+    /// feature `hot-reload` のビルドでは何もしない。印は `register_pipeline_entry` が登録と一緒に置く。
     fn note_validated(&self, handle: PipelineHandle) -> PipelineHandle {
+        #[cfg(not(feature = "hot-reload"))]
         self.lock_pipelines()
             .validated
             .insert(handle.__backend_id());
