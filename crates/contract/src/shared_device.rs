@@ -5,7 +5,13 @@
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
-#[cfg(any(test, feature = "backend-vulkan"))]
+#[cfg(any(
+    test,
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    )
+))]
 use std::thread::LocalKey;
 
 use fandhe_silicon_core::adapter::{FeatureLevel, FeatureLevelSupport};
@@ -16,7 +22,13 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::compute_extension::SyncCombination;
 use fandhe_silicon_core::cuda_tile::TileEntry;
-#[cfg(any(test, feature = "backend-vulkan"))]
+#[cfg(any(
+    test,
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    )
+))]
 use fandhe_silicon_core::device::DeviceRequest;
 use fandhe_silicon_core::device::{
     Device, DeviceDiagnostics, DeviceOwnership, Profile, RegistryEntryId,
@@ -86,7 +98,13 @@ impl<T> SharedTable<T> {
 /// `req` の所有形態が `Shared` なら、呼んだスレッドの `table` から得た device を分け合う値を返す。
 ///
 /// ほかの所有形態は `table` を読まず書かず、`create` で作った device を返す。要求は、呼ぶ側が先に照らしておく。
-#[cfg(any(test, feature = "backend-vulkan"))]
+#[cfg(any(
+    test,
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    )
+))]
 pub(crate) fn share_or_create<D: Device, E>(
     table: &'static LocalKey<SharedTable<D>>,
     req: &DeviceRequest,

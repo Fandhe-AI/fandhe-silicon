@@ -10,7 +10,7 @@ use fandhe_silicon_core::error::ContractError;
 /// このビルドが持つ背後実装の集合を返す。
 ///
 /// - Metal: feature `backend-metal` かつ macOS
-/// - Vulkan: feature `backend-vulkan` かつ wasm32 でない
+/// - Vulkan: feature `backend-vulkan` かつ wasm32 でない。Apple の target では feature `backend-vulkan-portability` も要る
 /// - CUDA: feature `backend-cuda` かつ wasm32 でない
 /// - GL: feature `backend-gl` かつ wasm32 でも Windows でもない。Apple の target では数えるが、ライブラリを開かずに、
 ///   部品の作成が理由を返す
@@ -22,7 +22,16 @@ pub const fn enabled_backends() -> BackendSet {
     if cfg!(all(feature = "backend-metal", target_os = "macos")) {
         set.insert(BackendSet::METAL);
     }
-    if cfg!(all(feature = "backend-vulkan", not(target_arch = "wasm32"))) {
+    if cfg!(all(
+        all(
+            feature = "backend-vulkan",
+            any(
+                not(target_vendor = "apple"),
+                feature = "backend-vulkan-portability"
+            )
+        ),
+        not(target_arch = "wasm32")
+    )) {
         set.insert(BackendSet::VULKAN);
     }
     if cfg!(all(feature = "backend-cuda", not(target_arch = "wasm32"))) {

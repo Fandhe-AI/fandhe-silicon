@@ -15,9 +15,21 @@ const METAL_EXPECTED: u32 = 1;
 #[cfg(not(all(feature = "backend-metal", target_os = "macos")))]
 const METAL_EXPECTED: u32 = 0;
 
-#[cfg(all(feature = "backend-vulkan", not(target_arch = "wasm32")))]
+#[cfg(all(
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    not(target_arch = "wasm32")
+))]
 const VULKAN_EXPECTED: u32 = 2;
-#[cfg(not(all(feature = "backend-vulkan", not(target_arch = "wasm32"))))]
+#[cfg(not(all(
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    not(target_arch = "wasm32")
+)))]
 const VULKAN_EXPECTED: u32 = 0;
 
 #[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
@@ -111,14 +123,26 @@ fn wasm32_counts_no_backend() {
 }
 
 // TASK-139
-#[cfg(all(feature = "backend-vulkan", not(target_arch = "wasm32")))]
+#[cfg(all(
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    not(target_arch = "wasm32")
+))]
 #[test]
 fn vulkan_build_counts_vulkan() {
     assert!(enabled_backends().contains(BackendSet::VULKAN));
 }
 
 // TASK-139
-#[cfg(not(all(feature = "backend-vulkan", not(target_arch = "wasm32"))))]
+#[cfg(not(all(
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    not(target_arch = "wasm32")
+)))]
 #[test]
 fn non_vulkan_build_omits_vulkan() {
     assert!(!enabled_backends().contains(BackendSet::VULKAN));
@@ -180,7 +204,10 @@ fn check_backend_in_build_follows_the_expected_set() {
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(
-        feature = "backend-vulkan",
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
         feature = "backend-cuda",
         all(feature = "backend-metal", target_os = "macos")
     )
@@ -230,9 +257,21 @@ mod providers {
         let metal = fandhe_silicon_contract::backend_metal::request_call_count();
         #[cfg(not(all(feature = "backend-metal", target_os = "macos")))]
         let metal = 0;
-        #[cfg(all(feature = "backend-vulkan", not(target_arch = "wasm32")))]
+        #[cfg(all(
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
+            not(target_arch = "wasm32")
+        ))]
         let vulkan = fandhe_silicon_contract::backend_vulkan::request_call_count();
-        #[cfg(not(all(feature = "backend-vulkan", not(target_arch = "wasm32"))))]
+        #[cfg(not(all(
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
+            not(target_arch = "wasm32")
+        )))]
         let vulkan = 0;
         #[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
         let cuda = fandhe_silicon_contract::backend_cuda::request_call_count();
@@ -261,7 +300,13 @@ mod providers {
     fn entries() -> Vec<Entry> {
         #[allow(unused_mut)]
         let mut v: Vec<Entry> = Vec::new();
-        #[cfg(all(feature = "backend-vulkan", not(target_arch = "wasm32")))]
+        #[cfg(all(
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
+            not(target_arch = "wasm32")
+        ))]
         {
             use fandhe_silicon_contract::backend_vulkan as m;
             v.push(Entry {

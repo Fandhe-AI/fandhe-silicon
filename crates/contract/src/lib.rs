@@ -16,7 +16,13 @@
 #[cfg(any(
     feature = "backend-metal",
     all(
-        any(feature = "backend-vulkan", feature = "backend-cuda"),
+        any(
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
+            feature = "backend-cuda"
+        ),
         not(target_arch = "wasm32")
     )
 ))]
@@ -104,7 +110,16 @@ pub mod instance;
 #[allow(unsafe_code)]
 pub mod backend_metal;
 
+// Apple の target で module を含めない組でも `ash` は依存に残るので、cargo の使わない依存の警告をここで防ぐ。
+#[cfg(all(
+    target_vendor = "apple",
+    not(feature = "backend-vulkan-portability"),
+    feature = "backend-vulkan"
+))]
+use ash as _;
+
 // Vulkan・CUDA は wasm32 では有効にしない（spec BUILD-23）。
+#[cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #[cfg(all(feature = "backend-vulkan", not(target_arch = "wasm32")))]
 #[allow(unsafe_code)]
 pub mod backend_vulkan;
@@ -118,7 +133,10 @@ pub mod backend_cuda;
     feature = "backend-metal",
     all(
         any(
-            feature = "backend-vulkan",
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
             feature = "backend-cuda",
             feature = "backend-gl"
         ),
@@ -136,7 +154,10 @@ mod object_label;
     feature = "backend-metal",
     all(
         any(
-            feature = "backend-vulkan",
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
             feature = "backend-cuda",
             feature = "backend-gl"
         ),
@@ -149,7 +170,10 @@ mod object_label;
         all(feature = "backend-metal", target_os = "macos"),
         all(
             any(
-                feature = "backend-vulkan",
+                all(
+                    feature = "backend-vulkan",
+                    any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+                ),
                 feature = "backend-cuda",
                 feature = "backend-gl"
             ),
@@ -169,7 +193,10 @@ mod binding_port_checks;
 #[cfg(all(
     any(
         all(feature = "backend-metal", target_os = "macos"),
-        feature = "backend-vulkan",
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
         feature = "backend-cuda",
         feature = "backend-gl"
     ),
@@ -182,7 +209,10 @@ mod resource_ledger;
     test,
     any(
         all(feature = "backend-metal", target_os = "macos"),
-        feature = "backend-vulkan",
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
         feature = "backend-cuda"
     ),
     not(target_arch = "wasm32")
@@ -238,7 +268,13 @@ pub mod backend_gl;
 
 // `Shared` の要求に同じ device を返すための部品（TASK-172・TASK-171 のポインタ）。
 #[cfg(all(
-    any(feature = "backend-vulkan", feature = "backend-cuda"),
+    any(
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
+        feature = "backend-cuda"
+    ),
     not(target_arch = "wasm32")
 ))]
 mod shared_device;
@@ -253,7 +289,13 @@ mod metal_cache_scratch;
 
 // パイプラインのキャッシュの入れ物を作れない背後実装が返す口（TASK-506 のポインタ）。
 #[cfg(all(
-    any(feature = "backend-vulkan", feature = "backend-cuda"),
+    any(
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
+        feature = "backend-cuda"
+    ),
     not(target_arch = "wasm32")
 ))]
 mod no_pipeline_cache;
@@ -264,7 +306,13 @@ mod no_pipeline_cache;
     any(
         all(feature = "backend-metal", any(target_os = "macos", test)),
         all(
-            any(feature = "backend-vulkan", feature = "backend-cuda"),
+            any(
+                all(
+                    feature = "backend-vulkan",
+                    any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+                ),
+                feature = "backend-cuda"
+            ),
             not(target_arch = "wasm32")
         )
     )
@@ -277,7 +325,13 @@ mod no_pipeline_shader_validation;
     any(
         feature = "backend-metal",
         all(
-            any(feature = "backend-vulkan", feature = "backend-cuda"),
+            any(
+                all(
+                    feature = "backend-vulkan",
+                    any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+                ),
+                feature = "backend-cuda"
+            ),
             not(target_arch = "wasm32")
         )
     )
@@ -287,7 +341,10 @@ mod no_pipeline_shader_validation;
     not(all(
         target_os = "macos",
         feature = "backend-metal",
-        feature = "backend-vulkan"
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        )
     )),
     allow(dead_code)
 )]
@@ -619,7 +676,10 @@ mod cuda_validation_layer_device_tests;
 // `dispatch_checked` の既定の本体が Vulkan の device の queue の上で `dispatch_ex` を呼ぶ回数を数える試験とその純粋な部品（TASK-449 のポインタ）。
 #[cfg(all(
     test,
-    feature = "backend-vulkan",
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
     feature = "native-blocking-wait",
     not(target_arch = "wasm32")
 ))]
