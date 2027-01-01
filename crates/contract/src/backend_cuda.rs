@@ -203,6 +203,10 @@ mod texture;
 mod transient_memory;
 #[cfg(test)]
 mod transient_memory_device_tests;
+mod unnumbered_work;
+// カーネルを積んだ後に失敗した投入と、後の読み戻しの順を確かめる device の要る試験（TASK-2070 のポインタ）。
+#[cfg(all(test, feature = "fault-injection"))]
+mod unnumbered_work_device_tests;
 
 use self::buffer_map::{BufferMaps, MapReads, cancelled_map};
 use self::buffer_map_ops::{MAP_ASYNC, cancelled_callback, is_mapping};
@@ -211,6 +215,7 @@ use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_
 use self::managed_memory::ManagedSlice;
 use self::ptx_entries::{EntryLookup, lookup_entry};
 use self::transient_memory::TransientPlaces;
+use self::unnumbered_work::{UnnumberedWork, follow as follow_unnumbered};
 use crate::placement_support::{
     ManagedMemory, ManagedParadigm, flag_of, managed_paradigm_of, unified_memory_query,
 };
@@ -1197,6 +1202,7 @@ fn open_device_with(
             in_flight: Mutex::new(Vec::new()),
             delivering: Mutex::new(Vec::new()),
             readback_stream: Mutex::new(None),
+            unnumbered_work: std::sync::atomic::AtomicBool::new(false),
             held: std::sync::atomic::AtomicUsize::new(0),
             retiring: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -3375,7 +3381,8 @@ impl<G> Submissions<G> {
 
     /// 表に残る最も新しい通し番号。呼ぶ前に `reclaim` しておく。
     ///
-    /// stream は 1 本で投入は積んだ順に終わるので、この番号の終わりはそれ以前の投入の終わりを含む。
+    /// 投入の仕事は、解決の書き込みのほかは device の stream 1 本に積み、積んだ順に終わるので、この番号の終わりは、それ以前の投入の
+    /// 解決の書き込みを除く仕事の終わりを含む。
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn newest_pending(&self) -> Option<u64> {
         self.pending.keys().next_back().copied()
@@ -3467,7 +3474,7 @@ impl<G> Submissions<G> {
     /// いても含める。全体を書いた `upload` が打ち消した番号は含めない。失敗の記録は `failed` で、この関数は新しい記録を
     /// 足さない。
     ///
-    /// stream は 1 本で投入は積んだ順に終わるが、後の番号の成功は先の番号の成功を意味しないので、1 件ずつ持つ。
+    /// 投入の仕事は、解決の書き込みのほかは device の stream 1 本に積み、積んだ順に終わるが、後の番号の成功は先の番号の成功を意味しないので、1 件ずつ持つ。
     fn read_waits(&self, uses: &InFlightUses, mapping: bool, len: u64) -> Vec<u64> {
         if !mapping && len == 0 {
             return Vec::new();
@@ -5992,6 +5999,8 @@ struct CudaDevice {
     delivering: Mutex<Vec<DeliveringRead>>,
     /// 配達の読み戻しの転送に使う stream。最初に要るときに 1 本だけ作り、以後は使い回す。作れなければ `None` のまま。
     readback_stream: Mutex<Option<Arc<CudaStream>>>,
+    /// 番号を持たずに終わった投入の仕事が、device の stream に残りうるか。バッファの表の錠の中で立て、下ろさない（`UnnumberedWork`）。
+    unnumbered_work: std::sync::atomic::AtomicBool,
     /// 解放を保留しているバッファの数。バッファの表の錠の中で書き、回収の点は錠を取らずに 0 かを読む。
     held: std::sync::atomic::AtomicUsize,
     /// `Buffers::retiring` の件数。錠を取らずに読む。
@@ -7332,6 +7341,8 @@ impl CudaDevice {
     ///
     /// `jobs` を記録の順に積み、通れば各バッファが使った投入にこの番号を足す。積む途中と event の記録の失敗は
     /// `BackendFailure`（sticky error は `DeviceLost`）で、番号を消費せず使った投入を変えない。完了は待たない。
+    /// 命令を積む段に入ってから失敗か panic で終わると、何も積まないうちの失敗（番号の枯渇・開始の event の記録の失敗など）でも
+    /// `unnumbered_work` を立て、後の配達の読み戻しを、残った仕事の後ろに並べる。
     /// グループの数をバッファから読む dispatch があれば、完了を待たないのは自分の投入だけで、その dispatch の手前までに
     /// stream に積んだ仕事の完了は、2 つの錠を持ったまま待つ。
     /// `fault-injection` のビルドで門を仕込んであれば、event の前に門を積む。グループの数をバッファから読む dispatch がある投入では、
@@ -7359,6 +7370,7 @@ impl CudaDevice {
         let mut resolves = Vec::new();
         #[cfg(feature = "fault-injection")]
         let gate_first = !indirect_dispatch::waits_for_groups(jobs);
+        let work = UnnumberedWork::watch(&self.unnumbered_work);
         let sequence = subs.issue(|| {
             #[cfg(feature = "fault-injection")]
             if gate_first {
@@ -7392,6 +7404,7 @@ impl CudaDevice {
             buffers.resolve_writes.insert(sequence, resolves);
             subs.host_writes_due.insert(sequence);
         }
+        work.numbered();
         Ok(SubmitToken::__backend_new(generation, sequence, self.id))
     }
 
@@ -7677,8 +7690,14 @@ impl CudaDevice {
         // 束縛のポインタには managed の確保（`Unified` の置き場）の番地も入る。投入の間の保留と device の `Drop` の条件は上と同じ。その解放は stream の順に
         // 積まれないので、`release_managed_block` が、表から外した後に同じ stream へ印を積み、`settle_retiring` が印の完了を確かめてから落とす。表の錠の中で
         // 積んだカーネルは、番号を持たずに終わった投入の分も印より前に並ぶ。印を積めないか完了を確かめられないときは、`release_managed_now` が stream の同期の
-        // 成功を確かめてから落とし、確かめられなければ解放しない。この device のバッファに触る命令は
-        // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。`offset` は記録の時点に確保の長さ以下と照らした。
+        // 成功を確かめてから落とし、確かめられなければ解放しない。カーネル・コピー・クリアと
+        // `upload`・`download_blocking` の転送は、device を作るときに作った stream 1 本だけに積むので、互いの順は stream の順で決まる。
+        // この device のバッファに触る命令を別の stream に積むのは、配達の読み戻し（`enqueue_transfer`）と問合せの解決の書き込み（`enqueue_resolve_chunk`）だけ。
+        // どちらかがまだ終わらないバッファに触る投入は、`issue_event` の読み戻しの印の照らしと `check_submission_resolves` が起動の前に断る。
+        // 逆の向き（カーネルの後の転送）では、読み戻しは、記録した投入の完了を待ってから積む。番号を持たずに終わった投入のカーネルには完了を待つ相手が
+        // 無いので、`issue_event` が `unnumbered_work` を立て、`enqueue_transfer` は転送の前に自分の stream を device の stream に続ける。
+        // 解決の書き込みは、解決を記録した投入の終了の event の完了を確かめてから積む。その event は、先に積んだカーネル（番号を持たずに終わった投入の分も）の
+        // 後ろに同じ stream で並ぶ。バッファの手放しは、読み戻しが領域の持ち分を持つ間と、解決の転送の終わりを確かめるまで保留する。`offset` は記録の時点に確保の長さ以下と照らした。
         // `Wgsl` から作ったパイプラインでは、`args` はポインタの並びの後に、同じ順・同じ数の束縛の長さが続き、最後に総数が 3 つ並ぶ。長さは記録の時点に
         // `check_dispatch_record` が表の確保の長さから `offset` を引いた値で、`dispatch_ex` の引数に長さは無い。表の 1 件は確保（一時資源では領域の中の場所）の長さを変えず、識別子は使い回さず、
         // 投入の時に識別子と世代が記録と同じであることを確かめたので、ポインタから長さの分はその確保か場所の中に収まる。
@@ -7693,7 +7712,7 @@ impl CudaDevice {
         // 一時資源の束縛は領域の中の場所を指す。場所は使った投入の完了を確かめ、0 で埋める仕事の完了も確かめた後にだけ次へ渡り、
         // 領域は中の場所が全部空きに戻った後にだけ `release_slice` に渡る。
         // グループの数をバッファから読む件では、直前に stream を同期して読むが、その間も錠を放さず context も変えないので、上の条件は変わらない。
-        // ポインタの解決で cudarc が記録した event は起動より前の点を指すが、命令は stream 1 本だけに積むので順は崩れない。
+        // ポインタの解決で cudarc が記録した event は起動より前の点を指すので、別の stream はこの event ではカーネルの終わりを待たない。順は上の断りと待ちで決まる。
         // 積む件は、記録の時点に `record_dispatch`（dispatch を記録する口はどれも通る）がパイプラインの印の要求の列を
         // この device の能力の問合せに当て直して通したものだけである。
         let launched = unsafe {
@@ -8980,7 +8999,8 @@ impl CudaDevice {
     /// 登録した読み戻しを駆動の点で配達するときだけ使う。待つ投入の完了は確かめ済みで、そのバッファを触る後続の投入は印で
     /// 拒まれているので、device の stream に積まれた別のバッファの未完了の仕事を待たずに読める。ただし一時資源
     /// （`BufferMemory::Placed`）は同じ領域の一時資源と順序の印を共有するので、同じ領域の別の一時資源へ先に積んだ書き込みを
-    /// GPU の上で待つことがある。stream・領域・転送・印のどれかが失敗したらその失敗を返す。積んだ転送がある場合、固定した
+    /// GPU の上で待つことがある。番号を持たずに終わった投入があった device では、転送を device の stream の今の先頭に続けるので、
+    /// 先に積まれた仕事の全部を GPU の上で待つ。stream・続ける呼び出し・領域・転送・印のどれかが失敗したらその失敗を返す。積んだ転送がある場合、固定した
     /// 領域は転送の終わりを確かめられたときだけ解放される（`SettledOnDrop`）。
     fn enqueue_transfer(
         &self,
@@ -8992,6 +9012,12 @@ impl CudaDevice {
         let settled = std::cell::Cell::new(true);
         let result = guard_memory_panic("memcpy_dtoh", || {
             let stream = self.readback_stream()?;
+            // 続けられなければ、転送を積まずに失敗を返す。
+            follow_unnumbered(&self.unnumbered_work, || {
+                self.driver_result("join_stream", stream.join(&self.stream), |e| {
+                    backend_failure("join_stream", e)
+                })
+            })?;
             // SAFETY: `alloc_pinned_with_flags` の条件は「確保した領域が未初期化」だけ（flags は 0 で、型は `u8`）。
             // 未初期化のまま読む経路は無い。読む口は `collect_transfer` の `as_slice` だけで、呼ぶのは `classify_event` が、
             // 転送の後の記録に成功した完了の印の完了を返した後に限る。終わりの確かめ（`transfer_ended`）は領域に触らない。

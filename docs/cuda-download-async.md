@@ -65,6 +65,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 待つ投入が全部終端し、1 つでも失敗（`Failed`） | 読まず、成功の値を渡さず、`BackendFailure { op: "download_async", .. }` を 1 回。device はロストへ移らない。資源は解放しない | `a_wait_whose_sequence_failed_is_due_failed`・`a_read_back_fails_when_an_earlier_use_fails_and_the_later_one_succeeds`・`a_failed_writer_gives_a_backend_failure_and_not_the_bytes`・`a_failed_earlier_writer_fails_the_read_back_after_a_later_one_succeeds` |
 | 登録の後にロスト（登録の世代が古い） | `DeviceLost { generation }` を 1 回。ロストの確かめを先に行う | `a_wait_of_an_older_generation_is_due_lost`・`taking_stale_removes_only_older_generations`・`a_waiting_download_async_gets_device_lost_once_after_a_loss`・`a_simulated_loss_hands_device_lost_to_a_waiting_read_back_once` |
 
+- 命令を積む段に入ってから失敗した投入（番号を払い出さない。カーネルが走り続けることがある）があった device では、読み戻しの転送を積む前に、その
+  stream を device の stream の今の先頭に続ける（`backend_cuda/unnumbered_work.rs` の `UnnumberedWork`・`follow`。TASK-2070 のポインタ）。
+  何も積まないうちの失敗（番号の枯渇・開始の event の記録の失敗など）も、積んだかを区別せずにこれに当たる。
+  呼び出しは待たない。GPU の上では、先に積まれた別のバッファの投入の終わりも待つ。この扱いは、その device の間は続く。続けられなければ
+  転送を積まず、`BackendFailure { op: "join_stream", .. }` を渡す。
 - 利用者が基盤のどの呼び出しも行わない間は、callback は呼ばれない。同じ device の複数の callback の順は決めない。
 - callback が panic しても残りを呼び切り、最初の panic は呼び切った後に再送出する（`run_readbacks`）。
 - 積んだ転送の終わりを確かめられないときは、固定した host の領域・領域の写し・バッファの印のどれも落とさずに手放す。
@@ -142,6 +147,10 @@ module `tests` の関連分。
 | `settled_on_drop_into_inner_leaves_the_decision_to_the_caller` | 中身を取り出した後の判断は呼ぶ側に残る |
 | `readback_marks_count_nested_readers_and_clear_on_drop` | 同じ識別子の印の数を数え、`Drop` で外す |
 | `readback_marks_report_only_marked_ids` | `first_marked` は印のある識別子だけを返す |
+| `every_way_a_submission_ends_without_a_number_leaves_the_mark` | 投入が開始・積み込み・終了・使いの記録のどこで失敗・panic しても、番号の無い仕事の印が立つ |
+| `a_numbered_submission_neither_leaves_nor_clears_the_mark` | 番号を払い出した投入は、その印を立てず、下ろさない |
+| `a_transfer_follows_only_when_marked_and_stops_if_it_cannot` | 印があるときだけ続ける呼び出しを 1 回行い、その失敗を返す |
+| `tests/backend_cuda_work_order_source.rs` の 3 本 | 見張りを積み込みより前に作り、使いを記録した後に外すこと、続ける呼び出しが転送より前にあること、印を下ろす所が無いこと（ソースの字句） |
 
 ### device の要る単体試験
 
@@ -161,6 +170,9 @@ module `tests` の関連分。
 | 同上 | `a_failed_earlier_writer_fails_the_read_back_after_a_later_one_succeeds` | 先の書き手だけの失敗で、後の書き手が成功しても `BackendFailure` |
 | 同上 | `reads_after_a_failed_last_use_fail_until_a_later_use_succeeds` | 最後に使った投入の失敗の後は、一部だけの `upload` の後でも 3 つの読み出しが `BackendFailure`、全体の `upload` の後は読め、後の投入の成功でも読める |
 | 同上 | `download_blocking_fails_after_an_earlier_use_failed_and_a_later_one_succeeded` | 先の投入の待ちの失敗の後、後の投入が成功しても `download_blocking` は `BackendFailure`、ロストへ移らない |
+| `unnumbered_work_device_tests`（`fault-injection`） | `a_read_back_sees_a_kernel_whose_submission_failed_at_the_end_event` | 終了の event の記録が失敗した投入のカーネルの語が、後の `download_async`・`map_async` に見える |
+| 同上 | `a_read_back_sees_a_kernel_whose_launch_reported_a_failure` | 起動が失敗を返した投入の、積まれていたカーネルの語が、後の `download_async`・`map_async` に見える |
+| 同上 | `a_read_back_that_cannot_follow_a_failed_submission_fails` | 続ける呼び出しが失敗すると、callback が `op` が `join_stream` の `BackendFailure` を 1 回受ける |
 
 ### 結合試験
 
