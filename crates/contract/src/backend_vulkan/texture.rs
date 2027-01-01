@@ -397,7 +397,7 @@ impl std::fmt::Debug for ViewSpec {
 /// 解決済みの view の値から image view の内容を決める純粋関数（TASK-401）。下位の API を呼ばない。
 ///
 /// `source` と `format` はテクスチャを作ったときの記述子と `VkFormat`、`view` は同じ記述子から解決した値。
-/// 次は `Unsupported`: 標本化・storage・描画先のどの用途も持たないテクスチャ、写さない次元とサンプル数の組
+/// 次は `Unsupported`: 写せない用途を持つか標本化・storage・描画先のどの用途も持たないテクスチャ、写さない次元とサンプル数の組
 /// （`Cube`・`CubeArray`・4 サンプルの `D2Array` を含む）、元と違う形式、平面の面。
 #[cfg_attr(not(test), allow(dead_code))]
 fn plan_view(
