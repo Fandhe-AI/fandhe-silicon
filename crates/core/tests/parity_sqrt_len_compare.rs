@@ -78,6 +78,21 @@ fn unusable_abs_sum_fails_closed() {
     }
 }
 
+// 係数が 1 を超える長さは、usize が 64 ビットのときだけ作れる。
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn overflowed_bound_fails_closed() {
+    assert!(sqrt_len_coefficient(usize::MAX) > 1.0);
+    for actual in [1.0, 2.0] {
+        let r = one(1.0, actual, f64::MAX, usize::MAX);
+        assert_eq!(
+            (r.exceeded(), r.max_ratio()),
+            (1, f64::INFINITY),
+            "{actual}"
+        );
+    }
+}
+
 #[test]
 fn non_finite_values_are_decided_before_the_bound() {
     let same = [

@@ -86,7 +86,7 @@
 | ------------ | -------- | ------ |
 | `sqrt_len_coefficient` | 長さ K の係数 `8√K·2^-24` | `coefficient_is_8_times_sqrt_k_times_2_pow_minus_24` |
 | `compare_sqrt_len_abs_sum` の境目 | `\|f64(実測) − 参照\| ≤ 係数 × Σ\|a\|\|b\|` で一致（等しければ一致）。係数は K だけで決まる。K か Σ が 0 なら参照と同じ値だけが一致 | `bound_includes_the_edge_and_rejects_the_next_f64`、`zero_length_or_zero_abs_sum_allows_only_the_exact_value` |
-| 有限でない値 | 境目より先に決める。NaN どうしと同じ符号の無限大は一致、それ以外は食い違い。Σ が有限でない・負の要素は、先に決まらなければ外れ | `non_finite_values_are_decided_before_the_bound`、`unusable_abs_sum_fails_closed` |
+| 有限でない値 | 境目より先に決める。NaN どうしと同じ符号の無限大は一致、それ以外は食い違い。Σ が有限でない・負の要素と、許容の積が溢れる要素は、先に決まらなければ外れ | `non_finite_values_are_decided_before_the_bound`、`unusable_abs_sum_fails_closed`、`overflowed_bound_fails_closed` |
 | `SqrtLenComparison` | 外れの数・食い違いの数・差を許容で割った値の最大とその添字を分けて返す | `counts_and_the_largest_ratio_position_are_separate` |
 | 入力検査 | 長さの違いはエラー。長さ 0 はエラー | `lengths_are_checked_before_elements` |
 | 同じ符号の長い入力 | 昇順に正しく足した f32 の和でも許容を超える例がある | `f32_sum_of_a_long_same_sign_input_can_exceed_the_bound` |

@@ -165,7 +165,8 @@ impl SqrtLenComparison {
 /// f32 の出力を、f64 の参照と `|f64(実測) − 参照| ≤ 8√k·2^-24 × Σ|a||b|` で要素ごとに比べる。
 ///
 /// - 境目は含む（等しければ一致）。有限でない値と零は [`judge_order_f64_reference`] の順で先に決める。
-/// - `k` は詰め物の前の長さ。`abs_sums` が有限でない・負の要素は、前段で決まらなければ外れにする。
+/// - `k` は詰め物の前の長さ。`abs_sums` が有限でない・負の要素と、許容の積が溢れる要素は、前段で
+///   決まらなければ外れにする。
 /// - エラー: 長さの違いは `LengthMismatch`（`actual` の側、`abs_sums` の側の順）、長さ 0 は
 ///   `EmptyInput`。確保はしない。
 /// - 同じ符号の項が長く続く入力には使わない（モジュールの説明）。
@@ -204,8 +205,9 @@ pub fn compare_sqrt_len_abs_sum(
             OrderVerdict::Numeric => {}
         }
         let error = (f64::from(a) - r).abs();
-        let usable = s.is_finite() && s >= 0.0;
         let bound = coefficient * s;
+        // 積が溢れて +Inf になった許容は、どの差も通してしまうので使わない。
+        let usable = s >= 0.0 && bound.is_finite();
         let within = usable && error <= bound;
         if !within {
             result.exceeded += 1;
