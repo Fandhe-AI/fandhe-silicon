@@ -77,6 +77,25 @@ worktree のルートで実行する。
 - member は 4 つになった（`crates/mps` が増えた）。`crates/mps`（package `baseline-wgpu-mps`）は `crates/core`（feature `test-support`）へ path で依存する lib crate で、所在は [baseline-mps-arm](baseline-mps-arm.md)
 - 確かめ方: `make baseline-verify`（記録の所在: TASK-1011）
 
+## 描画の参照の腕（TASK-164）
+
+`crates/gemm-arm` に、行列積の腕とは別に、描画の参照の画像を wgpu で作る経路を置く（crate の名前は行列積の腕のままで、中身はこの 2 つ）。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 置き場 | `baseline-wgpu/crates/gemm-arm/src/scene.rs`・`src/shaders/scene.wgsl`・`src/bin/scene-reference.rs`、試験は `tests/scene.rs` |
+| 入力 | 製品の `crates/core` の `parity::draw_inputs`（頂点と行列のバイト列・描画先の大きさ・消去の値）。依存の行は変えていない |
+| 描画 | `Rgba8Unorm` の描画先へ、三角形の並びを裏面を捨てずに描く。深度つき（`Depth32Float`・`Less`・書き込みあり）と深度なしの 2 枚 |
+| 出力 | 引数のディレクトリに `depth.rgba`・`no-depth.rgba`（行優先・詰め物なし）と、使った入力の `vertices.bin`・`matrix.bin`。4 つのどれかが既にあれば何も書かずに失敗する |
+| 背後実装 | Metal。`--vulkan` は Metal の無い環境で経路が動くことを確かめるための指定で、Metal の描画の確かめにはならない |
+
+```bash
+cargo run --locked --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm --bin scene-reference -- <既にあるディレクトリ>
+cargo test --locked --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm --test scene
+```
+
+2 枚を描く試験は device が要るので `#[ignore]` 付きで、`make baseline-verify` では流れない。
+
 ## 関連
 
 [workspace-boundary](workspace-boundary.md)・[wgpu-baseline-record](wgpu-baseline-record.md)・[measurement-record](measurement-record.md)・[poc-carry-over](../.claude/rules/poc-carry-over.md)・[dependency-policy](../.claude/rules/dependency-policy.md)
