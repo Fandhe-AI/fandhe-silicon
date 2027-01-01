@@ -46,14 +46,14 @@ base は `e7abb1f7`。コードと公開テストが示す事実だけを置く�
 | ---- | ---- | ---- |
 | ソース | `backend_cuda/native_kernels.cu` を `include_str!` で `NATIVE_KERNELS_CU` に持つ。入口名は `kernel_entry` が返す | `entry_names_cover_both_routes`・`cuda_source_declares_the_native_entries_without_headers` |
 | feature | `native_run`・`native_pipeline`・`NativeKernelOps::run` は `native-blocking-wait` のビルドにある | — |
-| 作成 | `native_pipeline` が `PipelineInput::CudaC` と `PipelineOrigin::Bundled` を `create_pipeline_requiring` に渡し、（操作, 経路）ごとに `native_pipelines` の表に 1 つ持つ | — |
+| 作成 | `native_pipeline` が `PipelineInput::CudaC` と `PipelineOrigin::Bundled` を `create_pipeline_requiring` に渡し、（操作, 経路）ごとに `native_pipelines` の表に 1 つ持つ | `native_kernel_device_tests::pipelines_record_where_they_came_from`（`#[ignore]`、CUDA の device が要る） |
 | 起動の分け方 | `native_launch_plan` は 1 block 256 thread で、block 数が `max_dispatch_dims[0]` を超えれば分ける。定数は `native_params_bytes` の 32 バイト | `launch_plans_cover_each_stage_without_gaps`・`launch_plans_split_by_the_block_limit_without_gaps`・`params_bytes_follow_the_declared_layout` |
 | 照らす順 | `precheck_native_run` は、ロスト、要求の値、別の device のバッファ、走らせられない経路の順 | `precheck_orders_lost_values_foreign_buffers_then_capability` |
-| 記録と投入 | `NativeKernelOps::run` は、照らしとパイプラインの用意の後に `CommandQueue::dispatch_ex` で積み、`submit` を 1 回呼んで `wait_blocking` で待つ（[cuda-dispatch-record](cuda-dispatch-record.md)） | — |
+| 記録と投入 | `NativeKernelOps::run` は、照らしとパイプラインの用意の後に `CommandQueue::dispatch_ex` で積み、`submit` を 1 回呼んで `wait_blocking` で待つ（[cuda-dispatch-record](cuda-dispatch-record.md)） | `both_routes_match_the_cpu_reference_values`・`native_route_changes_the_output_range_and_writes_the_marker`（どちらも `#[ignore]`、CUDA の device が要る） |
 | 添字 | 要素ごとのアクセスは `i < p.n`（atomic の加算の 0 化は `i < p.m`）の条件の中にある。総和は `n` 以上の添字の値を 0 とし、block ごとに `out[g]` を書く | — |
 | 16 bit の変換 | CUDA C の `fandhe_native_bits16_to_f32`・`fandhe_native_f32_to_bits16`（整数の演算）。試験が照らすのは同じ手順の Rust の写し | `emulated_f16_to_f32_matches_the_exact_value_for_every_bit_pattern`・`emulated_f32_to_f16_matches_the_exact_rounding_on_boundaries_and_samples` |
 | 積和をまとめない指定 | `CudaCOptions::with_fmad(false)` を `PipelineInput::CudaCWithOptions` で渡すと、`backend_cuda/nvrtc_options.rs` の `nvrtc_options` が `--fmad=false` を足す（[cuda-cudac-options](cuda-cudac-options.md)）。`native_pipeline` は `CudaC` を渡すので、この指定を使わない | `fmad_true_adds_nothing_and_false_adds_one` |
-| 投入の門 | `DISPATCH_EXECUTION_ENABLED` は `cfg!(test)`、`PRODUCT_RUNNABLE_ORIGINS` は空。製品のビルドでは dispatch の記録を含む `submit` が `Unsupported` | `the_product_list_is_empty_and_refuses_every_origin`・`only_listed_origins_pass_and_one_refused_pipeline_refuses_all` |
+| 投入の門 | `DISPATCH_EXECUTION_ENABLED` は `cfg!(test)`、`PRODUCT_RUNNABLE_ORIGINS` は空。製品のビルドでは dispatch の記録を含む `submit` が `Unsupported` | `the_product_list_is_empty_and_refuses_every_origin`・`only_listed_origins_pass_and_one_refused_pipeline_refuses_all`・`gate_rejects_lists_with_a_dispatch_only_when_closed` |
 
 ## 確かめ方
 
@@ -68,4 +68,5 @@ cargo test -p fandhe-silicon-core --lib shape_check
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib native_kernel_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib nvrtc_options
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib pipeline_origin_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib gate_rejects_lists_with_a_dispatch_only_when_closed
 ```
