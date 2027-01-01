@@ -381,6 +381,15 @@ mod dispatch_flow;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_flow_device_tests;
 
+// 描画の出力を参照の画像と照らす device の要る試験とその純粋な部品（TASK-164 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "graphics",
+    feature = "test-support"
+))]
+mod metal_scene_device_tests;
+
 // `dispatch_ex` を含む投入で `gpu_timing` を確かめる device の要る試験（TASK-596 のポインタ）。
 #[cfg(all(
     test,
