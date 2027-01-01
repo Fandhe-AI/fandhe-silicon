@@ -24,8 +24,8 @@ use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::scoped_device::{__backend_scoped, __backend_unscoped};
 
 use scoped_device::{
-    CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, failable, others, port_failable, port_others,
-    timed,
+    CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, complex_codes, failable, others,
+    port_failable, port_others, timed,
 };
 
 /// 全操作の件数。feature で増える method を足す。
@@ -915,14 +915,16 @@ fn port_complex_values(device: &dyn Device, args: &std::rc::Rc<std::cell::RefCel
         .unwrap()
         .record_complex(
             &mut CommandEncoder::__backend_new(1, None),
-            ComplexOp::Add,
-            ComplexPrecision::F32,
+            ComplexOp::Div,
+            ComplexPrecision::Bf16,
             2,
             &[at(&a, 8), at(&b, 16)],
             at(&out, 24),
         )
         .unwrap();
-    assert_eq!(*args.borrow(), [2, 31, 8, 32, 16, 33, 24]);
+    let mut expected = complex_codes(ComplexOp::Div, ComplexPrecision::Bf16).to_vec();
+    expected.extend([2, 31, 8, 32, 16, 33, 24]);
+    assert_eq!(*args.borrow(), expected);
 }
 
 /// ports を持たない操作（メモリ・投入）の件数。

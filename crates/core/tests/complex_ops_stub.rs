@@ -36,6 +36,8 @@ fn arguments_are_checked_and_nothing_is_computed() {
         .allocate(16, BufferUsage::STORAGE)
         .expect("allocate");
     let mut encoder = device.queue().create_encoder();
+    // `Debug` の表示は、記録した件数 `recorded` を含む。
+    let before = format!("{encoder:?}");
     let mut record = |elements| {
         device.complex().expect("port").record_complex(
             &mut encoder,
@@ -65,6 +67,7 @@ fn arguments_are_checked_and_nothing_is_computed() {
             backend: BackendKind::Vulkan,
         })
     );
-    // 断った後の記録先は、そのまま投入できる。
+    // 断った呼び出しは記録先に何も足さず、そのまま投入できる。
+    assert_eq!(format!("{encoder:?}"), before);
     assert!(device.queue().submit(encoder, &[]).is_ok());
 }

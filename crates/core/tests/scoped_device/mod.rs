@@ -1939,18 +1939,48 @@ fn null_fd() -> std::os::fd::OwnedFd {
     std::fs::File::open("/dev/null").expect("open").into()
 }
 
+/// `Counted::record_complex` が `args` の先頭に積む、演算と精度の番号。
+pub fn complex_codes(op: ComplexOp, precision: ComplexPrecision) -> [u64; 2] {
+    use ComplexOp as O;
+    use ComplexPrecision as P;
+    const OPS: [O; 14] = [
+        O::Read,
+        O::Write,
+        O::Real,
+        O::Imag,
+        O::FromParts,
+        O::Eq,
+        O::Ne,
+        O::Add,
+        O::Sub,
+        O::Mul,
+        O::Div,
+        O::Neg,
+        O::Conj,
+        O::Abs,
+    ];
+    const PRECISIONS: [P; 4] = [P::F16, P::Bf16, P::F32, P::F64];
+    let op = OPS.iter().position(|o| *o == op).expect("listed operation");
+    let precision = PRECISIONS
+        .iter()
+        .position(|p| *p == precision)
+        .expect("listed precision");
+    [op as u64, precision as u64]
+}
+
 impl ComplexOps for Counted {
     fn record_complex(
         &self,
         _: &mut CommandEncoder,
-        _: ComplexOp,
-        _: ComplexPrecision,
+        op: ComplexOp,
+        precision: ComplexPrecision,
         elements: u64,
         inputs: &[ComplexBuffer<'_>],
         output: ComplexBuffer<'_>,
     ) -> Result<(), ContractError> {
         self.op("record_complex");
         let mut args = self.args.borrow_mut();
+        args.extend(complex_codes(op, precision));
         args.push(elements);
         for operand in inputs.iter().chain([&output]) {
             args.extend([operand.buffer.__backend_id(), operand.offset]);
