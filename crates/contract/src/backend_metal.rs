@@ -36516,6 +36516,16 @@ mod imp {
     #[cfg(feature = "hot-reload")]
     mod pipeline_replace;
 
+    // 差し替えた中身を投入する、device の要る試験（TASK-1772 のポインタ）。
+    #[cfg(all(
+        test,
+        feature = "hot-reload",
+        feature = "fault-injection",
+        feature = "native-blocking-wait",
+        feature = "test-support"
+    ))]
+    mod pipeline_replace_device_tests;
+
     // 指定したパイプラインにだけ検証を効かせる作成（TASK-1570 のポインタ）。
     #[cfg(feature = "shader-validation")]
     mod pipeline_validation;
