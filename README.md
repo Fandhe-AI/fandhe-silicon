@@ -209,7 +209,8 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/validation-intake.md` | 検証レイヤーの不正の受け口と失敗の種類の入口（TASK-554）の所在と、本リポの現状の事実・現状の形・段の表・確かめ方 |
 | `docs/validation-layer.md` | device を包む検証の層の型と feature `api-validation` の所在と、本リポの現状の事実・試験・確かめ方（TASK-1563） |
 | `docs/pipeline-shader-validation.md` | パイプラインごとのシェーダーの検証の指定の所在・口と値・鍵・背後実装ごとの返し・報告のあった投入の返し・試験・確かめ方・完了の条件の確かめ（6/6）（TASK-1570）・種類ごとの報告を調べる試験（TASK-1571） |
-| `docs/pipeline-replace.md` | 作成済みのパイプラインの中身の差し替えの所在・口と鍵・背後実装の返し・包む型・Metal・Vulkan・CUDA の差し替えの順・成果物の台帳・試験・確かめ方（TASK-1771・TASK-1772・TASK-1773・TASK-1774） |
+| `docs/pipeline-replace.md` | 作成済みのパイプラインの中身の差し替えの所在・口と鍵・背後実装の返し・包む型・Metal・Vulkan・CUDA の差し替えの順・成果物の台帳（TASK-1771・TASK-1772・TASK-1773・TASK-1774） |
+| `docs/pipeline-replace-tests.md` | 作成済みのパイプラインの中身の差し替えの試験・確かめ方（TASK-1771・TASK-1772・TASK-1773・TASK-1774） |
 | `docs/pipeline-shader-validation-cost.md` | シェーダーの検証の有無で GPU の時間とパイプラインを作る時間を測る試験と、結果を記録にして比べる道具の所在・測る組・守り・出力・記録・比べ・確かめ方（TASK-1571） |
 | `docs/cuda-machine-code-record.md` | CUDA の機械語の記録を作る道具の所在・作り方のファイル・流し方・記録の欄・止める条件・結び付けと比べ・数の読み方（TASK-2972） |
 | `docs/device-lost-notify.md` | ロストの通知先の関数の型を native と wasm32 で確かめる試験（TASK-138）の所在と、本リポの現状の事実・確かめ方 |
@@ -282,7 +283,8 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/pipeline-input-kinds.md` | パイプライン生成の入力の種類の型・受け付ける種類の集合・背後実装ごとの表・関門・device の問合せ（TASK-1706）の所在と、表の値・関門の返し・確かめ方・完了の条件の確かめ（4/4） |
 | `docs/shader-runtime-checks.md` | 実行時の検査の指定と選択つきの WGSL の入力（TASK-1684）の所在と、本リポの現状の事実・型と作成の答え（1/2）・完了の条件の確かめ（2/2） |
 | `docs/pipeline-build-job.md` | パイプラインの作成の仕事・取り消しの口・結果の型（TASK-1708）の所在と、`run` の順・確かめ方・完了の条件の確かめ |
-| `docs/dispatch-operand-check.md` | 引数の宣言の C4〜C8 を判定する純粋関数（TASK-421・TASK-423）の所在・現状の振る舞い・対応するテスト・確かめ方・完了の条件の確かめ（4/4）・現状と前提の確認（1/4）・C4 の容量不明・offset の試験（2/4）・alignment 0 の C5 の試験（3/4）・完了の条件の確かめ（4/4）（TASK-425）・C7 の実装（1/2）・統合テストと完了の条件の確かめ（2/2）（TASK-2952）・定数の C7 の試験（1/2）・完了の条件の確かめ（2/2）（TASK-424） |
+| `docs/dispatch-operand-check.md` | 引数の宣言の C4〜C8 を判定する純粋関数（TASK-421・TASK-423）の所在・現状の振る舞い・対応するテスト・確かめ方・完了の条件の確かめ（4/4）・現状と前提の確認（1/4）・C4 の容量不明・offset の試験（2/4）・alignment 0 の C5 の試験（3/4）・完了の条件の確かめ（4/4）（TASK-425） |
+| `docs/dispatch-operand-check-c7.md` | 引数の宣言の C7 の記録と契約のエラー型への置き換え。C7 の実装（1/2）・統合テストと完了の条件の確かめ（2/2）（TASK-2952）・定数の C7 の試験（1/2）・完了の条件の確かめ（2/2）（TASK-424）・契約のエラー型への置き換え（1/2）・完了の条件の確かめ（2/2）（TASK-2951）・C7 の定数の文言と alignment の値の試験（TASK-476） |
 | `docs/declared-operand-check.md` | 引数の宣言の C1・C3 を判定する純粋関数（TASK-420）の所在・現状の振る舞い（1/4）・C1 の件数の試験（2/4）・C3 の次元数の試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/operand-check-composition.md` | 引数の宣言の C1・C3 と C4〜C8 を続けて判定する純粋関数（TASK-426）の所在・所在と現状の振る舞い（1/6）・直接の呼び出しの試験（2/6）・検査が通る 6 通りの入力の試験（3/6）・同じ slot の宣言が複数あるときの C4（4/6）・複数の違反の順と重複した宣言の試験（5/6）・完了の条件の確かめ（6/6）・C8 の中の順と、束縛と定数の C7 が同時の入力の試験（TASK-478） |
 | `docs/compute-operand-check-record.md` | 引数の宣言の C1〜C8 の外の crate からの試験と入力の対応（TASK-771）の所在・入力と試験の対応（4/6）・完了の条件の確かめ（6/6） |
