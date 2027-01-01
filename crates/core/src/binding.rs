@@ -10,7 +10,8 @@ use core::num::{NonZeroU32, NonZeroU64};
 use core::ops::{BitOr, BitOrAssign};
 
 use crate::memory::BufferHandle;
-use crate::texture::{StorageTextureAccess, TextureViewDimension};
+use crate::sampler::SamplerHandle;
+use crate::texture::{StorageTextureAccess, TextureView, TextureViewDimension};
 use crate::texture_format::TextureFormat;
 
 mod ops;
@@ -45,6 +46,9 @@ pub use bind_group_check::{
     BufferBindingLimits, ResolvedBufferBinding, STORAGE_BINDING_SIZE_ALIGNMENT,
     validate_bind_group_buffers, validate_bind_group_entries,
 };
+
+mod resource_check;
+pub use resource_check::{BindGroupFacts, BoundTextureView, validate_bind_group_resources};
 
 mod layout_limits_check;
 pub use layout_limits_check::{
@@ -677,12 +681,74 @@ impl PipelineLayout {
 
 // ---- 束縛の組 ----
 
-/// 束縛の資源。変種は `Buffer` だけ。
+/// 束縛の資源。変種は単体のバッファ・サンプラー・テクスチャの view。どれも借用で持つ。
+///
+/// 束縛の組を使う間は、サンプラーを手放せない。
+///
+/// ```compile_fail,E0505
+/// use fandhe_silicon_core::binding::*;
+/// use fandhe_silicon_core::sampler::SamplerHandle;
+/// let layout = BindGroupLayout::__backend_new(7, &BindGroupLayoutDescriptor::new(&[]));
+/// let sampler = SamplerHandle::__backend_new(0, 1, 7);
+/// let entries = [BindGroupEntry::new(0, BindingResource::Sampler(&sampler))];
+/// let group = BindGroup::__backend_new(7, &layout, &entries);
+/// drop(sampler);
+/// assert_eq!(group.entries().len(), 1);
+/// ```
+///
+/// ```
+/// use fandhe_silicon_core::binding::*;
+/// use fandhe_silicon_core::sampler::SamplerHandle;
+/// let layout = BindGroupLayout::__backend_new(7, &BindGroupLayoutDescriptor::new(&[]));
+/// let sampler = SamplerHandle::__backend_new(0, 1, 7);
+/// let entries = [BindGroupEntry::new(0, BindingResource::Sampler(&sampler))];
+/// let group = BindGroup::__backend_new(7, &layout, &entries);
+/// assert_eq!(group.entries().len(), 1);
+/// drop(sampler);
+/// ```
+///
+/// テクスチャの view も同じ。
+///
+/// ```compile_fail,E0505
+/// use fandhe_silicon_core::binding::*;
+/// use fandhe_silicon_core::texture::*;
+/// use fandhe_silicon_core::texture_format::TextureFormat;
+/// # let size = TextureExtent { width: 8, height: 8, depth_or_array_layers: 1 };
+/// # let desc = TextureDescriptor::new(
+/// #     TextureDimension::D2, size, TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING);
+/// let texture = TextureHandle::__backend_new(0, 1, 7, &desc);
+/// let layout = BindGroupLayout::__backend_new(7, &BindGroupLayoutDescriptor::new(&[]));
+/// let view = TextureView::__backend_new(&texture, 0, 2, 7);
+/// let entries = [BindGroupEntry::new(0, BindingResource::TextureView(&view))];
+/// let group = BindGroup::__backend_new(7, &layout, &entries);
+/// drop(view);
+/// assert_eq!(group.entries().len(), 1);
+/// ```
+///
+/// ```
+/// use fandhe_silicon_core::binding::*;
+/// use fandhe_silicon_core::texture::*;
+/// use fandhe_silicon_core::texture_format::TextureFormat;
+/// # let size = TextureExtent { width: 8, height: 8, depth_or_array_layers: 1 };
+/// # let desc = TextureDescriptor::new(
+/// #     TextureDimension::D2, size, TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING);
+/// let texture = TextureHandle::__backend_new(0, 1, 7, &desc);
+/// let layout = BindGroupLayout::__backend_new(7, &BindGroupLayoutDescriptor::new(&[]));
+/// let view = TextureView::__backend_new(&texture, 0, 2, 7);
+/// let entries = [BindGroupEntry::new(0, BindingResource::TextureView(&view))];
+/// let group = BindGroup::__backend_new(7, &layout, &entries);
+/// assert_eq!(group.entries().len(), 1);
+/// drop(view);
+/// ```
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum BindingResource<'a> {
     /// 単体のバッファの束縛。
     Buffer(BufferBinding<'a>),
+    /// 単体のサンプラーの束縛。
+    Sampler(&'a SamplerHandle),
+    /// 単体のテクスチャの view の束縛。
+    TextureView(&'a TextureView<'a>),
 }
 
 /// バッファの束縛。`size` が `None` なら `offset` から末尾まで。大きさ 0 は型で表せない。
