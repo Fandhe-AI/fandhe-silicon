@@ -119,6 +119,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - `CpuVisible` の確保には `CU_MEMHOSTALLOC_DEVICEMAP` を付け、カーネルと転送には `cuMemHostGetDevicePointer_v2` で取った番地を渡す
 - `CpuVisible` の確保も使用量の上限に数える。`memory_report` の heap には足さない
 - ページロックしたメモリの総量には、専用の上限も既定の上限も無い。1 回の確保は `max_buffer_bytes()` までで、総量を止めるのは `set_memory_limit` の上限（ほかのバッファと合わせて数える）だけ。device を作ったときは上限なしなので、設定しなければ、下位の確保が失敗するまで確保できる
+- 台帳から外れた後も、下位のメモリが残ることがある。落とすときに別のスレッドが context に失敗を記録すると、下位の解放が失敗しうる。確保の途中の 0 埋めの後に GPU の仕事の終わりを確かめられなかった確保は、台帳に載せずに手放す。どちらも使用量の上限には数えない
+- `cuMemHostAlloc` は、device の属性 `CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES` が真の環境では、メモリを固定しないことがある。固定されたかは調べない
 
 `prefetch_buffer`・`advise_buffer`（`backend_cuda/managed_memory.rs`）:
 
