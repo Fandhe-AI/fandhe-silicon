@@ -191,7 +191,7 @@ mod indirect_dispatch_device_tests;
 // `CudaCWithOptions` の定義の違いが PTX とキャッシュキーに反映されることを確かめる device の要る試験（TASK-1679 のポインタ）。
 #[cfg(test)]
 mod cudac_defines_device_tests;
-// 記録を終えた記録先を後で別のスレッドから投入する試験（TASK-628 のポインタ）。
+// 記録を終えた記録先を後で別のスレッドから投入する試験と、投入の直後に対応付けを求める試験（TASK-628 のポインタ）。
 #[cfg(all(test, feature = "native-blocking-wait"))]
 mod encoder_handoff_device_tests;
 mod nvrtc_options;

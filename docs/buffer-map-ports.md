@@ -114,6 +114,7 @@ TASK-2959。private spec の本文は写さない（[spec-confidentiality](../.c
 | `crates/contract/src/backend_cuda/buffer_map_ops.rs` の単体試験 | 取り消した待ちのコールバックに届く値が `map_async` の名前で、ロストはそのまま届くこと、巻き戻しの途中ではそのコールバックの panic が外へ出ないこと（device は開かない） |
 | `crates/contract/src/backend_metal/imp/buffer_map_device_tests.rs` | Metal の上の節の動き（Metal の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_cuda/buffer_map_device_tests.rs` | CUDA の上の節の動き（CUDA の device が要る。`#[ignore]`） |
+| `crates/contract/src/backend_cuda/encoder_handoff_device_tests.rs` の `a_mapping_requested_after_submit_` で始まる 2 本 | CUDA で、カーネルの `submit`・`submit_many` の直後に求めた対応付けが、投入の完了の後に 1 回済むこと（[表](./cuda-command-submit.md)。CUDA の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_cuda.rs` の `reads_after_a_failed_last_use_fail_until_a_later_use_succeeds` | CUDA で、最後に使った投入が失敗して終わったバッファの `map_async` が、どちらの向きでも `BackendFailure` になること（CUDA の device が要る。`#[ignore]`） |
 | `crates/contract/src/backend_cuda.rs` の単体試験 `a_whole_upload_does_not_hide_a_wait_failure` | CUDA で、待ちの失敗が全体の `upload` で打ち消されないこと（device は開かない） |
 | `crates/contract/src/backend_gl/device.rs` の単体試験 | GL の背後実装の、ロストの後の返しが `DeviceLost` であること。模擬の GL を使う |
@@ -131,6 +132,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib a_whole_upload_does_not_hide_a_wait_failure
 cargo test -p fandhe-silicon-contract --features backend-metal --lib buffer_map_device_tests -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib buffer_map_device_tests -- --ignored --test-threads=1
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib a_mapping_requested_after_submit -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib reads_after_a_failed_last_use -- --ignored --test-threads=1
 cargo test -p fandhe-silicon-contract --features backend-gl --lib backend_gl::device
 cargo test -p fandhe-silicon-contract --features backend-gl,api-validation --lib backend_gl::device::views

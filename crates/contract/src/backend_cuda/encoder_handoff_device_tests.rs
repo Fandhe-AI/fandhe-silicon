@@ -1,4 +1,4 @@
-//! 記録を終えた記録先を持ち続け、後で別のスレッドから投入する試験（TASK-628 のポインタ）。
+//! 記録を終えた記録先を持ち続け、後で別のスレッドから投入する試験と、投入の直後にバッファの対応付けを求める試験（TASK-628 のポインタ）。
 //!
 //! カーネルを含む投入は、この crate の単体の試験のビルドだけが走らせる。
 
@@ -77,17 +77,21 @@ fn step_pipeline(d: &CudaDevice) -> PipelineHandle {
     .expect("pipeline")
 }
 
-/// 初期の語を置いたバッファを作る。
+/// 初期の語を置いたバッファを作る。読み出しの向きで対応付けられる。
 fn words_buffer(d: &CudaDevice) -> BufferHandle {
     let bytes: Vec<u8> = initial().iter().flat_map(|w| w.to_ne_bytes()).collect();
-    let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+    let usage =
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD | BufferUsage::MAP_READ;
     let x = d.allocate(bytes.len() as u64, usage).expect("allocate");
     d.upload(&x, 0, &bytes).expect("upload");
     x
 }
 
 fn read_words(d: &CudaDevice, x: &BufferHandle) -> Vec<u32> {
-    let bytes = d.download_blocking(x, 0, x.size()).expect("download");
+    words_of(&d.download_blocking(x, 0, x.size()).expect("download"))
+}
+
+fn words_of(bytes: &[u8]) -> Vec<u32> {
     let (words, rest) = bytes.as_chunks::<4>();
     assert!(rest.is_empty());
     words.iter().map(|w| u32::from_ne_bytes(*w)).collect()
@@ -136,6 +140,57 @@ fn submit_on_another_thread(
             Err(payload) => std::panic::resume_unwind(payload),
         }
     })
+}
+
+/// 門で止めた投入 `last` の直後に、`x` の対応付けと完了の callback を求める。`earlier` が全部完了しても、門が閉じている間は
+/// どちらの callback も呼ばれず、`x` は読めない。門を開けて待つと、それぞれ成功の値で 1 回呼ばれ、ビューは `expected` を見せる。
+/// 2 つの callback の順は見ない。
+#[cfg(feature = "fault-injection")]
+fn check_the_mapping_follows(
+    d: &CudaDevice,
+    mut x: BufferHandle,
+    earlier: &[SubmitToken],
+    last: SubmitToken,
+    expected: &[u32],
+) {
+    let (sender, mapped) = mpsc::channel();
+    d.map_async(
+        &x,
+        MapMode::Read,
+        0,
+        x.size(),
+        Box::new(move |result| sender.send(result).expect("receiver")),
+    );
+    let (sender, states) = mpsc::channel();
+    d.on_complete(
+        last,
+        Box::new(move |state| sender.send(state).expect("receiver")),
+    );
+    for token in earlier {
+        while d.poll(*token) != CompletionState::Complete {
+            std::thread::yield_now();
+        }
+    }
+    assert_eq!(d.poll(last), CompletionState::Pending);
+    assert_eq!(mapped.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(states.try_recv(), Err(mpsc::TryRecvError::Empty));
+    let early = d.mapped_range(&x, 0, x.size()).map(drop);
+    assert!(
+        matches!(early, Err(ContractError::InvalidArgument(_))),
+        "{early:?}"
+    );
+
+    d.open_gate().expect("open");
+    d.wait_blocking(last, None).expect("wait");
+    // 送り手は callback と一緒に落ちるので、列は呼ばれた回数ぶんで終わる。
+    assert_eq!(mapped.try_iter().collect::<Vec<_>>(), [Ok(())]);
+    assert_eq!(
+        states.try_iter().collect::<Vec<_>>(),
+        [CompletionState::Complete]
+    );
+    let words = words_of(&d.mapped_range(&x, 0, x.size()).expect("view"));
+    assert_eq!(words, expected);
+    assert_eq!(d.unmap(&mut x), Ok(()));
 }
 
 /// device・パイプライン・バッファ・記録先・投入の印は、別のスレッドへ渡せて、複数のスレッドから参照できる。
@@ -213,5 +268,50 @@ fn kept_encoders_take_effect_in_submission_order() {
             (2, 0)
         );
         assert_eq!(read_words(&d, &x), reference(&[5, 3]));
+    });
+}
+
+/// 対応付けの試験の期待の語は、2 つのカーネルの両方が走った後だけの値で、書く語の全部が途中の値と違う。
+#[test]
+fn the_mapped_words_need_both_kernels() {
+    let both = reference(&[3, 5]);
+    for partial in [initial(), reference(&[3]), reference(&[5])] {
+        for i in 0..WORDS as usize {
+            assert_ne!(both[i], partial[i], "word {i}");
+        }
+    }
+}
+
+/// カーネルの投入の直後に求めた対応付けは、先の投入が完了しても、そのバッファに書く最後の投入の完了までは済まない。
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_mapping_requested_after_submit_shows_the_last_submission() {
+    within(|| {
+        let d = open();
+        let p = step_pipeline(&d);
+        let x = words_buffer(&d);
+        let (earlier, later) = (record_step(&d, &p, &x, 3), record_step(&d, &p, &x, 5));
+        let first = d.submit(earlier, &[]).expect("submit");
+        // 門は次の投入だけを止める。
+        d.arm_gate().expect("arm");
+        let last = d.submit(later, &[]).expect("submit");
+        check_the_mapping_follows(&d, x, &[first], last, &reference(&[3, 5]));
+    });
+}
+
+/// 2 つの記録先を 1 回で投入した直後に求めた対応付けは、両方のカーネルが書いた語を見せる。
+#[cfg(feature = "fault-injection")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_mapping_requested_after_submit_many_shows_every_encoder() {
+    within(|| {
+        let d = open();
+        let p = step_pipeline(&d);
+        let x = words_buffer(&d);
+        let encoders = vec![record_step(&d, &p, &x, 3), record_step(&d, &p, &x, 5)];
+        d.arm_gate().expect("arm");
+        let token = d.submit_many(encoders, &[], &[]).expect("submit_many");
+        check_the_mapping_follows(&d, x, &[], token, &reference(&[3, 5]));
     });
 }
