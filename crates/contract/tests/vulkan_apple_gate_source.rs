@@ -1,8 +1,7 @@
 //! Apple の target で Vulkan の module を含める条件の抜けを、ソースの文字列で見る試験（TASK-1514 のポインタ）。
 //!
-//! `src/` と `tests/` 直下の `.rs` を読むだけで、feature と target の条件を付けず、どの組でも流す。
+//! `src/` と `tests/` 直下の `.rs` を読むだけで、feature と target の条件を付けず、どの feature の組でも流す。
 //! `backend-vulkan` を見る条件は、Apple の条件を重ねた形だけを通す。
-#![cfg(not(target_arch = "wasm32"))]
 
 #[allow(dead_code)]
 mod common;
