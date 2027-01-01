@@ -273,3 +273,42 @@ fn rest_binding_type_constructors_build_matching_variants() {
         BindingType::sampler(SamplerBindingType::Filtering)
     );
 }
+
+#[test]
+fn a_group_keeps_the_borrowed_view_and_sampler() {
+    use fandhe_silicon_core::sampler::SamplerHandle;
+    use fandhe_silicon_core::texture::{
+        TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureUsage,
+        TextureView,
+    };
+    use fandhe_silicon_core::texture_format::TextureFormat;
+
+    let size = TextureExtent {
+        width: 8,
+        height: 8,
+        depth_or_array_layers: 1,
+    };
+    let desc = TextureDescriptor::new(
+        TextureDimension::D2,
+        size,
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::TEXTURE_BINDING,
+    );
+    let texture = TextureHandle::__backend_new(0, 1, 7, &desc);
+    let view = TextureView::__backend_new(&texture, 0, 2, 7);
+    let sampler = SamplerHandle::__backend_new(0, 3, 7);
+    let layout = BindGroupLayout::__backend_new(7, &BindGroupLayoutDescriptor::new(&[]));
+    let entries = [
+        BindGroupEntry::new(1, BindingResource::TextureView(&view)),
+        BindGroupEntry::new(2, BindingResource::Sampler(&sampler)),
+    ];
+    let group = BindGroup::__backend_new(7, &layout, &entries);
+    assert!(matches!(
+        group.entries()[0].resource,
+        BindingResource::TextureView(v) if core::ptr::eq(v, &view)
+    ));
+    assert!(matches!(
+        group.entries()[1].resource,
+        BindingResource::Sampler(s) if core::ptr::eq(s, &sampler)
+    ));
+}

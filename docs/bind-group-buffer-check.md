@@ -53,6 +53,32 @@ cargo test -p fandhe-silicon-core --doc binding::bind_group_check
 make public-api-check
 ```
 
+## 資源の種類ごとの照らし
+
+`crates/core/src/binding/resource_check.rs`（`fandhe_silicon_core::binding`。feature の条件なし）。
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `validate_bind_group_resources` | 単体のバッファ・サンプラー・view の項目を、配置の宣言と呼ぶ側の記録の値に照らし、バッファの項目の範囲を、項目の順に返す |
+| `BindGroupFacts` | 記録の値を読む口（バッファの長さ・view の値・サンプラーの値）。呼ぶ側が実装する |
+| `BoundTextureView` | view の記録の値（検査を通った view・元のテクスチャのサンプル数・形式の値） |
+
+- 拒否の条件と、照らさないものは、関数の rustdoc にある。`limits` が `None` なら整列と上限を照らさない。
+- 上の節の 2 つの関数は、バッファでない資源の項目を `InvalidArgument` で拒む。
+- 背後実装の `create_bind_group` は、サンプラーと view の項目を `Unsupported` で断る。
+
+| 試験の所在 | 確かめること |
+| ---------- | ------------ |
+| `crates/core/tests/binding_resource_check.rs` | 通る組、種類の違い、配列の宣言、番号の突き合わせ、記録の値による判定、記録を読む口の `Err`、`limits` の有無 |
+| `crates/core/tests/binding_group_check.rs` の `views_and_samplers_are_refused_by_the_buffer_checks` | 2 つの関数がサンプラーと view を拒み、長さの関数を呼ばない |
+| `crates/contract/src/binding_ops.rs` の `views_and_samplers_are_unsupported_before_the_table_is_read` | 共通の本体が、表を引く前に `Unsupported` を返す |
+| `backend_gl::device::bind_groups::tests::the_port_does_not_take_a_view_or_a_sampler` | GL の公開の口が `Unsupported` を返し、GL を呼ばない |
+
+```text
+cargo test -p fandhe-silicon-core --test binding_resource_check --test binding_group_check
+cargo test -p fandhe-silicon-core --doc binding
+```
+
 ## 確かめ（2/2）
 
 対象は 1/2 の squash `7cfc9ba15dd8f26c08cb50372be6ea4f40ec263d`。

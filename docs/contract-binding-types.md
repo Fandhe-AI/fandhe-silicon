@@ -22,7 +22,7 @@ TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の
 | `BindGroupLayout` | 構造体（欄は非公開。`entries()`・`flags()` で読む） |
 | `PipelineLayoutDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`label`・`bind_group_layouts`・`immediate_size` が `pub`。`new` で作る） |
 | `PipelineLayout` | 構造体（欄は非公開。`bind_group_layouts()`・`immediate_size()` で読む。寿命の引数を持たない） |
-| `BindingResource<'a>` | enum（`#[non_exhaustive]`。変種は `Buffer` だけ） |
+| `BindingResource<'a>` | enum（`#[non_exhaustive]`。変種は `Buffer`・`Sampler`・`TextureView` の 3 種で、どれも借用で持つ。照らしは [bind-group-buffer-check](bind-group-buffer-check.md)、TASK-2001） |
 | `BufferBinding<'a>` | 構造体（`#[non_exhaustive]`。`buffer`・`offset`・`size` が `pub`。`size` は `Option<NonZeroU64>`。`new` で作る） |
 | `BindGroupEntry<'a>` | 構造体（`#[non_exhaustive]`。`binding`・`resource` が `pub`。`new` で作る） |
 | `BindGroupDescriptor<'a>` | 構造体（`#[non_exhaustive]`。`label`・`layout`・`entries` が `pub`。`new` で作る。TASK-152） |
@@ -81,6 +81,7 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 Metal・Vulkan・CUDA・GL の device は `Some` を返す（本体は `crates/contract/src/binding_ops.rs`。GL だけの違いは [gl-bind-group](gl-bind-group.md)）。
 
 - エラー: ロストは `DeviceLost`、別の device の配置と資源は `DeviceMismatch`。`label` の NUL・番号の重なり・項目の食い違い・範囲・解放済みのバッファ・用途の不足・宣言の種類の誤り（`check_binding_type`）は `InvalidArgument`。段の能力の不足は `Unsupported` か `CapabilityInsufficient`。加速構造・外部テクスチャの束縛の能力の不足は `CapabilityInsufficient`。
+- サンプラーと view の資源（`BindingResource::Sampler`・`TextureView`）の項目は、下位の API を呼ばずに `Unsupported`（TASK-2001）。
 - 長さと用途は device の表の値で照らす。上限と `offset` の整列は照らさない。0 でない `immediate_size` は `Unsupported`（4 の倍数でなければ `InvalidArgument`）。
 - 鍵 3 つは `S2`（Metal・Vulkan は能力の捕捉が無いと `S0`）。
 - 試験: `binding_ops.rs` の単体試験、`tests/binding_ops_wiring.rs`。背後実装をまたぐ手順は `tests/common/bindings.rs` にあり、`tests/backend_{metal,vulkan,cuda}_bindings.rs`（`#[ignore]`）と GL の単体試験（`backend_gl::device::bind_groups::tests`。模擬の device）が呼ぶ。
@@ -308,7 +309,7 @@ TASK-2004 の束縛の能力の鍵と配列の配置は [binding-array-layout.md
 
 ### この module が持たないもの
 
-`BindingResource` の変種は `Buffer` だけで配列の資源の変種は無く、配列の宣言について種類ごとの可否を照らす処理も `binding` の module に無い。
+`BindingResource` の変種は単体の資源だけで配列の資源の変種は無く、配列の宣言について種類ごとの可否を照らす処理も `binding` の module に無い。
 
 ## 関連
 

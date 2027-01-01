@@ -72,6 +72,8 @@ fn binding_resource_stays_non_exhaustive() {
     fn label(v: &BindingResource<'_>) -> &'static str {
         match v {
             BindingResource::Buffer(_) => "Buffer",
+            BindingResource::Sampler(_) => "Sampler",
+            BindingResource::TextureView(_) => "TextureView",
             _ => "other",
         }
     }

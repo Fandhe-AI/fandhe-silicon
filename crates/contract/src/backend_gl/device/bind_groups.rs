@@ -1480,6 +1480,37 @@ mod tests {
     }
 
     #[test]
+    fn the_port_does_not_take_a_view_or_a_sampler() {
+        let fixture = Fixture::new();
+        let device = fixture.open();
+        let layout = public_layout(&device, ShaderStageSet::COMPUTE, 1).unwrap();
+        let sampler = SamplerHandle::__backend_new(0, 1, device.id);
+        let desc = TextureDescriptor::new(
+            TextureDimension::D2,
+            TextureExtent {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+            TextureFormat::R32Uint,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        let texture = TextureHandle::__backend_new(0, 2, device.id, &desc);
+        let view = TextureView::__backend_new(&texture, 0, 3, device.id);
+        for resource in [
+            BindingResource::Sampler(&sampler),
+            BindingResource::TextureView(&view),
+        ] {
+            let entries = [BindGroupEntry::new(0, resource)];
+            let group = BindGroupDescriptor::new(&layout, &entries);
+            let (made, calls) =
+                fixture.during(|| ops(&device).create_bind_group(&group).map(|_| ()));
+            assert_eq!(made, Err(unsupported("create_bind_group")));
+            assert_eq!(calls, []);
+        }
+    }
+
+    #[test]
     fn a_device_without_graphics_offers_only_the_compute_stage() {
         let device = Fixture::new().open();
         assert!(!crate::binding_ops::BindingHost::has_graphics(&device));
