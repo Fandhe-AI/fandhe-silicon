@@ -35,11 +35,13 @@ fn all_ops() -> usize {
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 35 * usize::from(cfg!(feature = "graphics"))
         + 2 * usize::from(cfg!(feature = "shader-validation"))
+        + 3 * usize::from(cfg!(feature = "hot-reload"))
 }
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
     78 + 2 * usize::from(cfg!(feature = "shader-validation"))
+        + 2 * usize::from(cfg!(feature = "hot-reload"))
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
@@ -646,6 +648,45 @@ fn the_validation_creations_reach_the_inner_device_with_their_arguments() {
             ]
         );
     }
+}
+
+#[cfg(feature = "hot-reload")]
+#[test]
+fn the_replacements_reach_the_inner_device_with_their_arguments() {
+    use fandhe_silicon_core::execution::{DType, OperandSpec, PipelineHandle};
+
+    let (inner, ops, _) = Counted::new(None);
+    let args = std::rc::Rc::clone(&inner.args);
+    let device = __backend_scoped(Box::new(inner));
+    let compute = device.compute().unwrap();
+    let input = || PipelineInput::Wgsl {
+        source: "four",
+        entry_point: "main",
+    };
+    let declared = [OperandSpec {
+        slot: 4,
+        dtype: DType::F32,
+        shape: &[4],
+        stride: &[1],
+        alignment: 4,
+    }];
+    let mut pipeline = PipelineHandle::__backend_new(51, 11);
+    assert_eq!(compute.replace_pipeline(&mut pipeline, input()), Ok(()));
+    assert_eq!(args.take(), [51, 4]);
+    assert_eq!(
+        compute.replace_pipeline_checked(&mut pipeline, input(), &declared),
+        Ok(())
+    );
+    assert_eq!(args.take(), [51, 4, 1]);
+    assert_eq!(compute.pending_pipeline_release_count(), Some(63));
+    assert_eq!(
+        *ops.borrow(),
+        vec![
+            "replace_pipeline",
+            "replace_pipeline_checked",
+            "pending_pipeline_release_count"
+        ]
+    );
 }
 
 // DEV-174

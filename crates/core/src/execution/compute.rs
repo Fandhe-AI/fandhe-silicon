@@ -723,6 +723,96 @@ pub trait ComputeOps {
         }
     }
 
+    /// 作成済みのパイプラインの中身を、`input` から作る新しい成果物に差し替える。
+    ///
+    /// 配置は渡さない。能力の鍵は `pipeline_replace_key::PIPELINE_REPLACE`。
+    ///
+    /// 既定の本体は、引数を読まずに `UnsupportedExtensionDefault { op: "replace_pipeline" }` を返す。作成の口も呼ばない。
+    ///
+    /// `pipeline` を書き換えの借用で受けるので、`CheckedBindings` を使い終えた後なら呼べる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{
+    ///     CommandEncoder, CommandQueue, ComputeOps, PipelineHandle, PipelineInput,
+    /// };
+    ///
+    /// fn f(
+    ///     ops: &dyn ComputeOps,
+    ///     queue: &dyn CommandQueue,
+    ///     encoder: &mut CommandEncoder,
+    ///     pipeline: &mut PipelineHandle,
+    ///     input: PipelineInput<'_>,
+    /// ) -> Result<(), ContractError> {
+    ///     let checked = queue.check_bindings(pipeline, &[], &[], &[])?;
+    ///     queue.dispatch_prechecked(encoder, &checked, [1, 1, 1], [1, 1, 1], &[])?;
+    ///     ops.replace_pipeline(pipeline, input)
+    /// }
+    /// ```
+    ///
+    /// この値を後で使うなら、差し替えに渡せない。
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{
+    ///     CommandEncoder, CommandQueue, ComputeOps, PipelineHandle, PipelineInput,
+    /// };
+    ///
+    /// fn f(
+    ///     ops: &dyn ComputeOps,
+    ///     queue: &dyn CommandQueue,
+    ///     encoder: &mut CommandEncoder,
+    ///     pipeline: &mut PipelineHandle,
+    ///     input: PipelineInput<'_>,
+    /// ) -> Result<(), ContractError> {
+    ///     let checked = queue.check_bindings(pipeline, &[], &[], &[])?;
+    ///     ops.replace_pipeline(pipeline, input)?;
+    ///     queue.dispatch_prechecked(encoder, &checked, [1, 1, 1], [1, 1, 1], &[])
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では、いつも `UnsupportedExtensionDefault`。
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline(
+        &self,
+        _pipeline: &mut PipelineHandle,
+        _input: PipelineInput<'_>,
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "replace_pipeline",
+        })
+    }
+
+    /// 引数の宣言を添えた `replace_pipeline`。ほかの引数は `replace_pipeline` と同じ。
+    ///
+    /// 宣言を照らす配置は trait から読めないので、既定の本体は宣言も照らさずに
+    /// `UnsupportedExtensionDefault { op: "replace_pipeline_checked" }` を返す。`replace_pipeline` へは渡さない。
+    ///
+    /// # Errors
+    ///
+    /// 既定の本体では、いつも `UnsupportedExtensionDefault`。
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline_checked(
+        &self,
+        _pipeline: &mut PipelineHandle,
+        _input: PipelineInput<'_>,
+        _declared: &[OperandSpec<'_>],
+    ) -> Result<(), ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "replace_pipeline_checked",
+        })
+    }
+
+    /// 差し替えで使わなくなった成果物のうち、まだ破棄していない物を数える。数えない実装では `None`。
+    ///
+    /// 既定の本体は `None`。
+    #[cfg(feature = "hot-reload")]
+    fn pending_pipeline_release_count(&self) -> Option<u64> {
+        None
+    }
+
     /// 成果物のキャッシュキーを返す。
     ///
     /// 既定の本体は入力を読まずに `None` を返す。背後実装は、キーを返す入力で上書きする。

@@ -30,6 +30,10 @@ const STRICT: InstanceFlags = InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
 
 /// 引数に依らず拒む操作と、`Unsupported` に載る名前。
 const GATED_OPS: &[(&str, &str)] = &[
+    #[cfg(feature = "hot-reload")]
+    ("replace_pipeline", "replace_pipeline"),
+    #[cfg(feature = "hot-reload")]
+    ("replace_pipeline_checked", "replace_pipeline_checked"),
     ("pipeline_compile_info", "pipeline_compile_info"),
     ("pipeline_occupancy", "pipeline_occupancy"),
     ("pipeline_max_threads", "pipeline_max_threads"),
@@ -206,7 +210,10 @@ fn strict_rejects_only_the_listed_operations_before_the_inner_device() {
     for (name, call) in others() {
         ops.borrow_mut().clear();
         call(&*device);
-        assert_eq!(*ops.borrow(), vec![name]);
+        // エラーを返せない口なので、拒む代わりに中へ届けずに `None` を返す。
+        let hidden = name == "pending_pipeline_release_count";
+        let reached = if hidden { Vec::new() } else { vec![name] };
+        assert_eq!(*ops.borrow(), reached, "{name}");
     }
 }
 
@@ -453,6 +460,46 @@ fn strict_gates_the_enabled_shader_validation() {
                 }
             }
         }
+    }
+}
+
+/// 差し替えの 3 つの操作は、旗があると WGSL でも中へ届かない。旗が無ければ、どの入力でも届く。
+#[cfg(feature = "hot-reload")]
+#[test]
+fn strict_gates_the_pipeline_replacement() {
+    use fandhe_silicon_core::execution::PipelineHandle;
+
+    for (flags, strict) in [(STRICT, true), (InstanceFlags::empty(), false)] {
+        let (device, ops) = flagged(flags);
+        let compute = device.compute().unwrap();
+        let mut pipeline = PipelineHandle::__backend_new(51, 11);
+        for checked in [false, true] {
+            let name = if checked {
+                "replace_pipeline_checked"
+            } else {
+                "replace_pipeline"
+            };
+            for input in inputs() {
+                let kind = input.kind();
+                ops.borrow_mut().clear();
+                let result = if checked {
+                    compute.replace_pipeline_checked(&mut pipeline, input, &[])
+                } else {
+                    compute.replace_pipeline(&mut pipeline, input)
+                };
+                if strict {
+                    assert_eq!(result, Err(unsupported(name)), "{name} {kind:?}");
+                    assert!(ops.borrow().is_empty(), "{name} {kind:?}");
+                } else {
+                    assert_eq!(result, Ok(()), "{name} {kind:?}");
+                    assert_eq!(*ops.borrow(), vec![name], "{kind:?}");
+                }
+            }
+        }
+        ops.borrow_mut().clear();
+        let count = compute.pending_pipeline_release_count();
+        assert_eq!(count, (!strict).then_some(63));
+        assert_eq!(ops.borrow().len(), usize::from(!strict));
     }
 }
 

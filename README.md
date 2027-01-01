@@ -53,7 +53,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-metal`・`backend-cuda`・`backend-gl` はこの feature を有効にする |
 | `native-handles` | | Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の行の値を選ぶ（既定では無効・空の feature） |
 | `sync-request` | | `core` の同名 feature へ転送し、`core` の同期の `request` の口（`device::DeviceProvider`）と、instance・adapter のその場で返す口（`instance::SyncInstance`・`SyncAdapter`・`AdapterList`）を載せる（既定では無効）。`contract-core` も有効なら、`contract` の、記述子と要求から device を作る関数（`instance::request_with`）も載せる。`backend-*` が有効にする |
-| `test-support`・`fault-injection`・`artifact-inspection`・`api-validation`・`shader-validation` | | テスト・診断専用（本番ビルドに含めない）。`api-validation` は `core` の同名 feature（device を包む検証の層）へ転送する。`shader-validation` は `core` の同名 feature（パイプラインごとのシェーダーの検証の指定）へ転送し、Metal の背後実装では `objc2-metal` の header の feature `MTLPipeline`・`MTLFunctionLog` も有効にする。`test-support` は `core` の同名 feature（検証用の道具）へ、`fault-injection` は `core` の同名 feature（故障の差し込み口）へ転送する。`artifact-inspection` は `core` の同名 feature（成果物の検査の口）へも転送する。`artifact-inspection` は `backend-metal`（したがって `contract-core`）も有効にするため、`--no-default-features` でこの feature だけを選んでも Metal の背後実装と共通契約の入口が含まれる |
+| `test-support`・`fault-injection`・`artifact-inspection`・`api-validation`・`shader-validation`・`hot-reload` | | テスト・診断専用（本番ビルドに含めない）。`hot-reload` は `core` の同名 feature（作成済みのパイプラインの中身を差し替える操作と、その能力の鍵）へ転送する。`api-validation` は `core` の同名 feature（device を包む検証の層）へ転送する。`shader-validation` は `core` の同名 feature（パイプラインごとのシェーダーの検証の指定）へ転送し、Metal の背後実装では `objc2-metal` の header の feature `MTLPipeline`・`MTLFunctionLog` も有効にする。`test-support` は `core` の同名 feature（検証用の道具）へ、`fault-injection` は `core` の同名 feature（故障の差し込み口）へ転送する。`artifact-inspection` は `core` の同名 feature（成果物の検査の口）へも転送する。`artifact-inspection` は `backend-metal`（したがって `contract-core`）も有効にするため、`--no-default-features` でこの feature だけを選んでも Metal の背後実装と共通契約の入口が含まれる |
 
 wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `deny.toml` で依存グラフへの混入を禁止しています。
 
@@ -209,6 +209,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/validation-intake.md` | 検証レイヤーの不正の受け口と失敗の種類の入口（TASK-554）の所在と、本リポの現状の事実・現状の形・段の表・確かめ方 |
 | `docs/validation-layer.md` | device を包む検証の層の型と feature `api-validation` の所在と、本リポの現状の事実・試験・確かめ方（TASK-1563） |
 | `docs/pipeline-shader-validation.md` | パイプラインごとのシェーダーの検証の指定の所在・口と値・鍵・背後実装ごとの返し・報告のあった投入の返し・試験・確かめ方・完了の条件の確かめ（6/6）（TASK-1570）・種類ごとの報告を調べる試験（TASK-1571） |
+| `docs/pipeline-replace.md` | 作成済みのパイプラインの中身の差し替えの所在・口と鍵・背後実装の返し・包む型・成果物の台帳・試験・確かめ方（TASK-1771） |
 | `docs/pipeline-shader-validation-cost.md` | シェーダーの検証の有無で GPU の時間とパイプラインを作る時間を測る試験と、結果を記録にして比べる道具の所在・測る組・守り・出力・記録・比べ・確かめ方（TASK-1571） |
 | `docs/device-lost-notify.md` | ロストの通知先の関数の型を native と wasm32 で確かめる試験（TASK-138）の所在と、本リポの現状の事実・確かめ方 |
 | `docs/error-scope.md` | 捕捉されなかったエラーの口とエラーの範囲（TASK-140）の所在と、本リポの現状の事実・捕捉されなかったエラーの口と保持（1/5）・範囲の開始と終了（2/5）・故障の差し込みの見本への配線と配送の順（3/5）・共通の crate と契約の crate の項目ごとの試験（4/5）・完了の条件の確かめ（5/5） |

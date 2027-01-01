@@ -242,6 +242,34 @@ fn shader_validation_is_refused_only_when_enabled() {
     }
 }
 
+/// 差し替えの 2 つの操作は、試験用の device では既定の本体の返しで、数は数えない（TASK-1771）。
+#[cfg(feature = "hot-reload")]
+#[test]
+fn pipeline_replacements_are_refused() {
+    for backend in BACKENDS {
+        let d = device_for(backend);
+        let compute = d.compute().expect("compute");
+        let input = || PipelineInput::Msl {
+            source: "",
+            entry_point: "main",
+        };
+        let mut pipeline = compute
+            .create_pipeline(input(), &BindingLayout::new(vec![]))
+            .expect("pipeline");
+        let id = pipeline.__backend_id();
+        assert_refused(
+            "replace_pipeline",
+            compute.replace_pipeline(&mut pipeline, input()),
+        );
+        assert_refused(
+            "replace_pipeline_checked",
+            compute.replace_pipeline_checked(&mut pipeline, input(), &[]),
+        );
+        assert_eq!(compute.pending_pipeline_release_count(), None);
+        assert_eq!(pipeline.__backend_id(), id);
+    }
+}
+
 /// 指定を受ける 5 つの操作は、試験用の device でも既定の本体の返し（TASK-2040）。
 #[test]
 fn operations_with_options_are_refused() {

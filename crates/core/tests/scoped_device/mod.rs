@@ -1476,6 +1476,41 @@ impl ComputeOps for Counted {
         self.result(PipelineHandle::__backend_new(61, 11))
     }
 
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline(
+        &self,
+        pipeline: &mut PipelineHandle,
+        input: PipelineInput<'_>,
+    ) -> Result<(), ContractError> {
+        self.op("replace_pipeline");
+        self.args
+            .borrow_mut()
+            .extend([pipeline.__backend_id(), input_len(&input)]);
+        self.result(())
+    }
+
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline_checked(
+        &self,
+        pipeline: &mut PipelineHandle,
+        input: PipelineInput<'_>,
+        declared: &[OperandSpec<'_>],
+    ) -> Result<(), ContractError> {
+        self.op("replace_pipeline_checked");
+        self.args.borrow_mut().extend([
+            pipeline.__backend_id(),
+            input_len(&input),
+            declared.len() as u64,
+        ]);
+        self.result(())
+    }
+
+    #[cfg(feature = "hot-reload")]
+    fn pending_pipeline_release_count(&self) -> Option<u64> {
+        self.op("pending_pipeline_release_count");
+        Some(63)
+    }
+
     fn pipeline_cache_key(&self, _: &PipelineInput<'_>, bounds_checked: bool) -> Option<CacheKey> {
         self.op("pipeline_cache_key");
         Some(cache_key(bounds_checked))
@@ -1912,7 +1947,7 @@ impl NativeKernelOps for Counted {
 }
 
 /// 入力の長さ（`vs` と `fs` を見分ける）。
-#[cfg(feature = "graphics")]
+#[cfg(any(feature = "graphics", feature = "hot-reload"))]
 fn input_len(input: &PipelineInput<'_>) -> u64 {
     match input {
         PipelineInput::Wgsl { source, .. } => source.len() as u64,
@@ -2774,6 +2809,20 @@ pub fn port_failable() -> Vec<Failable> {
         allow(unused_mut)
     )]
     let mut rows: Vec<Failable> = vec![
+        #[cfg(feature = "hot-reload")]
+        ("replace_pipeline", |d| {
+            d.compute()
+                .unwrap()
+                .replace_pipeline(&mut PipelineHandle::__backend_new(51, 11), input())
+        }),
+        #[cfg(feature = "hot-reload")]
+        ("replace_pipeline_checked", |d| {
+            d.compute().unwrap().replace_pipeline_checked(
+                &mut PipelineHandle::__backend_new(51, 11),
+                input(),
+                &[],
+            )
+        }),
         #[cfg(feature = "shader-validation")]
         ("create_pipeline_with_validation", |d| {
             d.compute()
@@ -3793,6 +3842,10 @@ fn base_others() -> Vec<Other> {
             d.memory().release_residency_set(residency_set())
         }),
         ("release_heap", |d| d.memory().release_heap(heap_handle())),
+        #[cfg(feature = "hot-reload")]
+        ("pending_pipeline_release_count", |d| {
+            let _ = d.compute().unwrap().pending_pipeline_release_count();
+        }),
         ("pending_release_count", |d| {
             let _ = d.memory().pending_release_count();
         }),

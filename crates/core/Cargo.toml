@@ -34,6 +34,8 @@ wgsl = []
 api-validation = []
 # パイプラインごとのシェーダーの検証の指定の型と作成の口を載せる（診断専用）。既定にも本番の組にも入れない。契約の crate の同名の feature から転送される。
 shader-validation = []
+# 作成済みのパイプラインの中身を差し替える操作と、その能力の鍵を載せる（開発専用）。既定にも本番の組にも入れない。契約の crate の同名の feature から転送される。
+hot-reload = []
 
 [[test]]
 name = "feature_level_support"
@@ -825,3 +827,11 @@ required-features = ["test-support"]
 [[test]]
 name = "pipeline_shader_validation"
 required-features = ["shader-validation"]
+
+[[test]]
+name = "pipeline_replace_default"
+required-features = ["hot-reload"]
+
+[[test]]
+name = "pipeline_replace"
+required-features = ["hot-reload", "test-support"]

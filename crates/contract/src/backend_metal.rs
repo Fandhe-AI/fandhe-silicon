@@ -11270,11 +11270,20 @@ fn check_validation_read_back(op: &'static str, read: isize) -> Result<(), Contr
 /// 名前は記録先と問合せの組に付けられるので、`CUSTOM_PORT_AVAILABLE` と同じ値を返す。捕捉の値にも、名前を渡さない印にもよらない。
 /// 投入の捕捉の 2 つは、操作が `capture_unsupported` を返すので非対応。
 /// パイプラインの検証の指定は `metal_pipeline_validation_query` の値。
+/// パイプラインの中身の差し替えの鍵（feature `hot-reload`）は、捕捉の値によらず非対応。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_debug_query(
     snapshot: Option<&MetalCapabilitySnapshot>,
     feature: FeatureId,
 ) -> Option<CapabilityQuery> {
+    #[cfg(feature = "hot-reload")]
+    if feature == fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE {
+        return Some(CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: None,
+        });
+    }
     if feature == LABEL_DELIVERY {
         Some(CUSTOM_PORT_AVAILABLE)
     } else if feature == PIPELINE_SHADER_VALIDATION {
@@ -32352,6 +32361,33 @@ mod imp {
                 || self.check_not_lost(),
             )?;
             self.create_pipeline_checked(input, layout, declared)
+        }
+
+        /// 差し替えは持たない。ロストの照らしの後、引数を読まずに `Unsupported` を返す。表も handle も変えない。
+        #[cfg(feature = "hot-reload")]
+        fn replace_pipeline(
+            &self,
+            _: &mut PipelineHandle,
+            _: PipelineInput<'_>,
+        ) -> Result<(), ContractError> {
+            crate::no_pipeline_replace::refuse_pipeline_replace(BACKEND, "replace_pipeline", || {
+                self.check_not_lost()
+            })
+        }
+
+        /// 返しは `replace_pipeline` と同じ。宣言も照らさない。
+        #[cfg(feature = "hot-reload")]
+        fn replace_pipeline_checked(
+            &self,
+            _: &mut PipelineHandle,
+            _: PipelineInput<'_>,
+            _: &[OperandSpec<'_>],
+        ) -> Result<(), ContractError> {
+            crate::no_pipeline_replace::refuse_pipeline_replace(
+                BACKEND,
+                "replace_pipeline_checked",
+                || self.check_not_lost(),
+            )
         }
     }
 
@@ -59342,6 +59378,27 @@ mod precheck_tests {
             metal_debug_query(None, FeatureId("cap:DEBUG_MARKER_DELIVERY")),
             None
         );
+    }
+
+    #[cfg(feature = "hot-reload")]
+    #[test]
+    fn the_pipeline_replacement_is_unsupported_for_every_capture() {
+        let snapshot = MetalCapabilitySnapshot {
+            apple_family: Some(9),
+            bc_texture_compression: true,
+            msl_version: Some((4, 0)),
+        };
+        let key = fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE;
+        assert!(METAL_FEATURE_TABLE.iter().all(|row| row.feature != key));
+        for captured in [None, Some(&snapshot)] {
+            let want = CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NotSupported),
+                evidence: None,
+            };
+            assert_eq!(metal_debug_query(captured, key), Some(want));
+            assert_eq!(metal_capability_with_ledger(captured, None, key), want);
+        }
     }
 
     #[test]

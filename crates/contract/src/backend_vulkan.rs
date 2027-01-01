@@ -929,7 +929,7 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
 /// WebGPU の 2 つの口の鍵（`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`）は鍵の一覧の外にあり、
 /// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// 束縛の組・束縛の組の配置・パイプラインの配置の custom の 3 つの鍵も同じく、固定の `NATIVE_PORT_NO_API` を返す（TASK-440）。
-/// パイプラインの検証の指定の鍵は、固定の `Unsupported`（`NotSupported`）を返す。
+/// パイプラインの検証の指定の鍵と、中身の差し替えの鍵（feature `hot-reload`）は、固定の `Unsupported`（`NotSupported`）を返す。
 /// WGSL の言語機能の口の鍵は、表を引かず捕捉の値によらず `CUSTOM_PORT_AVAILABLE` を返す（TASK-153）。
 /// 表示の拡張の 20 の鍵は、表を引かず、表示先の鍵の答えを渡した `surface_extension_query` の値を返す（TASK-2356）。
 fn vulkan_capability_of(
@@ -954,6 +954,14 @@ fn vulkan_capability_of(
     }
     // 表に行を置くと、捕捉が無いときの段階が変わるので、引く前に答える。
     if feature == fandhe_silicon_core::debug_capability_key::PIPELINE_SHADER_VALIDATION {
+        return CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: None,
+        };
+    }
+    #[cfg(feature = "hot-reload")]
+    if feature == fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE {
         return CapabilityQuery {
             level: CapabilityLevel::Unsupported,
             unsupported_reason: Some(UnsupportedReason::NotSupported),
@@ -8400,6 +8408,26 @@ mod tests {
     #[test]
     fn the_shader_validation_key_is_unsupported_outside_every_table() {
         let key = fandhe_silicon_core::debug_capability_key::PIPELINE_SHADER_VALIDATION;
+        assert!(find_row(&VULKAN_FEATURE_TABLE, key).is_none());
+        assert!(find_row(&VULKAN_SURFACE_TABLE, key).is_none());
+        for (i, s) in webgpu_port_captures().iter().enumerate() {
+            assert_eq!(
+                vulkan_capability_of(s.as_ref(), key),
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NotSupported),
+                    evidence: None,
+                },
+                "#{i}"
+            );
+        }
+    }
+
+    // TASK-1771 のポインタ。
+    #[cfg(feature = "hot-reload")]
+    #[test]
+    fn the_replace_key_is_unsupported_outside_every_table() {
+        let key = fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE;
         assert!(find_row(&VULKAN_FEATURE_TABLE, key).is_none());
         assert!(find_row(&VULKAN_SURFACE_TABLE, key).is_none());
         for (i, s) in webgpu_port_captures().iter().enumerate() {

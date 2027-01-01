@@ -271,6 +271,19 @@ mod no_pipeline_cache;
 ))]
 mod no_pipeline_shader_validation;
 
+// パイプラインの中身の差し替えの断り（TASK-1771 のポインタ）。
+#[cfg(all(
+    feature = "hot-reload",
+    any(
+        all(feature = "backend-metal", any(target_os = "macos", test)),
+        all(
+            any(feature = "backend-vulkan", feature = "backend-cuda"),
+            not(target_arch = "wasm32")
+        )
+    )
+))]
+mod no_pipeline_replace;
+
 // フローの試験が device に届けた確保・dispatch の記録・投入を控えて期待と照らす試験用の部品（TASK-433 のポインタ）。
 #[cfg(all(
     test,

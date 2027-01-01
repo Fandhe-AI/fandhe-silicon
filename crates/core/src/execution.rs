@@ -15,6 +15,8 @@ mod dry_run;
 mod indirect_args;
 mod launch_check;
 mod operand_check;
+#[cfg(feature = "hot-reload")]
+mod pipeline_artifacts;
 mod pipeline_options;
 #[cfg(feature = "shader-validation")]
 mod pipeline_shader_validation;
@@ -45,6 +47,8 @@ pub use launch_check::{
     validate_constant_alignment, validate_threadgroup, validate_threadgroup_declaration,
 };
 pub use operand_check::validate_operands;
+#[cfg(feature = "hot-reload")]
+pub use pipeline_artifacts::{ArtifactNumber, PipelineArtifactLedger};
 pub use pipeline_options::ComputePipelineOptions;
 #[cfg(feature = "shader-validation")]
 pub use pipeline_shader_validation::PipelineShaderValidation;

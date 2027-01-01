@@ -682,6 +682,33 @@ fn creations_with_a_shader_validation_are_written_without_the_source() {
     );
 }
 
+#[cfg(feature = "hot-reload")]
+#[test]
+fn replacements_are_written_without_the_source() {
+    use fandhe_silicon_core::execution::PipelineHandle;
+
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let compute = device.compute().unwrap();
+    let input = || PipelineInput::Msl {
+        source: "secret",
+        entry_point: "secret",
+    };
+    let mut pipeline = PipelineHandle::__backend_new(51, 11);
+    assert_eq!(compute.replace_pipeline(&mut pipeline, input()), Ok(()));
+    assert_eq!(
+        compute.replace_pipeline_checked(&mut pipeline, input(), &[]),
+        Ok(())
+    );
+    assert_eq!(
+        recording.take(),
+        [
+            "compute.replace_pipeline ok pipeline=51",
+            "compute.replace_pipeline_checked ok pipeline=51 declared=0",
+        ]
+    );
+}
+
 #[test]
 fn a_failed_download_is_written_with_the_value_the_callback_receives() {
     let error = ContractError::InvalidArgument("secret".to_string());

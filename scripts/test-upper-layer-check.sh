@@ -36,7 +36,7 @@ failed=0
 # 渡す引数の組（both / product-only / measure-only）、測定の metadata の全体を差し替える文字列（空なら組み立てる）。
 DEF_UPPER_DEPS='[]'
 DEF_MEASURE_PKGS='[{"id":"m","name":"m","dependencies":[],"features":{}}]'
-DEF_CONTRACT='{"id":"c","name":"fandhe-silicon-contract","manifest_path":"@D@/crates/contract/Cargo.toml","dependencies":[],"features":{"default":["contract-core"],"contract-core":[],"x":["test-support"],"test-support":[],"fault-injection":[],"artifact-inspection":[],"pvrtc-probe":[],"api-validation":[],"shader-validation":[]},"targets":[]}'
+DEF_CONTRACT='{"id":"c","name":"fandhe-silicon-contract","manifest_path":"@D@/crates/contract/Cargo.toml","dependencies":[],"features":{"default":["contract-core"],"contract-core":[],"x":["test-support"],"test-support":[],"fault-injection":[],"artifact-inspection":[],"pvrtc-probe":[],"api-validation":[],"shader-validation":[],"hot-reload":[]},"targets":[]}'
 UPPER_DEPS="${DEF_UPPER_DEPS}"
 MEASURE_PKGS="${DEF_MEASURE_PKGS}"
 CONTRACT_PKG="${DEF_CONTRACT}"
@@ -316,6 +316,11 @@ run_case measure-shader-validation 1 "${FB}"
 expect_text measure-shader-validation-msg err "violation: check=measure-feature package=m kind=normal feature=shader-validation"
 MEASURE_PKGS="$(mpkg "$(cdep)" '{"f":["fandhe-silicon-contract/shader-validation"]}')"
 run_case measure-forward-shader-validation 1 "${FB}"
+MEASURE_PKGS="$(mpkg "$(cdep null '["hot-reload"]')")"
+run_case measure-hot-reload 1 "${FB}"
+expect_text measure-hot-reload-msg err "violation: check=measure-feature package=m kind=normal feature=hot-reload"
+MEASURE_PKGS="$(mpkg "$(cdep)" '{"f":["fandhe-silicon-contract/hot-reload"]}')"
+run_case measure-forward-hot-reload 1 "${FB}"
 MEASURE_PKGS="$(mpkg "$(cdep null '[]' true '"k"')" '{"f":["k/test-support"]}')"
 run_case measure-forward-renamed 1 "${FB}"
 MEASURE_PKGS="$(mpkg "$(cdep)" '{"f":["other/test-support"]}')"
@@ -813,6 +818,7 @@ artifact-inspection = []
 pvrtc-probe = []
 api-validation = []
 shader-validation = []
+hot-reload = []
 TOML
 printf '%s\n' '// fixture' >"${rw}/ws/crates/contract/src/lib.rs"
 printf '%s\n' '// fixture' >"${rw}/ws/measure/harness/src/lib.rs"
@@ -985,6 +991,11 @@ fandhe-silicon-contract = { path = "../../crates/contract", features = ["shader-
         || report_fail real_measure_shader_validation_setup "cannot prepare"
     real_case real_measure_shader_validation 1 \
         "e:violation: check=measure-feature package=harness kind=normal feature=shader-validation" "!ok: "
+    real_state "" '[dependencies]
+fandhe-silicon-contract = { path = "../../crates/contract", features = ["hot-reload"] }' \
+        || report_fail real_measure_hot_reload_setup "cannot prepare"
+    real_case real_measure_hot_reload 1 \
+        "e:violation: check=measure-feature package=harness kind=normal feature=hot-reload" "!ok: "
     real_state "" "${HARNESS_CONTRACT}
 [features]
 x = [\"fandhe-silicon-contract/test-support\"]" || report_fail real_measure_forward_setup "cannot prepare"

@@ -1211,6 +1211,33 @@ impl ComputeOps for VulkanDevice {
         )?;
         self.create_pipeline_checked(input, layout, declared)
     }
+
+    /// 差し替えは持たない。ロストの照らしの後、引数を読まずに `Unsupported` を返す。表も handle も変えない。
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline(
+        &self,
+        _: &mut PipelineHandle,
+        _: PipelineInput<'_>,
+    ) -> Result<(), ContractError> {
+        crate::no_pipeline_replace::refuse_pipeline_replace(BACKEND, "replace_pipeline", || {
+            self.check_not_lost()
+        })
+    }
+
+    /// 返しは `replace_pipeline` と同じ。宣言も照らさない。
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline_checked(
+        &self,
+        _: &mut PipelineHandle,
+        _: PipelineInput<'_>,
+        _: &[fandhe_silicon_core::execution::OperandSpec<'_>],
+    ) -> Result<(), ContractError> {
+        crate::no_pipeline_replace::refuse_pipeline_replace(
+            BACKEND,
+            "replace_pipeline_checked",
+            || self.check_not_lost(),
+        )
+    }
 }
 
 #[cfg(test)]
