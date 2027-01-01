@@ -88,7 +88,7 @@ pub enum ShaderModuleSource<'a> {
         /// 実行時の検査の指定。
         options: WgslOptions,
     },
-    /// コンパイル済みの Metal のライブラリ（`metallib`）のバイト列。
+    /// コンパイル済みの Metal のライブラリ（`metallib`）のバイト列。どの描画の作成も受けない。
     Metallib {
         /// `metallib` のファイルの中身。
         bytes: &'a [u8],

@@ -18,32 +18,62 @@ const CASES_ENV: &str = "FANDHE_METALLIB_INPUT_CASES";
 /// 子が書く報告のファイルのパスの環境変数。
 const REPORT_ENV: &str = "FANDHE_METALLIB_INPUT_REPORT";
 
-/// 1 件。`file` の中身と入口名 `entry` を、`create_pipeline`（`checked` なら `create_pipeline_checked`）に渡す。
+/// 1 つの子に渡す件の数の上限。時間の上限は子ごとに数えるので、件の合計が増えても 1 件に使える時間は減らない。
+const CASES_PER_CHILD: usize = 16;
+
+/// 件を渡す作成の口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// `create_pipeline`。
+    Plain,
+    /// `create_pipeline_checked`。
+    Checked,
+    /// `create_pipeline_with_validation` の `Enabled`。
+    Validated,
+    /// `create_pipeline_checked_with_validation` の `Enabled`。
+    ValidatedChecked,
+}
+
+impl Entry {
+    const ALL: [Self; 4] = [
+        Self::Plain,
+        Self::Checked,
+        Self::Validated,
+        Self::ValidatedChecked,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Checked => "checked",
+            Self::Validated => "validated",
+            Self::ValidatedChecked => "validated-checked",
+        }
+    }
+}
+
+/// 1 件。`file` の中身と入口名 `entry` を、`via` の口に渡す。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Case {
     file: String,
     entry: String,
-    checked: bool,
+    via: Entry,
 }
 
 impl Case {
     fn name(&self) -> String {
-        let entry_of = if self.checked { "checked" } else { "plain" };
-        format!("{entry_of}/{}/{}", self.entry, self.file)
+        format!("{}/{}/{}", self.via.name(), self.entry, self.file)
     }
 
     fn parse(name: &str) -> Option<Self> {
         let mut parts = name.split('/');
-        let checked = match parts.next()? {
-            "checked" => true,
-            "plain" => false,
-            _ => return None,
-        };
+        let via = parts.next()?;
+        let via = Entry::ALL.into_iter().find(|e| e.name() == via)?;
         let (entry, file) = (parts.next()?, parts.next()?);
         parts.next().is_none().then(|| Self {
             file: file.into(),
             entry: entry.into(),
-            checked,
+            via,
         })
     }
 }
@@ -189,7 +219,7 @@ fn read_report(text: &str) -> (Vec<(String, Outcome)>, Option<String>) {
     (done, open)
 }
 
-/// 子を、件が無くなるまで起こす。`child` は残りの件を渡されて子を 1 つ流し、終わり方と報告の文を返す。
+/// 子を、件が無くなるまで起こす。`child` は残りの件の先頭から `CASES_PER_CHILD` 件までを渡されて子を 1 つ流し、終わり方と報告の文を返す。
 ///
 /// 途中で終わった子の件は `Ended` にして、残りを次の子に渡す。返すのは集めた行と、件に結び付かない失敗。
 fn collect(
@@ -199,6 +229,7 @@ fn collect(
     let mut rows = Vec::new();
     while rows.len() < names.len() {
         let remaining = &names[rows.len()..];
+        let remaining = &remaining[..remaining.len().min(CASES_PER_CHILD)];
         let (ended, report) = child(remaining);
         let (mut done, open) = read_report(&report);
         if let (Err(how), Some(name)) = (&ended, open) {
@@ -292,11 +323,11 @@ mod pure_tests {
 
     #[test]
     fn case_names_and_outcomes_round_trip() {
-        for checked in [true, false] {
+        for via in Entry::ALL {
             let case = Case {
                 file: "flip-head".into(),
                 entry: "relu_f32".into(),
-                checked,
+                via,
             };
             assert_eq!(Case::parse(&case.name()), Some(case));
         }
@@ -428,6 +459,26 @@ mod pure_tests {
         );
     }
 
+    /// 1 つの子に渡す件は上限までで、終わった子の続きを次の子が受け取る。
+    #[test]
+    fn a_child_never_gets_more_cases_than_the_limit() {
+        let all: Vec<String> = (0..CASES_PER_CHILD * 2 + 3)
+            .map(|n| n.to_string())
+            .collect();
+        let mut given = Vec::new();
+        let (rows, failure) = collect(&all, |rest| {
+            given.push(rest.len());
+            let report = rest
+                .iter()
+                .map(|n| format!("start\t{n}\ndone\t{n}\tbuilt\t\t\n"))
+                .collect();
+            (Ok(()), report)
+        });
+        assert_eq!(failure, None);
+        assert_eq!(given, [CASES_PER_CHILD, CASES_PER_CHILD, 3]);
+        assert!(rows.iter().map(|(name, _)| name).eq(&all));
+    }
+
     /// 件に結び付かない失敗・報告の無い子・頼んでいない件の報告は、続けずに失敗として返る。
     #[test]
     fn a_child_without_a_matching_report_stops_the_collection() {
@@ -548,6 +599,8 @@ mod device {
     use fandhe_silicon_core::device::{
         Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
     };
+    #[cfg(feature = "shader-validation")]
+    use fandhe_silicon_core::execution::PipelineShaderValidation;
     use fandhe_silicon_core::execution::{
         Binding, BindingLayout, DType, MslMathMode, OperandSpec, PipelineInput,
     };
@@ -567,19 +620,27 @@ mod device {
     /// 子が読む成果物を置くディレクトリの環境変数。
     const DIR_ENV: &str = "FANDHE_METALLIB_INPUT_DIR";
 
-    /// 種類の違う関数と、function constant を使う入口を持つ。
+    /// 種類の違う関数を持つ。function constant は宣言しない。
     const ENTRIES_MSL: &str = "#include <metal_stdlib>\n\
         using namespace metal;\n\
-        constant uint NEEDED [[function_constant(0)]];\n\
-        constant uint EXTRA [[function_constant(1)]];\n\
-        constant bool HAS_EXTRA = is_function_constant_defined(EXTRA);\n\
         struct Out { float4 position [[position]]; };\n\
         kernel void seven(device uint* out [[buffer(0)]]) { out[0] = 7u; }\n\
-        kernel void needs_constant(device uint* out [[buffer(0)]]) { out[0] = NEEDED; }\n\
-        kernel void optional_constant(device uint* out [[buffer(0)]]) { out[0] = HAS_EXTRA ? EXTRA : 9u; }\n\
         vertex Out a_vertex(uint id [[vertex_id]]) { Out o; o.position = float4(float(id)); return o; }\n\
         fragment float4 a_fragment() { return float4(1.0f); }\n\
         [[visible]] uint a_visible(uint x) { return x + 1u; }\n";
+
+    /// 必須の function constant を使う入口だけを持つ。通るはずの入口と同じソースに置かない。
+    const NEEDS_MSL: &str = "#include <metal_stdlib>\n\
+        using namespace metal;\n\
+        constant uint NEEDED [[function_constant(0)]];\n\
+        kernel void needs_constant(device uint* out [[buffer(0)]]) { out[0] = NEEDED; }\n";
+
+    /// 省略可能な function constant を使う入口だけを持つ。
+    const OPTIONAL_MSL: &str = "#include <metal_stdlib>\n\
+        using namespace metal;\n\
+        constant uint EXTRA [[function_constant(0)]];\n\
+        constant bool HAS_EXTRA = is_function_constant_defined(EXTRA);\n\
+        kernel void optional_constant(device uint* out [[buffer(0)]]) { out[0] = HAS_EXTRA ? EXTRA : 9u; }\n";
 
     /// 動的ライブラリにする、ほかのライブラリから呼ばれる関数だけのソース。
     const SHARED_MSL: &str = "#include <metal_stdlib>\n\
@@ -705,10 +766,26 @@ mod device {
                 bytes: &bytes,
                 entry_point: &case.entry,
             };
-            let result = if case.checked {
-                compute.create_pipeline_checked(input, &layout, &plan.specs())
-            } else {
-                compute.create_pipeline(input, &layout)
+            let result = match case.via {
+                Entry::Plain => compute.create_pipeline(input, &layout),
+                Entry::Checked => compute.create_pipeline_checked(input, &layout, &plan.specs()),
+                #[cfg(feature = "shader-validation")]
+                Entry::Validated => compute.create_pipeline_with_validation(
+                    input,
+                    &layout,
+                    PipelineShaderValidation::Enabled,
+                ),
+                #[cfg(feature = "shader-validation")]
+                Entry::ValidatedChecked => compute.create_pipeline_checked_with_validation(
+                    input,
+                    &layout,
+                    &plan.specs(),
+                    PipelineShaderValidation::Enabled,
+                ),
+                #[cfg(not(feature = "shader-validation"))]
+                Entry::Validated | Entry::ValidatedChecked => {
+                    return Outcome::Other("the entry is not built".into());
+                }
             };
             let left = std::fs::read_dir(std::env::temp_dir())
                 .into_iter()
@@ -722,8 +799,9 @@ mod device {
         });
     }
 
-    /// `names` の件を処理する子を 1 つ流し、終わり方と報告の文を返す。子の一時の場所は `temporary`。
+    /// `names` の件を処理する子を 1 つ、検証の設定 `setting` で流し、終わり方と報告の文を返す。子の一時の場所は `temporary`。
     fn run_input_child(
+        setting: Setting,
         names: &[String],
         inputs: &Path,
         report: &Path,
@@ -735,7 +813,7 @@ mod device {
             &exe,
             CHILD_TEST_NAME,
             true,
-            Setting::Normal,
+            setting,
             &[
                 (CASES_ENV, OsStr::new(&list)),
                 (DIR_ENV, inputs.as_os_str()),
@@ -760,11 +838,11 @@ mod device {
         let mut expected = Vec::new();
         for (file, entry, bytes, expect) in all {
             std::fs::write(inputs.join(&file), bytes).expect("write artifact");
-            for checked in [false, true] {
+            for via in [Entry::Plain, Entry::Checked] {
                 let case = Case {
                     file: file.clone(),
                     entry: entry.clone(),
-                    checked,
+                    via,
                 };
                 names.push(case.name());
                 expected.push(expect.clone());
@@ -777,7 +855,7 @@ mod device {
             let temporary = dir.path().join(format!("child-{children}"));
             std::fs::create_dir(&temporary).expect("create child directory");
             let report = dir.path().join(format!("report-{children}"));
-            run_input_child(rest, &inputs, &report, &temporary)
+            run_input_child(Setting::Normal, rest, &inputs, &report, &temporary)
         });
         let dir_text = dir.path().to_string_lossy().into_owned();
         let mut problems = Vec::new();
@@ -910,17 +988,18 @@ mod device {
         let dir = ScratchDir::new("metallib-missing").expect("scratch directory");
         let lib = build_library(&dir, "relu", Kernel::Relu.source());
         let file = lib.file_name().expect("file name").to_string_lossy();
-        let names: Vec<String> = [false, true]
-            .map(|checked| {
+        let names: Vec<String> = [Entry::Plain, Entry::Checked]
+            .map(|via| {
                 let case = Case {
                     file: file.to_string(),
                     entry: Kernel::Relu.entry().into(),
-                    checked,
+                    via,
                 };
                 case.name()
             })
             .into();
         let (ended, report) = run_input_child(
+            Setting::Normal,
             &names,
             dir.path(),
             &dir.path().join("report"),
@@ -941,6 +1020,49 @@ mod device {
             );
             assert!(!text.contains(SCRATCH_PREFIX), "{name}");
             assert!(!text.contains(&*dir.path().to_string_lossy()), "{name}");
+        }
+    }
+
+    /// 検証を有効にした 2 つの作成の口も、検証の変数を付けた子でバイト列を受け、壊れた中身を値で断る。
+    #[cfg(feature = "shader-validation")]
+    #[test]
+    #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+    fn the_validated_entries_take_the_bytes() {
+        refuse_shader_validation();
+        let dir = ScratchDir::new("metallib-validated").expect("scratch directory");
+        let lib = build_library(&dir, "relu", Kernel::Relu.source());
+        std::fs::write(dir.path().join("garbage"), b"not a metallib").expect("write garbage");
+        let valid = lib.file_name().expect("file name").to_string_lossy();
+        let mut names = Vec::new();
+        for via in [Entry::Validated, Entry::ValidatedChecked] {
+            for file in [&*valid, "garbage"] {
+                let case = Case {
+                    file: file.into(),
+                    entry: Kernel::Relu.entry().into(),
+                    via,
+                };
+                names.push(case.name());
+            }
+        }
+        let temporary = dir.path().join("child");
+        std::fs::create_dir(&temporary).expect("create child directory");
+        let (ended, report) = run_input_child(
+            Setting::Validation,
+            &names,
+            dir.path(),
+            &dir.path().join("report"),
+            &temporary,
+        );
+        assert_eq!(ended, Ok(()), "{report}");
+        let (rows, open) = read_report(&report);
+        assert_eq!((rows.len(), open), (names.len(), None));
+        for ((name, outcome), rejected) in rows.iter().zip([false, true, false, true]) {
+            let as_expected = match outcome {
+                Outcome::Built => !rejected,
+                Outcome::Rejected { kind, .. } => rejected && kind == "metallib",
+                _ => false,
+            };
+            assert!(as_expected, "{name}: {outcome:?}");
         }
     }
 
@@ -1018,11 +1140,13 @@ mod device {
         }
 
         let entries = build_library(&dir, "entries", ENTRIES_MSL);
+        let needs = build_library(&dir, "needs", NEEDS_MSL);
+        let optional = build_library(&dir, "optional", OPTIONAL_MSL);
         let one = [spec(0, DType::U32, &[1], &[1])];
         assert_eq!(both(&entries, "seven", &one), Ok(()));
-        assert_eq!(both(&entries, "optional_constant", &one), Ok(()));
+        assert_eq!(both(&optional, "optional_constant", &one), Ok(()));
         assert_eq!(
-            both(&entries, "needs_constant", &one),
+            both(&needs, "needs_constant", &one),
             metallib("required function constant at index 0 was not provided")
         );
         assert_eq!(
@@ -1069,9 +1193,13 @@ mod device {
         let device = request_device();
         let dir = ScratchDir::new("metallib-entries").expect("scratch directory");
         let bytes = std::fs::read(build_library(&dir, "entries", ENTRIES_MSL)).expect("read");
+        let optional = std::fs::read(build_library(&dir, "optional", OPTIONAL_MSL)).expect("read");
         drop(dir);
         let input = |entry_point| PipelineInput::Metallib {
-            bytes: &bytes,
+            bytes: match entry_point {
+                "optional_constant" => &optional,
+                _ => &bytes,
+            },
             entry_point,
         };
         let layout = BindingLayout::new(vec![0]);
@@ -1083,7 +1211,7 @@ mod device {
                 .contains(PipelineInputKind::Metallib)
         );
         let caches = device.pipeline_caches().expect("pipeline caches");
-        let mut cache = caches
+        let cache = caches
             .create_cache(&PipelineCacheDescriptor::new())
             .expect("create cache");
         let mut options = PipelineCreationOptions::new();
@@ -1110,8 +1238,6 @@ mod device {
             compute.create_pipeline(input("seven"), &twice),
             Err(ContractError::InvalidArgument(_))
         ));
-        let data = caches.pipeline_cache_data(&mut cache).expect("cache data");
-        assert!(!data.is_empty());
 
         assert_eq!(
             compute
@@ -1140,12 +1266,28 @@ mod device {
                 Ok(())
             );
             assert_eq!(written(&*device, &pipeline), 7);
-            assert!(
-                compute
-                    .replace_pipeline(&mut pipeline, input("a_vertex"))
-                    .is_err()
+            let refused = Err(ContractError::ArtifactRejected {
+                kind: "metallib",
+                reason: "entry point `a_vertex` is not a kernel function".into(),
+            });
+            assert_eq!(
+                compute.replace_pipeline(&mut pipeline, input("a_vertex")),
+                refused
+            );
+            assert_eq!(
+                compute.replace_pipeline_checked(&mut pipeline, input("a_vertex"), &declared),
+                refused
             );
             assert_eq!(written(&*device, &pipeline), 7);
+            assert_eq!(
+                compute.replace_pipeline_checked(
+                    &mut pipeline,
+                    input("optional_constant"),
+                    &declared
+                ),
+                Ok(())
+            );
+            assert_eq!(written(&*device, &pipeline), 9);
         }
     }
 }

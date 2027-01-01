@@ -144,6 +144,17 @@ pub(crate) fn without_scratch_path(text: &str, file: &str) -> Option<String> {
     (!hidden.contains(NAME_PREFIX)).then_some(hidden)
 }
 
+/// 失敗の文 `text` に置き場の名前があれば `number` の文に替え、無ければそのまま返す。
+///
+/// 置き場を消した後の失敗に使う。そのときパスはもう手元に無いので、パスだけを置き換えずに文ごと替える。
+pub(crate) fn hide_scratch_name(text: String, number: impl FnOnce() -> String) -> String {
+    if text.contains(NAME_PREFIX) {
+        number()
+    } else {
+        text
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,6 +306,25 @@ mod tests {
         assert!(!text.contains(parent.to_str().unwrap()), "{text}");
         assert!(!text.contains("fandhe-silicon-cache"), "{text}");
     }
+
+    /// 置き場の名前を含む文だけが替わる。ほかの文は 1 字も変わらず、番号の文も作らない。
+    #[test]
+    fn only_a_text_with_the_scratch_name_becomes_the_number() {
+        let parent = Parent::new("hide-name");
+        let scratch = CacheScratch::create_in(&parent.0, NAME).unwrap();
+        for text in [
+            scratch.file().to_string(),
+            format!("cannot open file:///private{}: bad", scratch.file()),
+            format!("in {}", scratch.dir.display()),
+        ] {
+            assert_eq!(hide_scratch_name(text, || "domain 3".into()), "domain 3");
+        }
+        for text in ["", "Invalid library file", "in /var/tmp/fandhe-silicon"] {
+            let kept = hide_scratch_name(text.into(), || panic!("must not be replaced"));
+            assert_eq!(kept, text);
+        }
+    }
+
     #[test]
     fn the_file_is_owner_only_and_holds_the_bytes_while_it_is_read() {
         let parent = Parent::new("read");

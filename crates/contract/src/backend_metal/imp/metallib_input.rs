@@ -82,7 +82,7 @@ pub(super) fn metallib_function(
         .map_err(|e| {
             rejected(format!(
                 "metallib function specialization failed: {}",
-                describe(&e)
+                describe_artifact_error(&e)
             ))
         })
 }
