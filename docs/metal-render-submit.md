@@ -71,7 +71,7 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 | `render_submit_check_tests` | 9（`ignore` 0） | `graphics` | 触らない |
 | `offscreen_target_tests` のうち `destroy_returns_an_unused_resource_at_once`・`destroy_holds_a_resource_in_use_until_its_submissions_finish`・`destroy_of_a_missing_id_does_nothing_and_ids_are_not_reused` | 3 | `graphics` | 触らない |
 | `tests/backend_metal_no_recording.rs` の `backend_metal_render_execution_gate_stays_closed_outside_unit_tests`・`backend_metal_render_submission_is_registered_before_the_commit` | 2 | なし（ソースの字句を照らす） | 触らない |
-| `render_submit_device_tests` | 20（全部 `ignore`。うち 3 本は `faults` の中で `fault-injection` も要る。同じ module の `target_copies` の 12 本と `pixels` の 7 本と、`test-support` も要る `color_formats` は、この数に入れない） | macOS・`graphics`・`native-blocking-wait` | 要る |
+| `render_submit_device_tests` | 20（全部 `ignore`。うち 3 本は `faults` の中で `fault-injection` も要る。同じ module の `target_copies` の 12 本と `pixels` の 9 本と、`test-support` も要る `color_formats` は、この数に入れない） | macOS・`graphics`・`native-blocking-wait` | 要る |
 | `render_encoder_device_tests::submit_render_completes_on_a_created_recording`・`render_draw_device_tests::submit_render_completes_after_draws` | 2（`ignore`） | macOS・`graphics` | 要る |
 | `tests/backend_metal_render_draw.rs` の `submit_render_returns_unsupported_after_draws`・`refused_and_discarded_recordings_leave_room_for_new_ones`・`a_recording_over_the_open_limit_refuses_draws_and_leaves_the_device_usable`（製品のビルドの動き） | 3（`ignore`） | macOS・`backend-metal`・`graphics`・`fault-injection` | 要る |
 
@@ -104,22 +104,25 @@ private spec 側の記録に従う（TASK-845。ポインタのみ）。
 
 ### 画素の試験（`render_submit_device_tests::pixels`）
 
-描いた投入の後の描画先を [描画先からバッファへの写し](metal-target-copy.md) で読み、画素の値を照らす（TASK-843）。どれも `ignore` で、Metal の device が要る。`draw`・`draw_ex` の画素の 3 本は TASK-844。
+描いた投入の後の描画先を [描画先からバッファへの写し](metal-target-copy.md) で読み、画素の値を照らす（TASK-843）。どれも `ignore` で、Metal の device が要る。`draw`・`draw_ex` の画素の 3 本は TASK-844、深度の設定の 2 本は TASK-379。
 
 | 試験 | 照らすこと |
 | ---- | ---------- |
 | `draw_ex_leaves_unpainted_pixels_at_the_default_clear_color` | 512×512 の `create_render_encoder` の記録先へ `draw_ex`（定数なし）で三角形を描くと、内は白、外は `(5, 5, 8, 255)` |
 | `a_depth_recording_uses_the_clear_color_and_a_far_depth_clear` | `create_render_encoder_with_depth` の記録先の外の画素は、引数の色。深度の消去の値 1.0 と `Less` で、深度 0.999 の三角形は塗られ、後に描く 0.9995 の三角形は塗られない |
+| `each_depth_compare_paints_only_the_draws_that_pass` | 1280×720 の深度つきの描画先で、`Less`・`LessEqual`・`Always` と書き込みの有無の 6 通り、深度の消去の値 0.5・0.25。消去の値より手前・等しい・奥の三角形を 1 回描くと、`Less` は手前だけ、`LessEqual` は手前と等しいもの、`Always` は 3 つとも塗られる |
+| `a_depth_write_decides_whether_a_later_draw_is_visible` | 同じ 6 通りと消去の値で、消去の色の三角形の後に、その奥で消去の値より手前の白い三角形を描く。`Less`・`LessEqual` は書き込みがなければ塗られ、あれば塗られない。`Always` はどちらも塗られる |
 | `unpainted_pixels_take_a_non_default_clear_color` | 既定と違う 3 つの `clear_color` で、外の画素が指定の色 |
 | `draw_paints_the_same_pixels_as_draw_ex_without_constants` | `draw` と、定数なしの `draw_ex` が、同じ画素になる |
 | `draw_ex_places_the_triangle_with_the_matrix_constant` | slot 1 の 4×4 の行列を掛けた三角形が、掛けた後の位置に塗られる。深度の描画先を持つ記録先でも同じ |
 | `each_draw_ex_uses_the_constant_given_at_its_call` | 1 つの記録先の 2 回の `draw_ex` が、それぞれ呼んだ時点の行列の位置に塗る |
 | `drawn_pixels_start_at_a_nonzero_destination_offset` | 512×512 と 1280×720 の描画先を `dst_offset` 4・256・257 へ写すと、画素が `dst_offset` から並んで期待と合い、範囲の前後は変わらない |
 
-期待の画素は、device に触らない `render_pixel_expectation` が求める（単体試験 6 本。`ignore` なし）。
+期待の画素は、device に触らない `render_pixel_expectation` が求める（単体試験 8 本。`ignore` なし）。
 
 - 画素の中心が三角形の辺から 1/16 画素より近い画素は照らさない
 - 色は 255 倍して丸めた値と一致させる。255 倍の端数が 1/2 に近い成分は使わない
+- `Always` では、深度の書き込みの有無は色の画素に現れないので、深度の設定の 2 本はこの 2 通りを見分けない
 
 ## 確かめ方
 
@@ -141,7 +144,7 @@ Metal の device のある環境での流し方。下の確かめでは流して
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics,native-blocking-wait,fault-injection --lib render_submit_device_tests -- --ignored --nocapture --test-threads=1
 ```
 
-このコマンドは、`target_copies` の 12 本と `pixels` の 7 本も一緒に流す（合わせて 39 本）。`test-support` を含まないので、`color_formats`（TASK-849）は流さない。`color_formats` を流すコマンドは [metal-color-format](./metal-color-format.md) にある。
+このコマンドは、`target_copies` の 12 本と `pixels` の 9 本も一緒に流す（合わせて 41 本）。`test-support` を含まないので、`color_formats`（TASK-849）は流さない。`color_formats` を流すコマンドは [metal-color-format](./metal-color-format.md) にある。
 
 ## 確かめ（4/4）
 

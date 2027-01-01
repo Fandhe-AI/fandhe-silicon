@@ -6655,6 +6655,7 @@ mod render_draw_tests {
 #[cfg(all(test, feature = "graphics"))]
 mod render_pixel_expectation {
     use super::DEFAULT_CLEAR_COLOR;
+    use fandhe_silicon_core::graphics::{CompareFunction, DepthConfig, DepthFormat};
 
     /// クリップ座標の 3 頂点。
     pub(super) type Triangle = [[f32; 4]; 3];
@@ -6687,6 +6688,53 @@ mod render_pixel_expectation {
 
     /// 中心が辺からこの画素数より近い画素は、内と外を決めない。
     const EDGE_MARGIN: f64 = 1.0 / 16.0;
+
+    /// 深度の消去の値。1.0 でなく、2 進で正確に表せる。
+    pub(super) const DEPTH_CLEARS: [f32; 2] = [0.5, 0.25];
+
+    /// 1 回だけ描く三角形の、消去の値からの深度の差。手前・等しい・奥。
+    pub(super) const SINGLE_DRAWS: [[f32; 1]; 3] = [[-0.125], [0.0], [0.125]];
+
+    /// 2 回描く三角形の差。2 回目は、消去の値と 1 回目の間。
+    pub(super) const TWO_DRAWS: [f32; 2] = [-0.125, -0.0625];
+
+    /// 比較 3 値と書き込みの有無の 6 通り。
+    pub(super) fn depth_configs(clear_value: f32) -> [DepthConfig; 6] {
+        [
+            (CompareFunction::Less, true),
+            (CompareFunction::Less, false),
+            (CompareFunction::LessEqual, true),
+            (CompareFunction::LessEqual, false),
+            (CompareFunction::Always, true),
+            (CompareFunction::Always, false),
+        ]
+        .map(|(compare, write_enabled)| DepthConfig {
+            format: DepthFormat::Depth32Float,
+            clear_value,
+            compare,
+            write_enabled,
+        })
+    }
+
+    /// 深度を消去の値から `offsets` の差にして順に描いたとき、最後の描画が深度の比較を通るか。
+    /// 比較は `Less`・`LessEqual`・`Always` だけを受け、ほかは panic する。
+    pub(super) fn last_draw_passes(config: &DepthConfig, offsets: &[f32]) -> bool {
+        let mut stored = config.clear_value;
+        let mut passed = false;
+        for offset in offsets {
+            let z = config.clear_value + offset;
+            passed = match config.compare {
+                CompareFunction::Less => z < stored,
+                CompareFunction::LessEqual => z <= stored,
+                CompareFunction::Always => true,
+                other => panic!("unsupported compare: {other:?}"),
+            };
+            if passed && config.write_enabled {
+                stored = z;
+            }
+        }
+        passed
+    }
 
     /// 列が先の行列 `matrix` を 3 頂点に掛ける（`matrix * point`）。
     pub(super) fn transform(matrix: &[f32; 16], triangle: &Triangle) -> Triangle {
@@ -6764,6 +6812,59 @@ mod render_pixel_expectation {
             };
             (pixel != want).then_some((x, y, pixel))
         })
+    }
+
+    /// 1 回だけ描く 3 通りと、2 回描いた後の 2 回目が、それぞれ見えるか。
+    fn depth_outcomes(config: &DepthConfig) -> [bool; 4] {
+        let [front, equal, back] = SINGLE_DRAWS.map(|draw| last_draw_passes(config, &draw));
+        [front, equal, back, last_draw_passes(config, &TWO_DRAWS)]
+    }
+
+    #[test]
+    fn last_draw_passes_follows_the_compare_and_the_write() {
+        use CompareFunction::{Always, Less, LessEqual};
+        let want = [
+            (Less, true, [true, false, false, false]),
+            (Less, false, [true, false, false, true]),
+            (LessEqual, true, [true, true, false, false]),
+            (LessEqual, false, [true, true, false, true]),
+            (Always, true, [true, true, true, true]),
+            (Always, false, [true, true, true, true]),
+        ];
+        for clear_value in DEPTH_CLEARS {
+            for offset in SINGLE_DRAWS.as_flattened().iter().chain(&TWO_DRAWS) {
+                let z = clear_value + offset;
+                assert!((0.0..=1.0).contains(&z), "{z}");
+                assert_eq!(z - clear_value, *offset);
+            }
+            let got = depth_configs(clear_value).map(|config| {
+                assert_eq!(config.clear_value, clear_value);
+                (
+                    config.compare,
+                    config.write_enabled,
+                    depth_outcomes(&config),
+                )
+            });
+            assert_eq!(got, want, "clear {clear_value}");
+        }
+    }
+
+    /// 6 通りの結果が同じになるのは、`Always` の書き込みの有無の組だけ。
+    #[test]
+    fn the_depth_inputs_tell_the_configurations_apart() {
+        for clear_value in DEPTH_CLEARS {
+            let configs = depth_configs(clear_value);
+            for (at, a) in configs.iter().enumerate() {
+                for b in &configs[at + 1..] {
+                    let both_always = [a, b].map(|c| c.compare) == [CompareFunction::Always; 2];
+                    assert_eq!(
+                        depth_outcomes(a) == depth_outcomes(b),
+                        both_always,
+                        "{a:?} {b:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -47071,10 +47172,12 @@ mod imp {
             }
         }
 
-        /// 描いた投入の後の描画先を写して読み、塗られない画素と描いた位置の画素を照らす試験（TASK-843・TASK-844 のポインタ）。
+        /// 描いた投入の後の描画先を写して読み、塗られない画素と描いた位置の画素を照らす試験
+        /// （TASK-379・TASK-843・TASK-844 のポインタ）。
         mod pixels {
             use super::super::super::render_pixel_expectation::{
-                LOWER_RIGHT, TRIANGLE, Triangle, UPPER_LEFT, mismatch, transform, unorm8,
+                DEPTH_CLEARS, LOWER_RIGHT, SINGLE_DRAWS, TRIANGLE, TWO_DRAWS, Triangle, UPPER_LEFT,
+                depth_configs, last_draw_passes, mismatch, transform, unorm8,
             };
             use super::target_copies::copied;
             use super::*;
@@ -47091,7 +47194,8 @@ mod imp {
                     return mvp * points[id];\n\
                 }\n\
                 fragment float4 white_fragment() { return float4(1.0); }\n\
-                fragment float4 red_fragment() { return float4(1.0, 0.0, 0.0, 1.0); }\n";
+                fragment float4 red_fragment() { return float4(1.0, 0.0, 0.0, 1.0); }\n\
+                fragment float4 clear_fragment() { return float4(0.02, 0.02, 0.03, 1.0); }\n";
 
             /// 既定の消去の色の `Rgba8Unorm` の画素。
             const CLEARED: [u8; 4] = [5, 5, 8, 255];
@@ -47179,6 +47283,81 @@ mod imp {
             fn check(bytes: &[u8], side: u32, clear: [u8; 4], triangles: &[Triangle]) {
                 let side = side as usize;
                 assert_eq!(mismatch(bytes, side, side, clear, triangles), None);
+            }
+
+            /// `config` の 1280×720 の描画先へ `offsets` の深度の差で順に描き、最後の白い三角形が見えるかを照らす。
+            /// 最後より前の描画は `hidden`（消去の色）で塗るので、色には現れない。
+            fn assert_depth_draws(
+                device: &MetalDevice,
+                hidden: &PipelineHandle,
+                white: &PipelineHandle,
+                config: DepthConfig,
+                offsets: &[f32],
+            ) {
+                let (width, height) = (1280_u32, 720_u32);
+                let (color, depth) = device
+                    .create_offscreen_target_with_depth(
+                        width,
+                        height,
+                        PixelFormat::Rgba8Unorm,
+                        config,
+                    )
+                    .expect("color and depth targets");
+                let mut encoder = device.create_render_encoder_with_depth(
+                    &color,
+                    &depth,
+                    [0.02, 0.02, 0.03, 1.0],
+                );
+                assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+                for (at, offset) in offsets.iter().enumerate() {
+                    let pipeline = if at + 1 == offsets.len() {
+                        white
+                    } else {
+                        hidden
+                    };
+                    let points = points_at(device, config.clear_value + offset);
+                    draw(device, &mut encoder, pipeline, &points);
+                }
+                wait(device, device.submit_render(encoder, &[]).expect("draw"));
+                let byte_len = u64::from(width) * u64::from(height) * 4;
+                let bytes = copied(device, &color, byte_len, 0);
+                let want: &[Triangle] = if last_draw_passes(&config, offsets) {
+                    &[TRIANGLE]
+                } else {
+                    &[]
+                };
+                let depths: Vec<f32> = offsets.iter().map(|o| config.clear_value + o).collect();
+                assert_eq!(
+                    mismatch(&bytes, width as usize, height as usize, CLEARED, want),
+                    None,
+                    "{config:?} depths {depths:?}"
+                );
+                device.destroy_offscreen_target(color);
+                device.destroy_offscreen_target(depth);
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn each_depth_compare_paints_only_the_draws_that_pass() {
+                let device = graphics_device();
+                let hidden = depth_tested(&device, "clear_fragment");
+                let white = depth_tested(&device, "white_fragment");
+                for config in DEPTH_CLEARS.into_iter().flat_map(depth_configs) {
+                    for offsets in SINGLE_DRAWS {
+                        assert_depth_draws(&device, &hidden, &white, config, &offsets);
+                    }
+                }
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_depth_write_decides_whether_a_later_draw_is_visible() {
+                let device = graphics_device();
+                let hidden = depth_tested(&device, "clear_fragment");
+                let white = depth_tested(&device, "white_fragment");
+                for config in DEPTH_CLEARS.into_iter().flat_map(depth_configs) {
+                    assert_depth_draws(&device, &hidden, &white, config, &TWO_DRAWS);
+                }
             }
 
             #[test]
