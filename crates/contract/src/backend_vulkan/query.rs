@@ -170,6 +170,23 @@ impl QuerySetTable {
             .collect()
     }
 
+    /// 使う組のうち、まだ全範囲のリセットを済ませていないものの識別子。
+    pub(super) fn uninitialized(&self, used: &BTreeSet<u64>) -> BTreeSet<u64> {
+        used.iter()
+            .copied()
+            .filter(|id| self.map.get(id).is_some_and(|entry| !entry.initialized))
+            .collect()
+    }
+
+    /// 組を、全範囲のリセットを済ませていない状態に戻す。リセットを含む投入が積まれたと言えないときに呼ぶ。
+    pub(super) fn require_reset(&mut self, ids: &BTreeSet<u64>) {
+        for id in ids {
+            if let Some(entry) = self.map.get_mut(id) {
+                entry.initialized = false;
+            }
+        }
+    }
+
     /// 破棄を遅らせている組があるか。
     pub(super) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
@@ -608,9 +625,9 @@ pub(super) fn prepend_query_heads<B>(
         .collect()
 }
 
-/// 投入 `submit` を呼び、成功したときだけ、使った組を初期化済みにしてその番号を覚える。
+/// 投入 `submit` を呼び、番号を払い出したときだけ、使った組を初期化済みにしてその番号を覚える。
 ///
-/// 失敗したときは表を変えない。
+/// 失敗したときは表を変えない。払い出した番号の投入が積まれたと言えないときは、呼ぶ側が後で `require_reset` を呼ぶ。
 pub(super) fn issue_marking(
     table: &mut QuerySetTable,
     used: &BTreeSet<u64>,
@@ -1339,6 +1356,27 @@ mod tests {
         assert!(table.has_pending());
         release_with(&recorder, &mut table, |_| false);
         assert_eq!(recorder.destroyed.borrow().as_slice(), &[1][..]);
+    }
+
+    /// 積まれたと言えない投入が初めて使った組だけを、次の投入でもう 1 回リセットする。使った番号は残る。
+    #[test]
+    fn a_first_reset_that_may_not_have_run_is_repeated() {
+        let recorder = Recorder::new();
+        let mut table = QuerySetTable::default();
+        let old = registered(&recorder, &mut table);
+        issue_marking(&mut table, &BTreeSet::from([old]), || Ok(1)).unwrap();
+        let new = registered(&recorder, &mut table);
+        let used = BTreeSet::from([old, new]);
+        let first_used = table.uninitialized(&used);
+        assert_eq!(first_used, BTreeSet::from([new]));
+        issue_marking(&mut table, &used, || Ok(2)).unwrap();
+        assert!(table.first_use_resets(&used).is_empty());
+        table.require_reset(&first_used);
+        let resets = table.first_use_resets(&used);
+        assert_eq!(resets, vec![(table.map[&new].pool, table.map[&new].count)]);
+        for id in used {
+            assert!(table.map[&id].uses.in_use(|s| s == 2));
+        }
     }
 
     #[test]

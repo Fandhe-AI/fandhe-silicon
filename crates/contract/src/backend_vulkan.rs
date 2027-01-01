@@ -1484,8 +1484,8 @@ impl RawBuffer {
         // この値を消費して解放するまで生きていて、マップも解かない。メモリ型は `HOST_COHERENT` なので flush・
         // invalidate は要らない。借用は `&mut self` に縛られるので、同じ領域への別の参照は同時に存在しない
         // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きと重ならない: 呼ぶのは、コピー・クリアで使った投入が
-        // 全部、投入済みの表にも待避の表にも残らないか（失敗として外れた投入を含む。待ちの失敗の印の番号は、その投入自身の
-        // fence の完了を確かめるまで待避の表に残る）、どの投入も使っていないバッファだけ。`download_async` の配達は、バッファを
+        // 全部、投入済みの表にも待避の表にも残らないか（失敗として外れた投入を含む。待ちか投入の失敗の印の番号は、その投入
+        // 自身の fence の完了を確かめるまで待避の表に残る）、どの投入も使っていないバッファだけ。`download_async` の配達は、バッファを
         // 使った投入の全部の完了を確かめた後に、写し元として読むためだけに呼ぶ（投入を待たない長さ 0 では呼ばない）。
         unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.len) }
     }
@@ -1497,8 +1497,8 @@ impl RawBuffer {
 fn destroy_raw_buffer(device: &ash::Device, buffer: vk::Buffer, memory: Option<vk::DeviceMemory>) {
     // SAFETY: `buffer` と `memory` はこの device から作ったもので、呼び出し側が持ち主の値を消費して 1 回だけ渡す。
     // 呼び出し側は、コピー・クリアで使った投入が全部、投入済みの表にも待避の表にも残らないバッファ（`free` の保留と回収。
-    // 描画先からの写しの中間のバッファの回収も同じ。待ちの失敗の印の番号は、その投入自身の fence の完了を確かめて待避の表から
-    // 外した後）、どの投入も使っていないバッファ（投入が通る前に落ちた写しの中間のバッファを含む）、または
+    // 描画先からの写しの中間のバッファの回収も同じ。待ちか投入の失敗の印の番号は、その投入自身の fence の完了を確かめて待避の
+    // 表から外した後）、どの投入も使っていないバッファ（キューに入らなかった投入の写しの中間のバッファを含む）、または
     // `device_wait_idle` で queue の仕事を待ち終えた後のバッファだけを渡すので、GPU の処理はこの資源を使っていない。バッファを先に破棄してから、結び付けたメモリを解放する。
     unsafe {
         device.destroy_buffer(buffer, None);
@@ -1555,9 +1555,9 @@ fn plan_release(uses: &InFlightUses, unfinished: impl Fn(u64) -> bool) -> Releas
 /// バッファ・描画先・問合せの組・描画の記述子セットの 1 つを使った投入の通し番号の組。使ったことが無ければ空。
 ///
 /// 番号を 1 つだけ覚えると、前の番号の終わりを後の番号の終わりで代えることになる。終わったと分かっていない番号を
-/// 全部覚え、どれか 1 つでも残る間は使用中とする。終わった番号は次に使う投入を足すときに外す。バッファの組は待ちの
+/// 全部覚え、どれか 1 つでも残る間は使用中とする。終わった番号は次に使う投入を足すときに外す。バッファの組は待ちか投入の
 /// 失敗の印の番号を外さない（`Submissions::is_remembered`）ので、足した後に持つ数は、投入済みの表に残る番号と
-/// 待ちの失敗の印の番号の数を超えない。
+/// 失敗の印の番号の数を超えない。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct InFlightUses {
     sequences: Vec<u64>,
@@ -1600,14 +1600,14 @@ impl InFlightUses {
 /// バッファを最後に使った投入が、失敗として回収されていれば真。呼ぶ前に `reclaim` しておく。
 ///
 /// 失敗の記録は `Submissions::failed`（失敗した投入ごとに番号 1 つ。device の破棄で捨てる）で、新しい記録は持たない。
-/// 待ちの失敗の印の付いた番号は `failed` に移らないので、ここには当たらない（`Submissions::has_wait_failure` で別に照らす）。
+/// 待ちか投入の失敗の印の付いた番号は `failed` に移らないので、ここには当たらない（`Submissions::has_wait_failure` で別に照らす）。
 #[cfg(any(test, feature = "native-blocking-wait"))]
 fn last_use_failed<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> bool {
     uses.newest()
         .is_some_and(|sequence| submissions.failed.contains(&sequence))
 }
 
-/// バッファを使った投入のどれかで `wait_blocking` の待ちが失敗していれば真。資源を手放した後も真。
+/// バッファを使った投入のどれかに、待ちか投入の失敗の印が付いていれば真。資源を手放した後も真。
 #[cfg(any(test, feature = "native-blocking-wait"))]
 fn any_use_wait_failed<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> bool {
     uses.sequences
@@ -1625,9 +1625,9 @@ enum ReadRefusal {
     Unconfirmed,
 }
 
-/// 順は、最後の使いの失敗（`Lost`）、待ちの失敗の印（ロストの印があれば `Lost`、無ければ `Unconfirmed`）。
+/// 順は、最後の使いの失敗（`Lost`）、待ちか投入の失敗の印（ロストの印があれば `Lost`、無ければ `Unconfirmed`）。
 ///
-/// `loss_seen` は待ちの失敗の印があるときだけ読む。
+/// `loss_seen` は失敗の印があるときだけ読む。
 #[cfg(any(test, feature = "native-blocking-wait"))]
 fn blocking_read_refusal<G>(
     submissions: &Submissions<G>,
@@ -1645,7 +1645,7 @@ fn blocking_read_refusal<G>(
     }
 }
 
-/// 投入が通った後に、触ったバッファへ通し番号を足す。表に無い識別子は飛ばす。
+/// 番号を払い出した後に、触ったバッファへ通し番号を足す。表に無い識別子は飛ばす。
 fn mark_buffers<G>(
     map: &mut BTreeMap<u64, BufferEntry>,
     ids: impl IntoIterator<Item = u64>,
@@ -2931,6 +2931,44 @@ fn group_state_of(status: Result<bool, vk::Result>) -> GroupState {
 struct Submitted {
     fence: vk::Fence,
     command_buffers: Vec<vk::CommandBuffer>,
+    /// `vkQueueSubmit` が、キューに入らなかったと言えない失敗を返したときの値。呼び出し側は、記録が触った資源へ
+    /// 番号を付けた後に `Submissions::confirm_queued` で外し、番号を待避させてこの値を返す。
+    refused: Option<ContractError>,
+}
+
+/// `vkQueueSubmit` の失敗のうち、投入が何にも影響していないと言えるものか。device に触らない純関数。
+///
+/// Vulkan の仕様が、記録が参照する資源と同期の物に影響が無いことを保証するのは、メモリ不足の 2 つだけ。command buffer の状態と
+/// fence は名指ししていないので、この 2 つでは投入が積まれないという前提に立つ。`VK_ERROR_DEVICE_LOST` は、command buffer が
+/// pending か・資源が使用中かの判定では `VK_SUCCESS` と同じに扱う。ほかの失敗には保証が無い。
+fn submit_had_no_effect(code: vk::Result) -> bool {
+    matches!(
+        code,
+        vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+    )
+}
+
+/// `vkQueueSubmit` の結果から、投入の資源 `group` をその場で手放すか、持ち続けるかを決める。device に触らない。
+///
+/// 影響が無いと言える失敗（`submit_had_no_effect`）だけは、`release` で手放して `Err`。ほかの失敗は GPU の仕事が資源を
+/// 使っている可能性があるので、手放さずに `refuse` で失敗の値を付けて、積めた投入と同じ `Ok` で返す。
+fn after_queue_submit<G>(
+    queued: Result<(), vk::Result>,
+    mut group: G,
+    fail: impl FnOnce(vk::Result) -> ContractError,
+    release: impl FnOnce(G),
+    refuse: impl FnOnce(&mut G, ContractError),
+) -> Result<G, ContractError> {
+    let Err(code) = queued else {
+        return Ok(group);
+    };
+    let error = fail(code);
+    if submit_had_no_effect(code) {
+        release(group);
+        return Err(error);
+    }
+    refuse(&mut group, error);
+    Ok(group)
 }
 
 /// 投入済みの表。通し番号は device ごとに 1 から払い出す。
@@ -2945,7 +2983,8 @@ struct Submissions<G> {
     watermark: u64,
     /// 失敗として回収した通し番号。
     failed: BTreeSet<u64>,
-    /// `wait_blocking` の待ちが失敗した通し番号と、その呼び出しが返した値。
+    /// 完了を確かめられない通し番号と、その呼び出しが返した値。`wait_blocking` の待ちが失敗した番号と、`vkQueueSubmit` が
+    /// 積まれていないと言えない失敗を返した番号（`confirm_queued`）。
     wait_failures: BTreeMap<u64, ContractError>,
     /// 印の付いた番号の資源。`pending` から移し、回収がその投入自身の fence の完了を確かめたものから手放す。
     /// 残ったもの（未完了・状態の取得の失敗・device のロスト）は `Drop` が `pending` に戻してから解放する。
@@ -3030,7 +3069,7 @@ impl<G> Submissions<G> {
 
     /// 通し番号の完了の状態を答える。呼ぶ前に `reclaim` しておく。
     ///
-    /// `wait_blocking` の待ちが失敗した番号は、`watermark` 以下でも `Lost`（`watermark` より先に照らす）。表にある番号は
+    /// 待ちか投入の失敗の印の番号は、`watermark` 以下でも `Lost`（`watermark` より先に照らす）。表にある番号は
     /// `classify` の値、`watermark` 以下で失敗でないものは `Complete`。失敗として回収した番号・0・払い出していない番号・
     /// どれにも当たらない番号は `Lost`。
     fn state_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionState {
@@ -3062,18 +3101,18 @@ impl<G> Submissions<G> {
         self.pending.contains_key(&sequence) || self.held.contains_key(&sequence)
     }
 
-    /// `wait_blocking` の待ちが失敗した番号か。資源を手放した後も真のまま。
+    /// 待ちか投入の失敗の印の番号か。資源を手放した後も真のまま。
     fn has_wait_failure(&self, sequence: u64) -> bool {
         self.wait_failures.contains_key(&sequence)
     }
 
-    /// バッファが使った投入の番号を覚えておくか。使用中の番号と、待ちが失敗した番号（後の読み出しが値を決めるのに使う）。
+    /// バッファが使った投入の番号を覚えておくか。使用中の番号と、待ちか投入の失敗の印の番号（後の読み出しが値を決めるのに使う）。
     fn is_remembered(&self, sequence: u64) -> bool {
         self.is_unfinished(sequence) || self.has_wait_failure(sequence)
     }
 
-    /// device 全体の照らし（`poll_device`・`wait_device`）が見る通し番号を昇順で返す。表に残る番号と、`wait_blocking` の
-    /// 待ちが失敗した番号。後のものは資源を手放した後も残り、`state_of` は `Lost`、`wait_step` は印の値を返す。
+    /// device 全体の照らし（`poll_device`・`wait_device`）が見る通し番号を昇順で返す。表に残る番号と、待ちか投入の
+    /// 失敗の印の番号。後のものは資源を手放した後も残り、`state_of` は `Lost`、`wait_step` は印の値を返す。
     fn unfinished_sequences(&self) -> Vec<u64> {
         let all: BTreeSet<u64> = self
             .pending
@@ -3089,13 +3128,42 @@ impl<G> Submissions<G> {
         let held = std::mem::take(&mut self.held);
         self.pending.extend(held);
     }
+
+    /// 完了を確かめられない番号に印を付ける。印を付けた番号には、最初に付けた値を持ち続ける。
+    ///
+    /// その番号の資源は表から `held` に移し、その投入自身の fence の完了を `reclaim` が確かめるまで手放さない。
+    /// 後ろの番号の回収は続く。
+    fn mark_wait_failure(&mut self, sequence: u64, error: ContractError) {
+        if let Some(group) = self.pending.remove(&sequence) {
+            self.held.insert(sequence, group);
+        }
+        self.wait_failures.entry(sequence).or_insert(error);
+    }
+
+    /// 投入が積めていれば番号を返す。`refusal` が失敗の値を返せば、番号に印を付けて資源を待避させ、その値を返す。
+    ///
+    /// 呼ぶのは、その投入の記録が触った資源の全部に番号を付けた後。番号は使い切るので、GPU の仕事が使っているかもしれない
+    /// 資源は、その投入自身の fence の完了を確かめるまで使用中と答える。
+    fn confirm_queued(
+        &mut self,
+        sequence: u64,
+        refusal: impl FnOnce(&mut G) -> Option<ContractError>,
+    ) -> Result<u64, ContractError> {
+        match self.pending.get_mut(&sequence).and_then(refusal) {
+            None => Ok(sequence),
+            Some(error) => {
+                self.mark_wait_failure(sequence, error.clone());
+                Err(error)
+            }
+        }
+    }
 }
 
-/// `wait_blocking` の待つ前の段と待ちの失敗の印。
+/// `wait_blocking` の待つ前の段。
 impl<G> Submissions<G> {
     /// `wait_blocking` が待つ前に、通し番号から次の一歩を決める。呼ぶ前に `reclaim` しておく。表を変えない。
     ///
-    /// 払い出していない番号（0 を含む）は `Unissued`、待ちが失敗した番号はその値（`watermark` 以下でも、`Done` より先に
+    /// 払い出していない番号（0 を含む）は `Unissued`、待ちか投入の失敗の印の番号はその値（`watermark` 以下でも、`Done` より先に
     /// 照らす）、失敗の集合にある番号は `generation` の `DeviceLost`、表にあれば `Wait`、回収済みの他は `Done`。
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn wait_step(&self, sequence: u64, generation: u64) -> WaitStep {
@@ -3115,18 +3183,6 @@ impl<G> Submissions<G> {
         } else {
             WaitStep::Done
         }
-    }
-
-    /// `wait_blocking` の待ちが失敗した番号に印を付ける。印を付けた番号には、最初に付けた値を持ち続ける。
-    ///
-    /// その番号の資源は表から `held` に移し、その投入自身の fence の完了を `reclaim` が確かめるまで手放さない。
-    /// 後ろの番号の回収は続く。
-    #[cfg(any(test, feature = "native-blocking-wait"))]
-    fn mark_wait_failure(&mut self, sequence: u64, error: ContractError) {
-        if let Some(group) = self.pending.remove(&sequence) {
-            self.held.insert(sequence, group);
-        }
-        self.wait_failures.entry(sequence).or_insert(error);
     }
 }
 
@@ -3643,10 +3699,11 @@ fn precheck_submit_many(
 /// 投入の部品の途中の失敗・回収・device の破棄の 3 か所が、この関数だけを通す。
 fn release_submitted(device: &ash::Device, pool: vk::CommandPool, submitted: Submitted) {
     // SAFETY: `fence` と `command_buffers` はこの device と `pool` から作ったもので、呼び出し側が持ち主の値を
-    // 消費して 1 回だけ渡す。呼び出し側は、投入の失敗でキューに入らなかったこと、fence が signaled（または
-    // 状態の取得が `ERROR_DEVICE_LOST`）こと、または `device_wait_idle` で queue の仕事を待ち終えたことのどれかを
-    // 確かめてから渡すので、GPU の処理は使っていない。`ERROR_DEVICE_LOST` については、device を失った後は
-    // その device の仕事が pending のまま残っていても fence の破棄と command buffer の解放は許される、という前提に立つ。
+    // 消費して 1 回だけ渡す。呼び出し側は、`vkQueueSubmit` を呼ぶ前か、`vkQueueSubmit` が影響なしと言える失敗
+    // （`submit_had_no_effect`）を返してキューに入らなかったこと、fence が signaled（または状態の取得が
+    // `ERROR_DEVICE_LOST`）こと、または `device_wait_idle` で queue の仕事を待ち終えたことのどれかを確かめてから渡すので、
+    // GPU の処理は使っていない。`ERROR_DEVICE_LOST` は、資源が使用中かの判定では成功と同じに扱う。状態の取得と待ちの
+    // `ERROR_DEVICE_LOST` は終わった側、`vkQueueSubmit` の `ERROR_DEVICE_LOST` は積まれた側で、後者はここへ直に渡さない。
     // command buffer が読み書きするバッファはここでは解放しない（`free` の保留が持ち、回収の点で扱う）。`pool` を使う錠（投入済みの表の錠）か
     // `&mut self` を握って呼ぶので、command pool への外部同期は保たれる。null の fence は破棄せず、空の
     // command buffer の列は `free_command_buffers` に渡さない（個数は 1 以上が要る）。
@@ -3776,7 +3833,8 @@ impl Drop for VulkanDevice {
             .submit
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
-        // 印の付いた番号の資源も、表の資源と同じ待ちと解放（待てなければ漏らす）に載せる。
+        // 印の付いた番号（待ちの失敗と、積まれていないと言えない投入の失敗）の資源も、表の資源と同じ待ちと解放
+        // （待てなければ漏らす）に載せる。
         state.submissions.restore_held();
         #[cfg(feature = "fault-injection")]
         if gate_failed {
@@ -3793,8 +3851,8 @@ impl Drop for VulkanDevice {
             for _ in 0..3 {
                 // SAFETY: `device` は生きている device で、`&mut self` により他の操作はこの device に入らない。
                 // queue の仕事の全部を待つので、成功のとき、この後に解放する fence・command buffer を GPU の処理が使うことは無い。
-                // `ERROR_DEVICE_LOST` は、device を失った後は pending の仕事が残っていても解放が許される前提で、
-                // 待ち終えたものと扱う（投入が参照するバッファも、同じ前提でこの後に解放する）。
+                // `ERROR_DEVICE_LOST` は、資源が使用中かの判定では成功と同じなので、待ち終えたものと扱う（投入が参照する
+                // バッファも同じ扱いでこの後に解放する）。
                 // それ以外の失敗は数回待ち直し、なお失敗なら
                 // 仕事が残る可能性があるので解放せずに手放す（漏らす）。
                 let waited = unsafe { device.device_wait_idle() };
@@ -4604,7 +4662,7 @@ impl Device for VulkanDevice {
     ///
     /// 投入済みの表の錠は写す間だけ持ち、写した後の投入は数えない。登録済みの完了の通知先は `poll_ex` と同じ点で呼ぶ。
     /// 解決先を確かめた状態にはしない（その投入の印の `poll`・`poll_ex`・`wait_blocking` で確かめる）。
-    /// 待ちの失敗の印の付いた投入は、印の残る間 `Lost` と数える。
+    /// 待ちの失敗の印の付いた投入と、積まれていないと言えない失敗で返った投入は、印の残る間 `Lost` と数える。
     fn poll_device(&self) -> CompletionStateEx {
         if self.check_not_lost().is_err() {
             return CompletionStateEx::Lost;
@@ -4900,7 +4958,7 @@ impl MemoryOps for VulkanDevice {
     /// device のロストだけで、入口の照らしが fence の状態を取得する）。入口の照らしの後、この呼び出しの中の回収で
     /// その失敗が分かったときも、内容を返さずに `DeviceLost` を返す。長さ 0 の読み出しは回収の結果を見ない。
     ///
-    /// `wait_blocking` の待ちが失敗した投入が使ったバッファは、その投入の完了を確かめるまでは使用中で `InvalidArgument`、
+    /// `wait_blocking` の待ちが失敗した投入と、下位の投入がメモリ不足のほかの失敗を返した投入が使ったバッファは、その投入の完了を確かめるまでは使用中で `InvalidArgument`、
     /// 確かめた後は内容を返さずに `download_async` と同じ `BackendFailure`（後の投入が成功していても同じ。長さ 0 は除く）。
     /// 問合せの結果の解決先は、解決の投入の完了を確かめていないことの照らしが先なので、前後とも `InvalidArgument`。
     #[cfg(feature = "native-blocking-wait")]
@@ -5617,8 +5675,8 @@ impl VulkanDevice {
 
     /// fence の状態を分類する。`SUCCESS` は完了、`NOT_READY` は未完了、`ERROR_DEVICE_LOST` だけが失敗。
     /// それ以外の失敗（メモリ不足など）は仕事が GPU に残っている可能性があるので、未完了として表に残す。
-    /// `ERROR_DEVICE_LOST` は、device を失った後は pending の仕事が残っていても fence の破棄と command buffer の解放が
-    /// 許される前提で、解放してよい失敗として扱う（失敗として外した投入が参照するバッファも、同じ前提で保留から回収する）。
+    /// `ERROR_DEVICE_LOST` は、資源が使用中かの判定では fence が signaled だったのと同じなので、解放してよい失敗として扱う
+    /// （失敗として外した投入が参照するバッファも、同じ扱いで保留から回収する）。
     fn classify(&self, submitted: &Submitted) -> GroupState {
         let Some(device) = &self.native.device else {
             return GroupState::Failed;
@@ -5648,8 +5706,10 @@ impl VulkanDevice {
 
     /// command buffer を `count` 個作り、`record` に添字と一緒に渡して命令を記録し、1 回の `vkQueueSubmit` に fence 付きで積む。
     ///
-    /// `record` が何も記録しない command buffer は空のまま終える。どの段で失敗しても、作り終えた fence と command buffer を
-    /// その場で解放してから `call` の名前の失敗を返す。呼ぶのはバッファの表と投入済みの表の錠を握っている間
+    /// `record` が何も記録しない command buffer は空のまま終える。`vkQueueSubmit` より前の段の失敗と、`vkQueueSubmit` の
+    /// 影響なしと言える失敗（`submit_had_no_effect`）では、作り終えた fence と command buffer をその場で解放してから失敗を
+    /// 返す。`vkQueueSubmit` のほかの失敗は、失敗の値を `Submitted::refused` に付けた `Ok` で返すので、呼び出し側は、記録が
+    /// 触った資源へ番号を付けた後に必ず `Submissions::confirm_queued` を通す。呼ぶのはバッファの表と投入済みの表の錠を握っている間
     /// （queue と command pool の外部同期、命令が指すバッファの生存）。
     fn submit_recorded(
         &self,
@@ -5686,6 +5746,7 @@ impl VulkanDevice {
         let mut submitted = Submitted {
             fence: vk::Fence::null(),
             command_buffers,
+            refused: None,
         };
         let begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -5719,7 +5780,8 @@ impl VulkanDevice {
                 return Err(fail("create_fence", e));
             }
         }
-        // 試験のビルドで `queue_submit` に差し込みがあれば、投入せずにその結果コードの失敗として返す。
+        // 試験のビルドで `queue_submit` に差し込みがあれば、投入せずにその結果コードの失敗として返す。下位の API を呼んで
+        // いないので、どの結果コードでもその場で解放してよい。
         #[cfg(test)]
         if let Some(code) = self.injected_result("queue_submit") {
             release_submitted(device, pool, submitted);
@@ -5788,30 +5850,44 @@ impl VulkanDevice {
         // feature `fault-injection` のビルドで門を仕込んだときだけ、待ちのセマフォが 1 つ（門の timeline semaphore を
         // 値 1 以上で、`pNext` の `VkTimelineSemaphoreSubmitInfo` が値を持ち、段の mask は 1 つ）入り、
         // それらの配列も呼び出しの間だけ生きる局所の値。
-        // `fence` は未 signaled で、ほかの投入が使っていない。失敗したときは、仕様上 command buffer は
-        // pending にならず fence も使われないので、その場で解放してよい（device の喪失も同じ扱い）。
+        // `fence` は未 signaled で、ほかの投入が使っていない。メモリ不足の 2 つの失敗で Vulkan の仕様が影響なしと保証するのは、
+        // command buffer が参照する資源・同期の物と、`submit_info` の semaphore まで。command buffer の状態と `fence` は名指し
+        // していないので、この 2 つの失敗では投入が積まれず、command buffer は pending にならず `fence` も使われない、という
+        // 前提に立って、その場で解放する。ほかの失敗では（`ERROR_DEVICE_LOST` は積まれたのと同じ扱い）、command buffer・
+        // `fence`・記録が触る資源を GPU の処理が使っている可能性があるので、`after_queue_submit` が解放せずに持たせる。
         let queued = unsafe { device.queue_submit(queue, &[submit_info], submitted.fence) };
+        // 試験のビルドで `queue_submit_result` に差し込みがあれば、実際に積んだ投入の結果だけを置き換える。影響なしと言える
+        // 結果コードは、積んだ資源をその場で解放させるので当てない。
+        #[cfg(test)]
+        let queued = match self.injected_result("queue_submit_result") {
+            Some(code) if !submit_had_no_effect(code) => queued.and(Err(code)),
+            _ => queued,
+        };
         #[cfg(feature = "fault-injection")]
         if let Some((value, _)) = gate_wait {
             if queued.is_ok() {
                 gate.values.issue(value);
             } else {
+                // 積まれていないと言えない失敗でも、値は使い切るので、見張り・`open_gate`・`Drop` がこの値まで開ける。
                 gate.values.skip(value);
             }
         }
-        if let Err(e) = queued {
-            release_submitted(device, pool, submitted);
-            return Err(fail("queue_submit", e));
-        }
-        Ok(submitted)
+        after_queue_submit(
+            queued,
+            submitted,
+            |code| fail("queue_submit", code),
+            |submitted| release_submitted(device, pool, submitted),
+            |submitted, error| submitted.refused = Some(error),
+        )
     }
 
     /// 記録先ごとの記録の列をバッファの表に照らし直し、command buffer に積んで投入し、通し番号を返す。
     ///
     /// 照らし直しで外れれば何も積まずに `InvalidArgument`。dispatch の記録があれば、件ごとに記述子セットを取って書き、
     /// 取れなければ何も積まずに失敗を返す。描画先からの写しがあれば、破棄した描画先を拒み、中間のバッファを作り、中身の無い
-    /// 描画先を最初の command buffer の先頭で 0 で埋める。どの失敗も番号を消費しない。投入が通れば、記録が触ったバッファと取った
-    /// セットと描画先を使う投入としてこの番号を覚える。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
+    /// 描画先を最初の command buffer の先頭で 0 で埋める。これらの失敗は番号を消費しない。投入が通れば、記録が触ったバッファと
+    /// 取ったセットと描画先を使う投入としてこの番号を覚える。`vkQueueSubmit` が積まれていないと言えない失敗を返したときも、
+    /// 同じ資源にこの番号を覚えさせてから番号を待避させ、失敗を返す（番号は使い切る）。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
     /// パイプラインの表の錠は、セットを取る前から番号を付けるまで握る。
     fn issue_recorded(
         &self,
@@ -5918,6 +5994,7 @@ impl VulkanDevice {
         buffers
             .queries
             .forget_finished(&used, |sequence| state.submissions.is_unfinished(sequence));
+        let first_used = buffers.queries.uninitialized(&used);
         let sequence = query::issue_marking(&mut buffers.queries, &used, || {
             state
                 .submissions
@@ -5937,7 +6014,15 @@ impl VulkanDevice {
         if let Some(table) = pipelines.as_deref_mut() {
             table.mark_submitted(&taken, sequence);
         }
-        Ok(sequence)
+        // 触った資源の全部に番号を付けた後に確かめる。中間のバッファも、`copies.commit` が持つ列へ移している。
+        let confirmed = state
+            .submissions
+            .confirm_queued(sequence, |submitted| submitted.refused.take());
+        if confirmed.is_err() {
+            // 最初のリセットが走ったか分からないので、次の投入でもう 1 回リセットする。
+            buffers.queries.require_reset(&first_used);
+        }
+        confirmed
     }
 
     /// 全部の dispatch の件の書き込みの列を作ってから、件ごとに記述子セットを取って `target` を埋める。
@@ -6070,7 +6155,9 @@ impl CommandQueue for VulkanDevice {
     /// 錠はバッファの表、次に投入済みの表の順に取る。最初に投入済みの表と解放の保留を回収する。空でない `wait` は
     /// `Unsupported`、記録先がこの device の開いている表に無ければ `InvalidArgument` で、どちらも何も投入しない。
     /// 記録の列のバッファが 1 本でも解放済みなら、何も積まずに `InvalidArgument`。通れば、記録の列を command buffer に
-    /// 積んで fence 付きで投入して表に積む。失敗したときは番号を消費せず、投入済みの表を変えない。
+    /// 積んで fence 付きで投入して表に積む。失敗したときは番号を消費せず、投入済みの表を変えない。ただし、下位の投入が
+    /// メモリ不足のほかの失敗を返したときは、積まれた可能性があるものとして番号を使い切り、記録が触ったバッファ・描画先・
+    /// 問合せの組を、その投入の完了を確かめるまで使用中のまま持つ（確かめられなければ device の破棄まで）。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn submit(
         &self,
@@ -6098,7 +6185,7 @@ impl CommandQueue for VulkanDevice {
     ///
     /// 錠の順と回収は `submit` と同じ。続けて `after` の持ち主・空の列・空でない `wait` の順に照らし、
     /// 開いていない記録先（重複を含む）が 1 つでもあれば `InvalidArgument`。全部の記録先の記録の列のバッファを照らし直し、
-    /// 1 本でも解放済みなら `InvalidArgument`。どれも何も投入せず、番号を消費しない。通れば、記録先ごとの command buffer を
+    /// 1 本でも解放済みなら `InvalidArgument`。どれも何も投入せず、番号を消費しない（下位の投入の失敗は `submit` と同じ）。通れば、記録先ごとの command buffer を
     /// 渡した順で 1 回の fence 付きの投入に積み、印を 1 つ返す。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn submit_many(
@@ -10205,6 +10292,169 @@ mod copy_clear_tests {
     }
 }
 
+/// `vkQueueSubmit` の失敗の後に、投入の資源を手放すか持ち続けるかの試験。device に触らない。
+#[cfg(test)]
+mod refused_submit_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// 投入の資源の代わり。状態と、`vkQueueSubmit` の失敗の値。
+    #[derive(Debug, PartialEq, Eq)]
+    struct FakeGroup {
+        state: GroupState,
+        refused: Option<ContractError>,
+    }
+
+    /// 影響なしと言えない失敗。
+    const UNCERTAIN: [vk::Result; 4] = [
+        vk::Result::ERROR_DEVICE_LOST,
+        vk::Result::ERROR_UNKNOWN,
+        vk::Result::ERROR_VALIDATION_FAILED_EXT,
+        vk::Result::ERROR_INITIALIZATION_FAILED,
+    ];
+
+    fn failure(code: vk::Result) -> ContractError {
+        submit_failure("queue_submit", code, 3)
+    }
+
+    /// `submit_recorded` の終わりと、番号を付けた後の確かめを、偽の資源で通す。手放した回数も返す。
+    fn submit(
+        table: &mut Submissions<FakeGroup>,
+        queued: Result<(), vk::Result>,
+        state: GroupState,
+        mark: impl FnOnce(u64, &Submissions<FakeGroup>),
+    ) -> (Result<u64, ContractError>, usize) {
+        let released = RefCell::new(0);
+        let group = FakeGroup {
+            state,
+            refused: None,
+        };
+        let issued = table.issue(|| {
+            after_queue_submit(
+                queued,
+                group,
+                failure,
+                |_| *released.borrow_mut() += 1,
+                |group, error| group.refused = Some(error),
+            )
+        });
+        let result = issued.and_then(|sequence| {
+            mark(sequence, table);
+            table.confirm_queued(sequence, |group| group.refused.take())
+        });
+        (result, released.into_inner())
+    }
+
+    /// 影響なしと言えるのはメモリ不足の 2 つだけ。
+    #[test]
+    fn only_the_two_memory_failures_have_no_effect() {
+        assert!(submit_had_no_effect(vk::Result::ERROR_OUT_OF_HOST_MEMORY));
+        assert!(submit_had_no_effect(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY));
+        for code in UNCERTAIN {
+            assert!(!submit_had_no_effect(code), "{code:?}");
+        }
+    }
+
+    /// メモリ不足の失敗は、その場で 1 回だけ手放し、番号も印も残さない。
+    #[test]
+    fn a_memory_failure_releases_at_once_and_consumes_no_number() {
+        for code in [
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+        ] {
+            let mut table = Submissions::new();
+            let (result, released) = submit(&mut table, Err(code), GroupState::Pending, |_, _| {
+                panic!("marked on {code:?}")
+            });
+            assert_eq!((result, released), (Err(failure(code)), 1));
+            assert_eq!(table.next_sequence, 1);
+            assert!(table.pending.is_empty() && table.held.is_empty());
+            assert!(table.unfinished_sequences().is_empty());
+        }
+        let mut table = Submissions::new();
+        let (result, released) = submit(&mut table, Ok(()), GroupState::Pending, |_, _| {});
+        assert_eq!((result, released), (Ok(1), 0));
+        assert!(table.pending.contains_key(&1) && table.held.is_empty());
+        assert!(!table.has_wait_failure(1));
+    }
+
+    /// ほかの失敗は手放さず、番号を使い切って待避させる。番号を付けた資源は、後の投入が終わっても使用中で、番号は
+    /// `Complete` にならない。
+    #[test]
+    fn an_uncertain_failure_keeps_everything_the_submission_may_use() {
+        for code in UNCERTAIN {
+            let mut table = Submissions::new();
+            let mut buffer = InFlightUses::default();
+            let (result, released) =
+                submit(&mut table, Err(code), GroupState::Pending, |used, table| {
+                    buffer.add(used, |s| table.is_remembered(s));
+                });
+            assert_eq!((result, released), (Err(failure(code)), 0), "{code:?}");
+            assert_eq!(table.held.keys().copied().collect::<Vec<_>>(), vec![1]);
+
+            let (later, _) = submit(&mut table, Ok(()), GroupState::Completed, |_, _| {});
+            assert_eq!(later, Ok(2), "{code:?}");
+            let mut reclaimed = 0;
+            table.reclaim(|group| group.state, |_| reclaimed += 1, || false);
+            assert_eq!((reclaimed, table.watermark), (1, 2), "{code:?}");
+            assert_eq!(
+                plan_release(&buffer, |used| table.is_unfinished(used)),
+                ReleaseStep::After,
+                "{code:?}"
+            );
+            assert_eq!(
+                table.state_of(1, |group| group.state),
+                CompletionState::Lost,
+                "{code:?}"
+            );
+            assert_eq!(table.unfinished_sequences(), vec![1], "{code:?}");
+            assert_eq!(
+                table.wait_step(1, 3),
+                WaitStep::Failed(failure(code)),
+                "{code:?}"
+            );
+            assert_eq!(
+                blocking_read_refusal(&table, &buffer, || false),
+                Some(ReadRefusal::Unconfirmed),
+                "{code:?}"
+            );
+
+            // その投入自身の fence の完了を確かめた後だけ、1 回手放す。
+            let done = |_: &FakeGroup| GroupState::Completed;
+            table.reclaim(done, |_| reclaimed += 1, || false);
+            table.reclaim(done, |_| reclaimed += 1, || false);
+            assert_eq!(reclaimed, 2, "{code:?}");
+            assert_eq!(
+                plan_release(&buffer, |used| table.is_unfinished(used)),
+                ReleaseStep::Now,
+                "{code:?}"
+            );
+            assert_eq!(
+                table.state_of(1, |group| group.state),
+                CompletionState::Lost,
+                "{code:?}"
+            );
+        }
+    }
+
+    /// ロストを知っている間は、fence が完了と答えても `Drop` が表に戻すまで持つ。
+    #[test]
+    fn a_lost_submission_stays_until_the_drop_takes_it_back() {
+        let mut table = Submissions::new();
+        let lost = Err(vk::Result::ERROR_DEVICE_LOST);
+        let (result, _) = submit(&mut table, lost, GroupState::Completed, |_, _| {});
+        assert_eq!(result, Err(ContractError::DeviceLost { generation: 3 }));
+        table.reclaim(
+            |group| group.state,
+            |_| panic!("released while lost"),
+            || true,
+        );
+        assert!(table.is_unfinished(1) && table.pending.is_empty());
+        table.restore_held();
+        assert!(table.pending.contains_key(&1) && table.held.is_empty());
+    }
+}
+
 /// `wait_blocking` の待つ前の段・待ちの結果の写し・小分けの待ち・待ちの失敗の印の試験。device に触らない。
 #[cfg(test)]
 mod wait_value_tests {
@@ -12848,6 +13098,90 @@ mod loss_detection_device_tests {
             assert_eq!(issued_count(&device), 0);
             assert_eq!(entries(&log), vec![DeviceLostReason::Unknown]);
         }
+    }
+
+    /// 門で止めたコピーを実際に積んだ後に、`vkQueueSubmit` の結果だけを `code` に置き換えて投入する。
+    fn submit_gated_copy_as(
+        device: &VulkanDevice,
+        src: &BufferHandle,
+        dst: &BufferHandle,
+        code: vk::Result,
+    ) -> Result<(), ContractError> {
+        assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+        let mut encoder = device.create_encoder();
+        assert_eq!(
+            device.copy_buffer_to_buffer(&mut encoder, src, 0, dst, 0, 64),
+            Ok(())
+        );
+        inject_result(device, "queue_submit_result", code);
+        let result = device.submit(encoder, &[]).map(|_| ());
+        clear_injected(device);
+        result
+    }
+
+    fn held_count(device: &VulkanDevice) -> usize {
+        device.lock_submit().submissions.held.len()
+    }
+
+    /// 積まれた投入が `VK_ERROR_DEVICE_LOST` を返したら、投入の資源と、使ったバッファを device の破棄まで持つ。返す値・世代・
+    /// 通知は、投入せずに返したときと同じ。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_lost_result_of_a_queued_submission_keeps_what_it_uses() {
+        let device = open();
+        let log = log_losses(&device);
+        let before = device.generation();
+        let src = device.allocate(64, usage()).expect("allocate");
+        let dst = device.allocate(64, usage()).expect("allocate");
+        let result = submit_gated_copy_as(&device, &src, &dst, vk::Result::ERROR_DEVICE_LOST);
+        assert_ne!(device.generation(), before);
+        assert_eq!(result, lost_at(&device));
+        assert_eq!(entries(&log), vec![DeviceLostReason::Unknown]);
+        assert_eq!((issued_count(&device), held_count(&device)), (1, 1));
+        device.free(src);
+        device.free(dst);
+        assert_eq!(device.pending_release_count(), Some(2));
+        assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        assert!(device.allocate(64, usage()).is_err());
+        assert_eq!(device.pending_release_count(), Some(2));
+        assert_eq!(held_count(&device), 1);
+    }
+
+    /// 積まれた投入が `ERROR_UNKNOWN` を返したら、device はロストへ移らず、使ったバッファはその投入の fence が完了するまで
+    /// 使用中で、完了の後に使える。後の投入は続けて通る。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn an_unknown_result_of_a_queued_submission_keeps_the_buffers_until_it_completes() {
+        let device = open();
+        let log = log_losses(&device);
+        let before = device.generation();
+        let src = device.allocate(64, usage()).expect("allocate");
+        let dst = device.allocate(64, usage()).expect("allocate");
+        let code = vk::Result::ERROR_UNKNOWN;
+        let failure = Err(submit_failure("queue_submit", code, before));
+        assert_eq!(submit_gated_copy_as(&device, &src, &dst, code), failure);
+        assert_eq!((issued_count(&device), held_count(&device)), (1, 1));
+        assert!(matches!(
+            device.upload(&dst, 0, &[1; 64]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        device.free(src);
+        assert_eq!(device.pending_release_count(), Some(1));
+
+        assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        let started = Instant::now();
+        while device.upload(&dst, 0, &[1; 64]).is_err() {
+            assert!(started.elapsed() < Duration::from_secs(30), "never free");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(held_count(&device), 0);
+        let token = device.submit(device.create_encoder(), &[]).expect("submit");
+        assert_eq!(token.sequence, 2);
+        assert_eq!(device.pending_release_count(), Some(0));
+        assert_eq!(device.wait_blocking(token, None), Ok(()));
+        assert_eq!(device.wait_device(None), failure);
+        assert_eq!(device.generation(), before);
+        assert!(entries(&log).is_empty());
     }
 
     /// 門で止めた投入の `vkWaitForFences` の `VK_ERROR_DEVICE_LOST` で、`wait_blocking` が移した後の世代の `DeviceLost`

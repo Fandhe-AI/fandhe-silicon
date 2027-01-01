@@ -121,7 +121,7 @@ impl TargetTable {
         self.map.get(&id)?.contents.as_ref()?.written_by()
     }
 
-    /// 投入が通った後に、描画先へ使った投入の通し番号を足す。
+    /// 番号を払い出した後に、描画先へ使った投入の通し番号を足す。
     pub(super) fn mark_submitted(
         &mut self,
         id: u64,
@@ -145,7 +145,7 @@ impl TargetTable {
         }
     }
 
-    /// 描画先の全体を書いた投入が通った後に、書いた投入の通し番号を付ける。
+    /// 描画先の全体を書く投入の番号を払い出した後に、その通し番号を付ける。
     pub(super) fn mark_written(&mut self, id: u64, sequence: u64) {
         if let Some(contents) = self.map.get_mut(&id).and_then(|e| e.contents.as_mut()) {
             contents.written(sequence);

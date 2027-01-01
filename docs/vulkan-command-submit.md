@@ -306,3 +306,26 @@ make deny (cargo-deny): success
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「記録先の集合と submit（1/5）」の「poll と on_complete」の `on_complete` の行と、「投入の完了の問い合わせ（2/5）」の `on_complete` の行 | 終端なら呼び出しの中で 1 回呼ぶ。終わっていなければ登録して戻り、後の `submit`・`submit_many`・`poll`・`allocate`・`wait_blocking`・`on_complete`・device の破棄の中で終端と分かった時に呼ぶ。別の device の印・世代違いの印・払い出していない番号・ロストした device は、登録せずにその場で `Lost` | `grep -n 'fn on_complete' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base eae6f9e4b）
+
+上の節の値のうち、`vkQueueSubmit` の失敗の後の扱いで変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。返す値・世代・通知は変わらない。
+
+| `vkQueueSubmit` の結果コード | 投入の資源 | 番号と、記録が触った資源 |
+| ---------------------------- | ---------- | ------------------------ |
+| `VK_ERROR_OUT_OF_HOST_MEMORY`・`VK_ERROR_OUT_OF_DEVICE_MEMORY` | fence と command buffer をその場で解放する | 番号を消費せず、使用中にもしない |
+| ほかの失敗（`VK_ERROR_DEVICE_LOST`・`VK_ERROR_UNKNOWN` など） | 解放せず、`held` に移す。その投入自身の fence の完了を確かめるまで持ち、device のロストを知る間と、確かめられない間は `Drop` まで持つ | 番号を 1 つ使い切る。触ったバッファ・中間のバッファ・描画先・問合せの組・記述子セットに番号を付け、資源を持つ間は使用中にする |
+
+- ほかの失敗の番号には、待ちの失敗と同じ印を付ける（[vulkan-wait-blocking](vulkan-wait-blocking.md)）。返した値が印の値になり、device がロストしていなくても、印の残る間の `wait_device` はその値、`poll_device` は `Lost`
+- `vkQueueSubmit` より前の段の失敗は、これまでどおりその場で解放し、番号を消費しない
+- `Drop` は `held` の資源を表に戻し、queue の仕事を待ってから解放する。待てなければ、触った資源も含めて破棄せずに手放す
+- 実際には積まれていなかったときは、fence が完了しないので、記述子セットとバッファなどは device の破棄まで戻らない。記述子セットの数には上限（compute はパイプラインごとに 4、描画もパイプラインごとに 32）があるので、ほかの失敗が重なると、同じパイプラインの記録や投入が `CapacityExceeded` を返し続けることがある。device を作り直すと戻る
+- 持ち続ける command buffer と fence の数には上限が無い。ほかの失敗を返した投入の数だけ増え、fence の完了を確かめるか device を破棄すると減る
+- ほかの失敗を返した描画の投入の後は、色の描画先の前の中身は残らず、次の写しが 0 で埋め直す（[vulkan-target-copy](vulkan-target-copy.md)）
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `backend_vulkan::refused_submit_tests`（4 件） | 影響なしと言えるのはメモリ不足の 2 つだけ。その 2 つは 1 回だけ手放して番号を残さず、ほかは手放さずに番号を使い切り、番号を付けたバッファは fence の完了を確かめるまで使用中で、番号は `Complete` にならない。ロストを知る間は `Drop` が表に戻すまで持つ |
+| `crates/contract/tests/backend_vulkan_refused_submit_source.rs`（2 件） | `vkQueueSubmit` の後に資源を手放す所が、結果を見る `after_queue_submit` の 1 か所だけであること。`issue_recorded` と `issue_render` が、資源の全部に番号を付けた後に `confirm_queued` を通すこと |
+
+確かめ方: `grep -n 'fn after_queue_submit\|fn submit_had_no_effect\|fn confirm_queued' crates/contract/src/backend_vulkan.rs`

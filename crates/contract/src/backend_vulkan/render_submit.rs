@@ -436,7 +436,8 @@ impl VulkanDevice {
     /// `submit_render` の本体。記録した描画を 1 回の投入に積み、完了を待たずに印を返す。
     ///
     /// 照らす順は、ロスト、門、device の識別子、記録先が持つ拒否の値、記録先の表、`wait`（semaphore の取り込みの口が無いので、
-    /// 空でなければ `InvalidArgument`）、錠の中の照らし（`issue_render`）。どの失敗も何も積まず、番号を消費せず、記録は捨てる。
+    /// 空でなければ `InvalidArgument`）、錠の中の照らし（`issue_render`）。どの失敗も何も積まず、番号を消費せず、記録は捨てる
+    /// （`vkQueueSubmit` の失敗の後の番号と資源の扱いは `submit` と同じ）。
     pub(super) fn submit_render_encoder(
         &self,
         encoder: &RenderEncoder,
@@ -557,6 +558,10 @@ impl VulkanDevice {
                 objects.mark_submitted(draw.vertex_buffer.buffer_id, sequence);
             }
         }
+        // 触った資源の全部に番号を付けた後に、積まれていないと言えない失敗を返す。
+        let sequence = state
+            .submissions
+            .confirm_queued(sequence, |submitted| submitted.refused.take())?;
         Ok((generation, sequence))
     }
 

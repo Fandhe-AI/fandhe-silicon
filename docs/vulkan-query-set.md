@@ -67,7 +67,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 投入の時点に組の生存を表に照らし直す。外れれば `InvalidArgument`（`query set handle is not live`）で、何も投入せず通し番号も消費しない
 - 記録の順に、書く添字だけの `vkCmdResetQueryPool`（1 個）と、段が `BOTTOM_OF_PIPE` の `vkCmdWriteTimestamp` を積む。各タイムスタンプの件の前には全体のメモリバリア（`ALL_COMMANDS` → `ALL_COMMANDS`）を置き、同じ添字への 2 回目も拒まず、先の書き込みを終えてからリセットして後の値が残る
 - 問合せの記録を含む投入では、各 command buffer の先頭に全体のメモリバリア（`ALL_COMMANDS` → `ALL_COMMANDS`）を 1 つ積む
-- 組を初めて使う投入では、最初の command buffer の先頭のバリアの後に、全範囲のリセットを積む
+- 組を初めて使う投入では、最初の command buffer の先頭のバリアの後に、全範囲のリセットを積む。その投入の `vkQueueSubmit` がメモリ不足のほかの失敗を返したら、リセットが走ったか分からないので、次の投入でもう 1 回積む（`a_first_reset_that_may_not_have_run_is_repeated`）
 - 投入が成功したときだけ、組を初期化済みにして、使った投入の組にその通し番号を足す。失敗では足さない
 - 投入が使った組の破棄は、その投入の回収まで遅らせる
 
