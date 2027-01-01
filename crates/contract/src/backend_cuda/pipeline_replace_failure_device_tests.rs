@@ -382,12 +382,23 @@ fn another_thread_uses_its_own_pipeline_during_the_replacements() {
     });
 }
 
-/// 別のスレッドが情報を読んでいる間に差し替えても、読みは通り、読み手がいなくなればモジュールは全部外れる。
+/// 読み手が古いモジュールを持つ間は外れず、放せば外れる。別のスレッドが読んでいる間に差し替えても、読みは通り、最後に全部外れる。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn readers_during_the_replacements_only_delay_the_unload() {
     within(|| {
         let mut b = Bench::new(Contents::CudaC);
+        // 読み手と同じ取り方で古いモジュールを持ったまま差し替える。重なりを、スレッドの進み方に頼らずに作る。
+        let (_, old) = b.current();
+        let held = b.d.pipeline_parts("reader", &b.pipeline).expect("parts");
+        b.replace(Contents::Ptx);
+        assert_eq!(b.pending(), Some(1));
+        assert!(loaded(&old));
+        b.assert_runs(Contents::Ptx);
+        drop(held);
+        assert_eq!(b.pending(), Some(0));
+        assert!(!loaded(&old));
+
         let handle = PipelineHandle::__backend_new(
             b.pipeline.__backend_id(),
             b.pipeline.__backend_device_id(),
