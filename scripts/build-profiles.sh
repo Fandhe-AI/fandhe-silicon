@@ -93,6 +93,7 @@ WASM_SETS=(
   "contract-core,cpu-isa,cpu-ops,backend-cuda"    # spec BUILD-23
   "contract-core,cpu-isa,cpu-ops,backend-gl"      # spec TASK-2583
   "contract-core,cpu-isa,cpu-ops,api-validation"  # spec TASK-1563
+  "contract-core,cpu-isa,cpu-ops,backend-vulkan-portability"  # spec TASK-1514
 )
 
 # 分担の指定が無ければ常に真。指定があれば、その分担の節だけ真。
