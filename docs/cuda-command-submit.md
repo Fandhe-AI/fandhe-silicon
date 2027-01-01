@@ -342,7 +342,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 ## 記録先を後で別のスレッドから投入する試験（TASK-628）
 
-記録を終えた `CommandEncoder` を持ち続け、後で別のスレッドへ移して `submit` する。カーネルは CUDA C の 1 本で、先頭の 50 語に `x[i] = x[i] * k + (i + 1)` を当てる。
+記録を終えた `CommandEncoder` を持ち続け、後で別のスレッドへ移して `submit` する。下の表の後ろの 3 行は、投入の直後に求めるバッファの対応付け（[対応付けの操作](./buffer-map-ports.md)）の試験。カーネルは CUDA C の 1 本で、先頭の 50 語に `x[i] = x[i] * k + (i + 1)` を当てる。
 
 | 試験 | GPU | 確かめること |
 | ---- | --- | ------------ |
@@ -350,15 +350,18 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | `kept_encoders_take_effect_in_submission_order` | 要る | 同じバッファに書く 2 つの記録先を、記録と逆の順に別々のスレッドから投入すると、64 語が投入した順の参照と一致する |
 | `the_types_of_a_deferred_submission_are_send_and_sync` | 要らない | `CudaDevice`・`PipelineHandle`・`BufferHandle`・`CommandEncoder`・`SubmitToken` が `Send + Sync` |
 | `the_two_orders_have_different_references` | 要らない | 2 つの順の参照が、書く 50 語の全部で違う |
+| `a_mapping_requested_after_submit_shows_the_last_submission` | 要る | 同じバッファに書く 2 つの投入の直後に `map_async` と、後の投入の `on_complete` を呼ぶ。先の投入が完了しても、門で止めた後の投入が `Pending` の間は、どちらの callback も呼ばれず、`mapped_range` は `InvalidArgument`。門を開けて待つと、`Ok(())` と `Complete` が 1 回ずつ届き、ビューの 64 語が両方を当てた参照と一致する。2 つの callback の順は見ない |
+| `a_mapping_requested_after_submit_many_shows_every_encoder` | 要る | 2 つの記録先を `submit_many` で 1 回に投入したときの、上の行と同じこと（先の投入は無い） |
+| `the_mapped_words_need_both_kernels` | 要らない | 両方を当てた参照が、初期の語・片方だけの参照と、書く 50 語の全部で違う |
 
 | 項目 | 値 |
 | ---- | -- |
 | module | `backend_cuda::encoder_handoff_device_tests`（`crates/contract/src/backend_cuda/encoder_handoff_device_tests.rs`） |
-| `cfg` | `#[cfg(all(test, feature = "native-blocking-wait"))]` |
-| `#[ignore]` | GPU の要る 2 本に `requires a CUDA device` |
+| `cfg` | `#[cfg(all(test, feature = "native-blocking-wait"))]`。対応付けの GPU の要る 2 本は、feature `fault-injection` も要る |
+| `#[ignore]` | GPU の要る 4 本に `requires a CUDA device` |
 
 ```bash
-cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib backend_cuda::encoder_handoff_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib backend_cuda::encoder_handoff_device_tests
 ```
 
-GPU の無い環境では 2 件が通り、2 件が `ignored` と数えられる。
+GPU の無い環境では 3 件が通り、4 件が `ignored` と数えられる。
