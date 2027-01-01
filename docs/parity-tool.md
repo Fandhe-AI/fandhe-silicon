@@ -11,7 +11,7 @@
 | feature | `core` の `test-support` の裏にだけ公開される。`contract` の `test-support` は `fandhe-silicon-core/test-support` へ転送する。どの crate の `default` にも入っていない | 各 `Cargo.toml`、`contract_test_support_enables_core_parity_tool`（`crates/contract/tests/test_support_forwarding.rs`） |
 | 依存 | 外部依存 0。`unsafe` を使わない（`core` は `#![forbid(unsafe_code)]`） | `Cargo.lock`、`crates/core/src/lib.rs` |
 | 背後実装での分岐 | `parity` に背後実装の `cfg` は無い。`core` の `Cargo.toml` に背後実装の feature は無い | `grep -rn "cfg(" crates/core/src/parity.rs crates/core/src/parity`（0 件） |
-| 利用側 | `crates/core/tests/`・`crates/contract/tests/test_support_*.rs`・`crates/core/src/test_frame`（[test-frame](test-frame.md)）。`contract`（`src`）・`exec`・`upper` は参照しない。`exec`・`upper` に `test-support` の転送は無い | `grep -rl parity crates` |
+| 利用側 | `crates/core/tests/`・`crates/core/src/test_frame`（[test-frame](test-frame.md)）・`crates/contract/tests/`（`test_support_*.rs`・`cpu_ops_*.rs`・`chain_support`）・`crates/contract/src` と `crates/exec/src` の `cfg(test)` の module・`crates/exec/tests/`・`measure/crates/`・`baseline-wgpu/crates/`・`wasm/crates/parity-host`。`upper`・`wasm-abi` は参照しない。`contract`・`exec` の `cfg(test)` の外のコードは参照しない。`exec`・`upper` の feature に `test-support` の転送は無い（試験は dev-dependency で有効にする） | `git grep -l 'parity::' -- crates measure baseline-wgpu wasm ':!crates/core/src/parity*'` |
 | 走る場所 | `core` の `parity_*` の統合テストは `make verify`（`cargo test --workspace --all-features`）で走る。`contract` の `test_support_*` のテストは `make verify` に加え、`make build-profiles`（feature の組の対象は `fandhe-silicon-contract` だけ）の `test-support` を含む 4 組（背後実装なし・Metal だけ・Vulkan だけ・CUDA だけ）でも走る。GPU の実機は要らない | `scripts/verify.sh`、`scripts/build-profiles.sh` の `PKG`・`NATIVE_SETS` |
 
 ## 振る舞い

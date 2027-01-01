@@ -51,7 +51,14 @@
 | `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 生成の門を作成と差し替えが共に通ること、付け替えと結び付けの位置、錠の順、`Drop` の待つ条件（ソースの字句） |
 | `crates/contract/src/backend_cuda/pipeline_table.rs` の `mod id_tests` | 識別子の払い出しと、鍵の違う記録の断り（feature が無いビルドでも流れる） |
 | 同 `mod tests` | 偽のモジュールで、投入の終わり方ごとに残る物、記録の照らし直し、読み手の写しがある間は落とさないこと、`unload_idle` の呼ぶ順と、ロスト・context を結べない時に落とさないこと |
+| 同 `mod tests` の `an_earlier_record_stays_in_the_context` | 前の操作が残した失敗の記録が、外した後も、context を結べずに終わった後も context に残ること。報告の列に積むのは結べなかった失敗だけ |
+| 同 `a_sticky_record_loses_the_device_and_is_not_put_back` | sticky error の記録は、前の記録でも外した時に残った物でも、ロストへ移して戻さず、報告もしないこと |
+| 同 `a_failed_unload_is_reported_apart_from_the_earlier_record` | 外した時に残った失敗を 1 回だけ報告して context に残さず、前の記録があればそれだけを戻すこと |
+| 同 `a_closed_encoder_lets_go_only_of_what_was_not_handed_over` | 投入せずに閉じた記録先の分は、閉じたと控えた後の回収で手放し、付け替えた後に控えても投入の分は外れないこと |
+| 同 `a_refused_replacement_returns_the_contents` | 表に無い識別子の差し替えは、渡した中身をそのまま返し、表も数も変えないこと |
+| 同 `dropping_the_table_drops_every_module_once` | 表を落とすと、いまの中身・使用中の古い中身・外す前のモジュールが 1 回ずつ落ちること |
 | `crates/contract/src/backend_cuda/pipeline_replace.rs` の `mod tests` | `artifact_state` の答え、`check_replaceable` の 2 つの値、記録先の控え |
+| 同 `mod tests` の `only_a_record_that_does_not_lose_the_device_is_kept` | `record_to_keep` が、sticky error でない失敗の記録だけを返すこと |
 | `crates/contract/src/backend_cuda/pipeline_replace_device_tests.rs` | CUDA C・PTX・WGSL の間の差し替えの後の出力、差し替えをまたいだ記録の出力、門で止めた投入・3 世代・捨てた記録先の数とモジュールを外す時、引き継いだ共有メモリの宣言（device が要るので `#[ignore]`。中身の出力がどの組でも違うことを見る 1 本だけは device が要らない） |
 | `crates/contract/src/backend_cuda/pipeline_replace_failure_device_tests.rs` | 断りの値と、その後の元の中身の出力、ヘッダの探索先、投入と待ちの失敗・ロストの後の数、失敗の記録と報告、別のスレッドの投入・情報の読みとの並行（device が要るので `#[ignore]`） |
 | `crates/contract/src/backend_cuda.rs` の `the_replace_key_answers_s2_for_every_capture_and_probe` | 鍵の答え |
