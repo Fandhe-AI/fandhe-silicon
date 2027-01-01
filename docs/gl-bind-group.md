@@ -7,7 +7,7 @@ GL の背後実装の束縛の公開の口と、束縛の組の項目を照ら�
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 組と項目の型 | `crates/contract/src/backend_gl/bind_group.rs` の `BindGroup`・`Entry`・`Resource`。共通の `BindingResource` はバッファだけなので、サンプラーとテクスチャの view（[gl-texture-view](gl-texture-view.md)）を足した型を GL の内側に持つ | 同ファイル |
+| 組と項目の型 | `crates/contract/src/backend_gl/bind_group.rs` の `BindGroup`・`Entry`・`Resource`。共通の口はバッファ以外の資源を受けないので、サンプラーとテクスチャの view（[gl-texture-view](gl-texture-view.md)）を持つ型を GL の内側に持つ | 同ファイル |
 | GL に渡す値 | 同じファイルの `Bound`。GL の名前でなく、device の表の識別子を持つ | 同ファイル |
 | 作る関数 | `crates/contract/src/backend_gl/device/bind_groups.rs` の `GlDevice::create_bind_group` | 同ファイル |
 | 設定する関数 | 同じファイルの `GlDevice::set_bind_group`。命令（[gl-command-encoder](gl-command-encoder.md)）を記録する | 同ファイル |
