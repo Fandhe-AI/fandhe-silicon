@@ -217,7 +217,12 @@ mod tests {
     use fandhe_silicon_core::feature_key::{
         FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_EXTERNAL_TEXTURE,
     };
-    use fandhe_silicon_core::texture::TextureViewDimension;
+    use fandhe_silicon_core::sampler::SamplerHandle;
+    use fandhe_silicon_core::texture::{
+        TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureUsage,
+        TextureView, TextureViewDimension,
+    };
+    use fandhe_silicon_core::texture_format::TextureFormat;
 
     use super::*;
 
@@ -455,6 +460,40 @@ mod tests {
             &layout,
             &[entry(0, &buffer, 0), entry(0, &buffer, 0)],
         ));
+    }
+
+    #[test]
+    fn views_and_samplers_are_unsupported_before_the_table_is_read() {
+        let size = TextureExtent {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        };
+        let desc = TextureDescriptor::new(
+            TextureDimension::D2,
+            size,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        let texture = TextureHandle::__backend_new(0, 1, DEVICE, &desc);
+        let view = TextureView::__backend_new(&texture, 0, 2, DEVICE);
+        let sampler = SamplerHandle::__backend_new(0, 3, DEVICE);
+        // 表に無いバッファ。表を引けば `InvalidArgument` になる。
+        let unknown = handle(9, DEVICE, 64, BufferUsage::STORAGE);
+        let layout = layout_on(DEVICE, 2);
+        for resource in [
+            BindingResource::Sampler(&sampler),
+            BindingResource::TextureView(&view),
+        ] {
+            let entries = [entry(0, &unknown, 0), BindGroupEntry::new(1, resource)];
+            assert_eq!(
+                group(&host(), &layout, &entries),
+                Err(ContractError::Unsupported {
+                    op: "create_bind_group",
+                    backend: BACKEND,
+                })
+            );
+        }
     }
 
     #[test]

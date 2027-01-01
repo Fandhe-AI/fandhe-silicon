@@ -27,7 +27,7 @@ use super::format;
 use super::texture::Target;
 use super::version::ContextVersion;
 
-/// 束縛する資源。共通の `BindingResource` はバッファだけなので、GL の内側で持つ。
+/// 束縛する資源。共通の口はバッファ以外を受けないので、GL の内側の型で持つ。
 #[derive(Debug, Clone)]
 pub(super) enum Resource<'a> {
     Buffer(BufferBinding<'a>),
