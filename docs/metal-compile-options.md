@@ -34,7 +34,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `Wgsl` | - | - | - | `Unsupported` |
 
 - `MslWithOptions` は特殊化しない関数、`MslSpecializedWithOptions` は function constant が空でも特殊化の API で関数を作る
-- 照らす順: 入力の分類、`compile_plan`、`layout.slots` の重複、function constant の検査、`compile_options`、ライブラリのコンパイル、以降は `Msl`・`MslSpecialized` と同じ
+- 照らす順: 入力の分類、`compile_plan`、`layout.slots` の重複、function constant の検査、`compile_options`、ライブラリのコンパイル、入口の名前、関数の種類、以降は `Msl`・`MslSpecialized` と同じ
 - 設定の関数を持たない環境では、Metal の設定の API を呼ぶ前に `Unsupported { op: "create_pipeline", backend: Metal }`（既定のオプションで黙って作らない）
 - 受け付けない言語の成果物の理由の文は `accepted inputs are Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions`
 
