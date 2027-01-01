@@ -91,7 +91,7 @@ impl MetalDevice {
             self.pipeline_validation_enabled,
         )?;
         let handle =
-            self.create_pipeline_by(input, layout, PipelineOrigin::Caller, |function| {
+            self.create_pipeline_by(input, layout, PipelineOrigin::Caller, true, |function| {
                 self.create_read_back_state(OP, &validated_descriptor(function))
             })?;
         Ok(self.note_validated(handle))
@@ -134,16 +134,20 @@ impl MetalDevice {
             self.capabilities.as_ref(),
             self.pipeline_validation_enabled,
         )?;
-        let handle = self.create_pipeline_checked_by(input, layout, declared, |function| {
-            self.reflect_descriptor(&validated_descriptor(function), |state| {
-                check_created_state(OP, state)
-            })
-        })?;
+        let handle =
+            self.create_pipeline_checked_by(input, layout, declared, true, |function| {
+                self.reflect_descriptor(&validated_descriptor(function), |state| {
+                    check_created_state(OP, state)
+                })
+            })?;
         Ok(self.note_validated(handle))
     }
 
     /// 作ったパイプラインを、投入の完了の後にログを読む物として覚える。handle を返す前に呼ぶ。
+    ///
+    /// feature `hot-reload` のビルドでは何もしない。印は `register_pipeline_entry` が登録と一緒に置く。
     fn note_validated(&self, handle: PipelineHandle) -> PipelineHandle {
+        #[cfg(not(feature = "hot-reload"))]
         self.lock_pipelines()
             .validated
             .insert(handle.__backend_id());

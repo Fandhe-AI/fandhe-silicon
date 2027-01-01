@@ -154,6 +154,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/pipeline_artifacts.rs",
+        source: include_str!("../src/backend_metal/pipeline_artifacts.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/render_descriptor.rs",
         source: include_str!("../src/backend_metal/render_descriptor.rs"),
         expected: UnsafeCounts::ZERO,

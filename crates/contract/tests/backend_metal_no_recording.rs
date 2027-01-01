@@ -1157,16 +1157,26 @@ fn backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests() {
 }
 
 /// 製品のビルドで走らせてよい出どころの一覧が空で、投入の照らしがそれを使うことを、ソースの文字列で守る。
+/// 出どころは、feature `hot-reload` のビルドでは記録した番号の成果物から、ほかのビルドでは識別子の表から引く。
 #[test]
 fn backend_metal_no_pipeline_origin_runs_in_product_builds() {
     assert!(
         SOURCE.contains("const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];"),
         "no pipeline origin may run in non-test builds"
     );
-    assert!(
-        SOURCE.contains("|id| pipelines.origins.get(&id).copied(),"),
-        "commit_records must look up the origin of every recorded pipeline"
-    );
+    let code = compact_code();
+    for line in [
+        "check_pipeline_origins(used.map(DispatchRecord::run_key),|key|pipelines.origin_of(key),PRODUCT_RUNNABLE_ORIGINS,)?;",
+        "fnrun_key(&self)->RunKey{#[cfg(feature=\"hot-reload\")]{self.artifact}#[cfg(not(feature=\"hot-reload\"))]{self.pipeline}}",
+        "fnorigin_of(&self,key:RunKey)->Option<PipelineOrigin>{self.artifacts.get(key).map(|artifact|artifact.origin)}",
+        "fnorigin_of(&self,key:RunKey)->Option<PipelineOrigin>{self.origins.get(&key).copied()}",
+    ] {
+        assert_eq!(
+            code.matches(line).count(),
+            1,
+            "commit_records must look up the origin of every recorded pipeline: {line}"
+        );
+    }
 }
 
 /// 字句の空白を除いた、コード本体の 1 つの文字列。
@@ -1260,7 +1270,8 @@ fn backend_metal_wgsl_passes_only_the_used_slots() {
     let code = compact_code();
     for line in [
         "let(recorded,constants)=record_arguments(bindings,args.bindings,consts,wgsl.as_deref())?;\
-            letrecord=DispatchRecord{pipeline:pipeline.__backend_id(),bindings:recorded,constants,",
+            letrecord=DispatchRecord{pipeline:pipeline.__backend_id(),\
+            #[cfg(feature=\"hot-reload\")]artifact:run_key,bindings:recorded,constants,",
         "letpassed=passed_bindings(&record.bindings,|id|{buffers.map.get(&id).map(|entry|&entry.buffer)})?;",
         "for(buffer,offset,slot)inpassed{bindings.push((buffer.clone(),to_usize(offset)?,to_usize(slot)?));}",
         "check_reflected_operands(&declared_for_kernel(declared,wgsl.as_ref()),\
@@ -1275,12 +1286,13 @@ fn backend_metal_wgsl_passes_only_the_used_slots() {
 fn backend_metal_wgsl_dispatch_check_runs_before_the_recording() {
     let code = compact_code();
     for line in [
-        "self.register_pipeline_entry(state,&function,layout,origin,wgsl)",
-        "self.register_pipeline(state,&function,layout,wgsl)",
+        "self.register_pipeline_entry(state,&function,layout,origin,wgsl,validated)",
+        "self.register_pipeline(state,&function,layout,wgsl,validated)",
         "self.register_pipeline_requiring(state,&function,layout,merged,wgsl)",
-        "self.register_pipeline_requiring(state,function,layout,Vec::new(),wgsl)",
-        "self.register_pipeline_entry(state,function,layout,PipelineOrigin::Caller,wgsl,)",
-        ".insert(id,(state,Arc::new(layout.clone()),wgsl.map(Arc::new)));",
+        "self.register_pipeline_entry(state,function,layout,PipelineOrigin::Caller,wgsl,validated,)",
+        "self.register_pipeline_entry(state,function,layout,PipelineOrigin::Caller,wgsl,false,)",
+        "letentry=(state,Arc::new(layout.clone()),wgsl.map(Arc::new));",
+        "pipelines.map.insert(id,entry);",
         "self.create_pipeline_of(input,layout,PipelineOrigin::Caller,None)",
         "self.create_pipeline_of(input,layout,PipelineOrigin::Caller,cache)?;",
         "self.record_dispatch(encoder,pipeline,bindings,consts,DispatchSize::Direct(dispatch_dims),",
@@ -1297,8 +1309,10 @@ fn backend_metal_wgsl_dispatch_check_runs_before_the_recording() {
                 .find(what)
                 .unwrap_or_else(|| panic!("`{what}` is not found after record_dispatch"))
     };
-    let taken =
-        find("letSome((state,layout,wgsl))=pipelines.map.get(&pipeline.__backend_id())else{");
+    let taken = find(
+        "letSome((run_key,(state,layout,wgsl)))=\
+            pipelines.record_use(encoder.__backend_id(),pipeline.__backend_id())else{",
+    );
     let checked = find(
         "check_dispatch_args(&args)?;ifletSome(wgsl)=wgsl.as_deref(){check_wgsl_dispatch(&args,wgsl)?;}",
     );
