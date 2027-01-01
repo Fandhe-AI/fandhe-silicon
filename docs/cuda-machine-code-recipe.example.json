@@ -1,0 +1,10 @@
+{
+  "target": "sm_121",
+  "nvdisasm_version": "0.0.1",
+  "annotations": true,
+  "entries": ["example_entry"],
+  "sources": ["example.cu"],
+  "compile_steps": [
+    { "tool": "nvcc", "version": "0.0.1", "options": ["-example"] }
+  ]
+}
