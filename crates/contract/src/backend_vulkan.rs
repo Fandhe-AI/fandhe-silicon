@@ -3233,6 +3233,27 @@ fn check_wait_token(
     check_token_owner(token, device_id, generation)
 }
 
+/// 待ち自身の `DeviceLost` の世代を、ロストへ移した後の世代に取り直す。device に触らない純関数。
+///
+/// `waited` は待つ前の世代、`current` は駆動がロストの印を確定した後の世代。待ちが見つけたロストは錠の中で決まるので、
+/// `waited` を載せている。ほかの世代の `DeviceLost`（印の世代違い・待つ前にロストへ移した device）と、`Ok`・`Timeout`・
+/// ほかの失敗は、後から見つけたロストで置き換えない。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn with_moved_generation(
+    result: Result<(), ContractError>,
+    waited: u64,
+    current: u64,
+) -> Result<(), ContractError> {
+    match result {
+        Err(ContractError::DeviceLost { generation }) if generation == waited => {
+            Err(ContractError::DeviceLost {
+                generation: current,
+            })
+        }
+        other => other,
+    }
+}
+
 /// `wait_blocking` の期限を `vkWaitForFences` の待ちの時間（ナノ秒）にする。`None` と、`u64` に収まらない期限は `u64::MAX`。
 #[cfg(any(test, feature = "native-blocking-wait"))]
 fn wait_timeout_nanos(timeout: Option<std::time::Duration>) -> u64 {
@@ -6550,6 +6571,7 @@ impl VulkanDevice {
         timeout: Option<std::time::Duration>,
         for_caller: bool,
     ) -> Result<(), ContractError> {
+        let waited = self.current_generation();
         // ロストの照らし（`check_not_lost`・`settle_observed_loss`）。
         let result = self
             .check_not_lost()
@@ -6561,9 +6583,9 @@ impl VulkanDevice {
                 .observe_completion_result(token.sequence, &result);
         }
         self.release_finished();
-        // 駆動の中でロストの印を確定する。待ちの結果は置き換えない。
+        // 駆動の中でロストの印を確定する。待ちの結果は置き換えず、待ち自身の `DeviceLost` の世代だけを取り直す。
         self.drive_now();
-        result
+        with_moved_generation(result, waited, self.current_generation())
     }
 
     /// `vkWaitForFences` の結果を見て、`VK_ERROR_DEVICE_LOST` ならロストの印を立てる。結果はそのまま返す
@@ -10549,6 +10571,44 @@ mod wait_value_tests {
         assert_eq!(table.wait_step(4, 5), WaitStep::Failed(other_failure()));
     }
 
+    /// 世代を取り直すのは、待つ前の世代を載せた `DeviceLost` だけ。印の世代違いと、ほかの結果は変えない。
+    #[test]
+    fn only_the_loss_found_by_the_wait_takes_the_moved_generation() {
+        let lost = |generation| Err(ContractError::DeviceLost { generation });
+        assert_eq!(with_moved_generation(lost(4), 4, 9), lost(9));
+        // ロストへ移っていなければ同じ値のまま。
+        assert_eq!(with_moved_generation(lost(4), 4, 4), lost(4));
+        // 印の世代（待つ前の世代と違う）と、待つ前にロストへ移した後の世代。
+        for generation in [3, 9] {
+            assert_eq!(
+                with_moved_generation(lost(generation), 4, 9),
+                lost(generation)
+            );
+        }
+        for kept in [Ok(()), Err(ContractError::Timeout), Err(other_failure())] {
+            assert_eq!(with_moved_generation(kept.clone(), 4, 9), kept);
+        }
+        // 待つ前の照らしと、回収と待ちが見つけたロストの値を、そのまま通したとき。
+        let stale = SubmitToken::__backend_new(3, 1, 7);
+        assert_eq!(
+            with_moved_generation(check_wait_token(false, &stale, 7, 4), 4, 9),
+            lost(3)
+        );
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Failed)));
+        table.reclaim(fake_state, |_| {}, || false);
+        let WaitStep::Failed(reclaimed) = table.wait_step(1, 4) else {
+            panic!("the submission failed");
+        };
+        assert_eq!(with_moved_generation(Err(reclaimed), 4, 9), lost(9));
+        let Err(WaitFailure::Unmarked(waited)) =
+            wait_fence_result(Err(vk::Result::ERROR_DEVICE_LOST), 4)
+        else {
+            panic!("the wait lost the device");
+        };
+        assert_eq!(with_moved_generation(Err(waited), 4, 9), lost(9));
+    }
+
     #[test]
     fn a_marked_number_keeps_the_first_value_and_reads_as_lost() {
         let mut table = Submissions::<FakeGroup>::new();
@@ -13201,6 +13261,52 @@ mod loss_detection_device_tests {
         assert_eq!(device.poll(token), CompletionState::Lost);
         assert_eq!(entries(&log), vec![DeviceLostReason::Unknown]);
         assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+    }
+
+    /// 待ちの中の回収か待ちが見つけたロストで、`wait_blocking` と `wait_device` が移した後の世代の `DeviceLost` を返す。
+    /// 通知と、登録した完了の通知先は 1 回ずつ。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_loss_found_inside_either_wait_returns_the_moved_generation() {
+        for whole_device in [false, true] {
+            for reclaimed in [false, true] {
+                let name = format!("{whole_device} {reclaimed}");
+                let device = open();
+                let log = log_losses(&device);
+                let token = prepared(&device);
+                let before = device.generation();
+                let states: Arc<Mutex<Vec<CompletionState>>> = Arc::default();
+                if reclaimed {
+                    inject_result(&device, "get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+                    // 入口の照らし（`wait_device` は自分の分も足して 2 回）だけを通し、待ちの中の回収に見つけさせる。
+                    let passes = if whole_device { 2 } else { 1 };
+                    device.fence_status_passes.store(passes, Ordering::SeqCst);
+                } else {
+                    inject_result(&device, "wait_for_fences", vk::Result::ERROR_DEVICE_LOST);
+                    inject_result(&device, "get_fence_status", vk::Result::ERROR_UNKNOWN);
+                    let sink = Arc::clone(&states);
+                    device.on_complete(
+                        token,
+                        Box::new(move |state| sink.lock().unwrap().push(state)),
+                    );
+                    assert!(states.lock().unwrap().is_empty(), "{name}");
+                }
+                let result = if whole_device {
+                    device.wait_device(None)
+                } else {
+                    device.wait_blocking(token, None)
+                };
+                assert_ne!(device.generation(), before, "{name}");
+                assert_eq!(result, lost_at(&device), "{name}");
+                assert_eq!(entries(&log), vec![DeviceLostReason::Unknown], "{name}");
+                let expected = if reclaimed {
+                    Vec::new()
+                } else {
+                    vec![CompletionState::Lost]
+                };
+                assert_eq!(*states.lock().unwrap(), expected, "{name}");
+            }
+        }
     }
 
     /// ロストでない結果コードでは、device はロストへ移らず、世代は変わらず、通知は 0 回。差し込みを外すと続けて使える。
