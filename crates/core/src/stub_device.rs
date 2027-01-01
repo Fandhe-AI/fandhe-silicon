@@ -55,6 +55,9 @@ use crate::capability::{
 };
 use crate::capability_requirement::{Requirement, check_requirements, merge_requirements};
 use crate::capability_table::{FeatureRow, query_from_table};
+use crate::complex::{
+    ComplexBuffer, ComplexOp, ComplexOps, ComplexPrecision, validate_complex_operands,
+};
 use crate::compute_extension::{
     ComputeExtensionValues, PipelineExtensionValues, checked_launch_totals,
 };
@@ -1438,6 +1441,29 @@ fn checked_requirements(requirements: &[Requirement]) -> Result<Vec<Requirement>
     Ok(merged)
 }
 
+/// 引数だけを照らす `ComplexOps`。`StubDevice` が持つ。
+struct StubComplex {
+    backend: BackendKind,
+}
+
+impl ComplexOps for StubComplex {
+    fn record_complex(
+        &self,
+        _encoder: &mut CommandEncoder,
+        op: ComplexOp,
+        precision: ComplexPrecision,
+        elements: u64,
+        inputs: &[ComplexBuffer<'_>],
+        output: ComplexBuffer<'_>,
+    ) -> Result<(), ContractError> {
+        validate_complex_operands(op, precision, elements, inputs, output)?;
+        Err(ContractError::Unsupported {
+            op: "record_complex",
+            backend: self.backend,
+        })
+    }
+}
+
 /// 束縛の値を作る `BindingOps`。`StubDevice` が持つ。
 ///
 /// 記述子は照らさず、値の device の識別子は device の `generation()` と同じ値。
@@ -2600,6 +2626,10 @@ impl NativeKernelOps for StubNativeKernels {
 /// `set_bind_group` は、記録先、組と組の配置の device の識別子の順に照らし、違えば `DeviceMismatch`、通れば何もせず `Unsupported` を返す。番号・組の項目・動的なオフセットの値は照らさない。
 /// mesh shader の描画の 4 操作（`draw_mesh_tasks` ほか）は、引数を照らさず何もせず `Unsupported` を返す。
 ///
+/// `complex()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
+/// `Some` の `record_complex` は `validate_complex_operands` で引数を照らし、通った要求は計算も記録もせず `Unsupported` を返す。
+/// 能力の問合せの答えより引数の検査が先。
+///
 /// feature `native-blocking-wait` のビルドでは `native_kernels()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
 /// `Some` の `run` はロスト、値、別 device のバッファ、経路 `Native` の非対応の順に照らす。
 /// 試験用の device の `Native` は能力の問合せが非対応を返すので常に `Unsupported`。通った要求は投入せず記録に積む。
@@ -2613,6 +2643,7 @@ pub struct StubDevice {
     compute: StubCompute,
     textures: StubTextures,
     bindings: StubBindings,
+    complex: StubComplex,
     query_sets: StubQuerySets,
     errors: crate::error_scope::ErrorRouter,
     #[cfg(feature = "native-blocking-wait")]
@@ -2651,6 +2682,9 @@ impl StubDevice {
             compute,
             textures: StubTextures::new(req.backend, id),
             bindings: StubBindings { id },
+            complex: StubComplex {
+                backend: req.backend,
+            },
             query_sets,
             errors: crate::error_scope::ErrorRouter::new(),
             #[cfg(feature = "native-blocking-wait")]
@@ -2858,6 +2892,13 @@ impl Device for StubDevice {
         match self.profile {
             Profile::CpuOnly => None,
             Profile::ComputeOnly | Profile::Graphics => Some(&self.bindings),
+        }
+    }
+
+    fn complex(&self) -> Option<&dyn ComplexOps> {
+        match self.profile {
+            Profile::CpuOnly => None,
+            Profile::ComputeOnly | Profile::Graphics => Some(&self.complex),
         }
     }
 

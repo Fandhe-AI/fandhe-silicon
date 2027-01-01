@@ -2130,6 +2130,12 @@ impl Device for ScopedDevice {
             .map(|_| self as &dyn crate::texture::TextureOps)
     }
 
+    fn complex(&self) -> Option<&dyn crate::complex::ComplexOps> {
+        self.inner
+            .complex()
+            .map(|_| self as &dyn crate::complex::ComplexOps)
+    }
+
     fn query_sets(&self) -> Option<&dyn crate::query_set::QuerySetOps> {
         self.inner
             .query_sets()

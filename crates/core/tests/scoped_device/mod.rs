@@ -23,6 +23,7 @@ use fandhe_silicon_core::capture::{
     __BackendCaptureCloser, CaptureDestination, CaptureRegion, DeviceCapture,
 };
 use fandhe_silicon_core::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
+use fandhe_silicon_core::complex::{ComplexBuffer, ComplexOp, ComplexOps, ComplexPrecision};
 use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use fandhe_silicon_core::compute_extension::{
     MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
@@ -1938,6 +1939,27 @@ fn null_fd() -> std::os::fd::OwnedFd {
     std::fs::File::open("/dev/null").expect("open").into()
 }
 
+impl ComplexOps for Counted {
+    fn record_complex(
+        &self,
+        _: &mut CommandEncoder,
+        _: ComplexOp,
+        _: ComplexPrecision,
+        elements: u64,
+        inputs: &[ComplexBuffer<'_>],
+        output: ComplexBuffer<'_>,
+    ) -> Result<(), ContractError> {
+        self.op("record_complex");
+        let mut args = self.args.borrow_mut();
+        args.push(elements);
+        for operand in inputs.iter().chain([&output]) {
+            args.extend([operand.buffer.__backend_id(), operand.offset]);
+        }
+        drop(args);
+        self.result(())
+    }
+}
+
 #[cfg(feature = "native-blocking-wait")]
 impl NativeKernelOps for Counted {
     fn run(
@@ -2545,6 +2567,10 @@ impl Device for Counted {
         self.port("bindings").then_some(self)
     }
 
+    fn complex(&self) -> Option<&dyn fandhe_silicon_core::complex::ComplexOps> {
+        self.port("complex").then_some(self)
+    }
+
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         self.port("query_sets").then_some(self)
     }
@@ -2998,6 +3024,21 @@ pub fn port_failable() -> Vec<Failable> {
                 .unwrap()
                 .create_bind_group(&BindGroupDescriptor::new(&layout, &[]))
                 .map(drop)
+        }),
+        ("record_complex", |d| {
+            let buffer = buffer();
+            let operand = ComplexBuffer {
+                buffer: &buffer,
+                offset: 0,
+            };
+            d.complex().unwrap().record_complex(
+                &mut encoder(),
+                ComplexOp::Neg,
+                ComplexPrecision::F32,
+                1,
+                &[operand],
+                operand,
+            )
         }),
         ("create_query_set", |d| {
             d.query_sets()

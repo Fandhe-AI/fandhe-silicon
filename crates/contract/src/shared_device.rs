@@ -265,6 +265,10 @@ impl<D: Device> Device for SharedDevice<D> {
         self.inner.query_sets()
     }
 
+    fn complex(&self) -> Option<&dyn fandhe_silicon_core::complex::ComplexOps> {
+        self.inner.complex()
+    }
+
     fn pipeline_caches(
         &self,
     ) -> Option<&dyn fandhe_silicon_core::pipeline_cache::PipelineCacheOps> {

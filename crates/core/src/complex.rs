@@ -6,6 +6,16 @@
 
 use crate::error::ContractError;
 
+mod capability_key;
+mod ops;
+
+pub use capability_key::{
+    COMPLEX_CAPABILITY_KEYS, COMPLEX_COMPARE_BF16, COMPLEX_COMPARE_F16, COMPLEX_COMPARE_F32,
+    COMPLEX_COMPARE_F64, COMPLEX_CORE_BF16, COMPLEX_CORE_F16, COMPLEX_CORE_F32, COMPLEX_CORE_F64,
+    COMPLEX_MATH_BF16, COMPLEX_MATH_F16, COMPLEX_MATH_F32, COMPLEX_MATH_F64, complex_feature,
+};
+pub use ops::{ComplexBuffer, ComplexOps, ComplexPrecision, validate_complex_operands};
+
 macro_rules! complex_type {
     (
         $(#[$meta:meta])*

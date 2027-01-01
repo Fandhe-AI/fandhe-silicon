@@ -30,7 +30,7 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    110 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    111 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 35 * usize::from(cfg!(feature = "graphics"))
@@ -40,7 +40,7 @@ fn all_ops() -> usize {
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    79 + 2 * usize::from(cfg!(feature = "shader-validation"))
+    80 + 2 * usize::from(cfg!(feature = "shader-validation"))
         + 2 * usize::from(cfg!(feature = "hot-reload"))
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
@@ -102,6 +102,7 @@ fn every_declared_method_is_forwarded() {
         ("TextureOps", include_str!("../src/texture/ops.rs"), ops_src),
         ("BindingOps", include_str!("../src/binding/ops.rs"), ops_src),
         ("QuerySetOps", include_str!("../src/query_set.rs"), ops_src),
+        ("ComplexOps", include_str!("../src/complex/ops.rs"), ops_src),
         (
             "PipelineCacheOps",
             include_str!("../src/pipeline_cache.rs"),
@@ -780,6 +781,7 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.compute().is_some());
     assert!(device.textures().is_some());
     assert!(device.bindings().is_some());
+    assert!(device.complex().is_some());
     assert!(device.query_sets().is_some());
     assert!(device.pipeline_caches().is_some());
     assert!(device.diagnostic_messages().is_some());
@@ -796,6 +798,7 @@ fn optional_ports_follow_the_inner_device() {
     assert!(device.compute().is_none());
     assert!(device.textures().is_none());
     assert!(device.bindings().is_none());
+    assert!(device.complex().is_none());
     assert!(device.query_sets().is_none());
     assert!(device.pipeline_caches().is_none());
     assert!(device.diagnostic_messages().is_none());
@@ -895,6 +898,31 @@ fn rejected_encoders_when_port_disappears(
             "rejection of {op}"
         );
     }
+}
+
+/// 複素数の演算の引数が、値を変えずに中へ届くこと。
+fn port_complex_values(device: &dyn Device, args: &std::rc::Rc<std::cell::RefCell<Vec<u64>>>) {
+    use fandhe_silicon_core::complex::{ComplexBuffer, ComplexOp, ComplexPrecision};
+    use fandhe_silicon_core::execution::CommandEncoder;
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+
+    let [a, b, out] =
+        [31, 32, 33].map(|id| BufferHandle::__backend_new(1, id, 1, 64, BufferUsage::STORAGE));
+    let at = |buffer, offset| ComplexBuffer { buffer, offset };
+    args.borrow_mut().clear();
+    device
+        .complex()
+        .unwrap()
+        .record_complex(
+            &mut CommandEncoder::__backend_new(1, None),
+            ComplexOp::Add,
+            ComplexPrecision::F32,
+            2,
+            &[at(&a, 8), at(&b, 16)],
+            at(&out, 24),
+        )
+        .unwrap();
+    assert_eq!(*args.borrow(), [2, 31, 8, 32, 16, 33, 24]);
 }
 
 /// ports を持たない操作（メモリ・投入）の件数。
@@ -1031,6 +1059,7 @@ fn port_values(
     );
 
     port_binding_values(device, buffer, args);
+    port_complex_values(device, args);
 
     let queries = device.query_sets().unwrap();
     let set = queries
