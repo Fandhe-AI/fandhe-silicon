@@ -65,8 +65,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 待つ投入が全部終端し、1 つでも失敗（`Failed`） | 読まず、成功の値を渡さず、`BackendFailure { op: "download_async", .. }` を 1 回。device はロストへ移らない。資源は解放しない | `a_wait_whose_sequence_failed_is_due_failed`・`a_read_back_fails_when_an_earlier_use_fails_and_the_later_one_succeeds`・`a_failed_writer_gives_a_backend_failure_and_not_the_bytes`・`a_failed_earlier_writer_fails_the_read_back_after_a_later_one_succeeds` |
 | 登録の後にロスト（登録の世代が古い） | `DeviceLost { generation }` を 1 回。ロストの確かめを先に行う | `a_wait_of_an_older_generation_is_due_lost`・`taking_stale_removes_only_older_generations`・`a_waiting_download_async_gets_device_lost_once_after_a_loss`・`a_simulated_loss_hands_device_lost_to_a_waiting_read_back_once` |
 
-- 積み始めてから失敗した投入（番号を払い出さない。カーネルが走り続けることがある）があった device では、読み戻しの転送を積む前に、その
+- 命令を積む段に入ってから失敗した投入（番号を払い出さない。カーネルが走り続けることがある）があった device では、読み戻しの転送を積む前に、その
   stream を device の stream の今の先頭に続ける（`backend_cuda/unnumbered_work.rs` の `UnnumberedWork`・`follow`。TASK-2070 のポインタ）。
+  何も積まないうちの失敗（番号の枯渇・開始の event の記録の失敗など）も、積んだかを区別せずにこれに当たる。
   呼び出しは待たない。GPU の上では、先に積まれた別のバッファの投入の終わりも待つ。この扱いは、その device の間は続く。続けられなければ
   転送を積まず、`BackendFailure { op: "join_stream", .. }` を渡す。
 - 利用者が基盤のどの呼び出しも行わない間は、callback は呼ばれない。同じ device の複数の callback の順は決めない。
