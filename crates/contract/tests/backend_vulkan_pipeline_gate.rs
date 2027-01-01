@@ -218,3 +218,27 @@ fn pipelines_are_released_before_the_device_is_destroyed() {
         "Native must destroy the logical device once"
     );
 }
+
+/// 待ちの操作が、ロストの印を確定した後の世代で、待ち自身の `DeviceLost` を返すことを、ソースの並びで守る。
+#[test]
+fn a_wait_reads_the_generation_again_after_the_loss_is_settled() {
+    let waited = single_block(
+        BACKEND,
+        &[
+            "let waited = self.current_generation();",
+            "// ロストの照らし（`check_not_lost`・`settle_observed_loss`）。",
+            "let result = self",
+            ".check_not_lost()",
+            ".and_then(|()| self.wait_on_token(token, timeout));",
+        ],
+    );
+    let returned = single_block(
+        BACKEND,
+        &[
+            "self.drive_now();",
+            "with_moved_generation(result, waited, self.current_generation())",
+            "}",
+        ],
+    );
+    assert!(waited < returned);
+}

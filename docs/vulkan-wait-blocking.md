@@ -26,12 +26,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 順 | 照らすこと | 返す値 |
 | -- | ---------- | ------ |
 | 1 | 投入済みの表の回収 | 返す値なし |
-| 2 | 模擬のロストの後（feature `fault-injection` のビルド） | 呼んだ時点の `generation()` の `DeviceLost` |
+| 2 | ロスト済み | 呼んだ時点の `generation()` の `DeviceLost` |
 | 3 | 別 device の印 | `DeviceMismatch`（表に触らない） |
 | 4 | 世代違いの印 | 印の世代の `DeviceLost` |
 | 5 | 払い出していない番号（0 を含む） | 待たずに `InvalidArgument("wait_blocking: sequence <n> was not returned by submit on this device (last returned: <最後の番号>)")` |
 | 6 | 待ちが失敗した番号 | その失敗の値（最初の値のまま） |
-| 7 | fence の状態の取得が `VK_ERROR_DEVICE_LOST` で回収された番号 | 呼んだ時点の `generation()` の `DeviceLost` |
+| 7 | fence の状態の取得が `VK_ERROR_DEVICE_LOST` で回収された番号 | `DeviceLost`。この呼び出しの中で device をロストへ移し、移した後の `generation()` を載せる |
 | 8 | 回収済みの番号 | `Ok(())` |
 
 待ちは `vkWaitForFences`（fence 1 つ・`waitAll` 真）。
@@ -45,11 +45,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---------- | ------ | ------------------ |
 | 完了 | `Ok(())` | 投入済みの表を回収する |
 | `VK_TIMEOUT`（締め切りまで待った） | `Timeout` | 変わらない（待ち直せる） |
-| `VK_ERROR_DEVICE_LOST` | 呼んだ時点の `generation()` の `DeviceLost` | 変わらない。device はロストの状態に移らない |
+| `VK_ERROR_DEVICE_LOST` | `DeviceLost`。この呼び出しの中で device をロストへ移し（理由 `Unknown` の通知 1 回）、移した後の `generation()` を載せる | 後の `wait_blocking` は移した後の世代の `DeviceLost`、`poll` は `Lost` |
 | ほかの失敗 | `BackendFailure { op: "wait_for_fences", backend: Vulkan, detail: <VkResult の Debug> }` | 印を付ける（`WaitFailure::Marked`）。後の `wait_blocking` は同じ値、`poll` は `Lost` |
 | 門の見張りが残した失敗（`fault-injection`） | `BackendFailure { op: "wait_blocking", .. }` | 変わらない |
 
 同じ印は、`vkQueueSubmit` がメモリ不足のほかの失敗を返した投入の番号にも付く（[vulkan-command-submit](vulkan-command-submit.md) の「今の値の補い（base eae6f9e4b）」）。印を付けると、その番号の fence と command buffer を投入済みの表から外して `Submissions::held` に移す。後の回収（`Submissions::reclaim`）は、`held` の 1 件ごとにその投入自身の fence の状態を取り、完了のものだけを表の資源と同じ解放（`release_submitted`）に渡す。未完了・状態の取得の失敗・`VK_ERROR_DEVICE_LOST` は残し、device のロストを知っている間（`VK_ERROR_DEVICE_LOST` の観測か模擬のロストの後。同じ回収の照らしで観測した分を含む）は完了のものも残し、`Drop` が `held` を表に戻してから、表の資源と同じく queue の仕事を待って解放する（待てなければ漏らす）。回収は印の付いた番号を越えて続き、`watermark` も進む。印の付いた番号は `watermark` 以下でも、`poll` は `Lost`、`wait_blocking` は最初の値を返す（印は `watermark` より先に照らす）。
+
+世代を取り直すのは、待ち自身が見つけたロストの値だけ（`with_moved_generation`）。印の世代の `DeviceLost`（順 4）と、`Ok`・`Timeout`・`BackendFailure` は、待ちの後に見つけたロストで置き換えない。
 
 手放した番号を使ったバッファ・描画先などは使用中でなくなる。印は消さないので、次の値は手放す前後で変わらない。
 
@@ -67,6 +69,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ------------ |
 | `wait_step_rejects_zero_and_unissued_numbers_with_the_last_issued_number` | 0・最後の番号 + 1・`u64::MAX` は `Unissued`、`last` は最後に払い出した番号（無ければ 0） |
 | `wait_step_covers_pending_reclaimed_failed_and_marked_numbers` | 回収済みは `Done`、失敗の集合は渡した世代の `DeviceLost`、未完了は `Wait`、印の番号は印の値 |
+| `only_the_loss_found_by_the_wait_takes_the_moved_generation` | 待つ前の世代を載せた `DeviceLost` だけが移した後の世代になり、印の世代の `DeviceLost`・`Ok`・`Timeout`・`BackendFailure` は変わらない |
 | `a_marked_number_keeps_the_first_value_and_reads_as_lost` | 2 回印を付けても最初の値のまま。`state_of` は `Lost` |
 | `a_marked_number_is_held_aside_and_later_numbers_are_reclaimed` | 1 つ目と 3 つ目が完了し、未完了の 2 つ目に印があると、回収は 1 つ目と 3 つ目を手放し `watermark` は 3、2 つ目は `held` に残る。2 つ目は `Lost` と印の値、3 つ目は `Complete` と `Done` |
 | `a_held_submission_is_released_once_its_own_fence_completes` | 待避した資源は自身の状態が完了のときに 1 回だけ手放し、`state_of`・`wait_step`・`unfinished_sequences` の値は変わらない |
@@ -91,7 +94,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::wait_value_tests
 ```
 
-16 件が通る。
+20 件が通る。
 
 ## device の要る試験（2/3）
 
@@ -212,11 +215,8 @@ $ gh run view 46452740753 --job 141967352575 --log | grep -oE 'test (a_gated_sub
 
 ## 今の値の補い（base 8da468ea）
 
-記録時点の表と既存の節は書き換えない。
-
 - 「待つ前の照らしと待ちの部品（1/3）」の表の照らしの前に、`wait_blocking` は `check_not_lost` を通す（投入済みの表の錠は、空いていればその中で取って放す）。ロスト済みなら、呼んだ時点の世代の `DeviceLost` を返す
 - 同じ表の順 2 は、ビルドによらず、模擬のロストの後と実際のロストの検出（[vulkan-device-loss-detection](vulkan-device-loss-detection.md)）の後に当たる
-- 同じ節の待ちの結果の表の `VK_ERROR_DEVICE_LOST` の行は、今のコードと違う。device はロストへ移り（理由 `Unknown` の通知 1 回）、`wait_blocking` は移した後の世代の `DeviceLost` を返す
 - 確かめ方: `grep -n 'fn wait_blocking' -A12 crates/contract/src/backend_vulkan.rs`、`grep -n 'fn observe_wait' crates/contract/src/backend_vulkan.rs`
 
 ## device 全体の完了の確かめと待ち（TASK-1891）
