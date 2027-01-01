@@ -461,4 +461,67 @@ mod tests {
             assert!(check_metallib(&whole[..cut]).is_err());
         }
     }
+
+    /// 関数が 1 つの compute のライブラリと同じ配置（全長 3662）の組み立て。中身は埋め草。
+    fn compute_layout() -> Vec<u8> {
+        let mut out = b"MTLB".to_vec();
+        out.resize(16, 0);
+        out.extend(3662_u64.to_le_bytes());
+        for value in [88_u64, 126, 222, 8, 230, 8, 238, 3424] {
+            out.extend(value.to_le_bytes());
+        }
+        out.extend(1_u32.to_le_bytes());
+        out.extend(126_u32.to_le_bytes());
+        let mut tag = |name: &[u8; 4], content: &[u8]| {
+            out.extend_from_slice(name);
+            out.extend((content.len() as u16).to_le_bytes());
+            out.extend_from_slice(content);
+        };
+        tag(b"NAME", b"relu_f32\0");
+        tag(b"TYPE", &[2]);
+        tag(b"HASH", &[0x5a; 32]);
+        tag(b"MDSZ", &3424_u64.to_le_bytes());
+        tag(b"OFFT", &[0; 24]);
+        tag(b"VERS", &[1; 8]);
+        out.extend(b"ENDTENDT");
+        for _ in 0..2 {
+            out.extend(4_u32.to_le_bytes());
+            out.extend(b"ENDT");
+        }
+        out.resize(3662, 0xab);
+        out
+    }
+
+    /// 欄の指す先がずれる 1 バイトの書き換えを、どれも断る。
+    #[test]
+    fn single_byte_changes_that_move_a_field_are_refused() {
+        let whole = compute_layout();
+        assert_eq!(check_metallib(&whole), Ok(()));
+        type Value = fn(u8) -> u8;
+        let flip: Value = |v| v ^ 0xff;
+        let zero: Value = |_| 0;
+        let full: Value = |_| 0xff;
+        let low: Value = |v| v ^ 1;
+        let all = [flip, zero, full, low];
+        for (from, to, values) in [
+            (40, 40, &all[..]),
+            (41, 47, &[flip, low][..]),
+            (111, 114, &all[..]),
+            (117, 117, &[flip, full, low][..]),
+            (176, 183, &[flip, low][..]),
+            (226, 229, &all[..]),
+        ] {
+            for at in from..=to {
+                for (i, value) in values.iter().enumerate() {
+                    let mut bytes = whole.clone();
+                    bytes[at] = value(bytes[at]);
+                    assert!(check_metallib(&bytes).is_err(), "{at} {i}");
+                }
+            }
+        }
+        // 0 は vertex の値なので、形としては通る。
+        let mut vertex = whole;
+        vertex[117] = 0;
+        assert_eq!(check_metallib(&vertex), Ok(()));
+    }
 }
