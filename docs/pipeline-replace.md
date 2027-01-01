@@ -1,4 +1,4 @@
-# パイプラインの中身の差し替え（TASK-1771・TASK-1772・TASK-1773）
+# パイプラインの中身の差し替え（TASK-1771・TASK-1772・TASK-1773・TASK-1774）
 
 作成済みのパイプラインの中身を、新しい入力から作る成果物に差し替える口の、所在・返し・台帳・試験・確かめ方を置く。
 feature `hot-reload`（テスト・診断専用。既定は無効）のビルドにある。
@@ -12,8 +12,8 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 | 成果物の台帳 `PipelineArtifactLedger` と番号 `ArtifactNumber` | `crates/core/src/execution/pipeline_artifacts.rs` |
 | Metal の差し替え | `crates/contract/src/backend_metal/imp/pipeline_replace.rs` |
 | Vulkan の差し替え | `crates/contract/src/backend_vulkan/pipeline_replace.rs` |
-| 記録と投入が使う成果物の数え（下位の API の型を持たない部品。使うのは Metal と Vulkan） | `crates/contract/src/pipeline_artifacts.rs` |
-| CUDA の断り | `crates/contract/src/no_pipeline_replace.rs` |
+| 記録と投入が使う成果物の数え（下位の API の型を持たない部品。使うのは Metal・Vulkan・CUDA） | `crates/contract/src/pipeline_artifacts.rs` |
+| CUDA の差し替え・表と古い中身の回収 | `crates/contract/src/backend_cuda/pipeline_replace.rs`・`pipeline_table.rs` |
 | 試験用の代役の device | `crates/core/tests/pipeline_replace/device.rs` |
 
 - 口の既定の本体は、引数を読まず、作成の口も呼ばずに `UnsupportedExtensionDefault { op }`。数の既定は `None`
@@ -22,8 +22,8 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 
 ## 背後実装の返し
 
-| もの | Metal・生成の門が開いた Vulkan | 生成の門が閉じた Vulkan・CUDA |
-| ---- | ----------------------------- | ----------------------------- |
+| もの | Metal・CUDA・生成の門が開いた Vulkan | 生成の門が閉じた Vulkan |
+| ---- | ------------------------------------ | ------------------------ |
 | `replace_pipeline`・`replace_pipeline_checked` | 下の節の順に照らし、通れば中身を替えて `Ok(())` | 引数を読む前に、ロストなら `DeviceLost`、そうでなければ `Unsupported { op, backend }` |
 | `pending_pipeline_release_count` | 置き換えられ、まだ破棄していない成果物の数 | `None` |
 | 鍵 `cap:PIPELINE_REPLACE` の問合せ | `S2`（`CUSTOM_PORT_AVAILABLE`） | `Unsupported`（`NotSupported`） |
@@ -97,6 +97,54 @@ Vulkan の生成の門は `create_pipeline` と同じ `PIPELINE_CREATION_ENABLED
 投入済みの表が空でも、台帳に完了の分からない投入が残っていれば、device の `Drop` は queue の仕事を待ってから全部の成果物を破棄する。
 待てなければ、台帳ごと破棄せずに手放す。
 
+## CUDA の差し替え
+
+照らす順は次のとおり。この順で断ったときは表も handle も変えず、作った中身があれば落とす（ロストで断ったときも同じ。作った中身は 1 度も起動していない）。
+順と、中身を置いた後の返しは、`crates/contract/tests/backend_cuda_work_order_source.rs` がソースの字句で照らす。
+
+| 順 | 照らすもの | 断りの値 |
+| -- | ---------- | -------- |
+| 1 | device のロスト | `DeviceLost` |
+| 2 | 別の device の handle | `DeviceMismatch` |
+| 3 | 表に無い番号・基盤が同梱するカーネル | `InvalidArgument` |
+| 4 | 宣言（`replace_pipeline_checked` だけ） | `InvalidArgument` |
+| 5 | `create_pipeline`（`_checked` は `create_pipeline_checked`）と同じ入力の照らし・コンパイル・モジュールの読み込み（同じ `build_pipeline_entry` を通る）。handle が持つ能力の要求も、ここで照らす | 作成と同じ値。driver の版で断る `Unsupported` の `op` は `replace_pipeline_checked(C2)` |
+| 6 | もう一度、device のロストと世代 | `DeviceLost` |
+| 7 | 台帳の番号の残り | `BackendFailure` |
+
+- 中身を置いた後の回収か、戻る前に呼ぶ完了の callback の間に device がロストしたときも `DeviceLost` を返す。このときは中身が替わっている
+- 配置と、共有メモリの上限の宣言は、いまの中身の物を使う
+- 作る間は、どの表の錠も持たない
+- 記録は、照らした事実（配置・WGSL の事実・上限・能力の要求）と、走らせる中身の鍵（`RunKey`）を 1 回の読みで写す。起動・出どころの照らし・属性の上限の問い合わせは、その鍵で引く
+- 記録の照らしの間に中身が替わっていれば、`dispatch_ex` は記録を足さずに `BackendFailure` を返す
+- 差し替えた中身の能力の要求が handle の列と違えば、記録の時に両方を当てる
+- 投入の門（`DISPATCH_EXECUTION_ENABLED`）は、この feature でも変わらない。製品のビルドでは、dispatch を含む `submit` が `Unsupported` になる
+
+古い中身の回収は `release_artifacts`。`release_finished` の始めと、差し替えが中身を置いた後に、バッファの表・投入済みの表・パイプラインの表の錠を持って呼ぶ。
+置き換えた古い中身は、ロストの後はここでは外さず、device の `Drop` まで残す。
+使う記録先と投入の無くなった中身を台帳から外し、モジュールの持ち分を列 `unloading` に移してから、次の順で落とす（`unload_idle`）。
+
+1. 列が空か、device がロストしていれば終わる。列はそのまま残る
+2. context に残る失敗の記録を取り出して捨てる。記録は context に 1 つで、ほかのスレッドの操作と共有するので、前の操作が残した記録も捨てる。それでロストへ移れば終わる
+3. context を今のスレッドに結ぶ。結べなければ終わり、次の回収でやり直す
+4. 読み手が写しを持たないモジュールを落とす（cudarc の drop が `cuModuleUnload` を呼ぶ）。写しの残る物は列に戻す
+5. もう一度、失敗の記録を取り出して捨てる。その前に、並行する操作がモジュールを外した時の失敗を受け取ることはある
+
+投入が終わったと答えるのは、払い出した番号で、実行中でも、解決の書き込みを待っているのでも、失敗として回収した番号でもないときだけ（`Submissions::artifact_state`）。
+
+投入の道ごとの、台帳の状態は次のとおり。付け替えは `issue_event` の中で、最初の命令を積む前に 1 回だけ行う。
+
+| 投入の道 | 通し番号 | 台帳 | 古い中身を外す時 |
+| -------- | -------- | ---- | ---------------- |
+| 付け替えより前の失敗（解放済みのバッファ・投入の門・仮引数の食い違いなど） | 使わない | 付け替えない。取り出した記録先を閉じる | 次の回収 |
+| 付け替えの失敗（台帳の番号が尽きた） | 使わない | 変えない。取り出した記録先を閉じる | 次の回収 |
+| 付け替えの後の、番号を払い出さない失敗（命令を積む途中・終了の event の記録） | 使わない | 通し番号と結ばない | device の `Drop` |
+| 成功し、終了の event が完了 | 使う | 結ぶ | 完了を確かめた後の回収 |
+| 成功し、event の問合せか、解決の書き込みが失敗 | 使う | 結ぶ。終わったと数えない | device の `Drop` |
+| `wait_blocking` の待ちの失敗 | 使う | 結んだまま | その投入の終了の event の完了を確かめた後の回収。確かめられなければ device の `Drop` |
+
+device の `Drop` は、stream の同期を確かめた後に、外していない古い中身も含めて表を丸ごと落とす。ロストの後でも、同期を確かめられれば落とす。確かめられなければ、落とさずに手放す（[cuda-device-drop](cuda-device-drop.md)）。
+
 ## 包む型
 
 | 型 | 動き |
@@ -168,7 +216,7 @@ Vulkan の生成の門は `create_pipeline` と同じ `PIPELINE_CREATION_ENABLED
 | `crates/core/src/execution/pipeline_artifacts.rs` の単体試験 | 台帳の呼び出しの組み合わせと、決まった乱数の列で並べた操作 |
 | `crates/core/tests/pipeline_replace_default.rs` | 既定の本体と鍵の名前 |
 | `crates/core/tests/scoped_device_forward.rs`・`scoped_device_strict.rs`・`device_trace_ops.rs`・`validation_layer_forward.rs` | 包む型の動き |
-| `crates/contract/tests/pipeline_replace_without_support.rs` | 生成の門が閉じた Vulkan・CUDA の、公開の口から見た断り（device が要るので `#[ignore]`） |
+| `crates/contract/tests/pipeline_replace_without_support.rs` | 生成の門が閉じた Vulkan の、公開の口から見た断り（device が要るので `#[ignore]`） |
 | `crates/contract/tests/backend_metal_pipeline_replace.rs` | Metal の、公開の口から見た作成と差し替え（投入はしない。device が要るので `#[ignore]`） |
 | `crates/contract/src/pipeline_artifacts.rs` の単体試験 | 記録・付け替え・回収と、完了と確かめた投入の分だけが外れること。通し番号と結んでいない投入の分が残ること、番号を使い回さないこと、番号が尽きた後の `Err`、渡した成果物の全部が 1 回ずつ返ること |
 | `crates/contract/src/backend_metal.rs` の `the_same_pipeline_is_set_again_for_another_artifact` | 番号の違う記録が続いたときの、パイプラインを設定する位置 |
@@ -181,6 +229,11 @@ Vulkan の生成の門は `create_pipeline` と同じ `PIPELINE_CREATION_ENABLED
 | `crates/contract/src/backend_vulkan/pipeline_replace.rs` の `mod tests` | 鍵の答え、`held` の番号と失敗した番号の答え、記録先の控え |
 | 同 `mod device_tests` | 書き込む 2 つのカーネルの間の両方の向きの差し替えの出力、差し替えをまたいで同じ記録先に積んだ dispatch の出力、3 世代の外れる順と出力、断りの後の元の中身の出力。門で止めた投入・付け替えの前後の失敗・`held` の投入・捨てた記録先・ロストの後の数（device が要るので `#[ignore]`） |
 | `crates/contract/tests/backend_vulkan_pipeline_gate.rs` | 生成の門を作成と差し替えが共に通ること、付け替えと結び付けの位置、錠の順、`Drop` の待つ条件（ソースの字句） |
+| `crates/contract/src/backend_cuda/pipeline_table.rs` の `mod id_tests` | 識別子の払い出しと、鍵の違う記録の断り（feature が無いビルドでも流れる） |
+| 同 `mod tests` | 偽のモジュールで、投入の終わり方ごとに残る物、記録の照らし直し、読み手の写しがある間は落とさないこと、`unload_idle` の呼ぶ順と、ロスト・context を結べない時に落とさないこと |
+| `crates/contract/src/backend_cuda/pipeline_replace.rs` の `mod tests` | `artifact_state` の答え、`check_replaceable` の 2 つの値、記録先の控え |
+| `crates/contract/src/backend_cuda.rs` の `the_replace_key_answers_s2_for_every_capture_and_probe` | 鍵の答え |
+| `crates/contract/tests/backend_cuda_work_order_source.rs` | 付け替えと結び付けの位置、差し替えの照らす順と置いた後の返し、回収と差し替えの錠の順、記録と起動が同じ鍵で引くこと、`Drop` が回収を呼ばないこと（ソースの字句） |
 
 ## 確かめ方
 

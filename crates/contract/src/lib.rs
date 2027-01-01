@@ -271,12 +271,15 @@ mod no_pipeline_cache;
 ))]
 mod no_pipeline_shader_validation;
 
-// 記録と投入が使うパイプラインの成果物の数え（TASK-1772・TASK-1773 のポインタ）。使うのは `backend_metal` と `backend_vulkan`。
+// 記録と投入が使うパイプラインの成果物の数え（TASK-1772・TASK-1773・TASK-1774 のポインタ）。使うのは `backend_metal`・`backend_vulkan`・`backend_cuda`。
 #[cfg(all(
     feature = "hot-reload",
     any(
         feature = "backend-metal",
-        all(feature = "backend-vulkan", not(target_arch = "wasm32"))
+        all(
+            any(feature = "backend-vulkan", feature = "backend-cuda"),
+            not(target_arch = "wasm32")
+        )
     )
 ))]
 // 使う口は背後実装ごとに違う。使われない口は、2 つとも組むビルドで見つける。
@@ -289,14 +292,6 @@ mod no_pipeline_shader_validation;
     allow(dead_code)
 )]
 mod pipeline_artifacts;
-
-// パイプラインの中身の差し替えの断り（TASK-1771 のポインタ）。
-#[cfg(all(
-    feature = "hot-reload",
-    feature = "backend-cuda",
-    not(target_arch = "wasm32")
-))]
-mod no_pipeline_replace;
 
 // フローの試験が device に届けた確保・dispatch の記録・投入を控えて期待と照らす試験用の部品（TASK-433 のポインタ）。
 #[cfg(all(

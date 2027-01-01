@@ -1,11 +1,11 @@
-//! パイプラインの中身の差し替えを断る背後実装の、公開の口から見た断り（TASK-1771・TASK-1773 のポインタ）。
+//! パイプラインの中身の差し替えを断る Vulkan の、公開の口から見た断り（TASK-1771・TASK-1773 のポインタ）。
 //!
-//! 結合試験のビルドでは、Vulkan の生成の門が閉じているので、差し替えも断る。CUDA は差し替えを持たない。
+//! 結合試験のビルドでは、Vulkan の生成の門が閉じているので、差し替えも断る。
 //!
 //! 公開の口だけで確かめる。どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
 #![cfg(all(
     feature = "hot-reload",
-    any(feature = "backend-vulkan", feature = "backend-cuda"),
+    feature = "backend-vulkan",
     not(target_arch = "wasm32")
 ))]
 
@@ -46,20 +46,10 @@ fn the_replacement_is_refused<P: DeviceProvider>(backend: BackendKind) {
     assert_eq!(compute.pending_pipeline_release_count(), None);
 }
 
-#[cfg(feature = "backend-vulkan")]
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn vulkan_refuses_the_replacement() {
     the_replacement_is_refused::<fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider>(
         BackendKind::Vulkan,
-    );
-}
-
-#[cfg(feature = "backend-cuda")]
-#[test]
-#[ignore = "requires a CUDA device"]
-fn cuda_refuses_the_replacement() {
-    the_replacement_is_refused::<fandhe_silicon_contract::backend_cuda::CudaDeviceProvider>(
-        BackendKind::Cuda,
     );
 }

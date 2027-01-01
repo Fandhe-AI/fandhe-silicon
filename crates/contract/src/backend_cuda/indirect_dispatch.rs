@@ -186,8 +186,17 @@ mod tests {
             buffer: recorded(groups),
             offset: 16,
         };
-        let record =
-            check_dispatch_record(5, &[0], None, &[binding], &[], grid, [8, 1, 1], &[]).unwrap();
+        let record = check_dispatch_record(
+            super::super::run_key(5),
+            &[0],
+            None,
+            &[binding],
+            &[],
+            grid,
+            [8, 1, 1],
+            &[],
+        )
+        .unwrap();
         TransferRecord::Dispatch(record)
     }
 
@@ -263,7 +272,16 @@ mod tests {
             offset: 0,
             size: 4,
         };
-        let direct = check_dispatch_record(5, &[], None, &[], &[], [1, 1, 1], [1, 1, 1], &[]);
+        let direct = check_dispatch_record(
+            super::super::run_key(5),
+            &[],
+            None,
+            &[],
+            &[],
+            [1, 1, 1],
+            [1, 1, 1],
+            &[],
+        );
         let direct = TransferRecord::Dispatch(direct.unwrap());
         let without = plan(&[clear.clone(), direct]).unwrap();
         assert!(!waits_for_groups(&without));

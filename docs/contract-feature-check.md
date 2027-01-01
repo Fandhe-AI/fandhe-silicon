@@ -233,3 +233,11 @@ feature の一覧は `[features]` を正とし、本書に全部を列挙し直�
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | `NATIVE_SETS` の組の数と `cargo test -p fandhe-silicon-contract` の回数 | 28 組・30 回 → 29 組（`"backend-vulkan,hot-reload"` の 1 行が加わる）・31 回（既定の組 1 回、`NATIVE_SETS` の 29 組、`--all-features` 1 回） | `awk '/^NATIVE_SETS=\(/{f=1;next} f&&/^\)/{exit} f&&/^  "/{c++} END{print c}' scripts/build-profiles.sh`（29） |
+
+## 今の値の補い（`backend-cuda,hot-reload` の組を足した後）
+
+記録時点の表と既存の節は書き換えない。`NATIVE_SETS` の最後に `backend-cuda,hot-reload` の組が加わった。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| `NATIVE_SETS` の組の数と `cargo test -p fandhe-silicon-contract` の回数 | 29 組・31 回 → 30 組（`"backend-cuda,hot-reload"` の 1 行が加わる）・32 回（既定の組 1 回、`NATIVE_SETS` の 30 組、`--all-features` 1 回） | `awk '/^NATIVE_SETS=\(/{f=1;next} f&&/^\)/{exit} f&&/^  "/{c++} END{print c}' scripts/build-profiles.sh`（30） |

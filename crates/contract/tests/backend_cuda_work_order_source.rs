@@ -1,10 +1,17 @@
-//! 番号を持たずに終わった投入の仕事を、別の stream の転送が追い越さないことを、ソースの字句で照らす（TASK-2070 のポインタ）。
+//! 番号を持たずに終わった投入の仕事を、別の stream の転送が追い越さないこと（TASK-2070 のポインタ）と、差し替えた後の古い中身を
+//! 使い終えるまで外さないこと（TASK-1774 のポインタ）を、ソースの字句で照らす。
 //! device は開かないので、どの OS でも流れる。
 
 const SOURCE: &str = include_str!("../src/backend_cuda.rs");
+const REPLACE: &str = include_str!("../src/backend_cuda/pipeline_replace.rs");
+const TABLE: &str = include_str!("../src/backend_cuda/pipeline_table.rs");
 
 fn between(from: &str, to: &str) -> &'static str {
-    SOURCE
+    between_in(SOURCE, from, to)
+}
+
+fn between_in(source: &'static str, from: &str, to: &str) -> &'static str {
+    source
         .split_once(from)
         .and_then(|(_, rest)| rest.split_once(to))
         .map(|(body, _)| body)
@@ -29,10 +36,13 @@ fn a_submission_is_watched_from_before_its_first_command_until_its_uses_are_reco
     assert_in_order(
         body,
         &[
+            "self.prepare_launches(",
+            "let handed = self.lock_pipelines().hand_over(encoders)?;",
             "let work = UnnumberedWork::watch(&self.unnumbered_work);",
             "subs.issue(",
             "self.attach_gate()?;\n            }\n            bracket_launch(",
             "self.launch_transfers(",
+            "self.lock_pipelines().issued(handed, sequence);",
             "record_uses(",
             "subs.host_writes_due.insert(sequence);",
             "work.numbered();",
@@ -65,4 +75,113 @@ fn the_mark_is_never_taken_down() {
     // 欄の宣言・初期値・見張り・読む所の 4 つだけ。
     assert_eq!(SOURCE.matches("unnumbered_work: ").count(), 2);
     assert_eq!(SOURCE.matches("self.unnumbered_work").count(), 2);
+}
+
+/// 投入の口は 2 つとも、取り出した記録先を控える 1 つの関数を通る。控えるのは、取り出しが通った後・照らしの前から。
+#[test]
+fn every_submission_notes_the_encoders_it_claimed() {
+    let body = between("\n    fn submit_claimed(", "\n    }\n");
+    assert_in_order(
+        body,
+        &[
+            "self.open.claim(&ids)?;",
+            "let _claimed = ClaimedEncoders::new(&self.open.closed, &ids);",
+            "self.plan(&buffers.map, &records)?;",
+            "self.issue_event(subs, generation, buffers, &jobs, &ids)",
+        ],
+    );
+    assert_eq!(SOURCE.matches("self.open.claim(").count(), 1);
+    assert_eq!(SOURCE.matches("self.issue_event(").count(), 1);
+    assert_eq!(SOURCE.matches("self.submit_claimed(").count(), 2);
+    // カーネルを積む道は、付け替えを通る `issue_event` から呼ぶ 1 本だけ。
+    for call in [
+        "self.prepare_launches(",
+        "self.launch_transfers(",
+        "self.launch_kernel(",
+        "self.launch_kernel_with_attributes(",
+        "result::launch_kernel(",
+        "sys::cuLaunchKernelEx(",
+    ] {
+        assert_eq!(SOURCE.matches(call).count(), 1, "{call}");
+    }
+}
+
+/// 記録は、照らした中身の鍵で台帳に覚えてから足す。中身を引く読みは 1 回で、起動と属性の照らしは鍵で引く。
+#[test]
+fn a_dispatch_runs_the_contents_that_were_checked() {
+    let body = between("\n    fn record_dispatch(", "\n    }\n");
+    assert_in_order(
+        body,
+        &[
+            ".current(id)",
+            "check_dispatch_record(\n            key,",
+            "check_requirements(self, pipeline.__backend_requirements())?;",
+            "check_requirements(self, &requirements)?;",
+            ".entry(key)",
+            ".record(encoder.__backend_id(), id, key)",
+            "self.record_transfer(encoder,",
+        ],
+    );
+    let prepare = between("\n    fn prepare_launches", "\n    }\n");
+    assert_eq!(prepare.matches(".entry(dispatch.pipeline)").count(), 1);
+    assert!(!prepare.contains(".current("));
+}
+
+/// 回収は、手放しを遅らせたバッファが無い時の早い戻りより先。差し替えは、ロスト・出どころ・宣言を照らし、錠を持たずに作り、
+/// 投入を観測し直してから置く。
+#[test]
+fn replaced_contents_are_collected_under_the_locks() {
+    let body = between("\n    fn release_finished(&self) {", "\n    }\n");
+    assert_in_order(body, &["self.release_replaced();", "return;"]);
+    let replace = between_in(REPLACE, "fn replace_pipeline_with(", "\n    }\n");
+    assert_in_order(
+        replace,
+        &[
+            "self.lost_delivery();",
+            "self.check_not_lost()?;",
+            "let generation = self.current_generation();",
+            "self.with_pipeline_entry(op, pipeline,",
+            "check_replaceable(origin)?;",
+            "validate_declared_operands(declared, &layout)?;",
+            "self.build_pipeline_entry(",
+            "pipeline.__backend_requirements(),",
+            "declared.map(|declared| (C2_OP_REPLACE_CHECKED, declared)),",
+            "group_memory,",
+            "self.lock_observed();",
+            "self.lock_pipelines();",
+            "self.is_lost() || self.current_generation() != generation",
+            "pipelines.replace(",
+            "self.release_artifacts(",
+            "drop(unplaced);",
+            "self.drive_callbacks();",
+            "self.check_not_lost().and(replaced)",
+        ],
+    );
+    let lookup = between("\n    fn with_pipeline_entry<", "\n    }\n");
+    assert_in_order(
+        lookup,
+        &[
+            "ContractError::DeviceMismatch",
+            "ContractError::InvalidArgument(",
+        ],
+    );
+    let release = between_in(REPLACE, "fn release_replaced(", "\n    }\n");
+    assert_in_order(
+        release,
+        &["self.lock_observed();", "self.release_artifacts("],
+    );
+    // device の `Drop` は、終わりを確かめずに投入の表から外すので、回収を呼ばない。
+    let teardown = between("\nimpl Drop for CudaDevice {", "\n}\n");
+    assert!(!teardown.contains("release_artifacts") && !teardown.contains("release_replaced"));
+}
+
+/// モジュールを外すのは cudarc の drop だけで、表の中身のモジュールを動作中に落とす所は 1 つ。
+#[test]
+fn modules_are_unloaded_only_by_dropping_the_last_share() {
+    for source in [SOURCE, REPLACE, TABLE] {
+        assert!(!source.contains("cuModuleUnload(") && !source.contains("module::unload("));
+    }
+    let (product, _) = TABLE.split_once("\nmod tests {").expect("tests");
+    assert_eq!(product.matches("drop(module)").count(), 1);
+    assert_eq!(product.matches(".take_released()").count(), 1);
 }
