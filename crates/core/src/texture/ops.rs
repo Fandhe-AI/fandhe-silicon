@@ -148,11 +148,7 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 /// ```compile_fail,E0046
 /// use fandhe_silicon_core::error::ContractError;
 /// use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
-/// use fandhe_silicon_core::texture_format::TextureFormat;
-/// use fandhe_silicon_core::texture::{
-///     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle,
-///     TextureOps, TextureUsage, TextureView, TextureViewDescriptor,
-/// };
+/// use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
 /// struct T;
 /// impl TextureOps for T {
 ///     fn create_texture(

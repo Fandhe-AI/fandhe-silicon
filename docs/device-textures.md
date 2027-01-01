@@ -139,6 +139,8 @@ make wasm-verify
 | `ComputeOnly` | `Some` | `Ok` |
 | `Graphics` | `Some` | `Ok` |
 
+今の値の補い: `TextureOps` の操作は 5 つ（`create_view` を含む）。所在は [texture-view-destroy-copy.md](texture-view-destroy-copy.md)（TASK-372）。
+
 ### 試験
 
 | 試験 | 入力 | 期待 |
