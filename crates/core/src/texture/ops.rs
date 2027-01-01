@@ -1,15 +1,15 @@
 //! テクスチャと view の作成・破棄とサンプラーの作成の操作の集まりの trait `TextureOps`。
 //!
 //! `texture` モジュールから再公開される。`Device::textures` が返す口の型で、
-//! 記述子 `TextureDescriptor` を受けて handle `TextureHandle` を返す（TASK-150 のポインタ）。テクスチャと view を破棄する操作も持つ（TASK-372 のポインタ）。サンプラーの記述子を受けてサンプラーの handle を返す操作も持つ（TASK-150 のポインタ）。
+//! 記述子 `TextureDescriptor` を受けて handle `TextureHandle` を返す（TASK-150 のポインタ）。テクスチャの view を作る操作と、テクスチャと view を破棄する操作も持つ（TASK-372 のポインタ）。サンプラーの記述子を受けてサンプラーの handle を返す操作も持つ（TASK-150 のポインタ）。
 
-use super::{TextureDescriptor, TextureHandle, TextureView};
+use super::{TextureDescriptor, TextureHandle, TextureView, TextureViewDescriptor};
 use crate::error::ContractError;
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
 
 /// device から届くテクスチャと view の作成・破棄とサンプラーの作成の操作の集まり。
 ///
-/// `create_texture`・`destroy_texture`・`destroy_view`・`create_sampler` に既定の本体は無く、どれかを持たない実装は拒まれる。
+/// `create_texture`・`destroy_texture`・`create_view`・`destroy_view`・`create_sampler` に既定の本体は無く、どれかを持たない実装は拒まれる。
 ///
 /// ```compile_fail,E0046
 /// use fandhe_silicon_core::texture::TextureOps;
@@ -22,7 +22,10 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 /// ```compile_fail,E0046
 /// use fandhe_silicon_core::error::ContractError;
 /// use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
-/// use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+/// use fandhe_silicon_core::texture::{
+///     TextureDescriptor, TextureHandle, TextureOps, TextureView,
+///     TextureViewDescriptor,
+/// };
 /// struct T;
 /// impl TextureOps for T {
 ///     fn destroy_texture(&self, _texture: TextureHandle) {}
@@ -32,6 +35,13 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 ///         _desc: &SamplerDescriptor<'_>,
 ///     ) -> Result<SamplerHandle, ContractError> {
 ///         Ok(SamplerHandle::__backend_new(1, 1, 1))
+///     }
+///     fn create_view<'t>(
+///         &self,
+///         texture: &'t TextureHandle,
+///         _desc: &TextureViewDescriptor,
+///     ) -> Result<TextureView<'t>, ContractError> {
+///         Ok(TextureView::__backend_new(texture, 1, 1, 1))
 ///     }
 /// }
 /// ```
@@ -41,7 +51,10 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 /// ```compile_fail,E0046
 /// use fandhe_silicon_core::error::ContractError;
 /// use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
-/// use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+/// use fandhe_silicon_core::texture::{
+///     TextureDescriptor, TextureHandle, TextureOps, TextureView,
+///     TextureViewDescriptor,
+/// };
 /// struct T;
 /// impl TextureOps for T {
 ///     fn create_texture(
@@ -56,6 +69,13 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 ///         _desc: &SamplerDescriptor<'_>,
 ///     ) -> Result<SamplerHandle, ContractError> {
 ///         Ok(SamplerHandle::__backend_new(1, 1, 1))
+///     }
+///     fn create_view<'t>(
+///         &self,
+///         texture: &'t TextureHandle,
+///         _desc: &TextureViewDescriptor,
+///     ) -> Result<TextureView<'t>, ContractError> {
+///         Ok(TextureView::__backend_new(texture, 1, 1, 1))
 ///     }
 /// }
 /// ```
@@ -65,7 +85,10 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 /// ```compile_fail,E0046
 /// use fandhe_silicon_core::error::ContractError;
 /// use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
-/// use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+/// use fandhe_silicon_core::texture::{
+///     TextureDescriptor, TextureHandle, TextureOps, TextureView,
+///     TextureViewDescriptor,
+/// };
 /// struct T;
 /// impl TextureOps for T {
 ///     fn create_texture(
@@ -81,6 +104,13 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 ///     ) -> Result<SamplerHandle, ContractError> {
 ///         Ok(SamplerHandle::__backend_new(1, 1, 1))
 ///     }
+///     fn create_view<'t>(
+///         &self,
+///         texture: &'t TextureHandle,
+///         _desc: &TextureViewDescriptor,
+///     ) -> Result<TextureView<'t>, ContractError> {
+///         Ok(TextureView::__backend_new(texture, 1, 1, 1))
+///     }
 /// }
 /// ```
 ///
@@ -89,7 +119,10 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 /// ```compile_fail,E0046
 /// use fandhe_silicon_core::error::ContractError;
 /// use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
-/// use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+/// use fandhe_silicon_core::texture::{
+///     TextureDescriptor, TextureHandle, TextureOps, TextureView,
+///     TextureViewDescriptor,
+/// };
 /// struct T;
 /// impl TextureOps for T {
 ///     fn create_texture(
@@ -100,18 +133,25 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 ///     }
 ///     fn destroy_texture(&self, _texture: TextureHandle) {}
 ///     fn destroy_view(&self, _view: TextureView<'_>) {}
+///     fn create_view<'t>(
+///         &self,
+///         texture: &'t TextureHandle,
+///         _desc: &TextureViewDescriptor,
+///     ) -> Result<TextureView<'t>, ContractError> {
+///         Ok(TextureView::__backend_new(texture, 1, 1, 1))
+///     }
 /// }
 /// ```
 ///
-/// 持てば通る。
+/// `create_view` だけを持たない実装は拒まれる。
 ///
-/// ```
+/// ```compile_fail,E0046
 /// use fandhe_silicon_core::error::ContractError;
 /// use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 /// use fandhe_silicon_core::texture_format::TextureFormat;
 /// use fandhe_silicon_core::texture::{
 ///     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle,
-///     TextureOps, TextureUsage, TextureView,
+///     TextureOps, TextureUsage, TextureView, TextureViewDescriptor,
 /// };
 /// struct T;
 /// impl TextureOps for T {
@@ -128,6 +168,42 @@ use crate::sampler::{SamplerDescriptor, SamplerHandle};
 ///         _desc: &SamplerDescriptor<'_>,
 ///     ) -> Result<SamplerHandle, ContractError> {
 ///         Ok(SamplerHandle::__backend_new(1, 1, 1))
+///     }
+/// }
+/// ```
+///
+/// 持てば通る。
+///
+/// ```
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
+/// use fandhe_silicon_core::texture_format::TextureFormat;
+/// use fandhe_silicon_core::texture::{
+///     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle,
+///     TextureOps, TextureUsage, TextureView, TextureViewDescriptor,
+/// };
+/// struct T;
+/// impl TextureOps for T {
+///     fn create_texture(
+///         &self,
+///         desc: &TextureDescriptor<'_>,
+///     ) -> Result<TextureHandle, ContractError> {
+///         Ok(TextureHandle::__backend_new(1, 1, 1, desc))
+///     }
+///     fn destroy_texture(&self, _texture: TextureHandle) {}
+///     fn destroy_view(&self, _view: TextureView<'_>) {}
+///     fn create_sampler(
+///         &self,
+///         _desc: &SamplerDescriptor<'_>,
+///     ) -> Result<SamplerHandle, ContractError> {
+///         Ok(SamplerHandle::__backend_new(1, 1, 1))
+///     }
+///     fn create_view<'t>(
+///         &self,
+///         texture: &'t TextureHandle,
+///         _desc: &TextureViewDescriptor,
+///     ) -> Result<TextureView<'t>, ContractError> {
+///         Ok(TextureView::__backend_new(texture, 1, 1, 1))
 ///     }
 /// }
 /// let desc = TextureDescriptor::new(
@@ -189,6 +265,29 @@ pub trait TextureOps {
     ///
     /// 対応する項目のポインタ: TEX-19。
     fn destroy_texture(&self, texture: TextureHandle);
+
+    /// `texture` の view を作る（TASK-372 のポインタ）。
+    ///
+    /// 返る view は元の handle を借用する。記述子の検査と生成の中身は実装が決める。
+    /// 提供しない実装は `Unsupported` を返す。
+    ///
+    /// `dyn TextureOps` 越しに、作成・view の破棄・元の破棄を続けて呼べる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::texture::{TextureHandle, TextureOps, TextureViewDescriptor};
+    /// fn f(o: &dyn TextureOps, h: TextureHandle) -> Result<(), ContractError> {
+    ///     let v = o.create_view(&h, &TextureViewDescriptor::new())?;
+    ///     o.destroy_view(v);
+    ///     o.destroy_texture(h);
+    ///     Ok(())
+    /// }
+    /// ```
+    fn create_view<'t>(
+        &self,
+        texture: &'t TextureHandle,
+        desc: &TextureViewDescriptor,
+    ) -> Result<TextureView<'t>, ContractError>;
 
     /// view を破棄する。view を値で受けて消費し、`Result` は返さない。
     ///

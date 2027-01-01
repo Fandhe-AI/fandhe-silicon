@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 入力の分類 | `crates/contract/src/backend_metal.rs` の `classify_pipeline_input` | `git grep -n "fn classify_pipeline_input" -- crates/contract/src/backend_metal.rs` |
 | 描画の入力の検査 | 同じファイルの `check_render_inputs` と、`RenderStage` の `map_error` | `git grep -n "fn check_render_inputs\|fn map_error" -- crates/contract/src/backend_metal.rs` |
-| 提供しない操作 | 同じファイルの `create_sampler` と、`wait` を拒む `reject_wait` | `git grep -n "fn create_sampler\|fn reject_wait" -- crates/contract/src/backend_metal.rs` |
+| 提供しない操作 | 同じファイルの `create_view`・`create_sampler` と、`wait` を拒む `reject_wait` | `git grep -n "fn create_view\|fn create_sampler\|fn reject_wait" -- crates/contract/src/backend_metal.rs` |
 | 成果物の種類ごとの失敗の写し | `compile_function`・`impl ArtifactHooks for MetalDevice`・`create_render_pipeline` | `git grep -n "fn compile_function\|impl ArtifactHooks for MetalDevice\|fn create_render_pipeline(" -- crates/contract/src/backend_metal.rs` |
 | 試験 | `crates/contract/tests/backend_metal_error_mapping.rs`・`crates/contract/tests/backend_metal_artifact_errors.rs`。公開の口だけを呼ぶ | 下の「確かめ方」 |
 
@@ -24,7 +24,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 試験 | 呼ぶ口 | 照らす値 |
 | ---- | ------ | -------- |
 | `unsupported_languages_are_rejected_by_every_pipeline_entry_through_the_public_device` | `SpirV`・`CudaC`・`Ptx`・`Dxil` の入力で `create_pipeline`・`create_pipeline_checked`・`create_render_pipeline`・`create_render_pipeline_with_depth` | `ArtifactRejected { kind: "unsupported-input" }` で、`reason` は `pipeline input <名前> is not accepted by the Metal backend; accepted inputs are Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions`。描画では頂点の入力なら `vertex stage: `、フラグメントの入力なら `fragment stage: ` が頭に付き、両方が対応しない言語なら頂点の段の値。`failure_class()` は `Initialization`。拒否の後に流した `create_pipeline` の handle の `__backend_id()` は、拒否の無い別の device の同じ呼び出しの値と等しい |
-| `wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_with_their_names` | `WgslWithOptions` の入力で `create_pipeline`・`create_pipeline_checked`、`Wgsl` の入力で `create_render_pipeline`・`create_render_pipeline_with_depth`、`TextureOps::create_sampler`、空でない `wait` つきの `submit`・`submit_many` | `Unsupported { backend: Metal }` で、`op` は順に `create_pipeline`・`create_render_pipeline`・`create_render_pipeline_with_depth`・`create_sampler`・`submit(wait)`・`submit_many(wait)`。`failure_class()` は `Capability`。拒否の後の `wait` の無い `submit` は成功し、`SubmitToken` の `sequence` は 1 |
+| `wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_with_their_names` | `WgslWithOptions` の入力で `create_pipeline`・`create_pipeline_checked`、`Wgsl` の入力で `create_render_pipeline`・`create_render_pipeline_with_depth`、`TextureOps::create_view`・`TextureOps::create_sampler`、空でない `wait` つきの `submit`・`submit_many` | `Unsupported { backend: Metal }` で、`op` は順に `create_pipeline`・`create_render_pipeline`・`create_render_pipeline_with_depth`・`create_view`・`create_sampler`・`submit(wait)`・`submit_many(wait)`。`failure_class()` は `Capability`。拒否の後の `wait` の無い `submit` は成功し、`SubmitToken` の `sequence` は 1 |
 | `download_async_is_provided_and_returns_the_bytes_instead_of_unsupported` | `upload` の後の `download_async` | callback が 1 回呼ばれ、`Ok` で書いた 16 バイトを受ける |
 
 `download_async` は feature によらず提供され、読み出した値をそのまま callback に渡す（終わったバッファではその場で、使用中なら投入の終わった後の駆動で 1 回）。`download_blocking` は feature `native-blocking-wait` の裏にある。

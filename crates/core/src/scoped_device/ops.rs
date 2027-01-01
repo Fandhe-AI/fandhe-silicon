@@ -54,7 +54,9 @@ use crate::pipeline_compile_info::{
 use crate::pipeline_replace_key::PIPELINE_REPLACE;
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
-use crate::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+use crate::texture::{
+    TextureDescriptor, TextureHandle, TextureOps, TextureView, TextureViewDescriptor,
+};
 #[cfg(feature = "ext-interop")]
 use crate::texture_format::TextureFormat;
 use crate::thread_dispatch_key::PIPELINE_MAX_THREADS;
@@ -696,6 +698,29 @@ impl TextureOps for ScopedDevice {
             ops.destroy_texture(texture);
             self.record("textures.destroy_texture", Ok(()), fields);
         }
+    }
+
+    fn create_view<'t>(
+        &self,
+        texture: &'t TextureHandle,
+        desc: &TextureViewDescriptor,
+    ) -> Result<TextureView<'t>, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("texture", texture.__backend_id()),
+                ("base_mip_level", u64::from(desc.base_mip_level)),
+                ("base_array_layer", u64::from(desc.base_array_layer)),
+            ]
+        });
+        self.run(
+            "textures.create_view",
+            fields,
+            |d| match d.textures() {
+                Some(ops) => ops.create_view(texture, desc),
+                None => Err(self.unsupported("create_view")),
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
     }
 
     fn destroy_view<'t>(&self, view: TextureView<'t>) {

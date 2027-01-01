@@ -252,6 +252,58 @@ make verify
 
 今の値の補い（base 1890c9a）: `TextureOps` の操作は今は 4 つ（`create_texture`・`destroy_texture`・`destroy_view`・`create_sampler`）で、どれも既定の本体は無い。`create_sampler` の所在は [device-textures.md](device-textures.md)（TASK-150）。
 
+今の値の補い: `TextureOps` の操作は 5 つ（上の 4 つと `create_view`）で、どれも既定の本体は無い。`create_view` は末尾の「view を作る操作」。
+
 ## 今の値の補い（base 6b35dd9）
 
 上の表の項目 (7) の `ci.yml` の行番号は記録時点の値で、書き換えない。今の `.github/workflows/ci.yml` では `make verify` が 177・505 行目、`make wasm-verify` が 276・466 行目、`make profile-test-count-check` が 186・511 行目である（数えたコマンド: `grep -nE 'run: make (verify|wasm-verify|build-profiles|profile-test-count-check)$' .github/workflows/ci.yml`）。
+
+## view を作る操作
+
+所在: `crates/core/src/texture/ops.rs`（trait `TextureOps`）、`crates/core/src/stub_device.rs`（試験用の device の `StubTextures`）、`crates/core/tests/texture_create_view.rs`（外の crate の試験）。ポインタ: TASK-372。
+
+```rust
+fn create_view<'t>(
+    &self,
+    texture: &'t TextureHandle,
+    desc: &TextureViewDescriptor,
+) -> Result<TextureView<'t>, ContractError>;
+```
+
+返る view は元の handle を借用する。既定の本体は無く、持たない実装は `E0046` で拒まれる（trait の doctest）。
+
+試験用の device は、作成時の記述子の値（`label` を除く）を表に持ち、次の順に照らす。handle の持つ値は検査に使わない。
+
+| 順 | 入力 | 返す値 |
+| -- | ---- | ------ |
+| 1 | 別の device の handle | `DeviceMismatch` |
+| 2 | 世代が違う handle・表に無い識別子（破棄済み・作っていない番号） | `InvalidArgument` |
+| 3 | `resolve_texture_view` を通らない記述子 | 関数のエラーそのまま（`InvalidArgument`・`CapabilityInsufficient`） |
+| 4 | view の番号が尽きた | `BackendFailure { op: "create_view", .. }` |
+| 5 | 上のどれでもない | `Ok(TextureView)`。世代と device の識別子は `generation()` と等しい |
+
+view の番号は 1 から増え、テクスチャ・サンプラーとは別の源。断りでは番号は進まない。用途に `RENDER_ATTACHMENT`・`STORAGE_BINDING` を含む view は、試験用の device の能力の答えにより `CapabilityInsufficient`。
+
+| 背後実装 | 返す値 |
+| -------- | ------ |
+| Metal・Vulkan・CUDA | どの引数でも `Unsupported { op: "create_view", .. }` |
+
+包み（`ScopedDevice`）は呼び出しを中の device へ 1 回渡し、記録には `textures.create_view` の行を書く。欄は `texture`・`base_mip_level`・`base_array_layer` と、成功のときの `id`。
+
+試験:
+
+| 試験 | 期待 |
+| ---- | ---- |
+| `texture_create_view`（feature `test-support`） | 上の表の値・作成時の記録で決まること・`&dyn TextureOps` 越しの作成と破棄 |
+| `stub_device` の `view_numbering_is_separate_from_textures_and_samplers`・`create_view_reports_exhausted_id_space` | 番号の源と尽きた場合 |
+| `device_trace_ops` の `a_view_creation_is_written_with_the_texture_and_the_ranges` | 記録の行 |
+| `tests/backend_{metal,vulkan,cuda}_texture.rs`・`backend_metal_error_mapping.rs`（device が要り `#[ignore]`） | 背後実装の `Unsupported` |
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-core --features test-support --test texture_create_view
+cargo test -p fandhe-silicon-core --features test-support --lib stub_device
+cargo test -p fandhe-silicon-core --all-features --doc texture
+make doctest-error-code-check
+```

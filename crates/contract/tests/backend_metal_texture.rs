@@ -25,6 +25,7 @@ use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::texture::{
     TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
+    TextureViewDescriptor,
 };
 use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel, TextureFormat};
 use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily};
@@ -248,6 +249,14 @@ fn queries_return_the_creation_values_for_every_kind() {
         assert_eq!(handle.__backend_id(), i as u64 + 1, "{d:?}");
         assert_eq!(handle.__backend_device_id(), buffer.__backend_device_id());
         assert_eq!(handle.__backend_generation(), buffer.__backend_generation());
+        assert_eq!(
+            ops.create_view(&handle, &TextureViewDescriptor::new())
+                .err(),
+            Some(ContractError::Unsupported {
+                op: "create_view",
+                backend: BackendKind::Metal,
+            })
+        );
         ops.destroy_texture(handle);
     }
     device.memory().free(buffer);

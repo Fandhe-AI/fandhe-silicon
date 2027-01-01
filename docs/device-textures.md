@@ -112,6 +112,8 @@ make wasm-verify
 
 今の値の補い（base 1890c9a）: `TextureOps` のメソッドは今は 4 つ（`create_texture`・`destroy_texture`・`destroy_view`・`create_sampler`）。
 
+今の値の補い: `TextureOps` のメソッドは 5 つ（`create_view` を含む）。所在は [texture-view-destroy-copy.md](texture-view-destroy-copy.md)（TASK-372）。
+
 ## サンプラーを作る操作（TASK-150）
 
 ### 所在

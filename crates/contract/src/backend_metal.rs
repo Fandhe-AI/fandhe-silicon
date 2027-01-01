@@ -24023,7 +24023,9 @@ mod imp {
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::texture::TextureCopySpec;
     #[cfg(feature = "graphics")]
-    use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+    use fandhe_silicon_core::texture::{
+        TextureDescriptor, TextureHandle, TextureOps, TextureView, TextureViewDescriptor,
+    };
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::texture_format::TextureFormat;
     #[cfg(feature = "graphics")]
@@ -34923,7 +34925,7 @@ mod imp {
         }
     }
 
-    /// テクスチャを作る操作。作成とテクスチャの破棄の口を持ち、view の破棄は何もしない。サンプラーは作らない。
+    /// テクスチャを作る操作。作成とテクスチャの破棄の口を持ち、view の破棄は何もしない。view とサンプラーは作らない。
     #[cfg(feature = "graphics")]
     impl TextureOps for MetalDevice {
         /// ロストの照らし、作成の計画（`texture_plan`）、BC の性質の照らし、形式の写しの順に Metal を呼ぶ前に照らし、テクスチャを 1 つ作る。
@@ -34970,6 +34972,17 @@ mod imp {
             }
             let removed = self.lock_textures().remove(texture.__backend_id());
             drop(removed);
+        }
+
+        fn create_view<'t>(
+            &self,
+            _texture: &'t TextureHandle,
+            _desc: &TextureViewDescriptor,
+        ) -> Result<TextureView<'t>, ContractError> {
+            Err(ContractError::Unsupported {
+                op: "create_view",
+                backend: BackendKind::Metal,
+            })
         }
 
         fn destroy_view<'t>(&self, view: TextureView<'t>) {
