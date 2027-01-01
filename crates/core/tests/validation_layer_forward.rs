@@ -633,7 +633,9 @@ fn the_query_set_port_follows_the_inner_device() {
 /// 口が途中で無くなる試験で使う、描画と外部連携の `Result` を返す操作の表。ほかの口の操作は除く。
 #[cfg(any(feature = "ext-interop", feature = "graphics"))]
 fn interop_and_graphics_failable() -> Vec<scoped_device::Failable> {
-    const OTHER_PORTS: [&str; 29] = [
+    const OTHER_PORTS: [&str; 31] = [
+        "replace_pipeline",
+        "replace_pipeline_checked",
         "create_pipeline_with_validation",
         "create_pipeline_checked_with_validation",
         "create_pipeline",
@@ -867,6 +869,36 @@ fn an_enabled_shader_validation_reaches_the_inner_port() {
         vec![
             "create_pipeline_with_validation",
             "create_pipeline_checked_with_validation"
+        ]
+    );
+}
+
+/// 層を通しても、差し替えの 3 つの操作は中の口へそのまま届く。
+#[cfg(feature = "hot-reload")]
+#[test]
+fn a_replacement_reaches_the_inner_port() {
+    use fandhe_silicon_core::execution::{PipelineHandle, PipelineInput};
+
+    let (inner, ops, _) = Counted::new(None);
+    let device = ValidationLayer::new(Box::new(inner));
+    let compute = device.compute().unwrap();
+    let input = || PipelineInput::Msl {
+        source: "s",
+        entry_point: "main",
+    };
+    let mut pipeline = PipelineHandle::__backend_new(51, 11);
+    assert_eq!(compute.replace_pipeline(&mut pipeline, input()), Ok(()));
+    assert_eq!(
+        compute.replace_pipeline_checked(&mut pipeline, input(), &[]),
+        Ok(())
+    );
+    assert_eq!(compute.pending_pipeline_release_count(), Some(63));
+    assert_eq!(
+        *ops.borrow(),
+        vec![
+            "replace_pipeline",
+            "replace_pipeline_checked",
+            "pending_pipeline_release_count"
         ]
     );
 }

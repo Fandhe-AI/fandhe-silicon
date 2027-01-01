@@ -2,6 +2,7 @@
 //! `ext-interop` を有効にした構成で core の `ExternalInterop` が見えることの確認。
 //! `api-validation` を有効にした構成で core の `ValidationLayer` が見えること、
 //! `shader-validation` を有効にした構成で core の指定の型と 2 つの作成の口が見えること、
+//! `hot-reload` を有効にした構成で core の差し替えの 3 つの操作と鍵が見えること、
 //! `cpu-ops` を有効にした構成で契約の crate の `cpu_ops` の型が見えることも確かめる。
 //! 無効側は `src/cfg_gate_doctest.rs` の doctest（`compile_fail`）が受け持つ。
 //! spec との対応: TASK-233 の 2/4・3/4・5/7・6/7、TASK-2457、BUILD-11〜13（ポインタ表記）。
@@ -63,6 +64,31 @@ fn shader_validation_gate_is_visible() {
         ]
     }
     let _ = probe;
+}
+
+#[cfg(feature = "hot-reload")]
+#[test]
+fn hot_reload_gate_is_visible() {
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::execution::{ComputeOps, OperandSpec, PipelineHandle, PipelineInput};
+    use fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE;
+    fn probe(
+        ops: &dyn ComputeOps,
+        pipeline: &mut PipelineHandle,
+        input: PipelineInput<'_>,
+        checked: PipelineInput<'_>,
+        declared: &[OperandSpec<'_>],
+    ) -> ([Result<(), ContractError>; 2], Option<u64>) {
+        (
+            [
+                ops.replace_pipeline(pipeline, input),
+                ops.replace_pipeline_checked(pipeline, checked, declared),
+            ],
+            ops.pending_pipeline_release_count(),
+        )
+    }
+    let _ = probe;
+    let _ = PIPELINE_REPLACE;
 }
 
 #[cfg(feature = "cpu-ops")]

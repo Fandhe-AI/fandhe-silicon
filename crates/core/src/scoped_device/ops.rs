@@ -50,6 +50,8 @@ use crate::pipeline_cache::{
 use crate::pipeline_compile_info::{
     PIPELINE_COMPILE_INFO, PIPELINE_OCCUPANCY, PipelineCompileInfo,
 };
+#[cfg(feature = "hot-reload")]
+use crate::pipeline_replace_key::PIPELINE_REPLACE;
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
 use crate::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
@@ -425,6 +427,65 @@ impl ComputeOps for ScopedDevice {
             },
             |v| vec![("id", v.__backend_id())],
         )
+    }
+
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline(
+        &self,
+        pipeline: &mut PipelineHandle,
+        input: PipelineInput<'_>,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| vec![("pipeline", pipeline.__backend_id())]);
+        self.run(
+            "compute.replace_pipeline",
+            fields,
+            |d| {
+                self.gate_input("replace_pipeline", &input)?;
+                self.gate("replace_pipeline", PIPELINE_REPLACE)?;
+                match d.compute() {
+                    Some(ops) => ops.replace_pipeline(pipeline, input),
+                    None => Err(self.unsupported("replace_pipeline")),
+                }
+            },
+            |()| Vec::new(),
+        )
+    }
+
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline_checked(
+        &self,
+        pipeline: &mut PipelineHandle,
+        input: PipelineInput<'_>,
+        declared: &[OperandSpec<'_>],
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("pipeline", pipeline.__backend_id()),
+                ("declared", declared.len() as u64),
+            ]
+        });
+        self.run(
+            "compute.replace_pipeline_checked",
+            fields,
+            |d| {
+                self.gate_input("replace_pipeline_checked", &input)?;
+                self.gate("replace_pipeline_checked", PIPELINE_REPLACE)?;
+                match d.compute() {
+                    Some(ops) => ops.replace_pipeline_checked(pipeline, input, declared),
+                    None => Err(self.unsupported("replace_pipeline_checked")),
+                }
+            },
+            |()| Vec::new(),
+        )
+    }
+
+    #[cfg(feature = "hot-reload")]
+    fn pending_pipeline_release_count(&self) -> Option<u64> {
+        self.gate("pending_pipeline_release_count", PIPELINE_REPLACE)
+            .ok()?;
+        self.inner
+            .compute()
+            .and_then(|ops| ops.pending_pipeline_release_count())
     }
 
     fn pipeline_cache_key(

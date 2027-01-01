@@ -72,6 +72,8 @@ pvrtc-probe = ["backend-metal", "objc2-metal?/MTLPixelFormat", "objc2-metal?/MTL
 api-validation = ["fandhe-silicon-core/api-validation"]
 # core の同名 feature（パイプラインごとのシェーダーの検証の指定。診断専用）へ転送し、objc2-metal の 2 つの header の feature を有効にする。`MTLPipeline` は記述子の指定と読み戻しに、`MTLFunctionLog` は command buffer の検証のログの読み取りに使う。
 shader-validation = ["fandhe-silicon-core/shader-validation", "objc2-metal?/MTLPipeline", "objc2-metal?/MTLFunctionLog"]
+# core の同名 feature（作成済みのパイプラインの中身の差し替え。開発専用）へ転送する。
+hot-reload = ["fandhe-silicon-core/hot-reload"]
 
 [[test]]
 name = "backend_cuda_bindings"

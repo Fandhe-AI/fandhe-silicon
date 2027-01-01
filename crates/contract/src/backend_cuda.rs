@@ -1641,6 +1641,10 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
         PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES | DISPATCH_THREADS_NON_MULTIPLE => {
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         }
+        #[cfg(feature = "hot-reload")]
+        fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE => {
+            Some(preset_unsupported(UnsupportedReason::NotSupported))
+        }
         _ => None,
     }
 }
@@ -10892,6 +10896,41 @@ impl ComputeOps for CudaDevice {
             },
         )?;
         self.create_pipeline_checked(input, layout, declared)
+    }
+
+    /// 差し替えは持たない。ロストの照らしの後、引数を読まずに `Unsupported` を返す。表も handle も変えない。
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline(
+        &self,
+        _: &mut PipelineHandle,
+        _: PipelineInput<'_>,
+    ) -> Result<(), ContractError> {
+        crate::no_pipeline_replace::refuse_pipeline_replace(
+            BackendKind::Cuda,
+            "replace_pipeline",
+            || {
+                let _deliver = self.lost_delivery();
+                self.check_not_lost()
+            },
+        )
+    }
+
+    /// 返しは `replace_pipeline` と同じ。宣言も照らさない。
+    #[cfg(feature = "hot-reload")]
+    fn replace_pipeline_checked(
+        &self,
+        _: &mut PipelineHandle,
+        _: PipelineInput<'_>,
+        _: &[OperandSpec<'_>],
+    ) -> Result<(), ContractError> {
+        crate::no_pipeline_replace::refuse_pipeline_replace(
+            BackendKind::Cuda,
+            "replace_pipeline_checked",
+            || {
+                let _deliver = self.lost_delivery();
+                self.check_not_lost()
+            },
+        )
     }
 
     /// 照らす順は、ロスト、宣言を使えるか（`CapabilityInsufficient`）、宣言が device の上限を超えるか（`InvalidArgument`）、
@@ -35498,6 +35537,20 @@ mod preset_query_tests {
             assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
             assert_eq!(q.evidence, None);
             assert_eq!(cuda_query_level(snapshot, probe, key), q.level);
+        });
+    }
+
+    /// パイプラインの中身の差し替えの鍵の理由は `NotSupported` で、表に無い鍵を引いた答えではない。
+    #[cfg(feature = "hot-reload")]
+    #[test]
+    fn the_replace_key_answers_not_supported_for_every_capture_and_probe() {
+        let key = fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE;
+        let want = preset_unsupported(UnsupportedReason::NotSupported);
+        assert_eq!(preset_query(key), Some(want));
+        assert!(find_row(&CUDA_FEATURE_TABLE, key).is_none());
+        for_every_capture_and_probe(|snapshot, probe| {
+            assert_eq!(cuda_capability_with_probe(snapshot, probe, key), want);
+            assert_eq!(cuda_query_level(snapshot, probe, key), want.level);
         });
     }
 

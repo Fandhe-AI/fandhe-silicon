@@ -17,6 +17,7 @@
 //! `artifact-inspection`（core の `artifact` モジュールと `Device::artifact_hooks`。TASK-492）、
 //! `api-validation`（core の `validation_layer` モジュールの `ValidationLayer`。TASK-1563）、
 //! `shader-validation`（core の `execution::PipelineShaderValidation` と `ComputeOps` の 2 つの作成の口。TASK-1570）、
+//! `hot-reload`（core の `pipeline_replace_key` モジュールと `ComputeOps::replace_pipeline`。TASK-1771）、
 //! `cpu-ops`（契約の crate の `cpu_ops` モジュールと、`UnaryElementwiseOp` の網羅の `match` が E0004 で落ちること。TASK-2457）。
 //! feature に依らず通る `download_async`・`on_complete` の doctest も置く。
 
@@ -164,6 +165,27 @@ pub struct ValidationLayerGate;
 #[doc = "```"]
 #[allow(dead_code)] // doctest を載せるためだけのアイテムで、実行時には使わない。
 pub struct ShaderValidationGate;
+
+/// `hot-reload` を有効にしない構成では差し替えの操作が無くコンパイルエラーになる
+/// （contract の feature が core の同名 feature へ転送されることの確かめ。TASK-1771）。
+#[cfg_attr(not(feature = "hot-reload"), doc = "```compile_fail")]
+#[cfg_attr(feature = "hot-reload", doc = "```")]
+#[doc = "use fandhe_silicon_core::execution::{ComputeOps, PipelineHandle, PipelineInput};"]
+#[doc = "fn probe(ops: &dyn ComputeOps, pipeline: &mut PipelineHandle, input: PipelineInput<'_>) {"]
+#[doc = "    let _ = ops.replace_pipeline(pipeline, input);"]
+#[doc = "}"]
+#[doc = "```"]
+#[allow(dead_code)] // doctest を載せるためだけのアイテムで、実行時には使わない。
+pub struct HotReloadGate;
+
+/// `hot-reload` を有効にしない構成では差し替えの鍵の module が無くコンパイルエラーになる（TASK-1771）。
+#[cfg_attr(not(feature = "hot-reload"), doc = "```compile_fail")]
+#[cfg_attr(feature = "hot-reload", doc = "```")]
+#[doc = "use fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE;"]
+#[doc = "let _ = PIPELINE_REPLACE;"]
+#[doc = "```"]
+#[allow(dead_code)] // doctest を載せるためだけのアイテムで、実行時には使わない。
+pub struct PipelineReplaceKeyGate;
 
 /// `cpu-ops` を有効にしない構成では契約の crate の `cpu_ops` モジュールが無く、参照するとコンパイルエラーになる（CPU-28）。
 #[cfg_attr(not(feature = "cpu-ops"), doc = "```compile_fail")]

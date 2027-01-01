@@ -196,6 +196,7 @@ adapter の能力の問合せには、記述子の `flags` を `StrictFeatureGat
 | `ComputeOps::create_pipeline_with_group_memory` | `cap:DYNAMIC_SHARED_MEMORY_OPT_IN` |
 | `ComputeOps::create_pipeline_with_subgroup_size` | `cap:SUBGROUP_SIZE_CONTROL` |
 | `Enabled` を渡した `ComputeOps::create_pipeline_with_validation`・`create_pipeline_checked_with_validation`（feature `shader-validation`） | `cap:PIPELINE_SHADER_VALIDATION` |
+| `ComputeOps::replace_pipeline`・`replace_pipeline_checked`・`pending_pipeline_release_count`（feature `hot-reload`。最後の 1 つは `None` を返す） | `cap:PIPELINE_REPLACE` |
 | cluster の大きさを指定した `CommandQueue::dispatch_with_attributes` | `cap:WORKGROUP_CLUSTER` |
 | 協調起動を指定した `CommandQueue::dispatch_with_attributes` | `cap:COOPERATIVE_LAUNCH` |
 | `CommandQueue::begin_capture` | `cap:CAPTURE_REGION` |
