@@ -910,7 +910,10 @@ impl PipelineTable {
 
     /// 識別子の描画パイプラインの、描画の記録が照らす値。表に無ければ `None`。
     #[cfg(feature = "graphics")]
-    pub(super) fn draw_info(&self, id: u64) -> Option<(vk::Format, &'static RenderFacts)> {
+    pub(super) fn draw_info(
+        &self,
+        id: u64,
+    ) -> Option<(vk::Format, Vec<u32>, &'static RenderFacts)> {
         self.render.get(&id).map(RenderPipelineObjects::draw_facts)
     }
 

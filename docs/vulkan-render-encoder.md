@@ -60,7 +60,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 描画の記録（TASK-873）
 
-`draw_ex` は、インデックスなしの描画 1 回分（パイプライン・頂点バッファ・頂点の数・頂点の段の定数）を記録先の項目に足して `Ok(())` を返す。描画の下位の API は呼ばない（1 行目のロストの確認と、15 行目の上限に当たったときの回収は、fence の状態を取得することがある）。`draw` は定数なしの `draw_ex` と同じ。1 つの記録先に何回でも足せる。記録先が表から外れると、描画の内容も消える。
+`draw_ex` は、インデックスなしの描画 1 回分（パイプライン・頂点バッファ・頂点の数・頂点の段の定数）を記録先の項目に足して `Ok(())` を返す。描画の下位の API は呼ばない（1 行目のロストの確認と、16 行目の上限に当たったときの回収は、fence の状態を取得することがある）。`draw` は定数なしの `draw_ex` と同じ。1 つの記録先に何回でも足せる。記録先が表から外れると、描画の内容も消える。
 
 照らす順と返す値。上の行から順に照らし、当たった行の値を返す。`op` は `draw` か `draw_ex`。失敗したときは何も覚えず、記録先は使える。
 
@@ -76,15 +76,16 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 8 | 頂点バッファの用途に `STORAGE` が無い | `InvalidArgument` |
 | 9 | 定数を渡した順に 1 件ずつ。`slot` が 30 を超える・0・前の件と同じ・長さ 0・長さが 4 の倍数でない | `InvalidArgument` |
 | 10 | 定数の長さの合計が 64 バイトを超える | `InvalidArgument` |
-| 11 | 定数の合計が、シェーダーの使うバイト数より少ない | `InvalidArgument` |
-| 12 | 頂点の数 × 1 頂点について読むバイト数が、頂点バッファの長さを超える | `InvalidArgument` |
-| 13 | 色の描画先の形式が `Rgba8Unorm` でない | `InvalidArgument` |
-| 14 | 深度の描画先の有無が、パイプラインの深度の有無と違う | `InvalidArgument` |
-| 15 | 開いている全部の記録先と終わっていない投入で、そのパイプラインが使う別々の頂点バッファが 32 を超える | `CapacityExceeded { op, backend: Vulkan, capacity: 32 }` |
+| 11 | 頂点バッファの slot 0 と渡した定数の `slot` が、`BindingLayout` の `slots` と合わない | `InvalidArgument` |
+| 12 | 定数の合計が、シェーダーの使うバイト数より少ない | `InvalidArgument` |
+| 13 | 頂点の数 × 1 頂点について読むバイト数が、頂点バッファの長さを超える | `InvalidArgument` |
+| 14 | 色の描画先の形式が `Rgba8Unorm` でない | `InvalidArgument` |
+| 15 | 深度の描画先の有無が、パイプラインの深度の有無と違う | `InvalidArgument` |
+| 16 | 開いている全部の記録先と終わっていない投入で、そのパイプラインが使う別々の頂点バッファが 32 を超える | `CapacityExceeded { op, backend: Vulkan, capacity: 32 }` |
 
-- 定数は `slot` の昇順に並べて連結し、push constant の offset 0 からの値として持つ。`BindingLayout` の `slots` とは照らさない。
-- 固定のシェーダーは頂点の番号の範囲を自分で照らさないので、12 行目が、頂点バッファを超える読みを止める。1 頂点について読むバイト数は、門の表の行が持つ（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。
-- 15 行目は、使っている組をもう一度描くときは当たらない。当たるときは、終わった投入を回収して 1 回だけ数え直す（[vulkan-render-submit.md](vulkan-render-submit.md)）。この回収は fence の状態を取得し、ロストを観測したら、`CapacityExceeded` ではなく `DeviceLost { generation }` を返す。
+- 定数は `slot` の昇順に並べて連結し、push constant の offset 0 からの値として持つ。`slots` との照らしは [vulkan-render-draw-slots](vulkan-render-draw-slots.md) を参照。
+- 固定のシェーダーは頂点の番号の範囲を自分で照らさないので、13 行目が、頂点バッファを超える読みを止める。1 頂点について読むバイト数は、門の表の行が持つ（[vulkan-render-pipeline.md](vulkan-render-pipeline.md)）。
+- 16 行目は、使っている組をもう一度描くときは当たらない。当たるときは、終わった投入を回収して 1 回だけ数え直す（[vulkan-render-submit.md](vulkan-render-submit.md)）。この回収は fence の状態を取得し、ロストを観測したら、`CapacityExceeded` ではなく `DeviceLost { generation }` を返す。
 - 描画の後に頂点バッファを解放しても、記録は残る。
 
 ## device に触らない試験
@@ -128,7 +129,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 | `an_open_encoder_does_not_keep_its_target` | 記録先を残したまま描画先を破棄できる。破棄した描画先の記録先の `submit_render` は `InvalidArgument` で、渡した記録先は表に残らない。device を先に破棄した後に記録先を捨てられる |
 | `after_a_simulated_loss_both_entry_points_hold_device_lost` | 模擬のロストの後は、2 つの口とも `DeviceLost` を持つ記録先を返し、表に足さない（feature `fault-injection`） |
 | `draw_and_draw_ex_record_in_call_order` | `draw`・`draw_ex` が、呼んだ順に、パイプライン・頂点バッファ・頂点の数・定数を記録先に覚える |
-| `rejected_draws_record_nothing_and_leave_the_encoder_usable` | 別の device の値・拒否の値を持つ記録先・表に無い値・世代の違うバッファ・用途・定数・頂点の数・深度の有無の違いで失敗し、何も覚えず、記録先は使える。前の照らしの失敗が先に返る |
+| `rejected_draws_record_nothing_and_leave_the_encoder_usable` | 別の device の値・拒否の値を持つ記録先・表に無い値・世代の違うバッファ・用途・定数・`slots` との違い・頂点の数・深度の有無の違いで失敗し、何も覚えず、記録先は使える。前の照らしの失敗が先に返る |
 | `draw_stops_at_the_vertex_buffer_capacity_of_a_pipeline` | 1 つのパイプラインが使う別々の頂点バッファが上限を超えると `CapacityExceeded`。使っている組は足せる |
 | `after_a_simulated_loss_draw_and_draw_ex_return_device_lost` | 模擬のロストの後は、`draw`・`draw_ex` が `DeviceLost` を返し、何も覚えない（feature `fault-injection`） |
 | `a_recorded_draw_survives_freeing_its_vertex_buffer` | 描画の後に頂点バッファを解放しても、覚えた内容は残る |
