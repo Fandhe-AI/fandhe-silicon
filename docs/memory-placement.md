@@ -118,6 +118,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - write-combined の指定との組は、`Unified` では `Unsupported`、`CpuVisible` では確保に `CU_MEMHOSTALLOC_WRITECOMBINED` を足す。指定が無ければ足さない
 - `CpuVisible` の確保には `CU_MEMHOSTALLOC_DEVICEMAP` を付け、カーネルと転送には `cuMemHostGetDevicePointer_v2` で取った番地を渡す
 - `CpuVisible` の確保も使用量の上限に数える。`memory_report` の heap には足さない
+- ページロックしたメモリの総量には、専用の上限も既定の上限も無い。1 回の確保は `max_buffer_bytes()` までで、総量を止めるのは `set_memory_limit` の上限（ほかのバッファと合わせて数える）だけ。device を作ったときは上限なしなので、設定しなければ、下位の確保が失敗するまで確保できる
 
 `prefetch_buffer`・`advise_buffer`（`backend_cuda/managed_memory.rs`）:
 
