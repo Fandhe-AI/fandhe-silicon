@@ -70,12 +70,12 @@ cargo test -p fandhe-silicon-core --doc
 
 順（`Wgsl` 以外）は、ロスト、入力の分類、入口名の NUL、slot の重複、コンパイル。パイプラインは作らず、表にも触らない。
 
-device に触らない部品の試験で確かめている戻りは次の表のとおり。
+device に触らない部品の試験で確かめる戻り。
 
 | 入力・状況 | 戻り |
 | ---------- | ---- |
 | `Wgsl` | [Metal の節](wgsl-compile-diagnostics.md) |
-| 知らない variant | `Unsupported` |
+| `Metallib`・知らない variant | `Unsupported` |
 | `SpirV`・`CudaC`・`Ptx`・`Dxil` | `ArtifactRejected { kind: "unsupported-input" }`（`create_pipeline` と同じ値） |
 | 入口名が NUL を含む | `InvalidArgument` |
 

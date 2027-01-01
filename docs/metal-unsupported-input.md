@@ -28,7 +28,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 呼ぶ口 | 照らす値 |
 | ---- | ------ | -------- |
-| `well_formed_inputs_of_other_languages_are_rejected_as_unsupported_input` | 5 入力で `create_pipeline` | `ArtifactRejected { kind: "unsupported-input" }`。`reason` は空でなく、受けた variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` を語の境界で含む。拒否の後に有効な MSL の `create_pipeline` が成功する |
+| `well_formed_inputs_of_other_languages_are_rejected_as_unsupported_input` | 5 入力で `create_pipeline` | `ArtifactRejected { kind: "unsupported-input" }`。`reason` は空でなく、受けた variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`・`Metallib` を語の境界で含む。拒否の後に有効な MSL の `create_pipeline` が成功する |
 | `a_failed_generation_is_told_apart_from_an_unsupported_input_by_kind` | 無い入口名の MSL と 5 入力で `create_pipeline` | 無い入口名は `ArtifactRejected` で `kind` が `msl`（`msl`・`render-pipeline`・`metallib`・`binary-archive`・`compute-pipeline` の一覧に入る）。5 入力の `kind` は `unsupported-input` で、その一覧のどれとも、無い入口名の `kind` とも異なる |
 
 `create_pipeline` が中で呼ぶライブラリ・compute pipeline の生成の回数を数える公開の口は無いので、試験では数えていない。
@@ -142,7 +142,7 @@ git merge-base --is-ancestor 40c199be ef39164b
 
 | 試験 | 呼ぶ口と形 | 照らす値 |
 | ---- | ---------- | -------- |
-| `well_formed_inputs_of_other_languages_are_rejected_by_create_pipeline_checked` | 5 入力で `create_pipeline_checked`（空の形と宣言 1 件の形） | `ArtifactRejected { kind: "unsupported-input" }`。`reason` は空でなく、受けた variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` を語の境界で含む。拒否の後に有効な MSL の `create_pipeline` が成功する |
+| `well_formed_inputs_of_other_languages_are_rejected_by_create_pipeline_checked` | 5 入力で `create_pipeline_checked`（空の形と宣言 1 件の形） | `ArtifactRejected { kind: "unsupported-input" }`。`reason` は空でなく、受けた variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`・`Metallib` を語の境界で含む。拒否の後に有効な MSL の `create_pipeline` が成功する |
 | `create_pipeline_and_create_pipeline_checked_reject_each_input_with_the_same_value` | 5 入力で `create_pipeline` と `create_pipeline_checked`（空の形） | 2 つの口の `(kind, reason)` が等しい |
 
 `reason` の全文は固定しない（全文は `backend_metal_error_mapping.rs` が照らす）。有効な MSL を `create_pipeline_checked` に渡す確かめは、この頁の試験には含めない。

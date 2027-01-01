@@ -159,7 +159,15 @@ fn unsupported_input(name: &str) -> PipelineInput<'static> {
         .1
 }
 
-fn unsupported_reason(name: &str) -> String {
+/// compute の口の拒否の理由。
+fn compute_reason(name: &str) -> String {
+    format!(
+        "pipeline input {name} is not accepted by the Metal backend; accepted inputs are Msl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions and Metallib"
+    )
+}
+
+/// 描画の段の拒否の理由（段の名前の後ろ）。`Metallib` は受けない。
+fn render_reason(name: &str) -> String {
     format!(
         "pipeline input {name} is not accepted by the Metal backend; accepted inputs are Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions"
     )
@@ -208,7 +216,7 @@ fn unsupported_languages_are_rejected_by_every_pipeline_entry_through_the_public
         let graphics = device.graphics().expect("graphics ops");
         let empty = BindingLayout::new(vec![]);
         for (name, _) in unsupported_inputs() {
-            let reason = unsupported_reason(name);
+            let reason = compute_reason(name);
             let error = compute
                 .create_pipeline(unsupported_input(name), &empty)
                 .err();
@@ -223,7 +231,7 @@ fn unsupported_languages_are_rejected_by_every_pipeline_entry_through_the_public
 
         let layout = render_layout();
         for (name, _) in unsupported_inputs() {
-            let reason = unsupported_reason(name);
+            let reason = render_reason(name);
             let vertex = rejected(format!("vertex stage: {reason}"));
             let fragment = rejected(format!("fragment stage: {reason}"));
             assert_eq!(
@@ -271,7 +279,7 @@ fn unsupported_languages_are_rejected_by_every_pipeline_entry_through_the_public
             .err();
         assert_eq!(
             both,
-            rejected(format!("vertex stage: {}", unsupported_reason("Ptx")))
+            rejected(format!("vertex stage: {}", render_reason("Ptx")))
         );
 
         let after = compute

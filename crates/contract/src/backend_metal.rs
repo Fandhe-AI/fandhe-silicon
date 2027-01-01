@@ -359,18 +359,70 @@ fn take_next(counter: &AtomicU64) -> Option<u64> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 type AcceptedPipelineInput<'a> = (&'a str, &'a str, &'a [FunctionConstant], bool);
 
-/// `create_pipeline` の入力を分類する。device にも Metal の API にも触らない。
+/// 描画の段が受け付ける variant の列（拒否の理由に載せる英語）。
+#[cfg_attr(
+    any(not(target_os = "macos"), not(feature = "graphics")),
+    allow(dead_code)
+)]
+const RENDER_INPUTS: &str = "Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions";
+
+/// compute の作る操作が受け付ける variant の列（拒否の理由に載せる英語）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const COMPUTE_INPUTS: &str =
+    "Msl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions and Metallib";
+
+/// 描画の段の入力を分類する。受け付けるのは MSL の 4 つだけ（分類は [`classify_msl_input`]）。
+#[cfg_attr(
+    any(not(target_os = "macos"), not(feature = "graphics")),
+    allow(dead_code)
+)]
+fn classify_pipeline_input<'a>(
+    input: &PipelineInput<'a>,
+) -> Result<AcceptedPipelineInput<'a>, ContractError> {
+    classify_msl_input(input, RENDER_INPUTS)
+}
+
+/// compute の作る操作が受け付ける入力から取り出したもの。
+#[derive(Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum ComputeInput<'a> {
+    /// MSL のソース。
+    Msl(AcceptedPipelineInput<'a>),
+    /// コンパイル済みの `metallib` のバイト列と入口名。
+    Metallib {
+        bytes: &'a [u8],
+        entry_point: &'a str,
+    },
+}
+
+/// compute の作る操作の入力を分類する。device にも Metal の API にも触らず、`metallib` の中身も読まない。
+///
+/// `Metallib` はそのまま取り出し、ほかは [`classify_msl_input`] に通す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn classify_compute_input<'a>(
+    input: &PipelineInput<'a>,
+) -> Result<ComputeInput<'a>, ContractError> {
+    match input {
+        PipelineInput::Metallib { bytes, entry_point } => {
+            Ok(ComputeInput::Metallib { bytes, entry_point })
+        }
+        _ => classify_msl_input(input, COMPUTE_INPUTS).map(ComputeInput::Msl),
+    }
+}
+
+/// MSL の入力を分類する。device にも Metal の API にも触らない。
 ///
 /// `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` は取り出して返す
 /// （`Msl`・`MslWithOptions` の function constant は空の並びで、末尾は `false`。
 /// `MslSpecialized`・`MslSpecializedWithOptions` は並びが空でも末尾が `true`）。
 /// WGSL は `Unsupported` にする（compute の作る操作の `Wgsl` は、`with_msl_input` が変換した MSL の入力で届く）。
 /// ほかの言語の成果物は `ArtifactRejected { kind: "unsupported-input", .. }` にし、理由に受け取った
-/// variant 名と受け付ける variant（描画の段と共通の、上の 4 つ）を英語で載せる。`PipelineInput` は `#[non_exhaustive]` なので、
+/// variant 名と、受け付ける variant の列 `accepted` を英語で載せる。`PipelineInput` は `#[non_exhaustive]` なので、
 /// 知らない variant も `Unsupported` にする（fail-closed）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn classify_pipeline_input<'a>(
+fn classify_msl_input<'a>(
     input: &PipelineInput<'a>,
+    accepted: &str,
 ) -> Result<AcceptedPipelineInput<'a>, ContractError> {
     let unsupported = || ContractError::Unsupported {
         op: "create_pipeline",
@@ -379,7 +431,7 @@ fn classify_pipeline_input<'a>(
     let rejected = |variant: &str| ContractError::ArtifactRejected {
         kind: "unsupported-input",
         reason: format!(
-            "pipeline input {variant} is not accepted by the Metal backend; accepted inputs are Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions"
+            "pipeline input {variant} is not accepted by the Metal backend; accepted inputs are {accepted}"
         ),
     };
     match input {
@@ -1957,12 +2009,14 @@ fn accept_compute_request<'a, C: Capabilities + ?Sized>(
     input: &PipelineInput<'a>,
     layout: &BindingLayout,
     requirements: &[Requirement],
-) -> Result<(AcceptedPipelineInput<'a>, Vec<Requirement>), ContractError> {
+) -> Result<(ComputeInput<'a>, Vec<Requirement>), ContractError> {
     let merged = merge_requirements(&[], requirements)?;
-    let accepted = classify_pipeline_input(input)?;
+    let accepted = classify_compute_input(input)?;
     compile_plan(input)?;
     check_unique_slots(&layout.slots)?;
-    prepare_constants(accepted.2)?;
+    if let ComputeInput::Msl((_, _, constants, _)) = &accepted {
+        prepare_constants(constants)?;
+    }
     check_requirements(caps, &merged)?;
     Ok((accepted, merged))
 }
@@ -19288,6 +19342,15 @@ mod compute_extension_tests {
         for s in captures() {
             let caps = FakeCaps::new(s);
             assert!(accept_compute_request(&caps, &input, &layout, &[]).is_ok());
+            let metallib = PipelineInput::Metallib {
+                bytes: &[],
+                entry_point: "k",
+            };
+            assert!(accept_compute_request(&caps, &metallib, &layout, &[]).is_ok());
+            assert!(matches!(
+                accept_compute_request(&caps, &metallib, &BindingLayout::new(vec![0, 0]), &[]),
+                Err(ContractError::InvalidArgument(_))
+            ));
             for feature in queried_keys() {
                 let requirements = [Requirement {
                     feature,
@@ -23619,7 +23682,7 @@ mod native_kernel_tests {
 /// コンパイルの診断の一覧を返す口（`compile_diagnostics`。TASK-504 のポインタ）の、device に触らない部品。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod compile_diagnostics_parts {
-    use super::{check_unique_slots, classify_pipeline_input};
+    use super::{ComputeInput, check_unique_slots, classify_compute_input};
     use fandhe_silicon_core::capability::{BackendKind, Capabilities};
     use fandhe_silicon_core::compile_diagnostic::{
         CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity, offset_of_line_column,
@@ -23634,14 +23697,16 @@ mod compile_diagnostics_parts {
 
     /// MSL の入力から `(source, entry_point)` を取り出す。
     ///
-    /// `Wgsl`（呼び出し元が先に `wgsl_diagnostics` へ分ける）と知らない variant は `Unsupported { op: "compile_diagnostics" }`、
+    /// `Wgsl`（呼び出し元が先に `wgsl_diagnostics` へ分ける）・診断を作るソースの無い `Metallib`・知らない variant は
+    /// `Unsupported { op: "compile_diagnostics" }`、
     /// ほかの言語は `create_pipeline` と同じ `ArtifactRejected` を返す。
     pub(super) fn classify_for_diagnostics<'a>(
         input: &PipelineInput<'a>,
     ) -> Result<(&'a str, &'a str), ContractError> {
-        match classify_pipeline_input(input) {
-            Ok((source, entry_point, _, _)) => Ok((source, entry_point)),
-            Err(ContractError::Unsupported {
+        match classify_compute_input(input) {
+            Ok(ComputeInput::Msl((source, entry_point, _, _))) => Ok((source, entry_point)),
+            Ok(ComputeInput::Metallib { .. })
+            | Err(ContractError::Unsupported {
                 op: "create_pipeline",
                 ..
             }) => Err(ContractError::Unsupported {
@@ -24122,6 +24187,21 @@ mod compile_diagnostics_parts_tests {
     }
 
     #[test]
+    fn a_metallib_is_unsupported_for_compile_diagnostics() {
+        let input = PipelineInput::Metallib {
+            bytes: &[],
+            entry_point: "e",
+        };
+        assert_eq!(
+            classify_for_diagnostics(&input),
+            Err(ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BackendKind::Metal
+            })
+        );
+    }
+
+    #[test]
     fn other_languages_keep_the_create_pipeline_rejection() {
         let words = [0u32; 1];
         let inputs = [
@@ -24148,7 +24228,7 @@ mod compile_diagnostics_parts_tests {
             },
         ];
         for input in &inputs {
-            let want = classify_pipeline_input(input).map(|_| ());
+            let want = classify_compute_input(input).map(|_| ());
             assert_eq!(classify_for_diagnostics(input).map(|_| ()), want);
             assert!(matches!(
                 want,
@@ -25000,14 +25080,14 @@ mod imp {
     use super::with_msl_input;
     use super::{ArgList, BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
     use super::{
-        BufState, BufferOrigin, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord,
-        GroupState, OpenEncoders, PendingReleases, PipelineReflection, RecordSegment,
-        RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions, TransferEntry,
-        TransferOperand, TransferRecord, check_clear_record, check_copy_record,
+        BufState, BufferOrigin, Callback, CompilePlan, ComputeInput, ConstantKind, DispatchRecord,
+        EncoderRecord, GroupState, OpenEncoders, PendingReleases, PipelineReflection,
+        RecordSegment, RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions,
+        TransferEntry, TransferOperand, TransferRecord, check_clear_record, check_copy_record,
         check_declared_operands, check_dispatch_args, check_handle_record,
         check_layout_matches_declared, check_prechecked_record, check_recorded_buffers,
         check_recorded_transfers, check_reflected_operands, check_required_function_constants,
-        check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
+        check_token_owner, check_unique_slots, classify_compute_input, classify_reflected_buffer,
         compile_plan, declared_for_kernel, drive_table_with, driven_generation, encode_plan,
         finish_all, needs_specialization, observe_buffer, passed_bindings, precheck_submit,
         precheck_submit_many, prepare_constants, record_arguments, reflection_without_lengths,
@@ -25151,7 +25231,6 @@ mod imp {
     // Core Graphics がリンクされている必要がある。参照を置いてリンクを確実にする（シンボルは使わない）。
     use objc2_core_graphics as _;
     use objc2_foundation::{NSArray, NSProcessInfo, NSRange, NSString, NSURL};
-    use objc2_metal::MTLFunctionType;
     #[cfg(feature = "graphics")]
     use objc2_metal::MTLRenderCommandEncoder;
     use objc2_metal::{
@@ -25159,9 +25238,9 @@ mod imp {
         MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
         MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineDescriptor,
         MTLComputePipelineReflection, MTLComputePipelineState, MTLCreateSystemDefaultDevice,
-        MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary,
-        MTLMathFloatingPointFunctions, MTLMathMode, MTLPipelineOption, MTLResidencySet,
-        MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
+        MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues, MTLFunctionType,
+        MTLGPUFamily, MTLLibrary, MTLMathFloatingPointFunctions, MTLMathMode, MTLPipelineOption,
+        MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
     };
     #[cfg(feature = "graphics")]
     use objc2_metal::{
@@ -33067,13 +33146,21 @@ mod imp {
         /// `compile_function` の、関数の種類の照らし方を受ける形。描画の段（`render_function`）と分け合う。
         ///
         /// `accept` は、MSL のソースから取り出した関数で 1 回だけ、必須の定数の照らしの前に呼ぶ。
+        /// `Metallib` は `function_from_metallib` に渡し、`accept` は呼ばない。
         fn compile_function_of(
             &self,
             input: &PipelineInput<'_>,
             layout: &BindingLayout,
             accept: impl FnOnce(&str, &ProtocolObject<dyn MTLFunction>) -> Result<(), ContractError>,
         ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
-            let (source, entry_point, constants, specialized) = classify_pipeline_input(input)?;
+            let (source, entry_point, constants, specialized) = match classify_compute_input(input)?
+            {
+                ComputeInput::Msl(accepted) => accepted,
+                ComputeInput::Metallib { bytes, entry_point } => {
+                    check_unique_slots(&layout.slots)?;
+                    return self.function_from_metallib(bytes, entry_point);
+                }
+            };
             let plan = CompilePlan {
                 logging: self.shader_log.is_some(),
                 ..compile_plan(input)?
@@ -33605,9 +33692,12 @@ mod imp {
             })
         }
 
-        /// MSL のソースから compute パイプラインを作り、表に登録して返す。
+        /// MSL のソースか `metallib` から compute パイプラインを作り、表に登録して返す。
         ///
-        /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` と、MSL に変換してから同じ経路に入る `Wgsl`。
+        /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` と、MSL に変換してから同じ経路に入る `Wgsl` と、
+        /// コンパイル済みの `Metallib`。
+        /// `Metallib` のバイト列は、この呼び出しの中で一時ファイルに書いて読み込み、戻る前に消す（`function_from_metallib`）。
+        /// 中身の拒否・入口の関数の不足・必須の function constant は `ArtifactRejected { kind: "metallib" }`、一時ファイルの失敗は `BackendFailure`。
         /// `WgslWithOptions` は `Unsupported`。
         /// オプション付きの入力は、`Safe` なら数学モードを設定し、`Fast` と `MslFloatFunctions::Fast` は
         /// 何も設定せず、`Precise` なら関数の精度を設定する。言語版は設定しない。設定の関数を持たない
@@ -34096,7 +34186,7 @@ mod imp {
         /// `metallib_path` の metallib から `entry_point` の関数を読み、`declared` の slot の並びの layout で表に置いて handle を返す。
         ///
         /// slot の重複と宣言の次元数の検査、`metallib_path`（絶対パス）の検査は device とファイルに触る前に行う。
-        /// MSL のソースからはコンパイルしない。読み込みの失敗と入口の名前が無いときは `ArtifactRejected { kind: "metallib" }`。
+        /// MSL のソースからはコンパイルしない。読み込みの失敗と、入口の名前が無いか compute の関数でないときは `ArtifactRejected { kind: "metallib" }`。
         /// 取り出した関数が必須の function constant を宣言していれば、reflection の前に
         /// `ArtifactRejected { kind: "metallib" }` で拒み、handle を発行せず表を変えない。
         /// 作った状態の reflection を宣言と照らし、違えば `InvalidArgument` で返して表を変えない。
@@ -34112,38 +34202,8 @@ mod imp {
             check_unique_slots(&layout.slots)?;
             validate_declared_operands(declared, &layout)?;
             let path_str = artifact_path_str(metallib_path)?;
-            let library = self
-                .device
-                .newLibraryWithURL_error(&NSURL::fileURLWithPath(&NSString::from_str(path_str)))
-                .map_err(|e| ContractError::ArtifactRejected {
-                    kind: "metallib",
-                    reason: format!("metallib loading failed: {}", describe(&e)),
-                })?;
-            let function = library
-                .newFunctionWithName(&NSString::from_str(entry_point))
-                .ok_or_else(|| ContractError::ArtifactRejected {
-                    kind: "metallib",
-                    reason: format!("entry point `{entry_point}` was not found in the metallib"),
-                })?;
-            let declared_constants = declared_function_constants(&function);
-            check_required_function_constants("metallib", &declared_constants, &[])?;
-            // 宣言があれば（省略可能だけでも）空の値で特殊化した関数でないとパイプライン状態を作れない。
-            let function = if needs_specialization(false, &declared_constants) {
-                library
-                    .newFunctionWithName_constantValues_error(
-                        &NSString::from_str(entry_point),
-                        &MTLFunctionConstantValues::new(),
-                    )
-                    .map_err(|e| ContractError::ArtifactRejected {
-                        kind: "metallib",
-                        reason: format!(
-                            "metallib function specialization failed: {}",
-                            describe(&e)
-                        ),
-                    })?
-            } else {
-                function
-            };
+            let library = self.load_metallib(path_str, describe)?;
+            let function = metallib_function(&library, entry_point)?;
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
             self.register_pipeline(state, &function, &layout, None, false)
@@ -34230,7 +34290,7 @@ mod imp {
         /// 1 つの段の関数を作り、関数の種類が段と合うことを照らす。`new_render_pipeline` が使う。
         ///
         /// コンパイル・必須の定数の確かめ・特殊化は `compile_function_of`（compute と同じ手順。compute の関数かどうかは照らさない）。入力は `check_render_inputs` で
-        /// 照らし済みで、`compile_function_of` の中の入力の検査は同じ結果をやり直すだけ。種類の合わない関数は記述子に渡す前に拒む。
+        /// 照らし済みで、compute だけが受ける `Metallib` はここに届かない。`compile_function_of` の中の入力の検査は同じ結果をやり直すだけ。種類の合わない関数は記述子に渡す前に拒む。
         fn render_function(
             &self,
             op: &'static str,
@@ -37781,6 +37841,11 @@ mod imp {
     // 検証の有無で時間を測る、device の要る試験（TASK-1571 のポインタ）。
     #[cfg(all(test, feature = "shader-validation", feature = "native-blocking-wait"))]
     mod pipeline_validation_cost;
+
+    // コンパイル済みの metallib から関数を作る（TASK-1680 のポインタ）。
+    mod metallib_input;
+    #[cfg(feature = "artifact-inspection")]
+    use self::metallib_input::metallib_function;
 
     mod transient_heap;
 
@@ -62756,6 +62821,115 @@ mod precheck_tests {
                     );
                 }
                 other => panic!("{name}: {other:?}"),
+            }
+        }
+    }
+
+    /// compute の作る操作が受ける種類は、`Wgsl`（変換した MSL で届く）を除いて受け付けの表と同じ。断る理由は受ける種類を並べる。
+    #[test]
+    fn compute_accepts_the_listed_kinds_and_names_them_when_it_rejects() {
+        let bytes = [7_u8, 8];
+        let inputs = [
+            PipelineInput::Msl {
+                source: "s",
+                entry_point: "k",
+            },
+            PipelineInput::SpirV {
+                words: &[],
+                entry_point: "k",
+            },
+            PipelineInput::CudaC {
+                source: "s",
+                entry_point: "k",
+            },
+            PipelineInput::Ptx {
+                source: "s",
+                entry_point: "k",
+            },
+            PipelineInput::Dxil {
+                bytes: &bytes,
+                entry_point: "k",
+            },
+            PipelineInput::Wgsl {
+                source: "s",
+                entry_point: "k",
+            },
+            PipelineInput::MslSpecialized {
+                source: "s",
+                entry_point: "k",
+                function_constants: &[],
+            },
+            PipelineInput::MslWithOptions {
+                source: "s",
+                entry_point: "k",
+                math_mode: MslMathMode::Safe,
+            },
+            PipelineInput::MslSpecializedWithOptions {
+                source: "s",
+                entry_point: "k",
+                function_constants: &[],
+                math_mode: MslMathMode::Safe,
+                float_functions: MslFloatFunctions::Fast,
+            },
+            PipelineInput::CudaCWithOptions {
+                source: "s",
+                entry_point: "k",
+                options: fandhe_silicon_core::execution::CudaCOptions::new(),
+            },
+            PipelineInput::WgslWithOptions {
+                source: "s",
+                entry_point: "k",
+                options: Default::default(),
+            },
+            PipelineInput::Metallib {
+                bytes: &bytes,
+                entry_point: "k",
+            },
+        ];
+        let accepted =
+            fandhe_silicon_core::pipeline_input_kind::accepted_pipeline_inputs(BackendKind::Metal);
+        // 表にある種類は、どれもここで試す。
+        for kind in accepted.iter() {
+            assert!(inputs.iter().any(|i| i.kind() == kind), "{kind:?}");
+        }
+        for input in &inputs {
+            let kind = input.kind();
+            let wgsl = matches!(
+                kind,
+                PipelineInputKind::Wgsl | PipelineInputKind::WgslWithOptions
+            );
+            match classify_compute_input(input) {
+                Ok(ComputeInput::Msl((source, entry_point, _, _))) => {
+                    assert!(accepted.contains(kind), "{kind:?}");
+                    assert_eq!((source, entry_point), ("s", "k"));
+                }
+                Ok(ComputeInput::Metallib {
+                    bytes: taken,
+                    entry_point,
+                }) => {
+                    assert!(accepted.contains(kind), "{kind:?}");
+                    assert_eq!(kind, PipelineInputKind::Metallib);
+                    assert_eq!((taken, entry_point), (&bytes[..], "k"));
+                }
+                Err(error) if wgsl => assert_eq!(
+                    error,
+                    ContractError::Unsupported {
+                        op: "create_pipeline",
+                        backend: BackendKind::Metal,
+                    }
+                ),
+                Err(error) => {
+                    assert!(!accepted.contains(kind), "{kind:?}");
+                    assert_eq!(
+                        error,
+                        ContractError::ArtifactRejected {
+                            kind: "unsupported-input",
+                            reason: format!(
+                                "pipeline input {kind:?} is not accepted by the Metal backend; accepted inputs are Msl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions and Metallib"
+                            ),
+                        }
+                    );
+                }
             }
         }
     }
