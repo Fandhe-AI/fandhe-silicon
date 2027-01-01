@@ -17,7 +17,7 @@ base は `e7abb1f7`。コードと公開テストが示す事実だけを置く�
 | 値の型と `BYTE_SIZE` | `Complex32`（8）・`Complex64`（16）・`ComplexBinary16`（4）・`ComplexBfloat16`（4）。直列化の並びは実部、虚部の順 |
 | 区分と演算の種類 | `ComplexClass`（3 値）と `ComplexOp`（14 値）。対応は `ComplexOp::class` |
 | 試験 | `byte_size_and_layout`・`op_classes_cover_all_values`。`crates/core/tests/complex_bytes.rs` の `complex_bytes_round_trip`・`complex_slice_bytes_length_cases`・`complex_parts_extract_exactly` |
-| `DType` | `crates/core/src/execution.rs`。値は `F32`・`F16`・`U32`・`I32`・`Bool` の 5 つで、大きさは `DType::byte_size` |
+| `DType` | `crates/core/src/execution.rs`。値は `F32`・`F16`・`U32`・`I32`・`Bool` の 5 つ（この base の時点。2/6 で足した値は下の節）で、大きさは `DType::byte_size` |
 
 ### CPU 参照
 
@@ -68,7 +68,7 @@ base は `e7abb1f7`。コードと公開テストが示す事実だけを置く�
 | 引数の検査 | `validate_complex_operands`。受けない演算（`Read`・`Write`）、要素数 0、引数ごと（入力、出力の順）の offset の倍数・あふれ・範囲の超過、出力と入力の重なり、入力の本数の順に `InvalidArgument` | `checks_are_applied_in_a_fixed_order`・`zero_count_misalignment_and_overflow_are_rejected`・`output_must_not_overlap_an_input_of_the_same_buffer`・`input_count_and_unrecorded_operations_are_rejected` |
 | 包み | `ScopedDevice` は `complex.record_complex` の 1 行を記録し、失敗を範囲へ写す。`STRICT_WEBGPU_COMPLIANCE` の下では中を呼ばず `Unsupported` | `a_complex_operation_is_written_with_its_numbers`・`every_operation_copies_one_failure_once`・`strict_rejects_only_the_listed_operations_before_the_inner_device` |
 | 試験用の device | `CpuOnly` は `None`。ほかは引数を照らし、通れば `Unsupported` | `crates/core/tests/complex_ops_stub.rs` |
-| `DType` | `ComplexF32`（8 バイト）と `ComplexF16`（4 バイト）を足して 7 値。集約の演算は複素数を受けない | `execution_dtype_has_seven_variants`・`execution_dtype_byte_sizes` |
+| `DType` | `ComplexF32`（8 バイト）と `ComplexF16`（4 バイト）を足して 7 値。集約の演算は複素数を受けない | `execution_dtype_has_seven_variants`・`execution_dtype_byte_sizes`。集約は `crates/core/tests/collective_match.rs` の `malformed_ranges_and_types_are_rejected` と `crates/core/tests/collective_ops.rs` の `references_reject_unusable_inputs` |
 
 ## 確かめ方
 
@@ -82,6 +82,8 @@ cargo test -p fandhe-silicon-core --test device_trace_ops --test scoped_device_s
 cargo test -p fandhe-silicon-core --test query_set_device_default complex_defaults_to_none
 cargo test -p fandhe-silicon-core --lib execution_dtype_has_seven_variants
 cargo test -p fandhe-silicon-core --test execution_operand_spec execution_dtype_byte_sizes
+cargo test -p fandhe-silicon-core --features test-support --test collective_match malformed_ranges_and_types_are_rejected
+cargo test -p fandhe-silicon-core --features test-support --test collective_ops references_reject_unusable_inputs
 cargo test -p fandhe-silicon-core --features test-support --test complex_bytes --test complex_reference
 cargo test -p fandhe-silicon-core --lib entry_gate
 cargo test -p fandhe-silicon-core --lib buffer_check
