@@ -7,7 +7,7 @@
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 置き場 | `crates/core/src/parity.rs` と `crates/core/src/parity/`（`cpu_reference.rs`・`tolerance.rs`・`topk.rs`・`topk_inputs.rs`・`pixel.rs`・`special_values.rs`・`binary16.rs`・`fallback_compare.rs`・`gemm_inputs.rs`・`gemm_population.rs`・`gemm_gate.rs`・`gemm_perf.rs`・`gemm_special_inputs.rs`・`case_inputs.rs`・`fallback_inputs.rs`・`fallback_reference.rs`・`numeric_inputs.rs`・`numeric_compare.rs`・`small_matmul_inputs.rs`・`small_matmul_reference.rs`・`blend_reference.rs`・`raster_reference.rs`・`vertex_reference.rs`・`multisample_reference.rs`・`depth_stencil_reference.rs`・`collective_reference.rs`・`complex_reference.rs`）。`case_inputs` は [parity-case-inputs](parity-case-inputs.md)、`topk_inputs` は [parity-signed-zero-topk](parity-signed-zero-topk.md)、`pixel` は [pixel-parity-tool](pixel-parity-tool.md)、`special_values` は [parity-non-finite](parity-non-finite.md)、`binary16`・`gemm_inputs`・`gemm_population`・`gemm_gate`・`gemm_special_inputs` は [gemm-test-inputs](gemm-test-inputs.md)、`gemm_perf` は [gemm-perf](gemm-perf.md)、`fallback_compare`・`fallback_reference` は [parity-fallback-compare](parity-fallback-compare.md)、`fallback_inputs` は [parity-fallback-inputs](parity-fallback-inputs.md)、`numeric_inputs`・`numeric_compare` は [parity-numeric-inputs](parity-numeric-inputs.md)、`small_matmul_inputs`・`small_matmul_reference` は [parity-small-matmul-inputs](parity-small-matmul-inputs.md)、`blend_reference` は [blend-state-types](blend-state-types.md)、`raster_reference` は [parity-raster-reference](parity-raster-reference.md)、`vertex_reference` は [parity-vertex-reference](parity-vertex-reference.md)、`multisample_reference` は [parity-multisample-reference](parity-multisample-reference.md)、`depth_stencil_reference` は [parity-depth-stencil-reference](parity-depth-stencil-reference.md)、`collective_reference` は [collective-ops](collective-ops.md)、`complex_reference` は [complex-types](complex-types.md) | `crates/core/src/parity.rs` |
+| 置き場 | `crates/core/src/parity.rs` と `crates/core/src/parity/`（`cpu_reference.rs`・`tolerance.rs`・`topk.rs`・`topk_inputs.rs`・`pixel.rs`・`special_values.rs`・`binary16.rs`・`fallback_compare.rs`・`gemm_inputs.rs`・`gemm_population.rs`・`gemm_gate.rs`・`gemm_perf.rs`・`gemm_special_inputs.rs`・`case_inputs.rs`・`fallback_inputs.rs`・`fallback_reference.rs`・`numeric_inputs.rs`・`numeric_compare.rs`・`small_matmul_inputs.rs`・`small_matmul_reference.rs`・`blend_reference.rs`・`raster_reference.rs`・`vertex_reference.rs`・`multisample_reference.rs`・`depth_stencil_reference.rs`・`collective_reference.rs`・`complex_reference.rs`・`sqrt_len_compare.rs`）。`case_inputs` は [parity-case-inputs](parity-case-inputs.md)、`topk_inputs` は [parity-signed-zero-topk](parity-signed-zero-topk.md)、`pixel` は [pixel-parity-tool](pixel-parity-tool.md)、`special_values` は [parity-non-finite](parity-non-finite.md)、`binary16`・`gemm_inputs`・`gemm_population`・`gemm_gate`・`gemm_special_inputs` は [gemm-test-inputs](gemm-test-inputs.md)、`gemm_perf` は [gemm-perf](gemm-perf.md)、`fallback_compare`・`fallback_reference` は [parity-fallback-compare](parity-fallback-compare.md)、`fallback_inputs` は [parity-fallback-inputs](parity-fallback-inputs.md)、`numeric_inputs`・`numeric_compare` は [parity-numeric-inputs](parity-numeric-inputs.md)、`small_matmul_inputs`・`small_matmul_reference` は [parity-small-matmul-inputs](parity-small-matmul-inputs.md)、`blend_reference` は [blend-state-types](blend-state-types.md)、`raster_reference` は [parity-raster-reference](parity-raster-reference.md)、`vertex_reference` は [parity-vertex-reference](parity-vertex-reference.md)、`multisample_reference` は [parity-multisample-reference](parity-multisample-reference.md)、`depth_stencil_reference` は [parity-depth-stencil-reference](parity-depth-stencil-reference.md)、`collective_reference` は [collective-ops](collective-ops.md)、`complex_reference` は [complex-types](complex-types.md) | `crates/core/src/parity.rs` |
 | feature | `core` の `test-support` の裏にだけ公開される。`contract` の `test-support` は `fandhe-silicon-core/test-support` へ転送する。どの crate の `default` にも入っていない | 各 `Cargo.toml`、`contract_test_support_enables_core_parity_tool`（`crates/contract/tests/test_support_forwarding.rs`） |
 | 依存 | 外部依存 0。`unsafe` を使わない（`core` は `#![forbid(unsafe_code)]`） | `Cargo.lock`、`crates/core/src/lib.rs` |
 | 背後実装での分岐 | `parity` に背後実装の `cfg` は無い。`core` の `Cargo.toml` に背後実装の feature は無い | `grep -rn "cfg(" crates/core/src/parity.rs crates/core/src/parity`（0 件） |
@@ -77,6 +77,20 @@
 
 - `TopKReferenceError::SlotOverflow`: 添字が `u32` に収まらないほど大きな入力が要る
 - `TopKReferenceError::AllocationFailed`: 確保の成否が実行環境の空きに依存し、テストで確実に起こせない
+
+### 長さの平方根に比例する許容の比べ
+
+テストは `crates/core/tests/parity_sqrt_len_compare.rs`（TASK-88）。符号が混ざる決まった入力のためのもので、同じ符号の項が長く続く入力には使わない。
+
+| 公開アイテム | 振る舞い | テスト |
+| ------------ | -------- | ------ |
+| `sqrt_len_coefficient` | 長さ K の係数 `8√K·2^-24` | `coefficient_is_8_times_sqrt_k_times_2_pow_minus_24` |
+| `compare_sqrt_len_abs_sum` の境目 | `\|f64(実測) − 参照\| ≤ 係数 × Σ\|a\|\|b\|` で一致（等しければ一致）。係数は K だけで決まる。K か Σ が 0 なら参照と同じ値だけが一致 | `bound_includes_the_edge_and_rejects_the_next_f64`、`zero_length_or_zero_abs_sum_allows_only_the_exact_value` |
+| 有限でない値 | 境目より先に決める。NaN どうしと同じ符号の無限大は一致、それ以外は食い違い。Σ が有限でない・負の要素は、先に決まらなければ外れ | `non_finite_values_are_decided_before_the_bound`、`unusable_abs_sum_fails_closed` |
+| `SqrtLenComparison` | 外れの数・食い違いの数・差を許容で割った値の最大とその添字を分けて返す | `counts_and_the_largest_ratio_position_are_separate` |
+| 入力検査 | 長さの違いはエラー。長さ 0 はエラー | `lengths_are_checked_before_elements` |
+| 同じ符号の長い入力 | 昇順に正しく足した f32 の和でも許容を超える例がある | `f32_sum_of_a_long_same_sign_input_can_exceed_the_bound` |
+| `reference_gemm_sums` | f32 の和（`reference_gemm_f32` とビット同一）・f64 の和・Σ\|a\|\|b\| を 1 回の走査で作る。足す順は k の昇順 | `one_pass_sums_are_bit_identical_to_the_per_output_references_for_binary16_inputs`、`one_pass_sums_keep_the_ascending_order_for_inexact_f32_inputs`、`one_pass_sums_check_lengths_overflow_and_zero_dimensions` |
 
 ### 別 crate からの確かめ
 
