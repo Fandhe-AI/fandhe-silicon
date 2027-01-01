@@ -14,8 +14,9 @@ use fandhe_silicon_core::capability::FeatureId;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
-    TextureCopySpec, TextureDescriptor, TextureDimension, TextureHandle, TextureOps, TextureOrigin,
-    TextureUsage, TextureView, TextureViewDescriptor, validate_texture_descriptor,
+    ResolvedTextureView, TextureAspect, TextureCopySpec, TextureDescriptor, TextureDimension,
+    TextureHandle, TextureOps, TextureOrigin, TextureUsage, TextureView, TextureViewDescriptor,
+    TextureViewDimension, validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_key::{
@@ -28,6 +29,9 @@ use checked::CheckedTexture;
 
 /// 失敗の値に載せる操作の名前。
 const OP: &str = "create_texture";
+
+/// view の作成の失敗の値に載せる操作の名前。
+const VIEW_OP: &str = "create_view";
 
 /// 作成が読む、`open_device` が捕捉した値。
 pub(super) struct TextureContext {
@@ -360,6 +364,103 @@ fn check_texture_limits(
         return Err(unsupported(OP));
     }
     Ok(())
+}
+
+/// 作る image view の内容。`plan_view` が作る。
+#[derive(Clone, Copy, PartialEq, Eq)]
+// 非試験のビルドには呼ぶ側が無いので dead_code を許す。
+#[cfg_attr(not(test), allow(dead_code))]
+struct ViewSpec {
+    view_type: vk::ImageViewType,
+    format: vk::Format,
+    aspect: vk::ImageAspectFlags,
+    base_mip_level: u32,
+    level_count: u32,
+    base_array_layer: u32,
+    layer_count: u32,
+}
+
+impl std::fmt::Debug for ViewSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewSpec")
+            .field("view_type", &self.view_type.as_raw())
+            .field("format", &self.format.as_raw())
+            .field("aspect", &self.aspect.as_raw())
+            .field("base_mip_level", &self.base_mip_level)
+            .field("level_count", &self.level_count)
+            .field("base_array_layer", &self.base_array_layer)
+            .field("layer_count", &self.layer_count)
+            .finish()
+    }
+}
+
+/// 解決済みの view の値から image view の内容を決める純粋関数（TASK-401）。下位の API を呼ばない。
+///
+/// `source` と `format` はテクスチャを作ったときの記述子と `VkFormat`、`view` は同じ記述子から解決した値。
+/// 次は `Unsupported`: 写せない用途を持つか標本化・storage・描画先のどの用途も持たないテクスチャ、写さない次元とサンプル数の組
+/// （`Cube`・`CubeArray`・4 サンプルの `D2Array` を含む）、元と違う形式、平面の面。
+#[cfg_attr(not(test), allow(dead_code))]
+fn plan_view(
+    source: &TextureDescriptor<'_>,
+    format: vk::Format,
+    view: &ResolvedTextureView,
+) -> Result<ViewSpec, ContractError> {
+    let viewable = vk::ImageUsageFlags::SAMPLED
+        | vk::ImageUsageFlags::STORAGE
+        | vk::ImageUsageFlags::COLOR_ATTACHMENT
+        | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT;
+    if !image_usage(source.usage, source.format.is_depth_stencil_format())
+        .is_some_and(|usage| usage.intersects(viewable))
+    {
+        return Err(unsupported(VIEW_OP));
+    }
+    let view_type = match (source.dimension, view.dimension(), source.sample_count) {
+        (TextureDimension::D1, TextureViewDimension::D1, 1) => vk::ImageViewType::TYPE_1D,
+        (TextureDimension::D2, TextureViewDimension::D2, 1 | 4) => vk::ImageViewType::TYPE_2D,
+        (TextureDimension::D2, TextureViewDimension::D2Array, 1) => {
+            vk::ImageViewType::TYPE_2D_ARRAY
+        }
+        (TextureDimension::D3, TextureViewDimension::D3, 1) => vk::ImageViewType::TYPE_3D,
+        _ => return Err(unsupported(VIEW_OP)),
+    };
+    if view.format() != source.format
+        || !matches!(
+            view.aspect(),
+            TextureAspect::All | TextureAspect::DepthOnly | TextureAspect::StencilOnly
+        )
+    {
+        return Err(unsupported(VIEW_OP));
+    }
+    // 面は core の形式が持つ物だけ。実物の `VkFormat` の余分な面は含めない。
+    let aspect = [
+        (
+            source.format.has_color_aspect(),
+            vk::ImageAspectFlags::COLOR,
+        ),
+        (
+            source.format.has_depth_aspect(),
+            vk::ImageAspectFlags::DEPTH,
+        ),
+        (
+            source.format.has_stencil_aspect(),
+            vk::ImageAspectFlags::STENCIL,
+        ),
+    ]
+    .into_iter()
+    .filter(|(has, _)| *has)
+    .fold(vk::ImageAspectFlags::empty(), |acc, (_, flag)| acc | flag);
+    if aspect.is_empty() {
+        return Err(unsupported(VIEW_OP));
+    }
+    Ok(ViewSpec {
+        view_type,
+        format,
+        aspect,
+        base_mip_level: view.base_mip_level(),
+        level_count: view.mip_level_count(),
+        base_array_layer: view.base_array_layer(),
+        layer_count: view.array_layer_count(),
+    })
 }
 
 /// 照らし終えた内容の型の置き場。欄をこの module に閉じ、`CheckedTexture` の値を `new` だけが作れるようにする。
@@ -742,7 +843,7 @@ impl TextureOps for VulkanDevice {
         _texture: &'t TextureHandle,
         _desc: &TextureViewDescriptor,
     ) -> Result<TextureView<'t>, ContractError> {
-        Err(unsupported("create_view"))
+        Err(unsupported(VIEW_OP))
     }
 
     fn destroy_view<'t>(&self, view: TextureView<'t>) {
@@ -2663,5 +2764,325 @@ mod texture_destroy_device_tests {
         assert!(h2.__backend_id() > id1);
         d.destroy_texture(h2);
         assert_eq!(state(&d), before);
+    }
+}
+
+#[cfg(test)]
+mod texture_view_plan_tests {
+    use fandhe_silicon_core::capability::{
+        Capabilities, CapabilityLevel, CapabilityQuery, LimitsTable,
+    };
+    use fandhe_silicon_core::texture::{TextureExtent, resolve_texture_view};
+    use fandhe_silicon_core::texture_format_features::{
+        TextureFormatFeature, TextureFormatFeatures,
+    };
+
+    use super::*;
+
+    const SAMPLED: TextureUsage = TextureUsage::TEXTURE_BINDING;
+
+    /// どの機能も持つ device。
+    struct Everything;
+    impl Capabilities for Everything {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            unreachable!()
+        }
+        fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
+            let query = CapabilityQuery {
+                level: CapabilityLevel::S2,
+                unsupported_reason: None,
+                evidence: None,
+            };
+            let all: Vec<_> = TextureFormatFeature::ALL
+                .iter()
+                .map(|f| (*f, query))
+                .collect();
+            TextureFormatFeatures::new(query, &all).unwrap()
+        }
+    }
+
+    fn texture(
+        dimension: TextureDimension,
+        layers: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> TextureDescriptor<'static> {
+        let height = if dimension == TextureDimension::D1 {
+            1
+        } else {
+            8
+        };
+        TextureDescriptor::new(
+            dimension,
+            TextureExtent {
+                width: 8,
+                height,
+                depth_or_array_layers: layers,
+            },
+            format,
+            usage,
+        )
+    }
+
+    fn d2(format: TextureFormat, usage: TextureUsage) -> TextureDescriptor<'static> {
+        texture(TextureDimension::D2, 1, format, usage)
+    }
+
+    fn view_of(dimension: TextureViewDimension) -> TextureViewDescriptor {
+        let mut desc = TextureViewDescriptor::new();
+        desc.dimension = Some(dimension);
+        desc
+    }
+
+    fn with_aspect(aspect: TextureAspect) -> TextureViewDescriptor {
+        let mut desc = TextureViewDescriptor::new();
+        desc.aspect = aspect;
+        desc
+    }
+
+    /// core の検査を通してから写す。core が断る入力は試験の誤りとして止める。
+    fn plan(
+        source: &TextureDescriptor<'_>,
+        format: vk::Format,
+        desc: &TextureViewDescriptor,
+    ) -> Result<ViewSpec, ContractError> {
+        let view = resolve_texture_view(source, desc, &Everything).unwrap();
+        plan_view(source, format, &view)
+    }
+
+    fn rejected(source: &TextureDescriptor<'_>, desc: &TextureViewDescriptor) {
+        let err = plan(source, vk::Format::R8G8B8A8_UNORM, desc).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ContractError::Unsupported {
+                    op: "create_view",
+                    backend: BACKEND
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    fn passes(source: &TextureDescriptor<'_>, desc: &TextureViewDescriptor) {
+        plan(source, vk::Format::R8G8B8A8_UNORM, desc).unwrap();
+    }
+
+    fn spec(
+        view_type: vk::ImageViewType,
+        (base_mip_level, level_count): (u32, u32),
+        (base_array_layer, layer_count): (u32, u32),
+    ) -> ViewSpec {
+        ViewSpec {
+            view_type,
+            format: vk::Format::R8G8B8A8_UNORM,
+            aspect: vk::ImageAspectFlags::COLOR,
+            base_mip_level,
+            level_count,
+            base_array_layer,
+            layer_count,
+        }
+    }
+
+    #[test]
+    fn dimensions_map_to_view_types_and_ranges() {
+        let rgba = TextureFormat::Rgba8Unorm;
+        let format = vk::Format::R8G8B8A8_UNORM;
+        let all = TextureViewDescriptor::new();
+
+        let mut source = texture(TextureDimension::D1, 1, rgba, SAMPLED);
+        source.mip_level_count = 4;
+        assert_eq!(
+            plan(&source, format, &all).unwrap(),
+            spec(vk::ImageViewType::TYPE_1D, (0, 4), (0, 1))
+        );
+
+        let mut source = d2(rgba, SAMPLED);
+        source.mip_level_count = 4;
+        assert_eq!(
+            plan(&source, format, &all).unwrap(),
+            spec(vk::ImageViewType::TYPE_2D, (0, 4), (0, 1))
+        );
+
+        let mut source = texture(TextureDimension::D2, 6, rgba, SAMPLED);
+        source.mip_level_count = 4;
+        let mut desc = view_of(TextureViewDimension::D2Array);
+        desc.base_mip_level = 1;
+        desc.mip_level_count = Some(2);
+        desc.base_array_layer = 2;
+        desc.array_layer_count = Some(3);
+        assert_eq!(
+            plan(&source, format, &desc).unwrap(),
+            spec(vk::ImageViewType::TYPE_2D_ARRAY, (1, 2), (2, 3))
+        );
+
+        let source = texture(TextureDimension::D3, 1, rgba, SAMPLED);
+        assert_eq!(
+            plan(&source, format, &all).unwrap(),
+            spec(vk::ImageViewType::TYPE_3D, (0, 1), (0, 1))
+        );
+
+        let mut source = d2(rgba, TextureUsage::RENDER_ATTACHMENT);
+        source.sample_count = 4;
+        assert_eq!(
+            plan(&source, format, &all).unwrap(),
+            spec(vk::ImageViewType::TYPE_2D, (0, 1), (0, 1))
+        );
+    }
+
+    #[test]
+    fn one_layer_of_a_layered_texture_is_a_2d_view() {
+        let source = texture(TextureDimension::D2, 4, TextureFormat::Rgba8Unorm, SAMPLED);
+        let mut desc = view_of(TextureViewDimension::D2);
+        desc.base_array_layer = 3;
+        assert_eq!(
+            plan(&source, vk::Format::R8G8B8A8_UNORM, &desc).unwrap(),
+            spec(vk::ImageViewType::TYPE_2D, (0, 1), (3, 1))
+        );
+    }
+
+    #[test]
+    fn depth_of_a_3d_texture_is_not_counted_as_layers() {
+        let source = texture(TextureDimension::D3, 8, TextureFormat::Rgba8Unorm, SAMPLED);
+        let desc = TextureViewDescriptor::new();
+        assert_eq!(
+            plan(&source, vk::Format::R8G8B8A8_UNORM, &desc).unwrap(),
+            spec(vk::ImageViewType::TYPE_3D, (0, 1), (0, 1))
+        );
+    }
+
+    #[test]
+    fn aspects_follow_the_core_format() {
+        use TextureFormat as F;
+        use vk::ImageAspectFlags as A;
+        let cases = [
+            (F::Rgba8Unorm, vk::Format::R8G8B8A8_UNORM, A::COLOR),
+            (F::Depth16Unorm, vk::Format::D16_UNORM, A::DEPTH),
+            (F::Depth32Float, vk::Format::D32_SFLOAT, A::DEPTH),
+            (
+                F::Depth24PlusStencil8,
+                vk::Format::D24_UNORM_S8_UINT,
+                A::DEPTH | A::STENCIL,
+            ),
+            (F::Stencil8, vk::Format::D24_UNORM_S8_UINT, A::STENCIL),
+            (F::Depth24Plus, vk::Format::D32_SFLOAT, A::DEPTH),
+        ];
+        for (core_format, format, aspect) in cases {
+            let source = d2(core_format, SAMPLED);
+            let got = plan(&source, format, &TextureViewDescriptor::new()).unwrap();
+            assert!(got.format == format, "{core_format:?}: {got:?}");
+            assert!(got.aspect == aspect, "{core_format:?}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn single_aspect_views_pass_only_when_the_format_is_unchanged() {
+        let depth = d2(TextureFormat::Depth32Float, SAMPLED);
+        let got = plan(
+            &depth,
+            vk::Format::D32_SFLOAT,
+            &with_aspect(TextureAspect::DepthOnly),
+        )
+        .unwrap();
+        assert!(got.aspect == vk::ImageAspectFlags::DEPTH, "{got:?}");
+
+        let stencil = d2(TextureFormat::Stencil8, SAMPLED);
+        let got = plan(
+            &stencil,
+            vk::Format::S8_UINT,
+            &with_aspect(TextureAspect::StencilOnly),
+        )
+        .unwrap();
+        assert!(got.aspect == vk::ImageAspectFlags::STENCIL, "{got:?}");
+
+        let combined = d2(TextureFormat::Depth24PlusStencil8, SAMPLED);
+        passes(&combined, &TextureViewDescriptor::new());
+        rejected(&combined, &with_aspect(TextureAspect::DepthOnly));
+        rejected(&combined, &with_aspect(TextureAspect::StencilOnly));
+    }
+
+    #[test]
+    fn a_format_other_than_the_source_is_unsupported() {
+        const SRGB: [TextureFormat; 1] = [TextureFormat::Rgba8UnormSrgb];
+        let mut source = d2(TextureFormat::Rgba8Unorm, SAMPLED);
+        source.view_formats = &SRGB;
+        passes(&source, &TextureViewDescriptor::new());
+        let mut desc = TextureViewDescriptor::new();
+        desc.format = Some(TextureFormat::Rgba8UnormSrgb);
+        rejected(&source, &desc);
+
+        let planar = d2(TextureFormat::NV12, SAMPLED);
+        rejected(&planar, &with_aspect(TextureAspect::Plane0));
+    }
+
+    #[test]
+    fn dimensions_and_sample_counts_without_a_mapping_are_unsupported() {
+        let rgba = TextureFormat::Rgba8Unorm;
+
+        let cube = texture(TextureDimension::D2, 6, rgba, SAMPLED);
+        passes(&cube, &view_of(TextureViewDimension::D2Array));
+        rejected(&cube, &view_of(TextureViewDimension::Cube));
+        rejected(&cube, &view_of(TextureViewDimension::CubeArray));
+
+        let mut source = d2(rgba, TextureUsage::RENDER_ATTACHMENT);
+        source.sample_count = 4;
+        passes(&source, &view_of(TextureViewDimension::D2));
+        rejected(&source, &view_of(TextureViewDimension::D2Array));
+
+        source.sample_count = 2;
+        rejected(&source, &view_of(TextureViewDimension::D2));
+    }
+
+    #[test]
+    fn a_view_capable_texture_usage_is_required() {
+        use TextureUsage as U;
+        let rgba = TextureFormat::Rgba8Unorm;
+        let all = TextureViewDescriptor::new();
+        for usage in [U::COPY_SRC, U::COPY_DST, U::COPY_SRC | U::COPY_DST] {
+            rejected(&d2(rgba, usage), &all);
+        }
+        for usage in [U::TEXTURE_BINDING, U::STORAGE_BINDING, U::RENDER_ATTACHMENT] {
+            passes(&d2(rgba, usage | U::COPY_SRC), &all);
+        }
+        passes(&d2(TextureFormat::Depth32Float, U::RENDER_ATTACHMENT), &all);
+        // image の用途に写せない用途。
+        rejected(
+            &d2(rgba, U::RENDER_ATTACHMENT | U::TRANSIENT_ATTACHMENT),
+            &all,
+        );
+
+        // 見るのはテクスチャの用途で、view で絞った用途ではない。
+        let mut narrowed = TextureViewDescriptor::new();
+        narrowed.usage = Some(U::COPY_SRC);
+        passes(&d2(rgba, U::TEXTURE_BINDING | U::COPY_SRC), &narrowed);
+    }
+
+    #[test]
+    fn ranges_at_the_u32_limit_are_copied_as_is() {
+        let mut source = texture(
+            TextureDimension::D2,
+            u32::MAX,
+            TextureFormat::Rgba8Unorm,
+            SAMPLED,
+        );
+        source.mip_level_count = u32::MAX;
+        for (base, count) in [(0, u32::MAX), (u32::MAX - 1, 1)] {
+            let mut desc = view_of(TextureViewDimension::D2Array);
+            desc.base_mip_level = base;
+            desc.mip_level_count = Some(count);
+            desc.base_array_layer = base;
+            desc.array_layer_count = Some(count);
+            assert_eq!(
+                plan(&source, vk::Format::R8G8B8A8_UNORM, &desc).unwrap(),
+                spec(
+                    vk::ImageViewType::TYPE_2D_ARRAY,
+                    (base, count),
+                    (base, count)
+                )
+            );
+        }
     }
 }
