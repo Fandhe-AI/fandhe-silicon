@@ -96,6 +96,20 @@ cargo test --locked --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-ge
 
 2 枚を描く試験は device が要るので `#[ignore]` 付きで、`make baseline-verify` では流れない。
 
+### 参照を使う側の試験
+
+| 確かめること | 置き場 |
+| ------------ | ------ |
+| Metal の背後実装で深度つきの組を描き、`depth.rgba` とバイト単位で一致する | `crates/contract/src/metal_scene_device_tests.rs` |
+
+device が要る試験は `#[ignore]` 付き。描画の照合は、同じ Mac で同じ版のソースから、先に参照を作ってから流す。参照の場所は環境変数 `FANDHE_SILICON_SCENE_REFERENCE_DIR` で渡し、無い・読めない・大きさが違う・入力のバイト列が違うときは失敗する。
+
+```bash
+mkdir <新しいディレクトリ>
+cargo run --locked --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm --bin scene-reference -- <新しいディレクトリ>
+FANDHE_SILICON_SCENE_REFERENCE_DIR=<新しいディレクトリの絶対パス> cargo test --locked -p fandhe-silicon-contract --features backend-metal,graphics,test-support,native-blocking-wait --lib metal_scene_device_tests -- --ignored
+```
+
 ## 関連
 
 [workspace-boundary](workspace-boundary.md)・[wgpu-baseline-record](wgpu-baseline-record.md)・[measurement-record](measurement-record.md)・[poc-carry-over](../.claude/rules/poc-carry-over.md)・[dependency-policy](../.claude/rules/dependency-policy.md)
