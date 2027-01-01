@@ -238,6 +238,8 @@ device の `Drop` は、stream の同期を確かめた後に、外していな�
 | `crates/contract/src/backend_cuda/pipeline_table.rs` の `mod id_tests` | 識別子の払い出しと、鍵の違う記録の断り（feature が無いビルドでも流れる） |
 | 同 `mod tests` | 偽のモジュールで、投入の終わり方ごとに残る物、記録の照らし直し、読み手の写しがある間は落とさないこと、`unload_idle` の呼ぶ順と、ロスト・context を結べない時に落とさないこと |
 | `crates/contract/src/backend_cuda/pipeline_replace.rs` の `mod tests` | `artifact_state` の答え、`check_replaceable` の 2 つの値、記録先の控え |
+| `crates/contract/src/backend_cuda/pipeline_replace_device_tests.rs` | CUDA C・PTX・WGSL の間の差し替えの後の出力、差し替えをまたいだ記録の出力、門で止めた投入・3 世代・捨てた記録先の数とモジュールを外す時、引き継いだ共有メモリの宣言（device が要るので `#[ignore]`。中身の出力がどの組でも違うことを見る 1 本だけは device が要らない） |
+| `crates/contract/src/backend_cuda/pipeline_replace_failure_device_tests.rs` | 断りの値と、その後の元の中身の出力、ヘッダの探索先、投入と待ちの失敗・ロストの後の数、失敗の記録と報告、別のスレッドの投入・情報の読みとの並行（device が要るので `#[ignore]`） |
 | `crates/contract/src/backend_cuda.rs` の `the_replace_key_answers_s2_for_every_capture_and_probe` | 鍵の答え |
 | `crates/contract/tests/backend_cuda_work_order_source.rs` | 付け替えと結び付けの位置、差し替えの照らす順と置いた後の返し、回収と差し替えの錠の順、記録と起動が同じ鍵で引くこと、`Drop` が回収を呼ばないこと（ソースの字句） |
 
