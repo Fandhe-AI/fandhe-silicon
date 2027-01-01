@@ -12,6 +12,7 @@
 //! `R64Uint`・`NV12`・`P010` の 3 鍵（TASK-1325 のポインタ）も同じ枠で照らし、値を出す。作成とは突き合わせない。
 //! 深度・ステンシル 5 鍵（TASK-1328 のポインタ）も同じ枠で照らし、`Depth32FloatStencil8` を除く 4 形式を用途 `RENDER_ATTACHMENT` の 2D テクスチャの作成と突き合わせる。
 //! `Profile::Graphics` は feature `graphics` を足したときだけ流す。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

@@ -1,6 +1,7 @@
 //! Vulkan の背後実装の能力の問合せを、実の device で確かめる試験（TASK-174 のポインタ）。
 //!
 //! どの試験も device に触るので `#[ignore]` を付け、`--ignored` を付けたときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

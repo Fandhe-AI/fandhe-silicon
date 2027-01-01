@@ -1,6 +1,7 @@
 //! Vulkan の `Profile::Graphics` の device で、模擬のロストの後の描画先の作成を公開の口から照らす試験（TASK-398 のポインタ）。
 //!
 //! Vulkan の device が要る。試験には `#[ignore]` を付けていて、`--ignored` を付けたときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

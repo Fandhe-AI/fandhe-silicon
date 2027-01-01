@@ -2,6 +2,7 @@
 //!
 //! 宣言の件数と次元数の誤りが、入力の種類・入口名・生成の門より先に返ることを、公開の口だけで確かめる。
 //! どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

@@ -2,6 +2,7 @@
 //!
 //! 模擬と決定表を呼ぶ口は `policy_mocks` のものをそのまま使う。
 //! device に触る試験は `#[ignore]` を付け、`--ignored` を付けたときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 mod policy_mocks;

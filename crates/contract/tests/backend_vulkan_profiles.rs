@@ -2,6 +2,7 @@
 //!
 //! 検査で弾かれる入力だけを呼ぶので、device には触らない。
 //! 末尾の `#[ignore]` の 2 本は device を作り、`--ignored` を付けたときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

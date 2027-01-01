@@ -1,6 +1,7 @@
 //! Vulkan の provider の `request` の検査の試験（TASK-159 のポインタ）。
 //!
 //! 検査は device を作る前に済むので、ここの試験は device に触らない。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

@@ -1,6 +1,7 @@
 //! Vulkan の device を実際に作り、診断・能力・メモリ操作・投入の口を呼ぶ試験（TASK-159 のポインタ）。
 //!
 //! Vulkan の device が要る。どの試験も `#[ignore]` を付けていて、`--ignored` を付けたときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

@@ -1,6 +1,7 @@
 //! Vulkan の `request` の初期化の失敗を差し込みで確かめる試験（TASK-159 のポインタ）。
 //!
 //! 差し込みの provider と、検査で弾かれる入力だけを呼ぶので、device には触らない。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::{

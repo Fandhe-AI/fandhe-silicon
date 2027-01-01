@@ -3,6 +3,7 @@
 //! 結合試験のビルドでは、Vulkan の生成の門が閉じているので、差し替えも断る。
 //!
 //! 公開の口だけで確かめる。どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(all(
     feature = "hot-reload",
     feature = "backend-vulkan",

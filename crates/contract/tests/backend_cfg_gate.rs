@@ -8,7 +8,13 @@ fn backend_metal_module_is_visible() {
     use fandhe_silicon_contract::backend_metal;
 }
 
-#[cfg(all(feature = "backend-vulkan", not(target_arch = "wasm32")))]
+#[cfg(all(
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    not(target_arch = "wasm32")
+))]
 #[test]
 fn backend_vulkan_module_is_visible() {
     #[allow(unused_imports)]

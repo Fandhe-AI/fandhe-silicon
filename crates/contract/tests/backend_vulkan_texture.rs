@@ -5,6 +5,7 @@
 //! どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
 //! 実効の版が 1.3 以上の device が前提で、1.3 未満では `textures()` が `None` になり試験は落ちる。
 //! `Profile::Graphics` の request には feature `graphics` が要るので、流すときは足す。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

@@ -1,6 +1,7 @@
 //! Vulkan の device で、束縛の組と 2 つの配置を作る口を照らす試験（TASK-152 のポインタ）。
 //!
 //! どの試験も device に触るので `#[ignore]` を付ける。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;
