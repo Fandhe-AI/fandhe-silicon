@@ -17,7 +17,7 @@ use fandhe_silicon_core::test_frame::{
 };
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
-    TextureView, validate_texture_capabilities, validate_texture_descriptor,
+    TextureView, TextureViewDescriptor, validate_texture_capabilities, validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
@@ -176,6 +176,14 @@ impl TextureOps for Dev {
 
     fn destroy_texture(&self, _texture: TextureHandle) {
         self.destroyed.set(self.destroyed.get() + 1);
+    }
+
+    fn create_view<'t>(
+        &self,
+        _texture: &'t TextureHandle,
+        _desc: &TextureViewDescriptor,
+    ) -> Result<TextureView<'t>, ContractError> {
+        Err(ContractError::InvalidArgument("unused".into()))
     }
 
     fn destroy_view(&self, _view: TextureView<'_>) {}

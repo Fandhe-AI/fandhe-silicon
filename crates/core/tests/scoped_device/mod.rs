@@ -85,7 +85,7 @@ use fandhe_silicon_core::render_target::RenderTargetHandle;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
-    TextureView,
+    TextureView, TextureViewDescriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
@@ -1656,6 +1656,15 @@ impl TextureOps for Counted {
         self.op("destroy_texture");
     }
 
+    fn create_view<'t>(
+        &self,
+        texture: &'t TextureHandle,
+        _: &TextureViewDescriptor,
+    ) -> Result<TextureView<'t>, ContractError> {
+        self.op("create_view");
+        self.result(TextureView::__backend_new(texture, 1, 64, 11))
+    }
+
     fn destroy_view<'t>(&self, _: TextureView<'t>) {
         self.op("destroy_view");
     }
@@ -2957,6 +2966,12 @@ pub fn port_failable() -> Vec<Failable> {
             d.textures()
                 .unwrap()
                 .create_texture(&texture_desc())
+                .map(drop)
+        }),
+        ("create_view", |d| {
+            d.textures()
+                .unwrap()
+                .create_view(&texture(), &TextureViewDescriptor::new())
                 .map(drop)
         }),
         ("create_sampler", |d| {

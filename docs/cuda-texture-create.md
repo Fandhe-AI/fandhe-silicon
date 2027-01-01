@@ -61,7 +61,7 @@ texture object・surface object は作らない。作成時に内容は埋めな
 
 - `destroy_texture` はこの device の表のテクスチャだけを外して破棄する。別の device の handle・表に無い handle は何もしない。ロストの後も呼べる
 - device の破棄は、stream の同期を確かめた後に、表に残る配列を破棄する。同期を確かめられなければ破棄せずに手放す
-- `destroy_view` は何もしない。`create_sampler` は `Unsupported { op: "create_sampler", backend: Cuda }`。`graphics()` は `None`
+- `destroy_view` は何もしない。`create_view` は `Unsupported { op: "create_view", backend: Cuda }`。`create_sampler` は `Unsupported { op: "create_sampler", backend: Cuda }`。`graphics()` は `None`
 
 ## device の要る試験（2/3）
 
@@ -72,7 +72,7 @@ texture object・surface object は作らない。作成時に内容は埋めな
 | `compute_only_device_has_textures_and_answers_the_create_texture_key` | `textures()` が `Some`、作成の鍵が S2（理由・根拠なし）、サンプラーの鍵が表に行が無いときの値。`graphics()` が `None` であることの照らしは feature `graphics` を足したビルドでだけ入る |
 | `creation_after_a_simulated_loss_is_device_lost` | 模擬のロストの後の作成が `DeviceLost`（世代は device の値）、ロストの前の handle の問い合わせは記述子のまま、ロストの後も破棄できる |
 | `the_thirty_formats_create_a_2d_texture_and_answer_the_queries` | 30 形式のそれぞれで 2 次元のテクスチャを作れて、9 つの問い合わせが記述子と等しい |
-| `queries_return_the_creation_values_for_each_dimension` | 1 次元・層ありの 2 次元・3 次元・`STORAGE_BINDING` つきの作成で 9 つの問い合わせが記述子と等しく、識別子が 1 から続き、device の識別子と世代がバッファと等しい |
+| `queries_return_the_creation_values_for_each_dimension` | 1 次元・層ありの 2 次元・3 次元・`STORAGE_BINDING` つきの作成で 9 つの問い合わせが記述子と等しく、識別子が 1 から続き、device の識別子と世代がバッファと等しい。`create_view` は `Unsupported` |
 | `shapes_that_are_not_created_are_rejected_without_using_an_identifier` | 作らない 8 形式・描画先の用途・mip 2・サンプル 4 は `Unsupported`、拒んだ作成で識別子が飛ばない |
 
 件数だけを確かめるコマンド（`5 ignored` で通る）:

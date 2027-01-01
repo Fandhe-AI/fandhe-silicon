@@ -190,6 +190,7 @@ pub enum TextureFormatCreateViolation {
 /// use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 /// use fandhe_silicon_core::texture::{
 ///     validate_texture_capabilities, TextureDescriptor, TextureHandle, TextureOps, TextureView,
+///     TextureViewDescriptor,
 /// };
 /// use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_ROWS;
 /// use fandhe_silicon_core::texture_format_query_check::{
@@ -234,6 +235,13 @@ pub enum TextureFormatCreateViolation {
 ///         Ok(TextureHandle::__backend_new(1, 1, 1, desc))
 ///     }
 ///     fn destroy_texture(&self, _: TextureHandle) {}
+///     fn create_view<'t>(
+///         &self,
+///         _: &'t TextureHandle,
+///         _: &TextureViewDescriptor,
+///     ) -> Result<TextureView<'t>, ContractError> {
+///         Err(ContractError::InvalidArgument("unused".into()))
+///     }
 ///     fn destroy_view(&self, _: TextureView<'_>) {}
 ///     fn create_sampler(
 ///         &self,

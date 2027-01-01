@@ -473,6 +473,10 @@ name = "texture_destroy"
 required-features = ["test-support"]
 
 [[test]]
+name = "texture_create_view"
+required-features = ["test-support"]
+
+[[test]]
 name = "stub_device_samplers"
 required-features = ["test-support"]
 

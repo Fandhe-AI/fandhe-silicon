@@ -98,7 +98,11 @@ use crate::query_set::{
 use crate::render_target::{RenderTargetHandle, check_render_target_device};
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
 use crate::shader_runtime_checks::__backend_check_wgsl_options;
-use crate::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+use crate::texture::{
+    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
+    TextureView, TextureViewDescriptor, resolve_texture_view,
+};
+use crate::texture_format::TextureFormat;
 use crate::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
 
 /// 作って破棄していない組の識別子から種類と個数への表。問合せの組の口と描画の口が共有する。
@@ -1464,12 +1468,53 @@ impl BindingOps for StubBindings {
     }
 }
 
+/// テクスチャを作ったときの記述子の値。view の検査の正で、`label` は持たない。
+struct StubTextureRecord {
+    dimension: TextureDimension,
+    size: TextureExtent,
+    mip_level_count: u32,
+    sample_count: u32,
+    format: TextureFormat,
+    usage: TextureUsage,
+    view_formats: Vec<TextureFormat>,
+}
+
+impl StubTextureRecord {
+    fn new(desc: &TextureDescriptor<'_>) -> Self {
+        Self {
+            dimension: desc.dimension,
+            size: desc.size,
+            mip_level_count: desc.mip_level_count,
+            sample_count: desc.sample_count,
+            format: desc.format,
+            usage: desc.usage,
+            view_formats: desc.view_formats.to_vec(),
+        }
+    }
+
+    fn descriptor(&self) -> TextureDescriptor<'_> {
+        TextureDescriptor {
+            label: None,
+            dimension: self.dimension,
+            size: self.size,
+            mip_level_count: self.mip_level_count,
+            sample_count: self.sample_count,
+            format: self.format,
+            usage: self.usage,
+            view_formats: &self.view_formats,
+        }
+    }
+}
+
 /// テクスチャの handle を払い出す `TextureOps`。`StubDevice` が持つ。
 ///
 /// 記述子は検査せず、handle の device の識別子と世代は device の `generation()` と同じ値で、
 /// 通し番号は device ごとに 1 から増える。尽きたら `BackendFailure { op: "create_texture", .. }` を返す（panic しない）。
 /// 作ったテクスチャを表に持ち、`destroy_texture` で表から除く。別 device の handle・作っていない handle の破棄と
 /// `destroy_view` は何もしない。破棄した識別子は再び払い出さない。
+/// `create_view` は別の device の handle を `DeviceMismatch`、世代違いと表に無い handle を `InvalidArgument` とし、
+/// 作成時の記録に `resolve_texture_view` を当てる。view の番号は 1 から増え、尽きたら
+/// `BackendFailure { op: "create_view", .. }` を返す。
 /// `create_sampler` も記述子を検査せず、handle の device の識別子と世代は `generation()` と同じ値で、
 /// 通し番号はテクスチャとは別に device ごとに 1 から増える。尽きたら `BackendFailure { op: "create_sampler", .. }` を返す（panic しない）。
 struct StubTextures {
@@ -1478,8 +1523,10 @@ struct StubTextures {
     next_texture: AtomicU64,
     /// サンプラーの通し番号の源（テクスチャとは別）。
     next_sampler: AtomicU64,
-    /// 作って破棄していないテクスチャの識別子。
-    live: Mutex<HashSet<u64>>,
+    /// view の通し番号の源（テクスチャ・サンプラーとは別）。
+    next_view: AtomicU64,
+    /// 作って破棄していないテクスチャの識別子と、作成時の記録。
+    live: Mutex<HashMap<u64, StubTextureRecord>>,
 }
 
 impl StubTextures {
@@ -1489,7 +1536,8 @@ impl StubTextures {
             id,
             next_texture: AtomicU64::new(1),
             next_sampler: AtomicU64::new(1),
-            live: Mutex::new(HashSet::new()),
+            next_view: AtomicU64::new(1),
+            live: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -1512,7 +1560,7 @@ impl TextureOps for StubTextures {
                 Ordering::Relaxed,
             ) {
                 Ok(_) => {
-                    lock(&self.live).insert(current);
+                    lock(&self.live).insert(current, StubTextureRecord::new(desc));
                     return Ok(TextureHandle::__backend_new(
                         self.id, current, self.id, desc,
                     ));
@@ -1526,6 +1574,39 @@ impl TextureOps for StubTextures {
         if texture.__backend_device_id() == self.id && texture.__backend_generation() == self.id {
             lock(&self.live).remove(&texture.__backend_id());
         }
+    }
+
+    fn create_view<'t>(
+        &self,
+        texture: &'t TextureHandle,
+        desc: &TextureViewDescriptor,
+    ) -> Result<TextureView<'t>, ContractError> {
+        if texture.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        {
+            let live = lock(&self.live);
+            let record = live
+                .get(&texture.__backend_id())
+                .filter(|_| texture.__backend_generation() == self.id)
+                .ok_or_else(|| {
+                    ContractError::InvalidArgument("texture handle is not live".to_string())
+                })?;
+            resolve_texture_view(&record.descriptor(), desc, &StubCaps)?;
+        }
+        let view_id = self
+            .next_view
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| ContractError::BackendFailure {
+                op: "create_view",
+                backend: self.backend,
+                detail: "texture view id space is exhausted".to_string(),
+            })?;
+        Ok(TextureView::__backend_new(
+            texture, self.id, view_id, self.id,
+        ))
     }
 
     fn destroy_view<'t>(&self, view: TextureView<'t>) {
@@ -3203,9 +3284,9 @@ mod tests {
         let textures = StubTextures::new(BackendKind::Vulkan, 5);
         let h = textures.create_texture(&texture_desc()).expect("texture");
         let id = h.__backend_id();
-        assert!(lock(&textures.live).contains(&id));
+        assert!(lock(&textures.live).contains_key(&id));
         textures.destroy_texture(h);
-        assert!(!lock(&textures.live).contains(&id));
+        assert!(!lock(&textures.live).contains_key(&id));
     }
 
     // TEX-19
@@ -3216,7 +3297,7 @@ mod tests {
         let h = textures.create_texture(&desc).expect("texture");
         let id = h.__backend_id();
         textures.destroy_texture(TextureHandle::__backend_new(9, id, 9, &desc));
-        assert!(lock(&textures.live).contains(&id));
+        assert!(lock(&textures.live).contains_key(&id));
     }
 
     // TEX-19
@@ -3227,7 +3308,7 @@ mod tests {
         let h = textures.create_texture(&desc).expect("texture");
         let id = h.__backend_id();
         textures.destroy_texture(TextureHandle::__backend_new(5, id, 9, &desc));
-        assert!(lock(&textures.live).contains(&id));
+        assert!(lock(&textures.live).contains_key(&id));
     }
 
     // TEX-19
@@ -3238,7 +3319,7 @@ mod tests {
         let h = textures.create_texture(&desc).expect("texture");
         let id = h.__backend_id();
         textures.destroy_texture(TextureHandle::__backend_new(9, id, 5, &desc));
-        assert!(lock(&textures.live).contains(&id));
+        assert!(lock(&textures.live).contains_key(&id));
     }
 
     // TEX-19
@@ -3251,7 +3332,7 @@ mod tests {
         textures.destroy_texture(TextureHandle::__backend_new(5, id + 100, 5, &desc));
         let live = lock(&textures.live);
         assert_eq!(live.len(), 1);
-        assert!(live.contains(&id));
+        assert!(live.contains_key(&id));
     }
 
     // TEX-19
@@ -3261,7 +3342,7 @@ mod tests {
         let h = textures.create_texture(&texture_desc()).expect("texture");
         let view = TextureView::__backend_new(&h, 5, 1, 5);
         textures.destroy_view(view);
-        assert!(lock(&textures.live).contains(&h.__backend_id()));
+        assert!(lock(&textures.live).contains_key(&h.__backend_id()));
     }
 
     // TEX-19
@@ -3274,6 +3355,40 @@ mod tests {
         textures.destroy_texture(first);
         let second = textures.create_texture(&desc).expect("texture");
         assert_ne!(second.__backend_id(), first_id);
+    }
+
+    // TASK-372: view の番号は 1 からで、テクスチャ・サンプラーとは別の源。
+    #[test]
+    fn view_numbering_is_separate_from_textures_and_samplers() {
+        let textures = StubTextures::new(BackendKind::Vulkan, 5);
+        let desc = texture_desc();
+        textures.create_texture(&desc).expect("texture");
+        textures
+            .create_sampler(&SamplerDescriptor::default())
+            .expect("sampler");
+        let h = textures.create_texture(&desc).expect("texture");
+        let view = textures
+            .create_view(&h, &TextureViewDescriptor::new())
+            .expect("view");
+        assert_eq!(view.__backend_id(), 1);
+    }
+
+    // TASK-372
+    #[test]
+    fn create_view_reports_exhausted_id_space() {
+        let textures = StubTextures::new(BackendKind::Vulkan, 5);
+        textures.next_view.store(u64::MAX - 1, Ordering::Relaxed);
+        let h = textures.create_texture(&texture_desc()).expect("texture");
+        let desc = TextureViewDescriptor::new();
+        let view = textures.create_view(&h, &desc).expect("view");
+        assert_eq!(view.__backend_id(), u64::MAX - 1);
+        assert!(matches!(
+            textures.create_view(&h, &desc),
+            Err(ContractError::BackendFailure {
+                op: "create_view",
+                ..
+            })
+        ));
     }
 
     // DEV-154: 通し番号は 1 から増え、device の識別子と世代は generation() と同じ値。

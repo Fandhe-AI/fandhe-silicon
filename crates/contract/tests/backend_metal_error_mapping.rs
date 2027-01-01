@@ -20,6 +20,11 @@ use fandhe_silicon_core::graphics::DepthFormat;
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::sampler::SamplerDescriptor;
 use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
+use fandhe_silicon_core::texture::{
+    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureUsage,
+    TextureViewDescriptor,
+};
+use fandhe_silicon_core::texture_format::TextureFormat;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -278,7 +283,7 @@ fn unsupported_languages_are_rejected_by_every_pipeline_entry_through_the_public
 }
 
 // ERR-13
-/// compute の `WgslWithOptions` と、描画の `Wgsl` と、提供しない操作（`create_sampler`・空でない `wait` の投入）が、操作の名前つきの `Unsupported` を返し、番号を消費しない。
+/// compute の `WgslWithOptions` と、描画の `Wgsl` と、提供しない操作（`create_view`・`create_sampler`・空でない `wait` の投入）が、操作の名前つきの `Unsupported` を返し、番号を消費しない。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_with_their_names() {
@@ -333,6 +338,26 @@ fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_
             unsupported("create_render_pipeline_with_depth")
         );
 
+        let size = TextureExtent {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        };
+        let texture_desc = TextureDescriptor::new(
+            TextureDimension::D2,
+            size,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        let texture = TextureHandle::__backend_new(1, 1, 1, &texture_desc);
+        let view = device
+            .textures()
+            .expect("texture ops")
+            .create_view(&texture, &TextureViewDescriptor::new())
+            .err();
+        assert_eq!(view, unsupported("create_view"));
+        errors.extend(view);
+
         let sampler = device
             .textures()
             .expect("texture ops")
@@ -360,7 +385,7 @@ fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_
         assert_eq!(many, unsupported("submit_many(wait)"));
         errors.extend(many);
 
-        assert_eq!(errors.len(), 4);
+        assert_eq!(errors.len(), 5);
         for error in &errors {
             assert_eq!(error.failure_class(), FailureClass::Capability);
         }
