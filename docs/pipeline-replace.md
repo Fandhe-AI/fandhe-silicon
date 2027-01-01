@@ -11,7 +11,7 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 | 鍵 `cap:PIPELINE_REPLACE` | `crates/core/src/pipeline_replace_key.rs` |
 | 成果物の台帳 `PipelineArtifactLedger` と番号 `ArtifactNumber` | `crates/core/src/execution/pipeline_artifacts.rs` |
 | Metal の差し替え | `crates/contract/src/backend_metal/imp/pipeline_replace.rs` |
-| Metal の、成果物の参照の数え | `crates/contract/src/backend_metal/pipeline_artifacts.rs` |
+| 記録と投入が使う成果物の数え（下位の API の型を持たない部品。使うのは Metal） | `crates/contract/src/pipeline_artifacts.rs` |
 | Vulkan・CUDA の断り | `crates/contract/src/no_pipeline_replace.rs` |
 | 試験用の代役の device | `crates/core/tests/pipeline_replace/device.rs` |
 
@@ -46,6 +46,7 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 - 宣言を照らすのは `replace_pipeline_checked` だけ。作った口は見ない
 - コンパイルの間は、パイプラインの表の錠を持たない
 - 投入は、`record_dispatch` が覚えた番号で台帳から中身を引く
+- 台帳に渡す投入の番号は、部品の `hand_over` が振る。`issued` が通し番号と結び、回収はその通し番号の状態を尋ねる
 - 回収は `release_artifacts`。`release_finished` の最後と、差し替えが表を書き換えた後に呼ぶ
 - `finish` を呼ぶのは、状態が `Complete` の投入だけ。ほかの値で終わった投入の中身は、`MetalDevice` の `Drop` まで数に入る
 - `close` を呼ぶのは、投入せずに落ちた記録先と、投入の口が取り出した記録先。次の回収で呼ぶ
@@ -124,7 +125,7 @@ feature `hot-reload`（テスト・診断専用。既定は無効）のビルド
 | `crates/core/tests/scoped_device_forward.rs`・`scoped_device_strict.rs`・`device_trace_ops.rs`・`validation_layer_forward.rs` | 包む型の動き |
 | `crates/contract/tests/pipeline_replace_without_support.rs` | Vulkan・CUDA の、公開の口から見た断り（device が要るので `#[ignore]`） |
 | `crates/contract/tests/backend_metal_pipeline_replace.rs` | Metal の、公開の口から見た作成と差し替え（投入はしない。device が要るので `#[ignore]`） |
-| `crates/contract/src/backend_metal/pipeline_artifacts.rs` の単体試験 | 記録・付け替え・回収・破棄と、完了と確かめた投入の分だけが外れること |
+| `crates/contract/src/pipeline_artifacts.rs` の単体試験 | 記録・付け替え・回収と、完了と確かめた投入の分だけが外れること。通し番号と結んでいない投入の分が残ること、番号を使い回さないこと、番号が尽きた後の `Err`、渡した成果物の全部が 1 回ずつ返ること |
 | `crates/contract/src/backend_metal.rs` の `the_same_pipeline_is_set_again_for_another_artifact` | 番号の違う記録が続いたときの、パイプラインを設定する位置 |
 | 同 `only_a_completed_submission_lets_go_of_its_artifacts` | `Submissions` が `RuntimeError` と答えた 2 件の後の数 |
 | 同 `an_encoder_that_is_not_submitted_is_handed_to_the_next_collection_once` | `close` と番人が控えた識別子 |

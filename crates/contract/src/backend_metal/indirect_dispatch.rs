@@ -149,7 +149,7 @@ mod tests {
         DispatchRecord {
             pipeline: 1,
             #[cfg(feature = "hot-reload")]
-            artifact: super::super::pipeline_artifacts::artifact_numbers::<1>()[0],
+            artifact: crate::pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: vec![RecordedBinding {
                 slot: 0,
                 buffer_id: bound,

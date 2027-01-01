@@ -281,11 +281,6 @@ mod validation_cost;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod render_descriptor;
 
-// 記録と投入が使う成果物の数え（TASK-1772 のポインタ）。
-#[cfg(feature = "hot-reload")]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-mod pipeline_artifacts;
-
 use self::indirect_dispatch::DispatchGrid;
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
@@ -3421,7 +3416,7 @@ struct OpenEncoders {
     owners: Mutex<IdMap<multi_queue::QueueId>>,
     /// もう投入されない記録先の控え。`MetalDevice::release_artifacts` が取り出す。錠は葉。
     #[cfg(feature = "hot-reload")]
-    closed: pipeline_artifacts::ClosedEncoders,
+    closed: crate::pipeline_artifacts::ClosedEncoders,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -3432,7 +3427,7 @@ impl OpenEncoders {
             labels: Mutex::new(IdMap::default()),
             owners: Mutex::new(IdMap::default()),
             #[cfg(feature = "hot-reload")]
-            closed: pipeline_artifacts::ClosedEncoders::new(),
+            closed: crate::pipeline_artifacts::ClosedEncoders::new(),
         }
     }
 
@@ -20305,7 +20300,7 @@ mod resolve_record_tests {
         DispatchRecord {
             pipeline: 1,
             #[cfg(feature = "hot-reload")]
-            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
+            artifact: crate::pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: vec![RecordedBinding {
                 slot: 0,
                 buffer_id: id,
@@ -21000,7 +20995,7 @@ mod timestamp_record_tests {
         DispatchRecord {
             pipeline: 1,
             #[cfg(feature = "hot-reload")]
-            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
+            artifact: crate::pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: vec![RecordedBinding {
                 slot: 0,
                 buffer_id,
@@ -26292,7 +26287,7 @@ mod imp {
         validated: HashSet<u64>,
         /// 成果物と、それを使う記録先・投入（TASK-1772 のポインタ）。項目は `map`・`entry_names`・`origins` と一緒に増える。
         #[cfg(feature = "hot-reload")]
-        artifacts: super::pipeline_artifacts::ArtifactUses<PipelineArtifact>,
+        artifacts: crate::pipeline_artifacts::ArtifactUses<PipelineArtifact>,
         /// 識別子から描画のパイプラインへの表（TASK-842 のポインタ）。`map` とは別なので、描画の handle を
         /// dispatch に渡すと `map` に無い handle として拒まれる。破棄の口も上限も無いのは `map` と同じ。
         #[cfg(feature = "graphics")]
@@ -28946,9 +28941,13 @@ mod imp {
                 .collect()
             };
             // Metal で命令を背後実装へ渡すのは下の `commit` で、上の encode はまだ渡していない。ここまでの失敗は `commit` していないので、記録先は `close` でよい。
-            // 台帳の `submit`。この行から `commit` までに `?` と `return` を置かない（ソースの字句の試験が照らす）。
+            // 台帳の `submit`。付け替えた後は `commit` までに `?` と `return` を置かない（ソースの字句の試験が照らす）。
+            // 失敗するのは番号が尽きたときだけで、そのときは付け替えも確定もしていない。通し番号は投入ごとに必ず進むので、先に尽きるのは上の `next`。
             #[cfg(feature = "hot-reload")]
-            pipelines.artifacts.hand_over(encoders, sequence);
+            {
+                let number = pipelines.artifacts.hand_over(BACKEND, encoders)?;
+                pipelines.artifacts.issued(number, sequence);
+            }
             #[cfg(not(feature = "hot-reload"))]
             let _ = encoders;
             subs.next_sequence = next;
@@ -29107,7 +29106,7 @@ mod imp {
                     #[cfg(all(feature = "shader-validation", not(feature = "hot-reload")))]
                     validated: HashSet::new(),
                     #[cfg(feature = "hot-reload")]
-                    artifacts: super::pipeline_artifacts::ArtifactUses::new(),
+                    artifacts: crate::pipeline_artifacts::ArtifactUses::new(),
                     #[cfg(feature = "graphics")]
                     render: HashMap::new(),
                 }),
@@ -29679,7 +29678,7 @@ mod imp {
             self.release_artifacts(&mut self.lock_pipelines());
         }
 
-        /// `ArtifactUses` の `settle` と `release` を続けて呼ぶ。
+        /// `ArtifactUses` の `settle` と `take_released` を続けて呼び、返った成果物を破棄する。
         ///
         /// 錠の順は、パイプラインの表（呼ぶ側が持つ）、投入済みの表。後の錠は `settle` の間だけ持つ。
         #[cfg(feature = "hot-reload")]
@@ -29691,7 +29690,7 @@ mod imp {
                     subs.state_ex_of(sequence, |group| self.group_state_settled(group))
                 });
             }
-            pipelines.artifacts.release();
+            drop(pipelines.artifacts.take_released());
         }
 
         /// device が統合メモリか。能力の捕捉に失敗したときは `None`。
@@ -29954,11 +29953,13 @@ mod imp {
                     .get_mut()
                     .unwrap_or_else(|e| e.into_inner());
                 let all_finished = subs.pending.values().flatten().all(dep_finished);
-                self.pipelines
+                let artifacts = self
+                    .pipelines
                     .get_mut()
                     .unwrap_or_else(|e| e.into_inner())
                     .artifacts
                     .release_all(all_finished);
+                drop(artifacts);
             }
             // 投入が全部終わった後に、届いているシェーダーのログを渡す。以後に届くログは利用者へ渡さない。
             if let Some(log) = &self.shader_log
@@ -31245,7 +31246,7 @@ mod imp {
             self.open.check_queue(ids[0], target.id)?;
             let records = self.open.claim(&ids)?;
             #[cfg(feature = "hot-reload")]
-            let _claimed = super::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed, &ids);
+            let _claimed = crate::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed, &ids);
             commands.__backend_disarm_closer();
             let label = self.open.take_label(&ids);
             self.commit_records(
@@ -36203,7 +36204,7 @@ mod imp {
             }
             let records = self.open.claim(&ids)?;
             #[cfg(feature = "hot-reload")]
-            let _claimed = super::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed, &ids);
+            let _claimed = crate::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed, &ids);
             for command in &mut commands {
                 command.__backend_disarm_closer();
             }
@@ -59647,7 +59648,7 @@ mod precheck_tests {
         DispatchRecord {
             pipeline,
             #[cfg(feature = "hot-reload")]
-            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
+            artifact: crate::pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: Vec::new(),
             constants: Vec::new(),
             grid: DispatchGrid::Direct([1, 1, 1]),
@@ -60051,7 +60052,7 @@ mod precheck_tests {
         open.claim(&ids).expect("claim");
         // 取り出した後の記録先の破棄は、表に無いので控えない。
         open.close(3);
-        let claimed = pipeline_artifacts::ClaimedEncoders::new(&open.closed, &ids);
+        let claimed = crate::pipeline_artifacts::ClaimedEncoders::new(&open.closed, &ids);
         assert_eq!(open.closed.take(), [0; 0]);
         drop(claimed);
         open.close(4);
@@ -60131,7 +60132,7 @@ mod precheck_tests {
     #[cfg(feature = "hot-reload")]
     #[test]
     fn the_same_pipeline_is_set_again_for_another_artifact() {
-        let [old, new] = pipeline_artifacts::artifact_numbers();
+        let [old, new] = crate::pipeline_artifacts::artifact_numbers();
         let record = |artifact| DispatchRecord {
             artifact,
             ..record_of(1)
@@ -62237,7 +62238,7 @@ mod copy_clear_check_tests {
         DispatchRecord {
             pipeline,
             #[cfg(feature = "hot-reload")]
-            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
+            artifact: crate::pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: Vec::new(),
             constants: Vec::new(),
             grid: DispatchGrid::Direct([1, 1, 1]),
@@ -62362,7 +62363,7 @@ mod copy_clear_check_tests {
         let bound = |ids: &[u64]| DispatchRecord {
             pipeline: 1,
             #[cfg(feature = "hot-reload")]
-            artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
+            artifact: crate::pipeline_artifacts::artifact_numbers::<1>()[0],
             bindings: ids
                 .iter()
                 .zip(0..)
@@ -66793,7 +66794,7 @@ mod wgsl_input_tests {
             DispatchRecord {
                 pipeline: 1,
                 #[cfg(feature = "hot-reload")]
-                artifact: pipeline_artifacts::artifact_numbers::<1>()[0],
+                artifact: crate::pipeline_artifacts::artifact_numbers::<1>()[0],
                 bindings,
                 constants,
                 grid: DispatchGrid::Direct([1, 1, 1]),
@@ -67755,7 +67756,7 @@ mod added_queue_order_tests {
     #[test]
     fn only_a_completed_submission_lets_go_of_its_artifacts() {
         let mut chain = Chain::new();
-        let mut uses = super::pipeline_artifacts::ArtifactUses::new();
+        let mut uses = crate::pipeline_artifacts::ArtifactUses::new();
         let done = std::rc::Rc::new(());
         let count = |done: &std::rc::Rc<()>| std::rc::Rc::strong_count(done) - 1;
         // 順に、完了する投入、解決に失敗する投入、それに連なる投入、走り続ける投入。
@@ -67767,13 +67768,16 @@ mod added_queue_order_tests {
             assert!(uses.insert(sequence, done.clone()).is_ok());
             assert!(uses.record(sequence, sequence).is_some());
             assert!(uses.replace(sequence, done.clone()).is_ok());
-            uses.hand_over(&[sequence], sequence);
+            let number = uses
+                .hand_over(super::BackendKind::Metal, &[sequence])
+                .expect("a number");
+            uses.issued(number, sequence);
         }
-        let collect = |uses: &mut super::pipeline_artifacts::ArtifactUses<_>, chain: &Chain| {
+        let collect = |uses: &mut crate::pipeline_artifacts::ArtifactUses<_>, chain: &Chain| {
             uses.settle([], |sequence| {
                 chain.table.state_ex_of(sequence, chain.classify())
             });
-            uses.release();
+            drop(uses.take_released());
         };
         collect(&mut uses, &chain);
         assert_eq!((count(&done), uses.pending()), (8, 4));
@@ -67990,7 +67994,10 @@ mod added_queue_order_tests {
             "#[cfg(feature=\"hot-reload\")]letmutpipelines=self.lock_pipelines();{",
         );
         let submissions = at(&inner, "letmutsubs=self.lock_submissions();");
-        let taken = at(&inner, "pipelines.artifacts.hand_over(encoders,sequence);");
+        // `?` の `Err` は付け替える前の物なので、区間は文の終わりから数える。
+        let handed = "{letnumber=pipelines.artifacts.hand_over(BACKEND,encoders)?;";
+        let taken = at(&inner, handed) + handed.len();
+        assert!(inner[taken..].starts_with("pipelines.artifacts.issued(number,sequence);}"));
         let committed = at(&inner, "self.commit_or_hold(&buffer);");
         assert!(locked < submissions && submissions < taken && taken < committed);
         let after = &inner[taken..committed];
@@ -68012,7 +68019,7 @@ mod added_queue_order_tests {
     fn a_collection_settles_under_both_locks_and_releases_under_one() {
         let collect = body("fn release_artifacts(");
         let settled = at(&collect, "{letsubs=self.lock_submissions();");
-        let released = at(&collect, "});}pipelines.artifacts.release();");
+        let released = at(&collect, "});}drop(pipelines.artifacts.take_released());");
         assert!(at(&collect, "self.open.closed.take();") < settled && settled < released);
         assert!(at(&collect, "subs.state_ex_of(sequence,") > settled);
         at(
@@ -68023,7 +68030,7 @@ mod added_queue_order_tests {
             let text = body(head);
             let claimed = at(
                 &text,
-                "let_claimed=super::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed,&ids);",
+                "let_claimed=crate::pipeline_artifacts::ClaimedEncoders::new(&self.open.closed,&ids);",
             );
             assert!(at(&text, "self.open.claim(&ids)?;") < claimed);
             assert!(claimed < at(&text, "self.commit_records("));
@@ -68052,6 +68059,7 @@ mod added_queue_order_tests {
         );
         let emptied = at(&text, ".artifacts.release_all(all_finished);");
         assert!(waited < judged && judged < emptied);
+        assert!(text[emptied..].contains("drop(artifacts);"));
     }
 
     /// `imp/pipeline_replace.rs` の 3 つの関数の字句。錠の区間、照らしと作成の順、表に書く順を照らす。

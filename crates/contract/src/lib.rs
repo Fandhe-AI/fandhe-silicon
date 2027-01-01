@@ -271,6 +271,11 @@ mod no_pipeline_cache;
 ))]
 mod no_pipeline_shader_validation;
 
+// 記録と投入が使うパイプラインの成果物の数え（TASK-1772・TASK-1773 のポインタ）。使うのは `backend_metal`。
+#[cfg(all(feature = "hot-reload", feature = "backend-metal"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod pipeline_artifacts;
+
 // パイプラインの中身の差し替えの断り（TASK-1771 のポインタ）。
 #[cfg(all(
     feature = "hot-reload",
