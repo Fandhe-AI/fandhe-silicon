@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 入力の検査 | `crates/contract/src/backend_vulkan/graphics.rs` の `plan_targets`・`check_target_limits` | 同ファイル |
 | 作成の 2 つの口 | 同ファイルの `impl GraphicsOps for VulkanDevice`（作る形・表・破棄は [vulkan-offscreen-target](vulkan-offscreen-target.md)） | 同ファイル |
-| device の要る試験 | `crates/contract/tests/backend_vulkan_offscreen_checks.rs`（`#![cfg(not(target_arch = "wasm32"))]`。feature は `backend-vulkan`・`graphics`） | 下の「確かめ方」 |
+| device の要る試験 | `crates/contract/tests/backend_vulkan_offscreen_checks.rs`（`#![cfg(not(target_arch = "wasm32"))]`。feature は `backend-vulkan`・`graphics`）。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | 下の「確かめ方」 |
 
 ## 試験（1/4）
 

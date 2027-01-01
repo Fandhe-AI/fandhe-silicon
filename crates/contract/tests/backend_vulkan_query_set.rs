@@ -2,6 +2,7 @@
 //!
 //! どの試験も device に触るので `#[ignore]` を付ける。どの試験も本体を別のスレッドで流し、上限の時間で打ち切る。
 //! タイムスタンプを使えない device では、組の作成が `Unsupported` であることを照らして終える。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

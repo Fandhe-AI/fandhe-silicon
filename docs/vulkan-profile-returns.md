@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_vulkan.rs` の `check_request` と `vulkan_capability_of` | `crates/contract/src/backend_vulkan.rs` |
 | 試験 | `crates/contract/tests/backend_vulkan_profiles.rs`（device に触らない 1 本と、末尾の `#[ignore]` 付きの device の要る 2 本）と、`backend_vulkan.rs` の `mod tests` の `ids_outside_the_key_list_are_unlisted` | 下の「確かめ方」 |
-| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 関連 | device の取得は [vulkan-device-request.md](./vulkan-device-request.md)（TASK-159）、組み合わせの検査は [vulkan-request-no-fallback.md](./vulkan-request-no-fallback.md)（TASK-284）、能力の問合せは [vulkan-capability-query.md](./vulkan-capability-query.md)（TASK-174） | 各文書 |
 
 ## `CpuOnly` の拒否と一覧の外の機能 ID（1/3）

@@ -2,6 +2,7 @@
 //!
 //! 各背後実装の `request_call_count` で数を照らす。device に触らない入口だけを使う。
 //! 試験は 1 本で、Metal の数は macOS かつ feature `backend-metal` のビルドでだけ照らす。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_cuda::{self, CudaDeviceProvider, CudaDriverMissingProvider};

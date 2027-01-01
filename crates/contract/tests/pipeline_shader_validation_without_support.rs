@@ -5,7 +5,10 @@
     feature = "shader-validation",
     any(
         all(feature = "backend-metal", target_os = "macos"),
-        feature = "backend-vulkan",
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
         feature = "backend-cuda"
     ),
     not(target_arch = "wasm32")
@@ -60,7 +63,13 @@ fn default_is_the_plain_creation(compute: &dyn ComputeOps) {
 }
 
 /// 検証を持たない背後実装は、`Enabled` を入力を見る前に `Unsupported` にする。
-#[cfg(any(feature = "backend-vulkan", feature = "backend-cuda"))]
+#[cfg(any(
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    feature = "backend-cuda"
+))]
 fn only_the_enabled_validation_is_refused<P: DeviceProvider>(kind: BackendKind) {
     let device = new_device::<P>(kind);
     assert_eq!(
@@ -135,7 +144,10 @@ fn metal_answers_the_validation_as_its_key_says() {
     default_is_the_plain_creation(compute);
 }
 
-#[cfg(feature = "backend-vulkan")]
+#[cfg(all(
+    feature = "backend-vulkan",
+    any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+))]
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn vulkan_refuses_only_the_enabled_validation() {

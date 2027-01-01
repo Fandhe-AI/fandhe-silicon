@@ -6,7 +6,7 @@ SPIR-V のモジュールから storage buffer の宣言を取り出す検証用
 ## 置き場と有効になる条件
 
 - 実装: `crates/contract/src/backend_vulkan/spirv_operands.rs`。`crates/contract/src/backend_vulkan.rs` の `#[cfg(feature = "test-support")] pub mod spirv_operands;` で公開する
-- 有効になる条件: feature `backend-vulkan` と `test-support` の両方が有効で、wasm32 でないこと。`test-support` なしのビルドには入らない
+- 有効になる条件: feature `backend-vulkan` と `test-support` の両方が有効で、wasm32 でないこと（Apple の target では `backend-vulkan-portability` も要る。[vulkan-apple-build](vulkan-apple-build.md)）。`test-support` なしのビルドには入らない
 - 統合テスト: `crates/contract/tests/backend_vulkan_spirv_operands.rs`。`crates/contract/Cargo.toml` の `[[test]]` で `required-features = ["backend-vulkan", "test-support"]`
 - 統合テスト（binding ごとの関数）: `crates/contract/tests/backend_vulkan_spirv_bindings.rs`。同じ `required-features`
 - `unsafe`: 使わない（`#![forbid(unsafe_code)]`）。`crates/contract/tests/backend_vulkan_unsafe_count.rs` の期待値の表に個数 0 の行がある（[unsafe-policy](unsafe-policy.md)）

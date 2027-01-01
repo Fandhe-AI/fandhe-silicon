@@ -46,7 +46,7 @@ CUDA の `request` の失敗の後に、Vulkan の provider（macOS かつ `back
 | `cuda_request_failures_call_no_other_backend_provider`（`crates/contract/tests/backend_cuda_request_no_other_provider.rs`） | `CudaDriverMissingProvider`・`CudaDeviceProvider`・`VulkanDeviceProvider`（macOS かつ `backend-metal` では `MetalDeviceProvider`） | CUDA の provider に `Cuda`・`Vulkan` の要求（fail-fast の模擬 3 回と縮退の模擬 2 回）、続けて Vulkan・Metal の provider に `Cuda` の要求（検査で拒まれる） | CUDA・Vulkan の数が `[0, 0]` → `[5, 0]` → `[5, 1]`。macOS かつ `backend-metal` のビルドでは Metal の数が 0 → 0 → 1 |
 
 - `[[test]]` の `required-features`: `backend-cuda`・`backend-vulkan`・`fault-injection`（`crates/contract/Cargo.toml`）
-- cfg は `not(target_arch = "wasm32")`。Metal の数は macOS かつ `backend-metal` のビルドでだけ照らす
+- cfg は `not(target_arch = "wasm32")`（Apple の target では `backend-vulkan-portability` も要る。[vulkan-apple-build](vulkan-apple-build.md)）。Metal の数は macOS かつ `backend-metal` のビルドでだけ照らす
 - 数は値そのもので照らし、エラーの照合は値の種類だけ（`matches!`）
 
 確かめ方。

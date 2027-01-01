@@ -1,6 +1,7 @@
 //! Vulkan の device で、門で止めた投入に使ったバッファの解放の保留と、submit しない記録先の破棄を公開の口から照らす試験（TASK-334 のポインタ）。
 //!
 //! どの試験も device に触り、`#[ignore]` を付ける。どの試験も本体を別のスレッドで流し、上限の時間で打ち切る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(all(
     not(target_arch = "wasm32"),
     feature = "backend-vulkan",

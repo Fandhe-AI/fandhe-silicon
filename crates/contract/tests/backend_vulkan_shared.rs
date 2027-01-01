@@ -2,6 +2,7 @@
 //!
 //! どの試験も device に触るので `#[ignore]` を付け、`--ignored` を付けたときだけ走る。
 //! 読み戻しに `download_blocking` を使うので、feature `native-blocking-wait` を要る。描画の試験は feature `graphics`、門とロストの試験は feature `fault-injection` を付けたときだけ入る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::sync::mpsc;

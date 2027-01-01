@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 写しの値 | `crates/contract/src/backend_vulkan/texture.rs` の `VulkanCopyLocation`（`mip_level`・`base_array_layer`・`offset: vk::Offset3D`）。crate 内の可視性 | `grep -n 'struct VulkanCopyLocation' crates/contract/src/backend_vulkan/texture.rs` |
 | 写しの関数 | 同じファイルの `texture_copy_location(texture, mip_level, origin)`。`TextureHandle` の記述子の問い合わせだけで決まり、device・錠・表・Vulkan の関数に触れない | 同ファイル |
-| cfg | feature `backend-vulkan`、かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan`、かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 試験 | `backend_vulkan::texture::texture_copy_location_tests`。device に触らない | 下の「確かめ方」 |
 | unsafe の個数 | `crates/contract/tests/backend_vulkan_unsafe_count.rs` の期待の個数は変わらない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` |
 

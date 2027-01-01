@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_vulkan.rs` の 1 ファイル | `crates/contract/src/backend_vulkan.rs` |
 | 部品 | `capture_buffer_limits`・`select_memory_type`・`memory_type_for`・`buffer_usage_flags`・`allocation_failure`・`access_range`・`ReusePool`・`remove_issued`・`RawBuffer`・`destroy_raw_buffer` | `grep -n 'fn capture_buffer_limits\|fn select_memory_type\|fn memory_type_for\|fn buffer_usage_flags\|fn allocation_failure\|fn access_range\|struct ReusePool\|fn remove_issued\|struct RawBuffer\|fn destroy_raw_buffer' crates/contract/src/backend_vulkan.rs` |
-| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。`download_blocking` は feature `native-blocking-wait` の下 | `crates/contract/src/lib.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")`。`download_blocking` は feature `native-blocking-wait` の下。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs` |
 | 試験 | 同じファイルの `tests` module。device に触るのは `#[ignore = "requires a Vulkan device"]` 付きの試験だけで、通常の `cargo test` では流れない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan` |
 
 ## 確保の上限・確保・ゼロ化・再利用の一覧（1/3）

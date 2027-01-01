@@ -4,7 +4,13 @@
 //! 説明は `docs/launch-attributes.md`。
 #![cfg(any(
     all(feature = "backend-metal", target_os = "macos"),
-    all(feature = "backend-vulkan", not(target_arch = "wasm32"))
+    all(
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        ),
+        not(target_arch = "wasm32")
+    )
 ))]
 
 use fandhe_silicon_core::capability::BackendKind;
@@ -104,7 +110,13 @@ fn metal_refuses_attributes_and_the_declaration() {
     >(BackendKind::Metal);
 }
 
-#[cfg(all(feature = "backend-vulkan", not(target_arch = "wasm32")))]
+#[cfg(all(
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    not(target_arch = "wasm32")
+))]
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn vulkan_refuses_attributes_and_the_declaration() {

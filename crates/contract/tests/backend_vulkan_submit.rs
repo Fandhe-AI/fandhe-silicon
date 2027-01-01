@@ -1,6 +1,7 @@
 //! Vulkan の device で投入の窓口を呼ぶ試験（TASK-598 のポインタ）。
 //!
 //! どの試験も device に触るので ignore 属性を付け、`--ignored` を付けたときだけ走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

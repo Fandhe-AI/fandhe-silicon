@@ -2,6 +2,7 @@
 //!
 //! 検査で拒まれる要求を渡した `VulkanDeviceProvider::request` と、差し込みの provider（feature
 //! `fault-injection`）だけを呼ぶので、device には触らない。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::{

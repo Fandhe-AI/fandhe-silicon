@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 描画の口 | `crates/contract/src/backend_vulkan/graphics.rs` の `impl GraphicsOps for VulkanDevice`。子モジュールは非公開 | 同ファイル |
-| cfg | feature `backend-vulkan` と `graphics`、かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs`・`crates/contract/src/backend_vulkan.rs` |
+| cfg | feature `backend-vulkan` と `graphics`、かつ `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | `crates/contract/src/lib.rs`・`crates/contract/src/backend_vulkan.rs` |
 | 作成の前の照らし | 同じファイルの `check_target_request`。中で `plan_targets`（大きさ・バイト数・形式）と `check_target_limits`（形式ごとの上限と framebuffer の上限）を呼ぶ。作る image の全部が後者を通った値が `CheckedTargets` で、非公開の module `checked` の `new` だけが作り、作成はこの値だけを受ける | 同ファイル |
 | 作成と後始末 | 同じファイルの `create_and_register`（識別子の払い出し・作成・表へ入れる）と `create_raw_targets`・`create_raw_target`・`release_target_parts` | 同ファイル |
 | 下位の呼び出し | 同じファイルの `TargetCalls` と、その実物の `VulkanTargetCalls`。`unsafe` はこの実物の中だけにある | 同ファイル |

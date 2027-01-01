@@ -29,7 +29,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | feature | module | 条件 |
 | ------- | ------ | ---- |
 | `backend-metal` | `backend_metal` | feature だけ。macOS 以外では実装が空で、公開の項目を持たない（feature `native-handles` の下の返す型 `NativeDeviceObjects` は除く。module の `//!` のとおり） |
-| `backend-vulkan` | `backend_vulkan` | feature かつ wasm32 でない |
+| `backend-vulkan` | `backend_vulkan` | feature かつ wasm32 でない。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） |
 | `backend-cuda` | `backend_cuda` | feature かつ wasm32 でない |
 | `backend-gl` | `backend_gl` | feature かつ wasm32 でない。公開の項目を持たない |
 | `backend-dx12-compute` | なし | `Cargo.toml` の feature は `contract-core` だけを有効にし、対応する module は無い |
@@ -39,7 +39,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | 背後実装 | 数える条件（`cfg!`） |
 | -------- | -------------------- |
 | Metal | feature `backend-metal` かつ macOS |
-| Vulkan | feature `backend-vulkan` かつ wasm32 でない |
+| Vulkan | feature `backend-vulkan` かつ wasm32 でない。Apple の target では feature `backend-vulkan-portability` も要る |
 | CUDA | feature `backend-cuda` かつ wasm32 でない |
 | GL | feature `backend-gl` かつ wasm32 でも Windows でもない。Apple の target では数えるが、ライブラリを開かずに部品の作成が理由を返す |
 | DX12 の compute | 数えない |
@@ -85,7 +85,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ### 再実行の契機
 
-上の表は、下の base の時点の記録。その後、`build_backends.rs` と `tests/build_backends.rs` は GL を数える条件を足した（TASK-2600 のポインタ）。今の条件は「`enabled_backends()` が数える背後実装」の表のとおり。
+上の表は、下の base の時点の記録。その後、`build_backends.rs` と `tests/build_backends.rs` は GL を数える条件を足した（TASK-2600 のポインタ）。今の条件は「`enabled_backends()` が数える背後実装」の表のとおり。Apple の target の Vulkan の条件も、後から足した（TASK-1514 のポインタ）。
 
 次のいずれかが変わったときに、上の表を流し直す。
 

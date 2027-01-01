@@ -1,4 +1,5 @@
-//! Vulkan の背後実装（下-1）。`backend-vulkan` feature で有効になる。
+//! Vulkan の背後実装（下-1）。`backend-vulkan` feature で有効になる。Apple の target では
+//! `backend-vulkan-portability` feature も要る。
 //!
 //! この背後実装の `unsafe` / FFI はこのモジュールに閉じ込め、外へは safe な API だけを出す。
 //! ローダは実行時に動的に読み込む `ash` に依存する（wasm32 の依存グラフには入らない）。

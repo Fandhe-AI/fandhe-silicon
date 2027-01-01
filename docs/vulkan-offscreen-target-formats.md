@@ -11,7 +11,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| device の要る試験の module | `crates/contract/src/backend_vulkan/graphics.rs` の `device_tests`。cfg は `backend-vulkan`・`graphics`・`not(target_arch = "wasm32")` | 同左 |
+| device の要る試験の module | `crates/contract/src/backend_vulkan/graphics.rs` の `device_tests`。cfg は `backend-vulkan`・`graphics`・`not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | 同左 |
 | 描画先の作成の口 | `docs/vulkan-offscreen-target.md`（TASK-393） | 同左 |
 
 ## `Bgra8Unorm` の描画先の作成の試験（2/4）

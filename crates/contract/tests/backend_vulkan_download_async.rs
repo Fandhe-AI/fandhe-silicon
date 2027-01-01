@@ -2,6 +2,7 @@
 //!
 //! どの試験も device に触るので `#[ignore]` を付け、本体を別のスレッドで流して上限の時間で打ち切る。投入を未完了に
 //! 保つには試験用の門（`fault-injection`）を使う。feature `native-blocking-wait` の有無の両方で同じ試験が走る。
+#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;

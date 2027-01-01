@@ -141,7 +141,10 @@ fn end_to_end_table_is_fixed_under_any_backend_feature_set() {
 /// 背後実装の feature を持つ組でだけ使う補助。その背後実装の組み合わせだけを宣言し、設定がその組み合わせのときだけ走ることを確かめる。
 #[cfg(any(
     feature = "backend-metal",
-    feature = "backend-vulkan",
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
     feature = "backend-cuda"
 ))]
 fn declares_and_runs_only_on(backend: Backend) {
@@ -212,7 +215,10 @@ where
 
 /// Vulkan の組でだけ使う補助。プロセスの環境で `export_when_not_run` を呼ぶ。
 /// 書き出しの失敗は握りつぶさず試験の失敗にする。
-#[cfg(feature = "backend-vulkan")]
+#[cfg(all(
+    feature = "backend-vulkan",
+    any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+))]
 fn declares_and_exports(test_id: &str, backend: Backend) {
     export_when_not_run(
         |n| std::env::var_os(n),
@@ -488,7 +494,10 @@ fn an_injected_metal_request_failure_is_machine_unreachable() {
 }
 
 /// Vulkan の宣言の試験は往復の本体を置かず、走らせない経路の部品だけを書く（往復は `backend_vulkan_download_async` が持つ）。
-#[cfg(feature = "backend-vulkan")]
+#[cfg(all(
+    feature = "backend-vulkan",
+    any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+))]
 #[test]
 fn vulkan_test_declares_on_the_frame() {
     declares_and_runs_only_on(Backend::Vulkan);

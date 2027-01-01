@@ -233,7 +233,10 @@ fn refused<T: std::fmt::Debug + PartialEq>(
 }
 
 /// 上限の操作が `Unsupported` を返し、報告を変えない。
-#[cfg(feature = "backend-vulkan")]
+#[cfg(all(
+    feature = "backend-vulkan",
+    any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+))]
 pub(crate) fn refuse_the_limit(probe: &dyn Probe, backend: BackendKind) {
     refused(probe, backend, "set_memory_limit", |m| {
         m.set_memory_limit(Some(1))
@@ -241,7 +244,10 @@ pub(crate) fn refuse_the_limit(probe: &dyn Probe, backend: BackendKind) {
 }
 
 /// 手放しの操作が `Unsupported` を返し、報告を変えない。
-#[cfg(feature = "backend-vulkan")]
+#[cfg(all(
+    feature = "backend-vulkan",
+    any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+))]
 pub(crate) fn refuse_the_release(probe: &dyn Probe, backend: BackendKind) {
     refused(probe, backend, "release_cached_memory", |m| {
         m.release_cached_memory()
