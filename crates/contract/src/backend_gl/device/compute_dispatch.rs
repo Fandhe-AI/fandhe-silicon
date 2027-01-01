@@ -1050,6 +1050,12 @@ mod tests {
                 Binding::new(9, c, 0),
             ],
         };
+        // 大きさ 512 のバッファの終わりに束縛し、範囲の照らしで断らせる。
+        let short = [
+            Binding::new(2, a, 512),
+            Binding::new(7, b, 0),
+            Binding::new(9, c, 0),
+        ];
         let none = DispatchOptions::new();
         let memory = [ThreadgroupMemory::new(0, 16)];
         let mut encoder = fixture.device.create_encoder();
@@ -1058,6 +1064,7 @@ mod tests {
             [
                 record.with(encoder, pipeline, &[], [2, 3, 5], &[], &none),
                 record.with(encoder, pipeline, &[], THREADS, &memory, &none),
+                fixture.record_bindings(encoder, &short, [1; 3]),
             ]
         };
         let refused = |message: &str| Err(ContractError::InvalidArgument(message.to_owned()));
@@ -1068,6 +1075,7 @@ mod tests {
                     "threads_per_threadgroup does not match the workgroup size of the WGSL source"
                 ),
                 refused("threadgroup memory is not accepted by a WGSL pipeline"),
+                refused("binding slot 2 is smaller than the minimum size of its WGSL type"),
             ]
         );
         // 種類を書き換えたパイプラインは、記録の断りまでで、投入しない。
@@ -1081,6 +1089,7 @@ mod tests {
                     "threads_per_threadgroup does not match the workgroup size of the shader source"
                 ),
                 refused("threadgroup memory is not accepted by a shader pipeline"),
+                refused("binding slot 2 is smaller than the minimum size of its shader type"),
             ]
         );
         assert_eq!(fixture.recorded(&encoder), []);
