@@ -1,0 +1,3 @@
+#!/nonexistent/interpreter
+# shellcheck shell=sh
+# 起動に失敗する道具の代役。

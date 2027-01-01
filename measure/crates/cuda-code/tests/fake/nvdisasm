@@ -1,0 +1,12 @@
+#!/bin/sh
+# nvdisasm の代わりに試験が起動する。最後に渡されたパスに接尾辞を付けた名前のファイルで振る舞いを切り替える。
+set -eu
+for input in "$@"; do :; done
+printf '%s\n' "$@" >"${input}.args"
+/usr/bin/env >"${input}.env"
+if [ -f "${input}.replace" ]; then /bin/cat "${input}.replace" >"${input}"; fi
+if [ -f "${input}.sleep" ]; then exec /bin/sleep "$(/bin/cat "${input}.sleep")"; fi
+if [ -f "${input}.stderr" ]; then /bin/cat "${input}.stderr" >&2; fi
+if [ -f "${input}.signal" ]; then kill -KILL "$$"; fi
+/bin/cat "${input}.stdout"
+if [ -f "${input}.code" ]; then exit "$(/bin/cat "${input}.code")"; fi

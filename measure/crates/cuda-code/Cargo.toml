@@ -1,0 +1,25 @@
+# cuda-code: cubin の命令の件数を数えて記録にし、run の記録と結び付けてよいかを照らす道具
+# （TASK-2972 のポインタ）。共通の crate に path で依存する。向きは測定 → 製品の一方向だけにする。
+[package]
+name = "measure-cuda-code"
+version = "0.0.0"
+description = "cubin の命令の件数を数えて記録にし、記録どうしと run の記録を照らす道具"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cuda-code"
+path = "src/main.rs"
+
+[dependencies]
+fandhe-silicon-core = { path = "../../../crates/core" }
+measure-perf = { path = "../perf" }
+
+[target.'cfg(unix)'.dependencies]
+# `nvdisasm` を上限と打ち切りつきで起動する部品（supervise）に使う。起動は unix だけで行う。
+measure-detect = { path = "../detect" }
+
+[lints]
+workspace = true

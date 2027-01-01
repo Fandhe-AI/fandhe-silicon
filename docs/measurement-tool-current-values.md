@@ -186,3 +186,12 @@
 | ------ | --------------- | -------- |
 | 「今の値の補い（base 2ff141ab）」の `measure/Cargo.toml` の `members` | 8 crate → 9 crate（`validation-cost` が加わった） | `measure/Cargo.toml` の `members` |
 | 同じ節の `measure/Cargo.lock` の `[[package]]` の件数 | 25 件 → 26 件 | `grep -c '^\[\[package\]\]' measure/Cargo.lock`（26 が返る） |
+
+## 今の値の補い（base 721d0bdb）
+
+記録時点の表と既存の節は書き換えない。以下は `measure-cuda-code`（TASK-2972）を足した後の値。
+
+| 節・行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 「今の値の補い（base a742a221）」の `measure/Cargo.toml` の `members` | 9 crate → 10 crate（`cuda-code` が加わった） | `measure/Cargo.toml` の `members` |
+| 同じ節の `measure/Cargo.lock` の `[[package]]` の件数 | 26 件 → 27 件 | `grep -c '^\[\[package\]\]' measure/Cargo.lock`（27 が返る） |
