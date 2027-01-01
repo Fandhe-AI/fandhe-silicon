@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # macOS 向け（aarch64-apple-darwin）の clippy を Linux でも流す（型検査だけで、リンクも実行もしない）。
 # - 目的: `cfg(target_os = "macos")` でだけビルドされる Metal の背後実装の lint を、ubuntu の `verify` でも拾う
-# - 組: workspace の `--all-features` と、契約の crate の `backend-metal` だけの組の 2 回
+# - 組: workspace の `--all-features`、契約の crate の `backend-metal` だけの組、契約の crate の Vulkan を含む 3 組の計 5 回
 # - 前提: rustup の target `aarch64-apple-darwin` が導入済み（無ければ skip せず失敗する。導入は CI の step か手元の rustup）
 # - 終了コード: 0 合格 / 1 clippy の失敗（cargo の非 0 を 1 にそろえる） / 2 誤用・前提の不足
 # 呼び出し元: `make darwin-clippy`、CI の `verify` ジョブ。ソースは変更しない。
@@ -32,3 +32,18 @@ echo "==> cargo clippy -p fandhe-silicon-contract --target ${DARWIN_TARGET} --al
 if ! cargo clippy -p fandhe-silicon-contract --target "${DARWIN_TARGET}" --all-targets --features backend-metal -- -D warnings; then
   exit 1
 fi
+
+# 契約の crate の Vulkan を含む組（既定の feature なし。TASK-1514 のポインタ）。
+# 1 つ目は名前を並べた組なので、feature を足しても自動では入らない。
+# 2 つ目は Metal を含まず Vulkan と CUDA を含む組、3 つ目は Vulkan と `hot-reload` だけの組。
+readonly CONTRACT_SETS=(
+  "api-validation,artifact-inspection,backend-cuda,backend-dx12-compute,backend-gl,backend-metal,backend-vulkan,contract-core,cpu-isa,cpu-ops,ext-interop,fault-injection,graphics,hot-reload,native-blocking-wait,native-handles,pvrtc-probe,shader-validation,sync-request,test-support,vulkan-shader-arith,wgsl"
+  "contract-core,cpu-isa,cpu-ops,backend-vulkan,backend-cuda,graphics,ext-interop"
+  "backend-vulkan,hot-reload"
+)
+for set in "${CONTRACT_SETS[@]}"; do
+  echo "==> cargo clippy -p fandhe-silicon-contract --target ${DARWIN_TARGET} --all-targets --no-default-features --features ${set} -- -D warnings"
+  if ! cargo clippy -p fandhe-silicon-contract --target "${DARWIN_TARGET}" --all-targets --no-default-features --features "${set}" -- -D warnings; then
+    exit 1
+  fi
+done
