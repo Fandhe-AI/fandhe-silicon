@@ -36,3 +36,19 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 | `layout_rejects_a_duplicate_used_slot` | 定数どうしと、頂点バッファの slot と定数の slot 0 の重なり |
 | `layout_reports_the_first_cause` | 複数に当たるとき、上の順で最初の原因 |
 | `layout_messages_start_with_the_operation_name` | `draw`・`draw_ex` で文が操作の名前で始まる |
+
+## device の要る試験
+
+どれも `#[ignore = "requires a Vulkan device"]` を持つ。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_encoder::device_tests -- --ignored --test-threads=1
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,native-blocking-wait,fault-injection --lib backend_vulkan::target_copy::device_tests -- --ignored --test-threads=1
+```
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `draws_that_do_not_match_the_layout_record_nothing` | 深度なしと深度つきで、配置に無い slot と、配置にあって使わない slot を断る。何も覚えず、同じ記録先へ続けて描ける |
+| `the_layout_check_comes_after_the_constants_and_before_the_sizes` | 用途・定数の形・定数の合計の照らしは `slots` より先に当たり、`slots` は定数の不足・頂点の数・深度の有無の照らしより先に当たる |
+| `constants_fill_the_push_constant_range_but_do_not_exceed_it` | 2 つの slot の定数の合計が 64 バイトちょうどなら記録し、68 バイトなら断って覚えない |
+| `constants_split_over_two_slots_draw_the_same_image` | 64 バイトの定数を 2 つの slot に分けて slot の降順の引数で渡した画像が、1 つで渡した画像と同じ |

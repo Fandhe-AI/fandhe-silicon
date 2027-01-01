@@ -613,7 +613,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-dispatch-record.md` | Vulkan の背後実装の dispatch の記録の照らし・投入の計画・記述子セットの管理（TASK-791）の所在と、照らす順と返す値・試験・パイプラインの出どころの印（TASK-2969 の 1/9）・開いた記録先どうしで 1 つのパイプラインを使う試験（TASK-444） |
 | `docs/vulkan-query-set.md` | Vulkan の背後実装の問合せの組（TASK-616）の所在と、本リポの現状の事実・作成で照らす順と返す値・タイムスタンプの書き込みと投入の動き・問合せの結果の解決と確かめていない解決先の拒否・device の要る試験（4/5）・完了の条件の確かめ（5/5） |
 | `docs/vulkan-render-encoder.md` | Vulkan の背後実装の描画の記録先の作成（TASK-872）の所在と、照らす順と返す値・作る記録先・記録先の破棄・使う操作・device に触らない試験・device の要る試験・完了の条件の確かめ（6/6）・描画の記録と完了の条件の確かめ（TASK-873） |
-| `docs/vulkan-render-draw-slots.md` | Vulkan の背後実装の描画の slots の照らし（TASK-450）の関数・文と順・呼ぶ場所・単体試験 |
+| `docs/vulkan-render-draw-slots.md` | Vulkan の背後実装の描画の slots の照らし（TASK-450）の関数・文と順・呼ぶ場所・単体試験・device の要る試験 |
 | `docs/vulkan-render-submit.md` | Vulkan の背後実装の描画の投入（TASK-874）の所在と、`submit_render` の照らす順と返す値・描画先の手放し・記述子セットの使い回し・完了の条件の確かめ |
 | `docs/vulkan-target-copy.md` | Vulkan の背後実装の描画先からバッファへの写し（TASK-603）の所在と、本リポの現状の事実・照らす順・投入の時の動き・描画先の中身・device の要る試験・完了の条件の確かめ |
 | `docs/vulkan-texture-format-query.md` | Vulkan の背後実装のテクスチャの形式の鍵の値（TASK-1322）の所在と、本リポの現状の事実・捕捉と 8 ビット系 15 行の値・8 ビット系 15 鍵の問合せと作成の device の要る試験（4/6）・完了の条件の確かめ（6/6） |

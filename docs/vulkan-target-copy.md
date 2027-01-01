@@ -112,6 +112,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,native-
 | `a_plain_draw_paints_the_covered_pixels_over_the_default_clear` | 深度なしの入口の既定の消去の色と、`draw` が覆った画素。clip 空間の y の上向きが画像の上になる |
 | `the_depth_configuration_decides_which_draws_are_visible` | 深度つきの入口の消去の色と、深度の消去の値と比較の 6 組で描画が見えるか |
 | `the_vertex_constants_transform_the_positions` | `draw_ex` の 64 バイトの定数が、列優先の行列として頂点の位置に掛かる |
+| `constants_split_over_two_slots_draw_the_same_image` | 64 バイトの定数を 2 つの slot に分けて slot の降順の引数で渡した画像が、1 つで渡した画像と同じ |
 
 - 固定のフラグメントシェーダーは 1 色だけを塗るので、深度の書き込みの有無が画素に出る形は無い。書き込みの有無の値は [vulkan-render-submit.md](vulkan-render-submit.md) の device に触らない試験が見る
 - layout・バリア・整列の値は、device に触らない試験が見る。検証レイヤーは使っていない
