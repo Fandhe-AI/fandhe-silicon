@@ -729,6 +729,48 @@ pub trait ComputeOps {
     ///
     /// 既定の本体は、引数を読まずに `UnsupportedExtensionDefault { op: "replace_pipeline" }` を返す。作成の口も呼ばない。
     ///
+    /// `pipeline` を書き換えの借用で受けるので、`CheckedBindings` を使い終えた後なら呼べる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{
+    ///     CommandEncoder, CommandQueue, ComputeOps, PipelineHandle, PipelineInput,
+    /// };
+    ///
+    /// fn f(
+    ///     ops: &dyn ComputeOps,
+    ///     queue: &dyn CommandQueue,
+    ///     encoder: &mut CommandEncoder,
+    ///     pipeline: &mut PipelineHandle,
+    ///     input: PipelineInput<'_>,
+    /// ) -> Result<(), ContractError> {
+    ///     let checked = queue.check_bindings(pipeline, &[], &[], &[])?;
+    ///     queue.dispatch_prechecked(encoder, &checked, [1, 1, 1], [1, 1, 1], &[])?;
+    ///     ops.replace_pipeline(pipeline, input)
+    /// }
+    /// ```
+    ///
+    /// この値を後で使うなら、差し替えに渡せない。
+    ///
+    /// ```compile_fail,E0502
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{
+    ///     CommandEncoder, CommandQueue, ComputeOps, PipelineHandle, PipelineInput,
+    /// };
+    ///
+    /// fn f(
+    ///     ops: &dyn ComputeOps,
+    ///     queue: &dyn CommandQueue,
+    ///     encoder: &mut CommandEncoder,
+    ///     pipeline: &mut PipelineHandle,
+    ///     input: PipelineInput<'_>,
+    /// ) -> Result<(), ContractError> {
+    ///     let checked = queue.check_bindings(pipeline, &[], &[], &[])?;
+    ///     ops.replace_pipeline(pipeline, input)?;
+    ///     queue.dispatch_prechecked(encoder, &checked, [1, 1, 1], [1, 1, 1], &[])
+    /// }
+    /// ```
+    ///
     /// # Errors
     ///
     /// 既定の本体では、いつも `UnsupportedExtensionDefault`。

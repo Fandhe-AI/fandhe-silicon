@@ -831,3 +831,7 @@ required-features = ["shader-validation"]
 [[test]]
 name = "pipeline_replace_default"
 required-features = ["hot-reload"]
+
+[[test]]
+name = "pipeline_replace"
+required-features = ["hot-reload", "test-support"]
