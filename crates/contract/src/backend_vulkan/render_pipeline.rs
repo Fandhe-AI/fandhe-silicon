@@ -2129,10 +2129,21 @@ pub(super) mod render_pipeline_device_tests {
         plain: bool,
         depth: Option<DepthFormat>,
     ) -> PipelineHandle {
-        let (words, slots): (&'static [u32], &[u32]) = if plain {
-            (&ADMITTED_PLAIN_VERTEX_WORDS, &[0])
+        let slots: &[u32] = if plain { &[0] } else { &[0, 1] };
+        admitted_render_with_slots(d, plain, slots, depth)
+    }
+
+    /// `admitted_render` の、`BindingLayout` の `slots` を渡す版。
+    pub(in super::super) fn admitted_render_with_slots(
+        d: &VulkanDevice,
+        plain: bool,
+        slots: &[u32],
+        depth: Option<DepthFormat>,
+    ) -> PipelineHandle {
+        let words: &'static [u32] = if plain {
+            &ADMITTED_PLAIN_VERTEX_WORDS
         } else {
-            (&ADMITTED_VERTEX_WORDS, &[0, 1])
+            &ADMITTED_VERTEX_WORDS
         };
         let (vs, fs) = (stage(words), stage(&ADMITTED_FRAGMENT_WORDS));
         let layout = BindingLayout::new(slots.to_vec());

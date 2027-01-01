@@ -120,7 +120,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::render_encoder::device_tests -- --ignored --test-threads=1
 ```
 
-`#[ignore]` の付いた 12 本。どれも公開の口から記録先を作り、画素は見ない。
+`#[ignore]` の付いた 15 本。どれも公開の口から記録先を作り、画素は見ない。下の表に無い 3 本は [vulkan-render-draw-slots](vulkan-render-draw-slots.md) にある。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
