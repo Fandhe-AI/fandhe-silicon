@@ -68,7 +68,7 @@ pub struct SceneImages {
 pub enum SceneError {
     /// 書き出す先のファイルが既にある。
     OutputExists,
-    /// 書き出す先の確かめ・作成・書き込みに失敗した。
+    /// 書き出す先がディレクトリでない・無い、またはファイルの確かめ・作成・書き込みに失敗した。
     Write,
     /// 入力の列の確保に失敗した。
     Input,
@@ -80,6 +80,8 @@ pub enum SceneError {
     Validation,
     /// 画像の読み戻しに失敗した。
     Readback,
+    /// 投入の完了を待つ期限が切れた。
+    Timeout,
 }
 
 impl std::fmt::Display for SceneError {
@@ -92,6 +94,7 @@ impl std::fmt::Display for SceneError {
             Self::RequestDevice => "device request failed",
             Self::Validation => "wgpu rejected a creation or submission",
             Self::Readback => "image readback failed",
+            Self::Timeout => "timed out waiting for the submission",
         };
         f.write_str(text)
     }
@@ -101,10 +104,15 @@ impl std::error::Error for SceneError {}
 
 /// 2 枚の画像と、使った頂点・行列のバイト列を `dir`（既にあるディレクトリ）へ書く。
 ///
+/// `dir` が無いかディレクトリでなければ [`SceneError::Write`] を、
 /// 4 つのファイル名のどれかが既にあれば、device に触れる前に [`SceneError::OutputExists`] を返し、
-/// 何も書かない。ファイルは新規作成だけで開くので、上書きしない。途中の書き込みの失敗では、
+/// どちらも何も書かない。ファイルは新規作成だけで開くので、上書きしない。途中の書き込みの失敗では、
 /// それまでに書いたファイルが残る。
 pub fn write_scene_reference(dir: &Path, backend: SceneBackend) -> Result<(), SceneError> {
+    // 無い先へ描いてから書き込みで失敗しないよう、device より先に確かめる。
+    if !fs::metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Err(SceneError::Write);
+    }
     let names = [
         DEPTH_IMAGE_FILE,
         NO_DEPTH_IMAGE_FILE,
@@ -399,8 +407,16 @@ fn map_and_wait(device: &wgpu::Device, readback: &wgpu::Buffer) -> Result<bool, 
             submission_index: None,
             timeout: Some(WAIT_TIMEOUT),
         })
-        .map_err(|_| SceneError::Readback)?;
+        .map_err(wait_error)?;
     Ok(matches!(rx.try_recv(), Ok(Ok(()))))
+}
+
+/// 完了の待ちの失敗を分ける。期限切れは、読み戻しそのものの失敗と別の値にする。
+fn wait_error(error: wgpu::PollError) -> SceneError {
+    match error {
+        wgpu::PollError::Timeout => SceneError::Timeout,
+        wgpu::PollError::WrongSubmissionIndex(..) => SceneError::Readback,
+    }
 }
 
 /// map 済みの buffer の中身を写して返す。
@@ -417,4 +433,21 @@ fn copy_mapped(readback: &wgpu::Buffer) -> Result<Vec<u8>, SceneError> {
         .map_err(|_| SceneError::Readback)?;
     out.extend_from_slice(&view);
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SceneError, wait_error};
+
+    #[test]
+    fn a_wait_timeout_is_told_apart_from_a_readback_failure() {
+        assert!(matches!(
+            wait_error(wgpu::PollError::Timeout),
+            SceneError::Timeout
+        ));
+        assert!(matches!(
+            wait_error(wgpu::PollError::WrongSubmissionIndex(1, 0)),
+            SceneError::Readback
+        ));
+    }
 }

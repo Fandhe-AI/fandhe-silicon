@@ -1,6 +1,6 @@
 //! 描画の参照の経路（`scene`。TASK-164 のポインタ）の試験。
 //!
-//! WGSL の解析・検証と、既にあるファイルを上書きしないことは device を使わない。
+//! WGSL の解析・検証と、書き出す先の確かめ（無い先を断る・上書きしない）は device を使わない。
 //! 2 枚を描く試験は device が要るので `#[ignore]`。
 
 use std::fs;
@@ -72,6 +72,20 @@ fn an_existing_output_file_is_kept_and_nothing_else_is_written() {
     }
 }
 
+#[test]
+fn a_missing_or_non_directory_output_is_rejected() {
+    let dir = new_dir("not-a-directory");
+    let file = dir.join("plain-file");
+    fs::write(&file, b"kept").expect("seed");
+    for output in [dir.join("missing"), file.clone()] {
+        let result = write_scene_reference(&output, SceneBackend::Metal);
+        assert!(matches!(result, Err(SceneError::Write)), "{result:?}");
+    }
+    assert!(!dir.join("missing").exists());
+    assert_eq!(fs::read(&file).expect("read"), b"kept");
+}
+
+/// macOS では Metal、ほかの OS では Vulkan（bin の `--vulkan` と同じ背後実装）で描く。
 #[test]
 #[ignore = "needs a Metal or Vulkan adapter"]
 fn renders_two_images_that_differ() {
