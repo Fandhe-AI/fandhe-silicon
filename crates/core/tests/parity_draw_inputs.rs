@@ -4,7 +4,7 @@
 //! 定義の値を照らす。
 //! sin・cos・tan を通る値は、OS で最後の桁が変わりうるので幅を持たせる。
 
-use fandhe_silicon_core::parity::scene_inputs::{
+use fandhe_silicon_core::parity::draw_inputs::{
     DRAW_CLEAR_COLOR, DRAW_CLEAR_DEPTH, DRAW_MATRIX_BYTES, DRAW_NORMAL_OFFSET, DRAW_TARGET_HEIGHT,
     DRAW_TARGET_WIDTH, DRAW_UV_OFFSET, DRAW_VERTEX_BYTES, DRAW_VERTEX_COUNT, DRAW_VERTEX_STRIDE,
     draw_matrix_bytes, draw_vertex_bytes,

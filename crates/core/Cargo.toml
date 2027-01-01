@@ -285,7 +285,7 @@ name = "parity_case_inputs"
 required-features = ["test-support"]
 
 [[test]]
-name = "parity_scene_inputs"
+name = "parity_draw_inputs"
 required-features = ["test-support"]
 
 [[test]]
