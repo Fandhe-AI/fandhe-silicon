@@ -34,7 +34,7 @@ fn backend_cuda_no_pipeline_origin_runs_in_product_builds() {
         "no pipeline origin may run in non-test builds"
     );
     assert_eq!(
-        exact_lines("|id| pipelines.map.get(&id).map(|entry| entry.origin),"),
+        exact_lines("|key| pipelines.entry(key).map(|entry| entry.origin),"),
         1,
         "plan must look up the origin of every recorded pipeline"
     );

@@ -265,8 +265,8 @@ fn a_subgroup_size_compiles_nothing_and_leaves_the_table_unchanged() {
         (
             d.nvrtc_calls.load(Ordering::SeqCst),
             d.pipeline_driver_calls.load(Ordering::SeqCst),
-            pipelines.map.len(),
-            pipelines.next_id,
+            pipelines.len(),
+            pipelines.last_id(),
         )
     };
     d.create_pipeline(input(), &BindingLayout::new(vec![0, 1]))
@@ -666,7 +666,7 @@ fn a_failed_thread_maximum_read_fails_the_creation() {
         .pipelines
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    assert!(pipelines.map.is_empty());
+    assert_eq!(pipelines.len(), 0);
 }
 
 /// 最大のスレッド数の問合せは、ロストの前は表に無い印に `InvalidArgument` を、ロストの後は印に依らず `DeviceLost` を返す。
@@ -1096,7 +1096,7 @@ fn shared_memory_outside_the_limits_is_rejected_on_every_path() {
                 .pipelines
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let entry = pipelines.map.get_mut(&pipeline.__backend_id());
+            let entry = pipelines.current_mut(pipeline.__backend_id());
             entry.expect("pipeline entry").dynamic_memory_limit = limit;
         };
         let out = d.allocate(8, BufferUsage::STORAGE).expect("buffer");

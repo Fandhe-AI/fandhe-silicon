@@ -79,7 +79,7 @@
 ├── docs/validation-intake.md  # 検証レイヤーの不正の受け口と失敗の種類の入口の所在と、本リポの現状の事実・現状の形・段の表・確かめ方（TASK-554）
 ├── docs/validation-layer.md  # device を包む検証の層の型と feature `api-validation` の所在と、本リポの現状の事実・試験・確かめ方（TASK-1563）
 ├── docs/pipeline-shader-validation.md  # パイプラインごとのシェーダーの検証の指定の所在・口と値・鍵・背後実装ごとの返し・報告のあった投入の返し・試験・確かめ方・完了の条件の確かめ（6/6）（TASK-1570）・種類ごとの報告を調べる試験（TASK-1571）
-├── docs/pipeline-replace.md  # 作成済みのパイプラインの中身の差し替えの所在・口と鍵・背後実装の返し・Metal の差し替えの順・成果物の台帳・試験・確かめ方（TASK-1771・TASK-1772）
+├── docs/pipeline-replace.md  # 作成済みのパイプラインの中身の差し替えの所在・口と鍵・背後実装の返し・Metal・Vulkan・CUDA の差し替えの順・成果物の台帳・試験・確かめ方（TASK-1771・TASK-1772・TASK-1773・TASK-1774）
 ├── docs/pipeline-shader-validation-cost.md  # シェーダーの検証の有無で GPU の時間とパイプラインを作る時間を測る試験と、結果を記録にして比べる道具の所在・測る組・守り・出力・記録・比べ・確かめ方（TASK-1571）
 ├── docs/validation-cost-line.example.json  # 同じ測定の結果の 1 行の見本（値は作り物）
 ├── docs/validation-cost-device-names.example.txt  # 同じ測定で受ける device の名前と断る名前の例

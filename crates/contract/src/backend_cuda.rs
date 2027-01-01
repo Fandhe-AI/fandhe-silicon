@@ -195,6 +195,9 @@ mod cudac_defines_device_tests;
 #[cfg(all(test, feature = "native-blocking-wait"))]
 mod encoder_handoff_device_tests;
 mod nvrtc_options;
+#[cfg(feature = "hot-reload")]
+mod pipeline_replace;
+mod pipeline_table;
 mod ptx_entries;
 mod query;
 #[cfg(test)]
@@ -213,9 +216,14 @@ use self::buffer_map_ops::{MAP_ASYNC, cancelled_callback, is_mapping};
 use self::buffer_memory::{BufferMemory, Region};
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
 use self::managed_memory::ManagedSlice;
+#[cfg(test)]
+use self::pipeline_table::run_key;
+use self::pipeline_table::{HoldsModule, PipelineTable, RunKey};
 use self::ptx_entries::{EntryLookup, lookup_entry};
 use self::transient_memory::TransientPlaces;
 use self::unnumbered_work::{UnnumberedWork, follow as follow_unnumbered};
+#[cfg(feature = "hot-reload")]
+use crate::pipeline_artifacts::{ClaimedEncoders, ClosedEncoders};
 use crate::placement_support::{
     ManagedMemory, ManagedParadigm, flag_of, managed_paradigm_of, unified_memory_query,
 };
@@ -1207,7 +1215,7 @@ fn open_device_with(
             retiring: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             native_allocation_calls: AtomicU64::new(0),
-            pipelines: Mutex::new(Pipelines::default()),
+            pipelines: Mutex::new(PipelineTable::default()),
             #[cfg(feature = "native-blocking-wait")]
             native_pipelines: Mutex::new(std::collections::HashMap::new()),
             textures: Mutex::new(texture::TextureTable::default()),
@@ -1640,15 +1648,16 @@ fn preset_query(feature: FeatureId) -> Option<CapabilityQuery> {
         PIPELINE_MAX_THREADS | DISPATCH_THREADS | DISPATCH_THREADS_NON_MULTIPLE_WGSL => {
             Some(fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE)
         }
+        // パイプラインの作成に門が無いので、差し替えにも無い。
+        #[cfg(feature = "hot-reload")]
+        fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE => {
+            Some(fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE)
+        }
         PIPELINE_CACHE_HIT_REQUIRED
         | PIPELINE_FROM_IDENTIFIER
         | SHADER_LOG
         | PIPELINE_SHADER_VALIDATION => Some(preset_unsupported(UnsupportedReason::NoApi)),
         PIPELINE_CREATION_REPORT | PIPELINE_COMPILED_BYTES | DISPATCH_THREADS_NON_MULTIPLE => {
-            Some(preset_unsupported(UnsupportedReason::NotSupported))
-        }
-        #[cfg(feature = "hot-reload")]
-        fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE => {
             Some(preset_unsupported(UnsupportedReason::NotSupported))
         }
         _ => None,
@@ -3696,6 +3705,24 @@ impl<G> Submissions<G> {
         }
     }
 
+    /// 通し番号の投入が使う、差し替えた後の古い中身を外してよいか。終わったと言えるのは `Complete` だけ。呼ぶ前に `reclaim` しておく。
+    ///
+    /// `Complete` は、払い出した番号で、`pending`・`host_writes_due`・`failed` のどこにも無いとき。払い出した番号がどこにも
+    /// 無くなるのは、`reclaim` が終了の event の完了を確かめた後だけ。device の `Drop` は、確かめずに `pending` から外すので呼ばない。
+    /// 待ちの失敗の印（`wait_failures`）は見ない。印の付いた番号も、event の完了を確かめるまで `pending` に残る。
+    #[cfg(feature = "hot-reload")]
+    fn artifact_state(&self, sequence: u64) -> CompletionStateEx {
+        if self.pending.contains_key(&sequence) || self.host_writes_due.contains(&sequence) {
+            CompletionStateEx::Pending
+        } else if self.failed.contains(&sequence) {
+            CompletionStateEx::Lost
+        } else if (1..self.next_sequence).contains(&sequence) {
+            CompletionStateEx::Complete
+        } else {
+            CompletionStateEx::Unknown
+        }
+    }
+
     /// 通し番号の昇順に、決着した先頭から表を外して watermark を進め、止まった先頭の番号を返す。
     ///
     /// 先頭が未完了なら後ろが完了していても回収しない。失敗は失敗の集合に移す。
@@ -3999,10 +4026,10 @@ impl RecordedArg {
 }
 
 /// 記録した dispatch 1 件。`args` はカーネルの引数の並びそのもので、渡す束縛と定数を slot の昇順に並べ、`Wgsl` から作った
-/// パイプラインではその後に束縛の長さを同じ順で、最後に総数を 3 件並べる。パイプラインは表の識別子で指す。
+/// パイプラインではその後に束縛の長さを同じ順で、最後に総数を 3 件並べる。走らせる中身は、記録の時に引いた鍵で指す。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DispatchRecord {
-    pipeline: u64,
+    pipeline: RunKey,
     args: Vec<RecordedArg>,
     /// カーネルに渡さない束縛（slot の昇順）。解放済みの照らしと使った投入の登録は `args` のバッファと同じに扱う。
     unpassed: Vec<(u32, RecordedBuffer)>,
@@ -4034,7 +4061,7 @@ struct DispatchBufferArg {
 /// 同じ順の `BufferLength` と、3 件の `ThreadTotal` だけで、ほかの束縛は `unpassed` に入り、ほかの定数は記録しない。`offset` の範囲と定数の合計は `check_dispatch_extents` が照らす。
 #[allow(clippy::too_many_arguments)]
 fn check_dispatch_record(
-    pipeline: u64,
+    pipeline: RunKey,
     layout_slots: &[u32],
     wgsl: Option<&WgslKernelFacts>,
     bindings: &[DispatchBufferArg],
@@ -4553,12 +4580,12 @@ const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];
 ///
 /// 一覧に無い出どころと、出どころを引けないパイプラインは `Unsupported`（`op` は `submit`）。
 fn check_pipeline_origins(
-    pipelines: impl IntoIterator<Item = u64>,
-    origin_of: impl Fn(u64) -> Option<PipelineOrigin>,
+    pipelines: impl IntoIterator<Item = RunKey>,
+    origin_of: impl Fn(RunKey) -> Option<PipelineOrigin>,
     runnable: &[PipelineOrigin],
 ) -> Result<(), ContractError> {
-    for id in pipelines {
-        if !origin_of(id).is_some_and(|origin| runnable.contains(&origin)) {
+    for key in pipelines {
+        if !origin_of(key).is_some_and(|origin| runnable.contains(&origin)) {
             return Err(ContractError::Unsupported {
                 op: "submit",
                 backend: BACKEND,
@@ -4722,6 +4749,10 @@ const C2_OP_CHECKED: &str = "create_pipeline_checked(C2)";
 
 /// `create_pipeline_checked_with_requirements` の C2 の照らしで、driver の版が下限より前のときの `Unsupported` に載せる `op`。
 const C2_OP_CHECKED_WITH_REQUIREMENTS: &str = "create_pipeline_checked_with_requirements(C2)";
+
+/// `replace_pipeline_checked` の C2 の照らしで、driver の版が下限より前のときの `Unsupported` に載せる `op`。
+#[cfg(feature = "hot-reload")]
+const C2_OP_REPLACE_CHECKED: &str = "replace_pipeline_checked(C2)";
 
 /// C2 の照らしの前に、保持した driver の版を `kernel_param_info_gate` と同じ下限に照らす。
 /// 下限より前の版は `Unsupported`（`op` は呼んだ入口の `op`）。
@@ -5017,6 +5048,9 @@ fn pair_mut<T>(map: &mut BTreeMap<u64, T>, shared: u64, unique: u64) -> Option<(
 #[derive(Default)]
 struct OpenEncoders {
     ids: Mutex<BTreeMap<u64, Vec<TransferRecord>>>,
+    /// もう投入されない記録先の控え。差し替えた後の古い中身の回収が取り出す。
+    #[cfg(feature = "hot-reload")]
+    closed: ClosedEncoders,
 }
 
 impl OpenEncoders {
@@ -5077,8 +5111,16 @@ impl OpenEncoders {
 
 impl __BackendSharedEncoderCloser for OpenEncoders {
     /// 投入されずに破棄された記録先を集合から外す。無ければ何もしない。
+    ///
+    /// feature `hot-reload` のビルドでは、外した識別子を控える。投入の口が先に取り出した識別子は、その口が控える。
     fn close(&self, id: u64) {
-        self.lock().remove(&id);
+        let removed = self.lock().remove(&id);
+        #[cfg(feature = "hot-reload")]
+        if removed.is_some() {
+            self.closed.note(&[id]);
+        }
+        #[cfg(not(feature = "hot-reload"))]
+        drop(removed);
     }
 }
 
@@ -5918,16 +5960,8 @@ fn hold_or_release<B>(
     }
 }
 
-/// device が持つパイプラインの表。識別子は device ごとに 1 から払い出し、関数と配置の写しを引く。
-#[derive(Default)]
-struct Pipelines {
-    next_id: u64,
-    map: BTreeMap<u64, PipelineEntry>,
-}
-
-/// パイプラインの表の 1 件。`CudaFunction` はモジュールを保持しないので、モジュールを同じ値に持たせて
-/// 関数より長く生かす（`CudaModule` の drop が `cuModuleUnload` を呼ぶ）。
-/// フィールドは宣言順に drop されるので、関数、配置、モジュールの順で解放される。
+/// パイプラインの表の 1 件。関数の写し（`CudaFunction`）とこの欄が、同じモジュールの `Arc` を持つ。最後の持ち分が落ちると、
+/// `CudaModule` の drop が `cuModuleUnload` を呼ぶ。作った後に変えず、差し替えは 1 件を丸ごと置き換える。
 /// 入口の名前は `pipeline_compile_info` が返す。
 struct PipelineEntry {
     _function: CudaFunction,
@@ -5942,6 +5976,20 @@ struct PipelineEntry {
     dynamic_memory_limit: compute_extension::DynamicMemoryLimit,
     /// 作成の時に読んだ、1 グループの最大のスレッド数。
     max_threads: u32,
+    /// 作成の時に照らし終えた能力の要求。差し替えた中身では、handle の持つ列と違うことがある。
+    requirements: Vec<Requirement>,
+    /// 動的な共有メモリの上限の宣言。差し替えが引き継ぐ。
+    #[cfg(feature = "hot-reload")]
+    group_memory: Option<u64>,
+}
+
+impl HoldsModule for PipelineEntry {
+    type Module = CudaModule;
+
+    #[cfg(feature = "hot-reload")]
+    fn into_module(self) -> Arc<CudaModule> {
+        self._module
+    }
 }
 
 /// `request_device` が返す device。`Device`・`Capabilities`・`MemoryOps`・`ComputeOps`・`CommandQueue` を実装する。
@@ -6014,7 +6062,7 @@ struct CudaDevice {
     /// `allocate` が再利用の一覧から取り出せず、新しいバッファの確保へ進んだ回数。試験のビルドだけで数える。
     #[cfg(test)]
     native_allocation_calls: AtomicU64,
-    pipelines: Mutex<Pipelines>,
+    pipelines: Mutex<PipelineTable<PipelineEntry>>,
     /// N・G のカーネルのパイプライン。(操作, 経路) ごとに初回の `native_pipeline` で作る。
     #[cfg(feature = "native-blocking-wait")]
     native_pipelines: Mutex<
@@ -7345,6 +7393,8 @@ impl CudaDevice {
     ///
     /// `jobs` を記録の順に積み、通れば各バッファが使った投入にこの番号を足す。積む途中と event の記録の失敗は
     /// `BackendFailure`（sticky error は `DeviceLost`）で、番号を消費せず使った投入を変えない。完了は待たない。
+    /// `encoders` は `jobs` の記録先の識別子。最初の命令を積む前に、使うパイプラインの中身を記録先からこの投入の分に付け替え、番号を
+    /// 払い出したら番号と結ぶ。結ばずに終わった分は、device の `Drop` が stream の同期を確かめるまで、使用中のまま残る。
     /// 命令を積む段に入ってから失敗か panic で終わると、何も積まないうちの失敗（番号の枯渇・開始の event の記録の失敗など）でも
     /// `unnumbered_work` を立て、後の配達の読み戻しを、残った仕事の後ろに並べる。
     /// グループの数をバッファから読む dispatch があれば、完了を待たないのは自分の投入だけで、その dispatch の手前までに
@@ -7358,6 +7408,7 @@ impl CudaDevice {
         generation: u64,
         buffers: &mut Buffers,
         jobs: &[TransferJob],
+        encoders: &[u64],
     ) -> Result<SubmitToken, ContractError> {
         // 読み戻しの登録は表の錠の中で印を足すので、錠を持つここで照らせば取りこぼさない。
         let touched: Vec<u64> = jobs.iter().flat_map(TransferJob::buffer_ids).collect();
@@ -7374,6 +7425,7 @@ impl CudaDevice {
         let mut resolves = Vec::new();
         #[cfg(feature = "fault-injection")]
         let gate_first = !indirect_dispatch::waits_for_groups(jobs);
+        let handed = self.lock_pipelines().hand_over(encoders)?;
         let work = UnnumberedWork::watch(&self.unnumbered_work);
         let sequence = subs.issue(|| {
             #[cfg(feature = "fault-injection")]
@@ -7393,6 +7445,7 @@ impl CudaDevice {
                 || self.record_timed_event("record_event"),
             )
         })?;
+        self.lock_pipelines().issued(handed, sequence);
         record_uses(
             map,
             jobs.iter().flat_map(TransferJob::buffer_ids),
@@ -7576,15 +7629,11 @@ impl CudaDevice {
             )
         })?;
         let functions = {
-            let pipelines = self
-                .pipelines
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pipelines = self.lock_pipelines();
             let mut functions = Vec::with_capacity(dispatches.len());
             for dispatch in &dispatches {
                 let function = pipelines
-                    .map
-                    .get(&dispatch.pipeline)
+                    .entry(dispatch.pipeline)
                     .map(|entry| entry._function.clone())
                     .ok_or_else(|| {
                         ContractError::InvalidArgument("submit: unknown pipeline".into())
@@ -7679,8 +7728,12 @@ impl CudaDevice {
         let [gx, gy, gz] = grid;
         let [bx, by, bz] = launch.block;
         // SAFETY: `function` は `PreparedLaunch` が持つ `CudaFunction` の clone で、そのモジュールの `Arc` を持つ。
-        // パイプラインの表もモジュールの `Arc` を持ち、表から外すのは device の `Drop` が stream の同期を確かめた後だけ
-        // （確かめられなければ解放しない）なので、積んだカーネルが走り終えるまで読み込みは外されない。context は `prepare_launches` でこのスレッドに結び、stream は `self` が持つ。
+        // パイプラインの表もモジュールの `Arc` を持つ。表がその持ち分を落とすのは次の 2 つの所だけで、どちらも、積んだカーネルが走り終えたと
+        // 確かめた後なので、走り終えるまで読み込みは外されない。1 つは device の `Drop` で、stream の同期を確かめた後（確かめられなければ解放しない）。
+        // もう 1 つは feature `hot-reload` のビルドの `release_artifacts` で、差し替えで使わなくなった中身だけを外す。`issue_event` は、最初の命令を
+        // 積む前に、使う中身を記録先からこの投入の分へ付け替える。その分が外れるのは、この投入の番号が払い出され、終了の event の完了を `reclaim` が
+        // 確かめた後だけ（`Submissions::artifact_state`）で、その event は同じ stream でカーネルの後ろに並ぶ。途中で失敗して番号を持たずに終わった投入の分は、
+        // 後の投入が完了しても外れず、`Drop` まで残る。context は `prepare_launches` でこのスレッドに結び、stream は `self` が持つ。
         // `params` の要素数は `args` と同じで、`prepare_launches` の `check_kernel_params` が、関数の仮引数の数と各仮引数の
         // 大きさが `args` の数と各要素のバイト数（ポインタは 8 バイト、定数は件の bytes の長さ、束縛の長さと総数は 8 バイト）にちょうど等しいことを確かめた
         // （driver が host 側で読む範囲は各要素が指す値の中に収まる）。総数の値は `params` を組み立てる前に入れ終え、その後の `args` は、
@@ -7709,6 +7762,8 @@ impl CudaDevice {
         // `launch.block` の軸ごとの積。値で渡す整数なので、上のポインタと長さの条件には関わらない。
         // 引数の総数が積より小さいのは倍数でない総数のときだけで、`record_dispatch` の `check_partial_groups` が、総数の外のスレッドが何もせずに戻るカーネル
         // （`skips_threads_outside`。core の変換が、戻る文を書いた所だけで真にする）だけを通す。ほかのカーネルでは、起動するスレッドの数が渡された総数と等しい。
+        // `args` を組み立てた事実と、ここで起動する関数は、同じ鍵（`DispatchRecord::pipeline`）の 1 件の物である。`record_dispatch` が鍵と事実を 1 回で写し、
+        // `prepare_launches` はその鍵で関数を引く。1 件は作った後に変わらないので、記録の後に差し替えても、別の中身の事実と組にならない。
         // `check_kernel_params` は数と大きさだけを見て、並びの順は照らさない。どれも 8 バイトのポインタ・長さ・総数の順が仮引数と合うのは、
         // core の変換が書く入口の宣言と `check_dispatch_record` の並べ方が同じ順（番号の昇順のポインタ、同じ順の長さ、x・y・z の総数）だからで、
         // 宣言は `the_translated_kernel_takes_the_pointers_and_then_the_lengths`、記録は `dispatch_record_tests` の試験が照らす。
@@ -7717,8 +7772,8 @@ impl CudaDevice {
         // 領域は中の場所が全部空きに戻った後にだけ `release_slice` に渡る。
         // グループの数をバッファから読む件では、直前に stream を同期して読むが、その間も錠を放さず context も変えないので、上の条件は変わらない。
         // ポインタの解決で cudarc が記録した event は起動より前の点を指すので、別の stream はこの event ではカーネルの終わりを待たない。順は上の断りと待ちで決まる。
-        // 積む件は、記録の時点に `record_dispatch`（dispatch を記録する口はどれも通る）がパイプラインの印の要求の列を
-        // この device の能力の問合せに当て直して通したものだけである。
+        // 積む件は、記録の時点に `record_dispatch`（dispatch を記録する口はどれも通る）がパイプラインの印の要求の列と、
+        // 走らせる中身の要求の列（差し替えた中身では、印の列と違うことがある）を、この device の能力の問合せに当て直して通したものだけである。
         let launched = unsafe {
             cudarc::driver::result::launch_kernel(
                 launch.function.cu_function(),
@@ -7764,7 +7819,8 @@ impl CudaDevice {
             // `numAttrs` はその要素の数を指し、`attributes` は `config` を作った後に触らない。各要素の `value` は 64 バイト全部を初期化した値で、
             // `id` が読む欄（cluster の大きさは 3 つの符号なし整数、協調起動は 1 つの整数）は先頭に置いてある（`driver_attributes`）。
             // driver は `config` と属性を呼び出しの中で読むだけで、戻った後は指さない。`extra` は使わないので null を渡す。
-            // 属性は、記録の時点に、この device の能力の問合せとパイプラインの上限に照らして通したものだけである。
+            // 属性は、記録の時点に、この device の能力の問合せとパイプラインの上限に照らして通したものだけである。上限は、ここで起動する関数と同じ鍵の関数で
+            // 問い合わせた値である。
             let launched = unsafe {
                 cudarc::driver::sys::cuLaunchKernelEx(
                     &config,
@@ -7841,22 +7897,26 @@ impl CudaDevice {
         self.check_recorded_query_sets(records)?;
         // 製品のビルドでは、dispatch のパイプラインの出どころを、走らせてよい一覧に照らす。
         if !DISPATCH_EXECUTION_ENABLED {
-            let pipelines = self
-                .pipelines
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let pipelines = self.lock_pipelines();
             let used = jobs.iter().filter_map(|job| match job {
                 TransferJob::Dispatch(dispatch) => Some(dispatch.pipeline),
                 _ => None,
             });
             check_pipeline_origins(
                 used,
-                |id| pipelines.map.get(&id).map(|entry| entry.origin),
+                |key| pipelines.entry(key).map(|entry| entry.origin),
                 PRODUCT_RUNNABLE_ORIGINS,
             )?;
         }
         check_dispatch_gate(&jobs, DISPATCH_EXECUTION_ENABLED)?;
         Ok(jobs)
+    }
+
+    /// パイプラインの表の錠を取る。錠の順は、バッファの表、投入済みの表、この表。
+    fn lock_pipelines(&self) -> MutexGuard<'_, PipelineTable<PipelineEntry>> {
+        self.pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// 手放しを遅らせたバッファのうち、手放せるものを手放す。
@@ -7865,8 +7925,11 @@ impl CudaDevice {
     /// 解決の転送が残らないときだけ `release_entry` に渡す。
     ///
     /// 保留が無ければ錠を取らずに戻る。錠は「バッファの表 → 投入済みの表」の順に取り、解放と一覧への回しは錠を放してから行う。
+    /// feature `hot-reload` のビルドでは、遅らせたバッファの有無によらず、毎回先に 3 つの表の錠を取り、差し替えた後の古い中身も回収する。
     fn release_finished(&self) {
         self.settle_retiring();
+        #[cfg(feature = "hot-reload")]
+        self.release_replaced();
         if self.held.load(Ordering::Acquire) == 0 {
             return;
         }
@@ -10924,39 +10987,34 @@ impl ComputeOps for CudaDevice {
         self.create_pipeline_checked(input, layout, declared)
     }
 
-    /// 差し替えは持たない。ロストの照らしの後、引数を読まずに `Unsupported` を返す。表も handle も変えない。
+    /// 作成と同じ入力の照らしと作成を通し、通れば中身を置き換える。記録済みの dispatch は古い中身で走る。
+    ///
+    /// 照らす順と返す値は `replace_pipeline_with`。置く前に断ったときは、表も handle も変えない。置いた後に device がロストしたときも
+    /// `DeviceLost` を返し、このときは中身が替わっている。
     #[cfg(feature = "hot-reload")]
     fn replace_pipeline(
         &self,
-        _: &mut PipelineHandle,
-        _: PipelineInput<'_>,
+        pipeline: &mut PipelineHandle,
+        input: PipelineInput<'_>,
     ) -> Result<(), ContractError> {
-        crate::no_pipeline_replace::refuse_pipeline_replace(
-            BackendKind::Cuda,
-            "replace_pipeline",
-            || {
-                let _deliver = self.lost_delivery();
-                self.check_not_lost()
-            },
-        )
+        self.replace_pipeline_with("replace_pipeline", pipeline, input, None)
     }
 
-    /// 返しは `replace_pipeline` と同じ。宣言も照らさない。
+    /// `replace_pipeline` に、`create_pipeline_checked` と同じ宣言の照らしを足す。版の `Unsupported` の `op` は `replace_pipeline_checked(C2)`。
     #[cfg(feature = "hot-reload")]
     fn replace_pipeline_checked(
         &self,
-        _: &mut PipelineHandle,
-        _: PipelineInput<'_>,
-        _: &[OperandSpec<'_>],
+        pipeline: &mut PipelineHandle,
+        input: PipelineInput<'_>,
+        declared: &[OperandSpec<'_>],
     ) -> Result<(), ContractError> {
-        crate::no_pipeline_replace::refuse_pipeline_replace(
-            BackendKind::Cuda,
-            "replace_pipeline_checked",
-            || {
-                let _deliver = self.lost_delivery();
-                self.check_not_lost()
-            },
-        )
+        self.replace_pipeline_with("replace_pipeline_checked", pipeline, input, Some(declared))
+    }
+
+    /// 置き換えられ、まだ外していない中身の数。回収はしない。
+    #[cfg(feature = "hot-reload")]
+    fn pending_pipeline_release_count(&self) -> Option<u64> {
+        Some(self.pending_pipelines())
     }
 
     /// 照らす順は、ロスト、宣言を使えるか（`CapabilityInsufficient`）、宣言が device の上限を超えるか（`InvalidArgument`）、
@@ -11048,6 +11106,25 @@ impl CudaDevice {
     ) -> Result<PipelineHandle, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
+        let entry =
+            self.build_pipeline_entry(input, layout, requirements, c2, origin, group_memory)?;
+        let merged = entry.requirements.clone();
+        let id = self.lock_pipelines().register(entry)?;
+        Ok(PipelineHandle::__backend_new_with_requirements(
+            id, self.id, merged,
+        ))
+    }
+
+    /// 入力から表の 1 件を作る。表には置かない。作成と差し替えの両方が、ロストの照らしの後に呼ぶ。錠は持たない。
+    fn build_pipeline_entry(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+        c2: Option<(&'static str, &[OperandSpec<'_>])>,
+        origin: PipelineOrigin,
+        group_memory: Option<u64>,
+    ) -> Result<PipelineEntry, ContractError> {
         match wgsl_request(&input) {
             Some((source, entry_point, options)) => {
                 let (translated, merged) = translate_wgsl(
@@ -11091,7 +11168,7 @@ impl CudaDevice {
         }
     }
 
-    /// `create_pipeline_requiring` の、能力の照らしより後の本体。`merged` は照らし終えた要求の列で、できた印に持たせる。
+    /// `build_pipeline_entry` の、能力の照らしより後の本体。`merged` は照らし終えた要求の列で、できた 1 件に持たせる。
     /// `wgsl` があれば、表に置く入口の名前は、CUDA C の関数の名前でなく、WGSL の名前。
     #[allow(clippy::too_many_arguments)]
     fn build_pipeline(
@@ -11103,7 +11180,7 @@ impl CudaDevice {
         origin: PipelineOrigin,
         wgsl: Option<&TranslatedWgsl>,
         group_memory: Option<u64>,
-    ) -> Result<PipelineHandle, ContractError> {
+    ) -> Result<PipelineEntry, ContractError> {
         if let Some((op, _)) = c2 {
             c2_gate(op, self.driver_version)?;
         }
@@ -11168,35 +11245,19 @@ impl CudaDevice {
             self.function_attribute(|| function.max_threads_per_block())?,
             self.workgroup_limits.invocations,
         )?;
-        let mut pipelines = self
-            .pipelines
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let id = pipelines
-            .next_id
-            .checked_add(1)
-            .ok_or_else(|| ContractError::BackendFailure {
-                op: "create_pipeline",
-                backend: BACKEND,
-                detail: "pipeline id space is exhausted".into(),
-            })?;
-        pipelines.next_id = id;
-        pipelines.map.insert(
-            id,
-            PipelineEntry {
-                _function: function,
-                _layout: layout.clone(),
-                _module: module,
-                entry_point: wgsl.map_or(entry_point, |w| &w.entry_point).to_owned(),
-                origin,
-                wgsl: wgsl.map(|w| w.facts.clone()),
-                dynamic_memory_limit,
-                max_threads,
-            },
-        );
-        Ok(PipelineHandle::__backend_new_with_requirements(
-            id, self.id, merged,
-        ))
+        Ok(PipelineEntry {
+            _function: function,
+            _layout: layout.clone(),
+            _module: module,
+            entry_point: wgsl.map_or(entry_point, |w| &w.entry_point).to_owned(),
+            origin,
+            wgsl: wgsl.map(|w| w.facts.clone()),
+            dynamic_memory_limit,
+            max_threads,
+            requirements: merged,
+            #[cfg(feature = "hot-reload")]
+            group_memory,
+        })
     }
 
     /// パイプラインと起動の大きさで決まる拡張の値を driver に問い合わせる。使えない鍵に当たる欄は値を持たない。
@@ -11299,14 +11360,9 @@ impl CudaDevice {
         if pipeline.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        let pipelines = self
-            .pipelines
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        pipelines
-            .map
-            .get(&pipeline.__backend_id())
-            .map(read)
+        self.lock_pipelines()
+            .current(pipeline.__backend_id())
+            .map(|(_, entry)| read(entry))
             .ok_or_else(|| ContractError::InvalidArgument(format!("{op}: unknown pipeline")))
     }
 
@@ -11362,9 +11418,10 @@ impl CudaDevice {
     /// 1 グループのスレッド数の積とパイプラインの最大（`check_threads_per_group`）、
     /// 1 グループの大きさの 0 と device の上限（`check_threadgroup_size`）、
     /// 共有メモリの合計とパイプラインの上限（`check_dynamic_memory`。静的な量を読めていないパイプラインと、静的な量だけで既定の上限を超えるパイプラインも照らす）、最後にパイプラインの印が持つ能力の要求の当て直し
-    /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。
+    /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す。差し替えた中身の要求の列が印の列と違えば、それも当てる）。拒否は記録先を変えない。
     /// `size` がバッファを指すときは、その存在（device・世代・表・大きさ）を束縛の存在の後に、用途（`INDIRECT`）を束縛の用途の後に照らし、
     /// グループの数は読まずに記録する。属性の組が空でなければ、最後に属性の値をパイプラインの値に照らし、組の写しを記録に持たせる。
+    /// 記録は、最初に引いた中身の鍵を持つ。足す直前に、いまの中身が照らした物のままかを確かめ、違えば `BackendFailure`。
     /// 記録する定数の bytes は記録の時点に写す。`Wgsl` から作ったパイプラインで渡さない束縛・定数も、`check_wgsl_dispatch` のほかの照らしは受ける。
     #[allow(clippy::too_many_arguments)]
     fn record_dispatch(
@@ -11382,16 +11439,16 @@ impl CudaDevice {
         if pipeline.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        let (layout_slots, wgsl, dynamic_memory_limit, max_threads) = {
-            let pipelines = self
-                .pipelines
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = pipeline.__backend_id();
+        // 照らす事実と走らせる中身を 1 組にするため、鍵と値を 1 回で写す。後は、この鍵の中身だけを使う。
+        let (key, requirements, layout_slots, wgsl, dynamic_memory_limit, max_threads) = {
+            let pipelines = self.lock_pipelines();
             pipelines
-                .map
-                .get(&pipeline.__backend_id())
-                .map(|entry| {
+                .current(id)
+                .map(|(key, entry)| {
                     (
+                        key,
+                        entry.requirements.clone(),
                         entry._layout.slots.clone(),
                         entry.wgsl.clone(),
                         entry.dynamic_memory_limit,
@@ -11465,7 +11522,7 @@ impl CudaDevice {
         let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
         let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
         let mut record = check_dispatch_record(
-            pipeline.__backend_id(),
+            key,
             &layout_slots,
             wgsl.as_ref(),
             &buffer_args,
@@ -11478,17 +11535,62 @@ impl CudaDevice {
         check_threadgroup_size(threads_per_threadgroup, &self.workgroup_limits)?;
         compute_extension::check_dynamic_memory(record.shared_mem_bytes, dynamic_memory_limit)?;
         check_requirements(self, pipeline.__backend_requirements())?;
+        if requirements != pipeline.__backend_requirements() {
+            check_requirements(self, &requirements)?;
+        }
         if let DispatchSize::Direct { dims, attributes } = size
             && !attributes.kinds().is_empty()
         {
-            let (_module, function, _) = self.pipeline_parts("dispatch_ex", pipeline)?;
+            let function = self
+                .lock_pipelines()
+                .entry(key)
+                .map(|entry| entry._function.clone())
+                .ok_or_else(pipeline_changed)?;
             let (_, bytes) = checked_launch_totals(threads_per_threadgroup, threadgroup_memory)?;
             let values =
                 self.pipeline_extension_values(&function, threads_per_threadgroup, bytes)?;
             compute_extension::check_attribute_values(dims, attributes, &values)?;
             record.attributes = *attributes;
         }
+        // 照らした値は鍵 `key` の中身の物なので、いまの中身が違えば記録しない。
+        if !self
+            .lock_pipelines()
+            .record(encoder.__backend_id(), id, key)
+        {
+            return Err(pipeline_changed());
+        }
         self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
+    }
+
+    /// 記録先を開いている表から取り出し、照らして stream に積み、印を返す。`submit` と `submit_many` が、2 つの錠を持って呼ぶ。
+    ///
+    /// 取り出した記録先は、この関数が戻る時に、もう投入されない物として控える。`issue_event` が先に付け替えた分は、控えても外れない。
+    fn submit_claimed(
+        &self,
+        subs: &mut Submissions<SubmissionSpan<CudaEvent>>,
+        generation: u64,
+        buffers: &mut Buffers,
+        commands: &mut [CommandEncoder],
+    ) -> Result<SubmitToken, ContractError> {
+        let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
+        let records = self.open.claim(&ids)?;
+        #[cfg(feature = "hot-reload")]
+        let _claimed = ClaimedEncoders::new(&self.open.closed, &ids);
+        let jobs = self.plan(&buffers.map, &records)?;
+        query::check_submission_resolves(&jobs, &buffers.resolves)?;
+        for command in commands {
+            command.__backend_disarm_closer();
+        }
+        self.issue_event(subs, generation, buffers, &jobs, &ids)
+    }
+}
+
+/// 記録の照らしの間に、パイプラインの中身が別の物に替わっていたときの失敗。
+fn pipeline_changed() -> ContractError {
+    ContractError::BackendFailure {
+        op: "dispatch_ex",
+        backend: BACKEND,
+        detail: "the pipeline changed while the dispatch was checked".into(),
     }
 }
 
@@ -11532,15 +11634,9 @@ impl CommandQueue for CudaDevice {
             let generation = self.current_generation();
             self.check_not_lost()
                 .and_then(|()| reject_wait("submit(wait)", wait))
-                .and_then(|()| self.open.claim(&[commands.__backend_id()]))
-                .and_then(|records| self.plan(&buffers.map, &records))
-                .and_then(|jobs| {
-                    query::check_submission_resolves(&jobs, &buffers.resolves)?;
-                    Ok(jobs)
-                })
-                .and_then(|jobs| {
-                    commands.__backend_disarm_closer();
-                    self.issue_event(&mut subs, generation, &mut buffers, &jobs)
+                .and_then(|()| {
+                    let commands = std::slice::from_mut(&mut commands);
+                    self.submit_claimed(&mut subs, generation, &mut buffers, commands)
                 })
         };
         self.release_finished();
@@ -11586,19 +11682,7 @@ impl CommandQueue for CudaDevice {
                     precheck_submit_many(commands.len(), after, wait, self.id, generation)
                 })
                 .and_then(|()| {
-                    let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
-                    self.open.claim(&ids)
-                })
-                .and_then(|records| self.plan(&buffers.map, &records))
-                .and_then(|jobs| {
-                    query::check_submission_resolves(&jobs, &buffers.resolves)?;
-                    Ok(jobs)
-                })
-                .and_then(|jobs| {
-                    for command in &mut commands {
-                        command.__backend_disarm_closer();
-                    }
-                    self.issue_event(&mut subs, generation, &mut buffers, &jobs)
+                    self.submit_claimed(&mut subs, generation, &mut buffers, &mut commands)
                 })
         };
         self.release_finished();
@@ -15777,7 +15861,6 @@ mod probe_device_tests {
         d.pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
             .len()
     }
 
@@ -15918,7 +16001,6 @@ mod device_tests {
         d.pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
             .len()
     }
 
@@ -16003,7 +16085,7 @@ mod device_tests {
             .pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = pipelines.map.get(&h.__backend_id()).expect("entry");
+        let (_, entry) = pipelines.current(h.__backend_id()).expect("entry");
         assert_eq!(entry._layout, BindingLayout::new(vec![4, 5]));
     }
 
@@ -18866,7 +18948,6 @@ mod checked_pipeline_device_tests {
         d.pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
             .len()
     }
 
@@ -23808,7 +23889,6 @@ mod ptx_pipeline_device_tests {
         d.pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
             .len()
     }
 
@@ -24216,7 +24296,6 @@ mod pipeline_error_device_tests {
         d.pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
             .len()
     }
 
@@ -24581,7 +24660,6 @@ mod entry_precheck_device_tests {
         d.pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
             .len()
     }
 
@@ -24769,7 +24847,7 @@ mod dispatch_record_tests {
     fn record_orders_buffers_and_constants_by_slot_and_sums_shared_memory() {
         let bytes = [1_u8, 2, 3, 4];
         let record = check_dispatch_record(
-            5,
+            run_key(5),
             &[0, 1, 2],
             None,
             &[arg(2, 3, 16), arg(0, 1, 0)],
@@ -24782,7 +24860,7 @@ mod dispatch_record_tests {
         assert_eq!(
             record,
             DispatchRecord {
-                pipeline: 5,
+                pipeline: run_key(5),
                 args: vec![
                     RecordedArg::Buffer {
                         slot: 0,
@@ -24817,7 +24895,7 @@ mod dispatch_record_tests {
     #[test]
     fn record_keeps_the_offset_without_an_upper_check() {
         let record = check_dispatch_record(
-            1,
+            run_key(1),
             &[0],
             None,
             &[arg(0, 1, u64::MAX)],
@@ -24845,7 +24923,7 @@ mod dispatch_record_tests {
         let four = [0_u8; 4];
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[3, 4, 5],
                 None,
                 &[],
@@ -24858,7 +24936,7 @@ mod dispatch_record_tests {
         );
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[3, 4, 5],
                 None,
                 &[],
@@ -24870,7 +24948,16 @@ mod dispatch_record_tests {
             "dispatch_ex: constant slot 3 is empty",
         );
         assert_invalid(
-            check_dispatch_record(1, &[0], None, &[], &[(0, empty)], [1, 1, 1], [1, 1, 1], &[]),
+            check_dispatch_record(
+                run_key(1),
+                &[0],
+                None,
+                &[],
+                &[(0, empty)],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
             "dispatch_ex: constant slot 0 is empty",
         );
     }
@@ -24882,7 +24969,7 @@ mod dispatch_record_tests {
         let empty: &[u8] = &[];
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0, 3],
                 None,
                 &[arg(0, 1, 0)],
@@ -24895,7 +24982,7 @@ mod dispatch_record_tests {
         );
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0, 3, 5],
                 None,
                 &[arg(0, 1, 0)],
@@ -24916,7 +25003,7 @@ mod dispatch_record_tests {
         let four = [0_u8; 4];
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0],
                 None,
                 &[arg(0, 1, 0)],
@@ -24929,7 +25016,7 @@ mod dispatch_record_tests {
         );
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0],
                 None,
                 &[arg(0, 1, 0), arg(9, 2, 0)],
@@ -24942,7 +25029,7 @@ mod dispatch_record_tests {
         );
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0, 1],
                 None,
                 &[arg(0, 1, 0)],
@@ -24956,7 +25043,7 @@ mod dispatch_record_tests {
         // 束縛を定数より先に見るので、束縛の配置に無い slot が、定数の配置に無い slot より先に当たる。
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0],
                 None,
                 &[arg(9, 1, 0)],
@@ -24970,7 +25057,7 @@ mod dispatch_record_tests {
         // slot ごとに重なり・配置に無いの順で見るので、配置に無い slot の 2 回目より先に、1 回目の配置に無いが当たる。
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0],
                 None,
                 &[arg(9, 1, 0), arg(9, 2, 0)],
@@ -24987,13 +25074,22 @@ mod dispatch_record_tests {
     #[test]
     fn record_rejects_a_shared_memory_total_that_overflows() {
         assert_invalid(
-            check_dispatch_record(1, &[], None, &[], &[], [1, 1, 1], [1, 1, 1], &[u32::MAX, 1]),
+            check_dispatch_record(
+                run_key(1),
+                &[],
+                None,
+                &[],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[u32::MAX, 1],
+            ),
             "dispatch_ex: threadgroup memory total overflows",
         );
         let empty: &[u8] = &[];
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0],
                 None,
                 &[],
@@ -25004,9 +25100,17 @@ mod dispatch_record_tests {
             ),
             "dispatch_ex: constant slot 0 is empty",
         );
-        let record =
-            check_dispatch_record(1, &[], None, &[], &[], [1, 1, 1], [1, 1, 1], &[u32::MAX, 0])
-                .expect("record");
+        let record = check_dispatch_record(
+            run_key(1),
+            &[],
+            None,
+            &[],
+            &[],
+            [1, 1, 1],
+            [1, 1, 1],
+            &[u32::MAX, 0],
+        )
+        .expect("record");
         assert_eq!(record.shared_mem_bytes, u32::MAX);
     }
 
@@ -25037,7 +25141,7 @@ mod dispatch_record_tests {
             buffers.iter().map(|&(slot, id)| arg(slot, id, 0)).collect();
         let consts: Vec<(u32, &[u8])> = const_slots.iter().map(|&s| (s, &bytes[..])).collect();
         check_dispatch_record(
-            1,
+            run_key(1),
             &[0, 1, 2, 3, 4],
             Some(&facts(buffer_slots)),
             &bindings,
@@ -25118,7 +25222,7 @@ mod dispatch_record_tests {
     fn wgsl_record_appends_the_lengths_in_the_order_of_the_pointers() {
         let bindings = unequal_bindings();
         let record = check_dispatch_record(
-            1,
+            run_key(1),
             &[0, 1, 3, 4],
             Some(&facts(&[1, 3, 4])),
             &bindings,
@@ -25156,7 +25260,7 @@ mod dispatch_record_tests {
     fn every_wgsl_record_has_the_same_arguments() {
         let record = |grid: LaunchGrid| {
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0, 1, 3, 4],
                 Some(&facts(&[1, 3, 4])),
                 &unequal_bindings(),
@@ -25270,7 +25374,7 @@ mod dispatch_record_tests {
     fn a_record_of_another_input_has_no_lengths() {
         let bytes = [5_u8; 12];
         let record = check_dispatch_record(
-            1,
+            run_key(1),
             &[0, 1, 2, 3, 4],
             None,
             &unequal_bindings(),
@@ -25301,7 +25405,7 @@ mod dispatch_record_tests {
         };
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[2],
                 Some(&facts(&[2])),
                 &[short],
@@ -25343,7 +25447,7 @@ mod dispatch_record_tests {
             "a bound buffer was freed before submit (binding slot 4)",
         );
         let stale = DispatchRecord {
-            pipeline: 1,
+            pipeline: run_key(1),
             args: Vec::new(),
             unpassed: vec![(
                 2,
@@ -25382,7 +25486,7 @@ mod dispatch_record_tests {
         let four = [0_u8; 4];
         assert_invalid(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[0, 1],
                 Some(&facts(&[1])),
                 &[],
@@ -25406,7 +25510,7 @@ mod dispatch_record_tests {
     fn dispatch_record(slot: u32, id: u64) -> TransferRecord {
         TransferRecord::Dispatch(
             check_dispatch_record(
-                1,
+                run_key(1),
                 &[slot],
                 None,
                 &[arg(slot, id, 0)],
@@ -27072,9 +27176,8 @@ mod native_kernel_device_tests {
                 d.pipelines
                     .lock()
                     .unwrap()
-                    .map
-                    .get(&h.__backend_id())
-                    .map(|entry| entry.origin)
+                    .current(h.__backend_id())
+                    .map(|(_, entry)| entry.origin)
             };
             for route in [NativeKernelRoute::GpuEmulated, NativeKernelRoute::Native] {
                 for op in OPS {
@@ -29310,7 +29413,7 @@ mod lost_pipeline_device_tests {
             .pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (pipelines.map.len(), pipelines.next_id)
+        (pipelines.len(), pipelines.last_id())
     }
 
     /// NVRTC の呼び出し口に入った回数と、パイプラインの生成が下位の呼び出しの前に数えた回数。
@@ -29544,7 +29647,7 @@ mod requirement_pipeline_device_tests {
             .pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (pipelines.map.len(), pipelines.next_id)
+        (pipelines.len(), pipelines.last_id())
     }
 
     /// NVRTC の呼び出し口に入った回数と、パイプラインの生成が下位の呼び出しの前に数えた回数。
@@ -30045,7 +30148,7 @@ mod foreign_feature_device_tests {
             .pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (pipelines.map.len(), pipelines.next_id)
+        (pipelines.len(), pipelines.last_id())
     }
 
     /// NVRTC の呼び出し口に入った回数と、パイプラインの生成が下位の呼び出しの前に数えた回数。
@@ -32511,9 +32614,8 @@ mod kernel_param_device_tests {
         d.pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
-            .get(&handle.__backend_id())
-            .map(|entry| entry._function.clone())
+            .current(handle.__backend_id())
+            .map(|(_, entry)| entry._function.clone())
             .expect("pipeline entry")
     }
 
@@ -33530,7 +33632,6 @@ mod declared_param_device_tests {
         d.pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
             .len()
     }
 
@@ -35566,18 +35667,24 @@ mod preset_query_tests {
         });
     }
 
-    /// パイプラインの中身の差し替えの鍵の理由は `NotSupported` で、表に無い鍵を引いた答えではない。
+    /// パイプラインの中身の差し替えの鍵は、捕捉した値によらず S2。能力の表には無い。
     #[cfg(feature = "hot-reload")]
     #[test]
-    fn the_replace_key_answers_not_supported_for_every_capture_and_probe() {
+    fn the_replace_key_answers_s2_for_every_capture_and_probe() {
         let key = fandhe_silicon_core::pipeline_replace_key::PIPELINE_REPLACE;
-        let want = preset_unsupported(UnsupportedReason::NotSupported);
+        let want = fandhe_silicon_core::capability::CUSTOM_PORT_AVAILABLE;
+        assert_eq!(want.level, CapabilityLevel::S2);
         assert_eq!(preset_query(key), Some(want));
         assert!(find_row(&CUDA_FEATURE_TABLE, key).is_none());
         for_every_capture_and_probe(|snapshot, probe| {
             assert_eq!(cuda_capability_with_probe(snapshot, probe, key), want);
             assert_eq!(cuda_query_level(snapshot, probe, key), want.level);
         });
+        #[cfg(feature = "test-support")]
+        assert_eq!(
+            fandhe_silicon_core::capability_rule::check_query(key, want),
+            Ok(())
+        );
     }
 
     /// 値は core の共通の規則を守る。
@@ -38052,12 +38159,11 @@ mod pipeline_origin_tests {
     };
 
     /// 1 は同梱、2 は公開の作る口、ほかは表に無い。
-    fn origin_of(id: u64) -> Option<PipelineOrigin> {
-        match id {
-            1 => Some(PipelineOrigin::Bundled),
-            2 => Some(PipelineOrigin::Caller),
-            _ => None,
-        }
+    fn origin_of(key: RunKey) -> Option<PipelineOrigin> {
+        [PipelineOrigin::Bundled, PipelineOrigin::Caller]
+            .into_iter()
+            .zip(1..)
+            .find_map(|(origin, n)| (run_key(n) == key).then_some(origin))
     }
 
     /// 製品のビルドの一覧は空で、どの出どころも断る。
@@ -38066,7 +38172,7 @@ mod pipeline_origin_tests {
         assert!(PRODUCT_RUNNABLE_ORIGINS.is_empty());
         for id in [1, 2, 3] {
             assert_eq!(
-                check_pipeline_origins([id], origin_of, PRODUCT_RUNNABLE_ORIGINS),
+                check_pipeline_origins([run_key(id)], origin_of, PRODUCT_RUNNABLE_ORIGINS),
                 Err(REFUSED),
                 "pipeline {id}"
             );
@@ -38093,7 +38199,7 @@ mod pipeline_origin_tests {
         ] {
             let expected = if passes { Ok(()) } else { Err(REFUSED) };
             assert_eq!(
-                check_pipeline_origins(ids.iter().copied(), origin_of, runnable),
+                check_pipeline_origins(ids.iter().copied().map(run_key), origin_of, runnable),
                 expected,
                 "{ids:?} {runnable:?}"
             );
@@ -38784,7 +38890,7 @@ mod wgsl_input_tests {
         };
         let constant = [1_u8; 4];
         let with_constant = check_dispatch_record(
-            1,
+            run_key(1),
             &DISPATCH_SLOTS,
             Some(&translated.facts),
             &[binding(3), binding(2)],
@@ -38795,7 +38901,7 @@ mod wgsl_input_tests {
         )
         .unwrap();
         let with_buffer = check_dispatch_record(
-            1,
+            run_key(1),
             &DISPATCH_SLOTS,
             Some(&translated.facts),
             &[binding(3), binding(0), binding(2)],
@@ -38862,7 +38968,7 @@ mod wgsl_input_tests {
             buffer_len: 16,
         };
         let record = check_dispatch_record(
-            1,
+            run_key(1),
             &[2, 1, 0],
             Some(&translated.facts),
             &[binding(2), binding(1), binding(0)],
@@ -38946,7 +39052,7 @@ mod wgsl_input_tests {
             buffer_len,
         });
         check_dispatch_record(
-            1,
+            run_key(1),
             &[0, 1, 4],
             Some(&facts),
             &args,
@@ -39048,7 +39154,7 @@ mod wgsl_input_tests {
         let length = RecordedArg::BufferLength { slot: 1, bytes: 16 };
         let check = |align, args: &[&RecordedArg]| {
             let record = DispatchRecord {
-                pipeline: 1,
+                pipeline: run_key(1),
                 args: args.iter().map(|&arg| arg.clone()).collect(),
                 unpassed: Vec::new(),
                 grid: [1, 1, 1].into(),
@@ -39372,8 +39478,8 @@ mod wgsl_input_device_tests {
         (
             d.nvrtc_calls.load(Ordering::SeqCst),
             d.pipeline_driver_calls.load(Ordering::SeqCst),
-            pipelines.map.len(),
-            pipelines.next_id,
+            pipelines.len(),
+            pipelines.last_id(),
         )
     }
 

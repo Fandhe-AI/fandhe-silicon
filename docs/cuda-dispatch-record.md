@@ -57,7 +57,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 
 門が開いていれば、投入はコピー・クリア・カーネルを stream に積む前に、dispatch の全件について次を済ませる（`prepare_launches`）。
 
-1. パイプラインの関数を表から引く。
+1. 記録の時に引いた鍵で、パイプラインの関数を表から引く。
 2. 関数の仮引数の数と各仮引数の大きさを、記録した引数（束縛のポインタは 8 バイト、定数は bytes の長さ）と照らす（`check_kernel_params`）。
 3. 束縛のポインタを解決して `offset` を足す。和がバッファの長さを超えるかは照らさない。
 

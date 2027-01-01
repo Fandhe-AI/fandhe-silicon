@@ -937,9 +937,9 @@ mod tests {
     /// 属性を持つ記録も、閉じた門で断られる。
     #[test]
     fn a_dispatch_with_attributes_stays_behind_the_gate() {
-        use super::super::{DispatchRecord, TransferJob, check_dispatch_gate};
+        use super::super::{DispatchRecord, TransferJob, check_dispatch_gate, run_key};
         let job = TransferJob::Dispatch(DispatchRecord {
-            pipeline: 1,
+            pipeline: run_key(1),
             args: Vec::new(),
             unpassed: Vec::new(),
             grid: [2, 1, 1].into(),

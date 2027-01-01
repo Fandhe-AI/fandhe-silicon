@@ -209,7 +209,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/validation-intake.md` | 検証レイヤーの不正の受け口と失敗の種類の入口（TASK-554）の所在と、本リポの現状の事実・現状の形・段の表・確かめ方 |
 | `docs/validation-layer.md` | device を包む検証の層の型と feature `api-validation` の所在と、本リポの現状の事実・試験・確かめ方（TASK-1563） |
 | `docs/pipeline-shader-validation.md` | パイプラインごとのシェーダーの検証の指定の所在・口と値・鍵・背後実装ごとの返し・報告のあった投入の返し・試験・確かめ方・完了の条件の確かめ（6/6）（TASK-1570）・種類ごとの報告を調べる試験（TASK-1571） |
-| `docs/pipeline-replace.md` | 作成済みのパイプラインの中身の差し替えの所在・口と鍵・背後実装の返し・包む型・Metal の差し替えの順・成果物の台帳・試験・確かめ方（TASK-1771・TASK-1772） |
+| `docs/pipeline-replace.md` | 作成済みのパイプラインの中身の差し替えの所在・口と鍵・背後実装の返し・包む型・Metal・Vulkan・CUDA の差し替えの順・成果物の台帳・試験・確かめ方（TASK-1771・TASK-1772・TASK-1773・TASK-1774） |
 | `docs/pipeline-shader-validation-cost.md` | シェーダーの検証の有無で GPU の時間とパイプラインを作る時間を測る試験と、結果を記録にして比べる道具の所在・測る組・守り・出力・記録・比べ・確かめ方（TASK-1571） |
 | `docs/cuda-machine-code-record.md` | CUDA の機械語の記録を作る道具の所在・作り方のファイル・流し方・記録の欄・止める条件・結び付けと比べ・数の読み方（TASK-2972） |
 | `docs/device-lost-notify.md` | ロストの通知先の関数の型を native と wasm32 で確かめる試験（TASK-138）の所在と、本リポの現状の事実・確かめ方 |
