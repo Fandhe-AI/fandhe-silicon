@@ -1900,7 +1900,6 @@ mod tests {
         assert!(table.render.keys().eq(&[2, 4]));
         for (id, is_compute) in [(1, true), (2, false), (3, true), (4, false)] {
             assert_eq!(table.dispatch_info(id).is_some(), is_compute, "{id}");
-            assert_eq!(table.origin_of(id).is_some(), is_compute, "{id}");
         }
     }
 
@@ -2223,7 +2222,6 @@ pub(super) mod render_pipeline_device_tests {
         let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
         assert_eq!(table.render.len(), 2);
         for id in render_ids {
-            assert_eq!(table.origin_of(id), None, "{id}");
             assert!(table.dispatch_info(id).is_none(), "{id}");
         }
     }

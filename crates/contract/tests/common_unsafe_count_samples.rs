@@ -985,7 +985,7 @@ const GL_EXTRA: [ExpectedFile; 54] = [
 ];
 
 /// 同じ背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const VULKAN_EXTRA: [ExpectedFile; 16] = [
+const VULKAN_EXTRA: [ExpectedFile; 17] = [
     ExpectedFile {
         path: "src/backend_vulkan/compute.rs",
         source: include_str!("../src/backend_vulkan/compute.rs"),
@@ -1084,6 +1084,11 @@ const VULKAN_EXTRA: [ExpectedFile; 16] = [
             block: 2,
             ..UnsafeCounts::ZERO
         },
+    },
+    ExpectedFile {
+        path: "src/backend_vulkan/pipeline_replace.rs",
+        source: include_str!("../src/backend_vulkan/pipeline_replace.rs"),
+        expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
         path: "src/backend_vulkan/spirv_operands.rs",

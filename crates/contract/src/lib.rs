@@ -271,15 +271,29 @@ mod no_pipeline_cache;
 ))]
 mod no_pipeline_shader_validation;
 
-// 記録と投入が使うパイプラインの成果物の数え（TASK-1772・TASK-1773 のポインタ）。使うのは `backend_metal`。
-#[cfg(all(feature = "hot-reload", feature = "backend-metal"))]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// 記録と投入が使うパイプラインの成果物の数え（TASK-1772・TASK-1773 のポインタ）。使うのは `backend_metal` と `backend_vulkan`。
+#[cfg(all(
+    feature = "hot-reload",
+    any(
+        feature = "backend-metal",
+        all(feature = "backend-vulkan", not(target_arch = "wasm32"))
+    )
+))]
+// 使う口は背後実装ごとに違う。使われない口は、2 つとも組むビルドで見つける。
+#[cfg_attr(
+    not(all(
+        target_os = "macos",
+        feature = "backend-metal",
+        feature = "backend-vulkan"
+    )),
+    allow(dead_code)
+)]
 mod pipeline_artifacts;
 
 // パイプラインの中身の差し替えの断り（TASK-1771 のポインタ）。
 #[cfg(all(
     feature = "hot-reload",
-    any(feature = "backend-vulkan", feature = "backend-cuda"),
+    feature = "backend-cuda",
     not(target_arch = "wasm32")
 ))]
 mod no_pipeline_replace;

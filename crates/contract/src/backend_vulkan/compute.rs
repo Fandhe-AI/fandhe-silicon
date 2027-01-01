@@ -4,7 +4,8 @@
 //! `create_pipeline` は計画の照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）で、固定の語の列と入口名を
 //! 持ち、カーネルの使う番号が `slots` に全部ある入力だけを下位の作成へ進める。ほかの入力とほかのビルドには
 //! `Unsupported` を返す。
-//! 作った物は device の表が持ち、device の `Drop` が破棄する。
+//! 作った物は device の表が持ち、device の `Drop` が破棄する。feature `hot-reload` のビルドでは、差し替え（`pipeline_replace`）で
+//! 使わなくなった物を、使う記録先と投入が無くなってから先に破棄する。
 //! 表の 1 件は、`slots` の写し・カーネルの事実・記述子セットの空きの管理も持ち、投入はここからセットを取る。
 //! 下位の呼び出しは `PipelineCalls` の裏に置き、順と失敗の後の状態は device に触らない試験で確かめる。
 //! 描画パイプラインの作成（`render_pipeline`）は、この下位の呼び出しと、識別子の払い出し・破棄を共有する。
@@ -13,8 +14,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::sync::PoisonError;
 
+#[cfg(feature = "hot-reload")]
+use crate::pipeline_artifacts::{ArtifactUses, HandedOver};
+
 use ash::vk;
 use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
+#[cfg(feature = "hot-reload")]
+use fandhe_silicon_core::error::CompletionStateEx;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
     BindingLayout, ComputeOps, PipelineHandle, PipelineInput, ThreadgroupMemory,
@@ -54,9 +60,9 @@ pub(super) const PRODUCT_RUNNABLE_ORIGINS: &[PipelineOrigin] = &[];
 /// 記録が使うパイプラインの出どころを、走らせてよい出どころの一覧に照らす。device に触らない。
 ///
 /// 一覧に無い出どころと、出どころを引けないパイプラインは `Unsupported`（`op` は `submit`）。
-pub(super) fn check_pipeline_origins(
-    pipelines: impl IntoIterator<Item = u64>,
-    origin_of: impl Fn(u64) -> Option<PipelineOrigin>,
+pub(super) fn check_pipeline_origins<K: Copy>(
+    pipelines: impl IntoIterator<Item = K>,
+    origin_of: impl Fn(K) -> Option<PipelineOrigin>,
     runnable: &[PipelineOrigin],
 ) -> Result<(), ContractError> {
     for id in pipelines {
@@ -438,7 +444,7 @@ pub(super) fn entry_point_name(entry_point: &str) -> Result<CString, ContractErr
 }
 
 /// 照らし終えた作成の内容。語の列の中身と入口名の有無は確かめていない。
-struct PipelinePlan<'a> {
+pub(super) struct PipelinePlan<'a> {
     words: &'a [u32],
     /// set 0 の binding の番号。`slots` の順のまま。
     bindings: Vec<u32>,
@@ -468,7 +474,7 @@ fn plan_pipeline<'a>(
 
 /// 作成で失敗しうる下位の呼び出しの種類。
 #[derive(Debug, Clone, Copy)]
-enum PipelineCall {
+pub(super) enum PipelineCall {
     ShaderModule,
     DescriptorSetLayout,
     PipelineLayout,
@@ -490,7 +496,11 @@ impl PipelineCall {
 }
 
 /// 下位の失敗を契約のエラーへ写す。値を返すだけで、device の状態は変えない。
-fn pipeline_failure(call: PipelineCall, result: vk::Result, generation: u64) -> ContractError {
+pub(super) fn pipeline_failure(
+    call: PipelineCall,
+    result: vk::Result,
+    generation: u64,
+) -> ContractError {
     let op = call.name();
     let detail = format!("{op}: {result:?}");
     let backend_failure = |detail| ContractError::BackendFailure {
@@ -602,8 +612,9 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 
     fn destroy_descriptor_set_layout(&self, set_layout: vk::DescriptorSetLayout) {
-        // SAFETY: `set_layout` は同じ device が作り、作りかけの値か表から外した値で、1 回だけ渡す。使う投入は残って
-        // いない（表の物は `leak` のときは渡さない）。`Native` が device を破棄する前に呼ぶ。
+        // SAFETY: `set_layout` は同じ device が作った値で、1 回だけ渡す。渡すのは、どの投入にも渡していない値か、表が
+        // 「使う投入は残っていない」と確かめて返した値だけ（`release_all` は `leak` のときは渡さず、差し替えた後の物は、使った
+        // 投入の全部の fence の完了を確かめた後にだけ渡す）。`Native` が device を破棄する前に呼ぶ。
         unsafe { self.device.destroy_descriptor_set_layout(set_layout, None) }
     }
 
@@ -624,8 +635,8 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 
     fn destroy_pipeline_layout(&self, layout: vk::PipelineLayout) {
-        // SAFETY: `layout` は同じ device が作り、作りかけの値か表から外した値で、1 回だけ渡す。使う投入は残って
-        // いない（表の物は `leak` のときは渡さない）。`Native` が device を破棄する前に呼ぶ。
+        // SAFETY: `layout` は同じ device が作った値で、1 回だけ渡す。渡すのは、`destroy_descriptor_set_layout` と同じく、
+        // どの投入にも渡していない値か、使う投入が残っていないと表が確かめた値だけ。`Native` が device を破棄する前に呼ぶ。
         unsafe { self.device.destroy_pipeline_layout(layout, None) }
     }
 
@@ -661,8 +672,8 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 
     fn destroy_pipeline(&self, pipeline: vk::Pipeline) {
-        // SAFETY: `pipeline` は同じ device が作り、作りかけの値か表から外した値で、1 回だけ渡す。使う投入は残って
-        // いない（表の物は `leak` のときは渡さない）。`Native` が device を破棄する前に呼ぶ。
+        // SAFETY: `pipeline` は同じ device が作った値で、1 回だけ渡す。渡すのは、`destroy_descriptor_set_layout` と同じく、
+        // どの投入にも渡していない値か、使う投入が残っていないと表が確かめた値だけ。`Native` が device を破棄する前に呼ぶ。
         unsafe { self.device.destroy_pipeline(pipeline, None) }
     }
 
@@ -681,8 +692,9 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     }
 
     fn destroy_descriptor_pool(&self, pool: vk::DescriptorPool) {
-        // SAFETY: `pool` は同じ device が作り、表から外した値で、1 回だけ渡す。この pool のセットを使う投入は残って
-        // いない（`leak` のときは渡さない）。`Native` が device を破棄する前に呼ぶ。
+        // SAFETY: `pool` は同じ device が作った値で、1 回だけ渡す。渡すのは、`destroy_descriptor_set_layout` と同じく、
+        // どの投入にも渡していない値か、この pool のセットを使う投入が残っていないと表が確かめた値だけ。表の物は、表の錠を
+        // 握る間か、`&mut` で表を持つ `Drop` の中で渡すので、確保と重ならない。`Native` が device を破棄する前に呼ぶ。
         unsafe { self.device.destroy_descriptor_pool(pool, None) }
     }
 }
@@ -707,7 +719,7 @@ impl DescriptorSetCalls for VulkanPipelineCalls<'_> {
         let info = vk::DescriptorSetAllocateInfo::default()
             .descriptor_pool(pool)
             .set_layouts(&set_layouts);
-        // SAFETY: `device` は開いている device で、`pool` と `set_layout` はパイプラインの表の同じ 1 件の生きている値。
+        // SAFETY: `device` は開いている device で、`pool` と `set_layout` はパイプラインの表が持つ同じ 1 件の中身の生きている値。
         // `pool` の外部同期は、呼ぶ側が握るパイプラインの表の錠が担う。1 つの pool から確保するのは、作成に渡した `maxSets` 個まで
         // （compute は `DescriptorSets::take` が `DESC_SET_POOL_CAPACITY`、描画は `RenderPipelineObjects::take_target` が
         // `RENDER_DESC_SET_CAPACITY` に照らす）。`info` と配列は呼び出しの間だけ生きる局所の値。
@@ -815,8 +827,10 @@ impl DescriptorSets {
     }
 }
 
-/// 1 つのパイプラインが持ち続ける物。shader module は持たない。
-struct PipelineObjects {
+/// 1 つのパイプラインの 1 回分の中身。shader module は持たない。
+///
+/// 生のハンドルを持つだけで `Drop` は無い。捨てる所は必ず `destroy_objects` に渡す。
+pub(super) struct PipelineObjects {
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
     set_layout: vk::DescriptorSetLayout,
@@ -829,8 +843,24 @@ struct PipelineObjects {
     sets: DescriptorSets,
 }
 
-/// 1 回の投入の中で取ったセット。ハンドルの値は別の pool どうしで重なりうるので、パイプラインの識別子ごとに分ける。
-pub(super) type TakenSets = BTreeMap<u64, Vec<vk::DescriptorSet>>;
+/// dispatch が走らせる中身の鍵。記録・取ったセットの控え・上限の数え・出どころの照らしが、同じ鍵で引く。
+///
+/// feature `hot-reload` のビルドでは、差し替えのたびに変わる成果物の番号。
+#[cfg(feature = "hot-reload")]
+pub(super) type RunKey = fandhe_silicon_core::execution::ArtifactNumber;
+
+/// dispatch が走らせる中身の鍵。中身が替わらないので、パイプラインの識別子。
+#[cfg(not(feature = "hot-reload"))]
+pub(super) type RunKey = u64;
+
+/// compute のパイプラインの中身。feature `hot-reload` のビルドでは、差し替えた後の物も、使い終えるまで台帳が持つ。
+#[cfg(feature = "hot-reload")]
+type ComputeMap = ArtifactUses<PipelineObjects>;
+#[cfg(not(feature = "hot-reload"))]
+type ComputeMap = BTreeMap<u64, PipelineObjects>;
+
+/// 1 回の投入の中で取ったセット。ハンドルの値は別の pool どうしで重なりうるので、中身の鍵ごとに分ける。
+pub(super) type TakenSets = BTreeMap<RunKey, Vec<vk::DescriptorSet>>;
 
 /// dispatch 1 件の投入先を取れなかった理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -849,7 +879,7 @@ pub(super) enum TakeTargetError {
 #[derive(Default)]
 pub(super) struct PipelineTable {
     last_id: u64,
-    map: BTreeMap<u64, PipelineObjects>,
+    map: ComputeMap,
     /// 描画パイプラインの表。
     #[cfg(feature = "graphics")]
     pub(super) render: BTreeMap<u64, RenderPipelineObjects>,
@@ -880,53 +910,53 @@ impl PipelineTable {
         self.render.get(&id).map(RenderPipelineObjects::draw_facts)
     }
 
-    /// 識別子のパイプラインの `slots` の写しと事実。表に無ければ `None`。
-    pub(super) fn dispatch_info(&self, id: u64) -> Option<(Vec<u32>, &'static KernelFacts)> {
-        self.map
-            .get(&id)
-            .map(|objects| (objects.slots.clone(), objects.facts))
+    /// 識別子のパイプラインのいまの中身の、鍵・`slots` の写し・事実。表に無ければ `None`。
+    pub(super) fn dispatch_info(
+        &self,
+        id: u64,
+    ) -> Option<(RunKey, Vec<u32>, &'static KernelFacts)> {
+        self.current(id)
+            .map(|(key, objects)| (key, objects.slots.clone(), objects.facts))
     }
 
-    /// 識別子のパイプラインの中身の出どころ。表に無ければ `None`。
-    pub(super) fn origin_of(&self, id: u64) -> Option<PipelineOrigin> {
-        self.map.get(&id).map(|objects| objects.origin)
+    /// 鍵の中身の出どころ。表に無ければ `None`。
+    pub(super) fn origin_of(&self, key: RunKey) -> Option<PipelineOrigin> {
+        self.objects(key).map(|objects| objects.origin)
     }
 
-    /// 識別子のパイプラインで、終わっていない投入が使うセットの数。表に無ければ 0。
-    pub(super) fn unfinished_sets(&self, id: u64, unfinished: impl Fn(u64) -> bool) -> usize {
-        self.map
-            .get(&id)
+    /// 鍵の中身で、終わっていない投入が使うセットの数。表に無ければ 0。
+    pub(super) fn unfinished_sets(&self, key: RunKey, unfinished: impl Fn(u64) -> bool) -> usize {
+        self.objects(key)
             .map_or(0, |objects| objects.sets.unfinished_count(unfinished))
     }
 
-    /// パイプライン `id` のセットを 1 つ取って `writes` を書き、投入先を返す。取ったセットは `taken` に控える。
+    /// 鍵 `key` の中身のセットを 1 つ取って `writes` を書き、投入先を返す。取ったセットは `taken` に控える。
     ///
     /// 失敗の後も、確保したセットは使っていないものとして表に残る。
     pub(super) fn take_target(
         &mut self,
         device: &ash::Device,
-        id: u64,
+        key: RunKey,
         writes: &[BindingWrite<vk::Buffer>],
         taken: &mut TakenSets,
         unfinished: impl Fn(u64) -> bool,
     ) -> Result<DispatchTarget, TakeTargetError> {
         let calls = VulkanPipelineCalls { device };
-        self.take_target_with(&calls, id, writes, taken, unfinished)
+        self.take_target_with(&calls, key, writes, taken, unfinished)
     }
 
     fn take_target_with(
         &mut self,
         calls: &impl DescriptorSetCalls,
-        id: u64,
+        key: RunKey,
         writes: &[BindingWrite<vk::Buffer>],
         taken: &mut TakenSets,
         unfinished: impl Fn(u64) -> bool,
     ) -> Result<DispatchTarget, TakeTargetError> {
         let objects = self
-            .map
-            .get_mut(&id)
+            .objects_mut(key)
             .ok_or(TakeTargetError::UnknownPipeline)?;
-        let used = taken.entry(id).or_default();
+        let used = taken.entry(key).or_default();
         let set = objects
             .sets
             .take(
@@ -949,11 +979,131 @@ impl PipelineTable {
 
     /// 番号を払い出した後に、`taken` のセットへ投入の通し番号を付ける。
     pub(super) fn mark_submitted(&mut self, taken: &TakenSets, sequence: u64) {
-        for (id, used) in taken {
-            if let Some(objects) = self.map.get_mut(id) {
+        for (&key, used) in taken {
+            if let Some(objects) = self.objects_mut(key) {
                 objects.sets.mark_submitted(used, sequence);
             }
         }
+    }
+}
+
+/// `map` の型の違いを、この impl と次の impl に閉じる。こちらは台帳で、差し替えた後の中身も番号で引ける。
+#[cfg(feature = "hot-reload")]
+impl PipelineTable {
+    fn current(&self, id: u64) -> Option<(RunKey, &PipelineObjects)> {
+        self.map.current(id)
+    }
+
+    fn objects(&self, key: RunKey) -> Option<&PipelineObjects> {
+        self.map.get(key)
+    }
+
+    fn objects_mut(&mut self, key: RunKey) -> Option<&mut PipelineObjects> {
+        self.map.get_mut(key)
+    }
+
+    /// 最初の中身を入れる。入らなければ、渡した物をそのまま返す。
+    fn insert(&mut self, id: u64, objects: PipelineObjects) -> Result<(), PipelineObjects> {
+        self.map.insert(id, objects).map(drop)
+    }
+
+    /// 全部の中身を取り出す。`leak` なら、返さずに手放す。
+    fn take_all(&mut self, leak: bool) -> Vec<PipelineObjects> {
+        self.map.release_all(!leak)
+    }
+
+    /// 記録先 `encoder` が鍵 `key` の中身を使うと覚える。`id` のいまの中身が `key` でなければ偽。
+    pub(super) fn record(&mut self, encoder: u64, id: u64, key: RunKey) -> bool {
+        self.map
+            .record(encoder, id)
+            .is_some_and(|(recorded, _)| recorded == key)
+    }
+
+    /// 記録先 `encoders` が使う中身を、1 回の投入の分に付け替える。`vkQueueSubmit` より前に呼ぶ。
+    pub(super) fn hand_over(&mut self, encoders: &[u64]) -> Result<HandedOver, ContractError> {
+        self.map.hand_over(BACKEND, encoders)
+    }
+
+    /// 付け替えた分を、投入の通し番号と結ぶ。表に入った投入だけを渡す。
+    pub(super) fn issued(&mut self, handed: HandedOver, sequence: u64) {
+        self.map.issued(handed, sequence);
+    }
+
+    /// 付け替えた後に、完了を確かめていない投入があるか。
+    pub(super) fn has_unconfirmed(&self) -> bool {
+        self.map.unconfirmed() > 0
+    }
+
+    /// いまの中身を置き換える。表に無いか、番号が尽きていれば、渡した物をそのまま返す。
+    pub(super) fn replace(
+        &mut self,
+        id: u64,
+        objects: PipelineObjects,
+    ) -> Result<(), PipelineObjects> {
+        self.map.replace(id, objects).map(drop)
+    }
+
+    /// 置き換えられ、まだ破棄していない中身の数。
+    pub(super) fn pending(&self) -> u64 {
+        self.map.pending()
+    }
+
+    /// 閉じた記録先と完了した投入の分を外し、置き換えられて使う側の無くなった中身を破棄する。
+    ///
+    /// `state_of` は通し番号の投入の状態。全部の仕事が終わったと確かめた番号にだけ `Complete` と答える。
+    pub(super) fn release_finished(
+        &mut self,
+        calls: &impl PipelineCalls,
+        closed: Vec<u64>,
+        state_of: impl Fn(u64) -> CompletionStateEx,
+    ) {
+        self.map.settle(closed, state_of);
+        for objects in self.map.take_released() {
+            destroy_objects(calls, objects);
+        }
+    }
+}
+
+/// 付け替えの印。中身が替わらないビルドでは、付け替える物が無い。
+#[cfg(not(feature = "hot-reload"))]
+pub(super) struct HandedOver;
+
+#[cfg(not(feature = "hot-reload"))]
+impl PipelineTable {
+    fn current(&self, id: u64) -> Option<(RunKey, &PipelineObjects)> {
+        self.map.get(&id).map(|objects| (id, objects))
+    }
+
+    fn objects(&self, key: RunKey) -> Option<&PipelineObjects> {
+        self.map.get(&key)
+    }
+
+    fn objects_mut(&mut self, key: RunKey) -> Option<&mut PipelineObjects> {
+        self.map.get_mut(&key)
+    }
+
+    fn insert(&mut self, id: u64, objects: PipelineObjects) -> Result<(), PipelineObjects> {
+        self.map.insert(id, objects);
+        Ok(())
+    }
+
+    fn take_all(&mut self, leak: bool) -> Vec<PipelineObjects> {
+        let all = std::mem::take(&mut self.map).into_values();
+        if leak { Vec::new() } else { all.collect() }
+    }
+
+    pub(super) fn record(&mut self, _encoder: u64, id: u64, key: RunKey) -> bool {
+        id == key
+    }
+
+    pub(super) fn hand_over(&mut self, _encoders: &[u64]) -> Result<HandedOver, ContractError> {
+        Ok(HandedOver)
+    }
+
+    pub(super) fn issued(&mut self, _handed: HandedOver, _sequence: u64) {}
+
+    pub(super) fn has_unconfirmed(&self) -> bool {
+        false
     }
 }
 
@@ -986,7 +1136,7 @@ fn create_from_module(
 }
 
 /// 計画の内容から物を作る。shader module は成否によらず pool の前に破棄する。失敗の後に作った物は残らない。
-fn create_objects(
+pub(super) fn create_objects(
     calls: &impl PipelineCalls,
     plan: &PipelinePlan<'_>,
     facts: &'static KernelFacts,
@@ -1018,6 +1168,23 @@ fn create_objects(
     }
 }
 
+/// 1 件の中身を破棄する。渡すのは、どの投入にも渡していない物か、使う投入が残っていないと確かめた物だけ。
+pub(super) fn destroy_objects(calls: &impl PipelineCalls, objects: PipelineObjects) {
+    calls.destroy_descriptor_pool(objects.pool);
+    calls.destroy_pipeline(objects.pipeline);
+    calls.destroy_pipeline_layout(objects.layout);
+    calls.destroy_descriptor_set_layout(objects.set_layout);
+}
+
+/// 表が中身を受け取らなかったときの値。
+pub(super) fn not_stored(op: &'static str) -> ContractError {
+    ContractError::BackendFailure {
+        op,
+        backend: BACKEND,
+        detail: "the pipeline artifact cannot be stored".to_string(),
+    }
+}
+
 /// パイプラインを作り、表に入れて識別子を返す。識別子が尽きていたら下位を呼ばない。失敗の後は表も `last_id` も変えない。
 fn create_and_register(
     calls: &impl PipelineCalls,
@@ -1030,8 +1197,11 @@ fn create_and_register(
     let id = table.next_id(OP)?;
     let objects = create_objects(calls, plan, facts, origin)
         .map_err(|(call, result)| pipeline_failure(call, result, generation))?;
+    if let Err(objects) = table.insert(id, objects) {
+        destroy_objects(calls, objects);
+        return Err(not_stored(OP));
+    }
     table.last_id = id;
-    table.map.insert(id, objects);
     Ok(id)
 }
 
@@ -1041,19 +1211,44 @@ pub(super) fn release_on_drop(device: &ash::Device, table: &mut PipelineTable, l
 }
 
 pub(super) fn release_all(calls: &impl PipelineCalls, table: &mut PipelineTable, leak: bool) {
-    for objects in std::mem::take(&mut table.map).into_values() {
-        if !leak {
-            calls.destroy_descriptor_pool(objects.pool);
-            calls.destroy_pipeline(objects.pipeline);
-            calls.destroy_pipeline_layout(objects.layout);
-            calls.destroy_descriptor_set_layout(objects.set_layout);
-        }
+    for objects in table.take_all(leak) {
+        destroy_objects(calls, objects);
     }
     #[cfg(feature = "graphics")]
     for objects in std::mem::take(&mut table.render).into_values() {
         if !leak {
             objects.release(calls);
         }
+    }
+}
+
+impl VulkanDevice {
+    /// 入力の種類、`slots` の重複、`slots` の数、番号の大きさ、入口名の NUL、生成の門の順に照らし、計画とカーネルの事実を返す。
+    ///
+    /// 作成と差し替えが共に通る唯一の門。門の断りは `Unsupported`（`op` は `create_pipeline`）。下位の API を呼ばない。
+    pub(super) fn admit_pipeline<'a>(
+        &self,
+        input: &PipelineInput<'a>,
+        layout: &BindingLayout,
+    ) -> Result<(PipelinePlan<'a>, &'static KernelFacts), ContractError> {
+        let plan = plan_pipeline(
+            input,
+            layout,
+            BindingLimits {
+                storage_buffers: self.max_compute_storage_buffers,
+                descriptors_per_set: self.max_per_set_descriptors,
+            },
+            PIPELINE_CREATION_ENABLED,
+        )?;
+        let Some(kernel) = gate_admits(
+            PIPELINE_CREATION_ENABLED,
+            plan.words,
+            &plan.entry_point,
+            &plan.bindings,
+        ) else {
+            return Err(super::unsupported(OP));
+        };
+        Ok((plan, &kernel.facts))
     }
 }
 
@@ -1088,24 +1283,7 @@ impl ComputeOps for VulkanDevice {
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
         self.check_not_lost()?;
-        let plan = plan_pipeline(
-            &input,
-            layout,
-            BindingLimits {
-                storage_buffers: self.max_compute_storage_buffers,
-                descriptors_per_set: self.max_per_set_descriptors,
-            },
-            PIPELINE_CREATION_ENABLED,
-        )?;
-        let Some(kernel) = gate_admits(
-            PIPELINE_CREATION_ENABLED,
-            plan.words,
-            &plan.entry_point,
-            &plan.bindings,
-        ) else {
-            return Err(super::unsupported(OP));
-        };
-        let facts = &kernel.facts;
+        let (plan, facts) = self.admit_pipeline(&input, layout)?;
         let origin = PipelineOrigin::Caller;
         let Some(device) = self.native.device.as_ref() else {
             return Err(ContractError::DeviceUnavailable(
@@ -1212,32 +1390,57 @@ impl ComputeOps for VulkanDevice {
         self.create_pipeline_checked(input, layout, declared)
     }
 
-    /// 差し替えは持たない。ロストの照らしの後、引数を読まずに `Unsupported` を返す。表も handle も変えない。
+    /// 中身を差し替える。生成の門が閉じたビルドでは、ロストの照らしの後、引数を読まずに `Unsupported` を返す。
+    /// 照らす順と失敗の後の状態は `replace_pipeline_with` のとおり。
     #[cfg(feature = "hot-reload")]
     fn replace_pipeline(
         &self,
-        _: &mut PipelineHandle,
-        _: PipelineInput<'_>,
+        pipeline: &mut PipelineHandle,
+        input: PipelineInput<'_>,
     ) -> Result<(), ContractError> {
-        crate::no_pipeline_replace::refuse_pipeline_replace(BACKEND, "replace_pipeline", || {
-            self.check_not_lost()
-        })
+        self.replace_pipeline_with("replace_pipeline", pipeline, input, None)
     }
 
-    /// 返しは `replace_pipeline` と同じ。宣言も照らさない。
+    /// 宣言をいまの配置に照らしてから差し替える。ほかは `replace_pipeline` と同じ。
     #[cfg(feature = "hot-reload")]
     fn replace_pipeline_checked(
         &self,
-        _: &mut PipelineHandle,
-        _: PipelineInput<'_>,
-        _: &[fandhe_silicon_core::execution::OperandSpec<'_>],
+        pipeline: &mut PipelineHandle,
+        input: PipelineInput<'_>,
+        declared: &[fandhe_silicon_core::execution::OperandSpec<'_>],
     ) -> Result<(), ContractError> {
-        crate::no_pipeline_replace::refuse_pipeline_replace(
-            BACKEND,
-            "replace_pipeline_checked",
-            || self.check_not_lost(),
-        )
+        self.replace_pipeline_with("replace_pipeline_checked", pipeline, input, Some(declared))
     }
+
+    /// 置き換えられ、まだ破棄していない中身の数。生成の門が閉じたビルドでは `None`。回収は呼ばない。
+    #[cfg(feature = "hot-reload")]
+    fn pending_pipeline_release_count(&self) -> Option<u64> {
+        PIPELINE_CREATION_ENABLED.then(|| {
+            self.pipelines
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pending()
+        })
+    }
+}
+
+#[cfg(test)]
+impl PipelineTable {
+    /// いまの中身を引ける compute のパイプラインの数。
+    fn len(&self) -> usize {
+        (1..=self.last_id.min(1 << 10))
+            .filter(|&id| self.current(id).is_some())
+            .count()
+    }
+}
+
+/// 互いに違う中身の鍵を `N` 個作る。記録を直に組む試験が使う。
+#[cfg(test)]
+pub(super) fn run_keys<const N: usize>() -> [RunKey; N] {
+    #[cfg(feature = "hot-reload")]
+    return crate::pipeline_artifacts::artifact_numbers();
+    #[cfg(not(feature = "hot-reload"))]
+    return std::array::from_fn(|index| index as u64 + 1);
 }
 
 #[cfg(test)]
@@ -1888,8 +2091,7 @@ pub(super) mod tests {
         assert_eq!(register(&calls, &mut table, 1), Ok(1));
         assert_eq!(calls.take(), SUCCESS_EVENTS);
         assert_eq!(register(&calls, &mut table, 1), Ok(2));
-        assert_eq!(table.last_id, 2);
-        assert_eq!(table.map.len(), 2);
+        assert_eq!((table.len(), table.last_id), (2, 2));
     }
 
     #[test]
@@ -1967,8 +2169,7 @@ pub(super) mod tests {
                     "{kind:?}"
                 );
                 assert_eq!(calls.take(), events, "{kind:?}");
-                assert_eq!(table.last_id, 0);
-                assert!(table.map.is_empty());
+                assert_eq!((table.len(), table.last_id), (0, 0));
                 calls.fail.set(None);
                 assert_eq!(register(&calls, &mut table, 7), Ok(1), "{kind:?}");
             }
@@ -1991,7 +2192,7 @@ pub(super) mod tests {
             })
         );
         assert_eq!(calls.take(), []);
-        assert!(table.map.is_empty());
+        assert_eq!(table.len(), 0);
     }
 
     #[test]
@@ -2017,7 +2218,7 @@ pub(super) mod tests {
         calls.take();
         release_all(&calls, &mut table, true);
         assert_eq!(calls.take(), []);
-        assert!(table.map.is_empty());
+        assert_eq!(table.len(), 0);
     }
 
     #[test]
@@ -2063,12 +2264,13 @@ pub(super) mod tests {
         let calls = Recorder::default();
         let mut table = PipelineTable::default();
         assert_eq!(register(&calls, &mut table, 1), Ok(1));
-        let (slots, facts) = table.dispatch_info(1).expect("the registered pipeline");
+        let (key, slots, facts) = table.dispatch_info(1).expect("the registered pipeline");
         assert_eq!(slots, [0, 1]);
         assert!(std::ptr::eq(facts, &ADMITTED_KERNELS[0].facts));
         assert!(table.dispatch_info(2).is_none());
-        assert_eq!(table.unfinished_sets(1, |_| true), 0);
-        assert_eq!(table.unfinished_sets(2, |_| true), 0);
+        assert_eq!(table.unfinished_sets(key, |_| true), 0);
+        let [_, other] = run_keys();
+        assert_eq!(table.unfinished_sets(other, |_| true), 0);
     }
 
     #[test]
@@ -2076,8 +2278,12 @@ pub(super) mod tests {
         let calls = Recorder::default();
         let mut table = PipelineTable::default();
         assert_eq!(register(&calls, &mut table, 1), Ok(1));
-        assert_eq!(table.origin_of(1), Some(PipelineOrigin::Caller));
-        assert_eq!(table.origin_of(2), None);
+        let [_, other] = run_keys();
+        assert_eq!(
+            table.origin_of(key_of(&table, 1)),
+            Some(PipelineOrigin::Caller)
+        );
+        assert_eq!(table.origin_of(other), None);
     }
 
     /// 製品のビルドの一覧は空で、表にあるものも無いものも断る。パイプラインの無い投入は通す。
@@ -2124,6 +2330,8 @@ pub(super) mod tests {
     #[derive(Default)]
     struct SetRecorder {
         made: Cell<u64>,
+        /// 確保に渡された pool。
+        pools: RefCell<Vec<u64>>,
         writes: RefCell<Vec<(u64, usize)>>,
         fail: Cell<Option<vk::Result>>,
     }
@@ -2131,9 +2339,10 @@ pub(super) mod tests {
     impl DescriptorSetCalls for SetRecorder {
         fn allocate_set(
             &self,
-            _pool: vk::DescriptorPool,
+            pool: vk::DescriptorPool,
             _set_layout: vk::DescriptorSetLayout,
         ) -> Result<vk::DescriptorSet, vk::Result> {
+            self.pools.borrow_mut().push(pool.as_raw());
             if let Some(result) = self.fail.get() {
                 return Err(result);
             }
@@ -2211,15 +2420,20 @@ pub(super) mod tests {
         assert_eq!(calls.made.get(), 4);
     }
 
+    /// 識別子のパイプラインのいまの中身の鍵。
+    pub(in super::super) fn key_of(table: &PipelineTable, id: u64) -> RunKey {
+        table.dispatch_info(id).expect("the registered pipeline").0
+    }
+
     /// 表の口で投入先を 1 つ取る。
     fn target(
         table: &mut PipelineTable,
         calls: &SetRecorder,
-        id: u64,
+        key: RunKey,
         taken: &mut TakenSets,
         unfinished: &[u64],
     ) -> Result<DispatchTarget, TakeTargetError> {
-        table.take_target_with(calls, id, &one_write(), taken, |sequence| {
+        table.take_target_with(calls, key, &one_write(), taken, |sequence| {
             unfinished.contains(&sequence)
         })
     }
@@ -2230,13 +2444,14 @@ pub(super) mod tests {
         assert_eq!(register(&Recorder::default(), &mut table, 1), Ok(1));
         let calls = SetRecorder::default();
         let mut taken = TakenSets::new();
-        let found = target(&mut table, &calls, 1, &mut taken, &[]).expect("a free set");
+        let key = key_of(&table, 1);
+        let found = target(&mut table, &calls, key, &mut taken, &[]).expect("a free set");
         assert_eq!(found.layout, vk::PipelineLayout::from_raw(3));
         assert_eq!(found.pipeline, vk::Pipeline::from_raw(4));
         assert_eq!(found.set, vk::DescriptorSet::from_raw(1));
         assert_eq!(
             taken,
-            TakenSets::from([(1, vec![vk::DescriptorSet::from_raw(1)])])
+            TakenSets::from([(key, vec![vk::DescriptorSet::from_raw(1)])])
         );
     }
 
@@ -2248,15 +2463,16 @@ pub(super) mod tests {
         assert_eq!(register(&calls, &mut table, 1), Ok(2));
         // 確保する値がどちらも 1 になるように、記録の値を分ける。
         let (first, second) = (SetRecorder::default(), SetRecorder::default());
+        let (one, two) = (key_of(&table, 1), key_of(&table, 2));
         let mut taken = TakenSets::new();
-        assert!(target(&mut table, &first, 1, &mut taken, &[]).is_ok());
-        assert!(target(&mut table, &second, 2, &mut taken, &[]).is_ok());
-        table.mark_submitted(&TakenSets::from([(1, taken[&1].clone())]), 10);
-        assert_eq!(table.unfinished_sets(1, |_| true), 1);
-        assert_eq!(table.unfinished_sets(2, |_| true), 0);
+        assert!(target(&mut table, &first, one, &mut taken, &[]).is_ok());
+        assert!(target(&mut table, &second, two, &mut taken, &[]).is_ok());
+        table.mark_submitted(&TakenSets::from([(one, taken[&one].clone())]), 10);
+        assert_eq!(table.unfinished_sets(one, |_| true), 1);
+        assert_eq!(table.unfinished_sets(two, |_| true), 0);
         // 次の投入では、2 つ目のパイプラインは確保してある同じ値のセットを使い回す。
         let mut next = TakenSets::new();
-        let reused = target(&mut table, &second, 2, &mut next, &[10]).expect("a free set");
+        let reused = target(&mut table, &second, two, &mut next, &[10]).expect("a free set");
         assert_eq!(reused.set, vk::DescriptorSet::from_raw(1));
         assert_eq!(second.made.get(), 1);
     }
@@ -2267,15 +2483,16 @@ pub(super) mod tests {
         assert_eq!(register(&Recorder::default(), &mut table, 1), Ok(1));
         let calls = SetRecorder::default();
         let mut taken = TakenSets::new();
+        let (key, [_, other]) = (key_of(&table, 1), run_keys());
         assert_eq!(
-            target(&mut table, &calls, 2, &mut taken, &[]),
+            target(&mut table, &calls, other, &mut taken, &[]),
             Err(TakeTargetError::UnknownPipeline)
         );
         for _ in 0..4 {
-            assert!(target(&mut table, &calls, 1, &mut taken, &[]).is_ok());
+            assert!(target(&mut table, &calls, key, &mut taken, &[]).is_ok());
         }
         assert_eq!(
-            target(&mut table, &calls, 1, &mut taken, &[]),
+            target(&mut table, &calls, key, &mut taken, &[]),
             Err(TakeTargetError::NoFreeSet)
         );
     }
@@ -2287,14 +2504,15 @@ pub(super) mod tests {
         let calls = SetRecorder::default();
         let mut taken = TakenSets::new();
         calls.fail.set(Some(vk::Result::ERROR_DEVICE_LOST));
+        let key = key_of(&table, 1);
         assert_eq!(
-            target(&mut table, &calls, 1, &mut taken, &[]),
+            target(&mut table, &calls, key, &mut taken, &[]),
             Err(TakeTargetError::Allocation(vk::Result::ERROR_DEVICE_LOST))
         );
         table.mark_submitted(&taken, 10);
-        assert_eq!(table.unfinished_sets(1, |_| true), 0);
+        assert_eq!(table.unfinished_sets(key, |_| true), 0);
         calls.fail.set(None);
-        assert!(target(&mut table, &calls, 1, &mut taken, &[]).is_ok());
+        assert!(target(&mut table, &calls, key, &mut taken, &[]).is_ok());
     }
 
     #[test]
@@ -2303,12 +2521,14 @@ pub(super) mod tests {
         assert_eq!(register(&Recorder::default(), &mut table, 1), Ok(1));
         let calls = SetRecorder::default();
         let mut first = TakenSets::new();
-        let used = target(&mut table, &calls, 1, &mut first, &[]).expect("a free set");
+        let key = key_of(&table, 1);
+        let used = target(&mut table, &calls, key, &mut first, &[]).expect("a free set");
         table.mark_submitted(&first, 10);
         let while_running =
-            target(&mut table, &calls, 1, &mut TakenSets::new(), &[10]).expect("a new set");
+            target(&mut table, &calls, key, &mut TakenSets::new(), &[10]).expect("a new set");
         assert_ne!(while_running.set, used.set);
-        let after = target(&mut table, &calls, 1, &mut TakenSets::new(), &[]).expect("a free set");
+        let after =
+            target(&mut table, &calls, key, &mut TakenSets::new(), &[]).expect("a free set");
         assert_eq!(after.set, used.set);
         assert_eq!(calls.made.get(), 2);
         // 使い回すセットにも、取るたびに書く。
@@ -2338,6 +2558,225 @@ pub(super) mod tests {
         let mut sets = DescriptorSets::default();
         assert_eq!(take(&mut sets, &calls, &[], &[], &[]), Ok(Some(1)));
         assert_eq!(calls.writes.take(), []);
+    }
+
+    /// 差し替えた中身の、セット・付け替え・破棄を、偽の資源で見る試験（TASK-1773 のポインタ）。
+    #[cfg(feature = "hot-reload")]
+    mod replacement {
+        use CompletionStateEx::{Complete, Lost, Pending, RuntimeError, Unknown};
+
+        use super::super::super::pipeline_replace::Unplaced;
+        use super::*;
+
+        /// `register` が入れた中身と同じ形の、別の中身。
+        fn made(calls: &Recorder) -> PipelineObjects {
+            let input = spirv("main");
+            let layout = BindingLayout::new(vec![0, 1]);
+            let Ok(plan) = plan_pipeline(&input, &layout, count_limit(8), true) else {
+                panic!("the plan is refused");
+            };
+            let facts = &ADMITTED_KERNELS[1].facts;
+            match create_objects(calls, &plan, facts, PipelineOrigin::Caller) {
+                Ok(objects) => objects,
+                Err((call, result)) => panic!("{call:?}: {result:?}"),
+            }
+        }
+
+        /// パイプライン 1 を持つ表。中身のハンドルは 2〜5、差し替えるたびに 5 つずつ進む。
+        fn bench() -> (Recorder, PipelineTable) {
+            let (calls, mut table) = (Recorder::default(), PipelineTable::default());
+            assert_eq!(register(&calls, &mut table, 1), Ok(1));
+            calls.take();
+            (calls, table)
+        }
+
+        fn replace(calls: &Recorder, table: &mut PipelineTable) -> RunKey {
+            assert!(table.replace(1, made(calls)).is_ok());
+            calls.take();
+            key_of(table, 1)
+        }
+
+        /// `first` から始まる 5 つのハンドルの中身を、作った順と逆に 1 回ずつ破棄する列。
+        fn destroyed(first: u64) -> [Event; 4] {
+            [
+                Event::Destroy(Kind::Pool, first + 4),
+                Event::Destroy(Kind::Pipeline, first + 3),
+                Event::Destroy(Kind::PipelineLayout, first + 2),
+                Event::Destroy(Kind::SetLayout, first + 1),
+            ]
+        }
+
+        /// 1 つの投入に差し替えの前後の中身が混ざっても、それぞれの pool から取り、両方のセットに番号を付ける。
+        #[test]
+        fn a_submission_with_both_contents_takes_and_marks_the_sets_of_each() {
+            let (calls, mut table) = bench();
+            let old = key_of(&table, 1);
+            assert!(table.record(5, 1, old));
+            let new = replace(&calls, &mut table);
+            assert_ne!(old, new);
+            assert!(table.record(5, 1, new));
+            let sets = SetRecorder::default();
+            let mut taken = TakenSets::new();
+            let [first, second] =
+                [old, new].map(|key| target(&mut table, &sets, key, &mut taken, &[]).unwrap());
+            assert_eq!(*sets.pools.borrow(), [5, 10]);
+            assert_eq!(
+                [first.pipeline.as_raw(), second.pipeline.as_raw()],
+                [4, 9],
+                "each dispatch must run its own contents"
+            );
+            table.mark_submitted(&taken, 10);
+            for (key, used) in [(old, first.set), (new, second.set)] {
+                assert_eq!(table.unfinished_sets(key, |_| true), 1);
+                // 走っている間は、どちらのセットも書き換えに回さない。
+                let next = target(&mut table, &sets, key, &mut TakenSets::new(), &[10]).unwrap();
+                assert_ne!(next.set, used);
+            }
+            assert_eq!(table.origin_of(old), Some(PipelineOrigin::Caller));
+        }
+
+        /// セットの上限は中身ごとに数える。古い中身が 4 つ使っていても、新しい中身から 4 つ取れる。
+        #[test]
+        fn the_set_limit_is_counted_for_each_contents() {
+            let (calls, mut table) = bench();
+            let old = key_of(&table, 1);
+            assert!(table.record(5, 1, old));
+            let sets = SetRecorder::default();
+            let mut taken = TakenSets::new();
+            for _ in 0..4 {
+                assert!(target(&mut table, &sets, old, &mut taken, &[]).is_ok());
+            }
+            table.mark_submitted(&taken, 10);
+            let new = replace(&calls, &mut table);
+            let in_flight = |key| table.unfinished_sets(key, |_| true);
+            assert_eq!((in_flight(old), in_flight(new)), (4, 0));
+            for _ in 0..4 {
+                assert!(target(&mut table, &sets, new, &mut taken, &[10]).is_ok());
+            }
+            for key in [old, new] {
+                assert_eq!(
+                    target(&mut table, &sets, key, &mut taken, &[10]),
+                    Err(TakeTargetError::NoFreeSet)
+                );
+            }
+        }
+
+        /// 照らした後に中身が替わっていれば、記録を断る。表に無い識別子も断る。
+        #[test]
+        fn a_record_is_refused_unless_the_checked_contents_are_current() {
+            let (calls, mut table) = bench();
+            let old = key_of(&table, 1);
+            let new = replace(&calls, &mut table);
+            assert!(!table.record(5, 1, old));
+            assert!(!table.record(5, 2, new));
+            assert!(table.record(5, 1, new));
+        }
+
+        /// 使う側の無い中身は次の回収で、決まった順に 1 回だけ破棄する。いまの中身は破棄しない。
+        #[test]
+        fn an_unused_contents_is_destroyed_once_in_order() {
+            let (calls, mut table) = bench();
+            replace(&calls, &mut table);
+            assert_eq!(table.pending(), 1);
+            table.release_finished(&calls, Vec::new(), |_| panic!("no submission"));
+            assert_eq!(calls.take(), destroyed(1));
+            assert_eq!(table.pending(), 0);
+            table.release_finished(&calls, Vec::new(), |_| panic!("no submission"));
+            assert_eq!(calls.take(), []);
+            release_all(&calls, &mut table, false);
+            assert_eq!(calls.take(), destroyed(6));
+        }
+
+        /// 付け替えた投入は、`Complete` の答えの後にだけ中身を手放す。記録先を閉じても手放さない。
+        #[test]
+        fn a_contents_in_use_is_destroyed_only_after_its_submission_completes() {
+            for last in [Pending, Lost, Unknown, RuntimeError, Complete] {
+                let (calls, mut table) = bench();
+                let old = key_of(&table, 1);
+                assert!(table.record(5, 1, old));
+                replace(&calls, &mut table);
+                table.release_finished(&calls, Vec::new(), |_| Complete);
+                assert_eq!(calls.take(), [], "recorded");
+                let handed = table.hand_over(&[5]).expect("a number");
+                table.issued(handed, 3);
+                for state in [Pending, last] {
+                    table.release_finished(&calls, vec![5], |sequence| {
+                        assert_eq!(sequence, 3);
+                        state
+                    });
+                    let expected = (state == Complete).then(|| destroyed(1));
+                    let expected = expected.iter().flatten().copied().collect::<Vec<_>>();
+                    assert_eq!(calls.take(), expected, "{state:?}");
+                }
+                assert_eq!(table.has_unconfirmed(), last != Complete);
+                // 完了を確かめていない分は、待った後の破棄で全部返る。
+                release_all(&calls, &mut table, false);
+                let rest = calls.take();
+                assert_eq!(rest.len(), if last == Complete { 4 } else { 8 }, "{last:?}");
+            }
+        }
+
+        /// 結ばなかった投入の中身は、後の投入が完了しても残り、`leak` の破棄では 1 つも破棄しない。
+        #[test]
+        fn a_failed_submission_keeps_its_contents_until_the_device_is_dropped() {
+            for leak in [false, true] {
+                let (calls, mut table) = bench();
+                let old = key_of(&table, 1);
+                assert!(table.record(5, 1, old));
+                drop(table.hand_over(&[5]).expect("a number"));
+                let new = replace(&calls, &mut table);
+                assert!(table.record(6, 1, new));
+                let handed = table.hand_over(&[6]).expect("a number");
+                table.issued(handed, 1);
+                table.release_finished(&calls, vec![5, 6], |_| Complete);
+                assert_eq!(calls.take(), []);
+                assert_eq!((table.pending(), table.has_unconfirmed()), (1, true));
+                release_all(&calls, &mut table, leak);
+                assert_eq!(calls.take().len(), if leak { 0 } else { 8 });
+                assert!(!table.has_unconfirmed());
+            }
+        }
+
+        /// 表へ渡さなかった物は、どの道でも 1 回だけ破棄する。渡した物は破棄しない。
+        #[test]
+        fn what_is_not_placed_is_destroyed_once() {
+            let (calls, mut table) = bench();
+            let unplaced = |calls| Unplaced::new(calls, made(calls));
+            let first = unplaced(&calls);
+            calls.take();
+            drop(first);
+            assert_eq!(calls.take(), destroyed(6));
+
+            // 表に無い識別子では、表は受け取らない。
+            let mut second = unplaced(&calls);
+            calls.take();
+            assert_eq!(second.place(&mut table, "op", 2), Err(not_stored("op")));
+            assert_eq!(calls.take(), []);
+            drop(second);
+            assert_eq!(calls.take(), destroyed(11));
+            assert_eq!(table.pending(), 0);
+
+            let mut third = unplaced(&calls);
+            calls.take();
+            assert_eq!(third.place(&mut table, "op", 1), Ok(()));
+            assert_eq!(third.place(&mut table, "op", 1), Err(not_stored("op")));
+            drop(third);
+            assert_eq!(calls.take(), []);
+            assert_eq!(table.pending(), 1);
+        }
+
+        /// 表が最初の中身を受け取らなければ、作った物を破棄し、識別子を進めない。
+        #[test]
+        fn a_contents_that_cannot_be_registered_is_destroyed() {
+            let (calls, mut table) = bench();
+            table.last_id = 0;
+            assert_eq!(
+                register(&calls, &mut table, 1),
+                Err(not_stored("create_pipeline"))
+            );
+            assert_eq!(table.last_id, 0);
+            assert_eq!(calls.take()[SUCCESS_EVENTS.len()..], destroyed(6));
+        }
     }
 
     #[test]
@@ -2401,7 +2840,7 @@ pub(super) mod pipeline_device_tests {
     /// パイプラインの表の件数と、最後に払い出した識別子。
     pub(in super::super) fn table_state(d: &VulkanDevice) -> (usize, u64) {
         let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
-        (table.map.len(), table.last_id)
+        (table.len(), table.last_id)
     }
 
     /// `poll` を 1 ms 間隔で繰り返し、`Complete` になるまで待つ。10 秒で失敗とする。
@@ -2452,7 +2891,7 @@ pub(super) mod pipeline_device_tests {
             };
             let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
             assert_eq!(
-                table.origin_of(handle.__backend_id()),
+                table.origin_of(super::tests::key_of(&table, handle.__backend_id())),
                 Some(PipelineOrigin::Caller),
                 "{slots:?}"
             );
@@ -2633,7 +3072,7 @@ mod checked_pipeline_device_tests {
         assert_eq!(handle.__backend_device_id(), d.id);
         assert_eq!(table_state(&d), (1, handle.__backend_id()));
         let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
-        let (slots, _) = table
+        let (_, slots, _) = table
             .dispatch_info(handle.__backend_id())
             .expect("the pipeline is in the table");
         assert_eq!(slots, [0, 1]);
@@ -2679,7 +3118,7 @@ pub(super) mod dispatch_device_tests {
     use super::super::{GATE_EXPIRY, open_device};
     use super::*;
 
-    fn open() -> VulkanDevice {
+    pub(in super::super) fn open() -> VulkanDevice {
         open_device(&DeviceRequest {
             backend: BackendKind::Vulkan,
             profile: Profile::ComputeOnly,
@@ -2711,6 +3150,24 @@ pub(super) mod dispatch_device_tests {
         pipeline(d, &INCREMENT_WORDS, &[0, 1])
     }
 
+    /// `increment` の入力。
+    #[cfg(feature = "hot-reload")]
+    pub(in super::super) fn increment_input() -> PipelineInput<'static> {
+        PipelineInput::SpirV {
+            words: &INCREMENT_WORDS,
+            entry_point: "main",
+        }
+    }
+
+    /// 何も書かないカーネルの入力。`LocalSize` は `increment` と同じ。
+    #[cfg(feature = "hot-reload")]
+    pub(in super::super) fn no_op_input() -> PipelineInput<'static> {
+        PipelineInput::SpirV {
+            words: &ADMITTED_WORDS,
+            entry_point: "k",
+        }
+    }
+
     fn bytes_of(values: &[u32]) -> Vec<u8> {
         values.iter().flat_map(|v| v.to_ne_bytes()).collect()
     }
@@ -2719,13 +3176,13 @@ pub(super) mod dispatch_device_tests {
         d.allocate(elements as u64 * 4, rw()).expect("allocate")
     }
 
-    fn buffer_of(d: &VulkanDevice, values: &[u32]) -> BufferHandle {
+    pub(in super::super) fn buffer_of(d: &VulkanDevice, values: &[u32]) -> BufferHandle {
         let buffer = empty(d, values.len());
         assert_eq!(d.upload(&buffer, 0, &bytes_of(values)), Ok(()));
         buffer
     }
 
-    fn read(d: &VulkanDevice, buffer: &BufferHandle) -> Vec<u32> {
+    pub(in super::super) fn read(d: &VulkanDevice, buffer: &BufferHandle) -> Vec<u32> {
         d.download_blocking(buffer, 0, buffer.size())
             .expect("download_blocking")
             .as_chunks::<4>()
@@ -2735,8 +3192,15 @@ pub(super) mod dispatch_device_tests {
             .collect()
     }
 
+    /// 開いている記録先にある、`p` のいまの中身の dispatch の件数。
+    fn dispatches(d: &VulkanDevice, p: &PipelineHandle) -> usize {
+        let table = d.pipelines.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = super::tests::key_of(&table, p.__backend_id());
+        d.open.dispatch_count(key)
+    }
+
     /// `first` から 1 ずつ増える `len` 要素。
-    fn ramp(first: u32, len: usize) -> Vec<u32> {
+    pub(in super::super) fn ramp(first: u32, len: usize) -> Vec<u32> {
         (0..len as u32).map(|i| first.wrapping_add(i)).collect()
     }
 
@@ -3002,7 +3466,7 @@ pub(super) mod dispatch_device_tests {
                         }
                     }
                 }
-                assert_eq!(d.open.dispatch_count(p.__backend_id()), 4, "{way}");
+                assert_eq!(dispatches(&d, p), 4, "{way}");
 
                 let [earlier, later] = encoders;
                 if way == "together" {
@@ -3041,7 +3505,6 @@ pub(super) mod dispatch_device_tests {
     fn dropping_an_open_encoder_frees_its_share_of_the_descriptor_sets() {
         let d = open();
         let p = scale_add(&d);
-        let id = p.__backend_id();
         for first in [30_u32, 8000] {
             let inputs: Vec<_> = (0..5).map(|i| ramp(first + i * 100, 8)).collect();
             let sources: Vec<_> = inputs.iter().map(|input| buffer_of(&d, input)).collect();
@@ -3068,10 +3531,10 @@ pub(super) mod dispatch_device_tests {
                     capacity: 4,
                 })
             );
-            assert_eq!(d.open.dispatch_count(id), 4);
+            assert_eq!(dispatches(&d, &p), 4);
 
             drop(encoders.remove(1));
-            assert_eq!(d.open.dispatch_count(id), 3);
+            assert_eq!(dispatches(&d, &p), 3);
             record_scale_add(
                 &d,
                 &mut encoders[3],
@@ -3187,7 +3650,6 @@ pub(super) mod dispatch_device_tests {
     fn the_fifth_recorded_dispatch_waits_for_a_free_descriptor_set() {
         let d = open();
         let p = increment(&d);
-        let id = p.__backend_id();
         for first in [10_u32, 5000] {
             let start = ramp(first, 8);
             let a = buffer_of(&d, &start);
@@ -3210,7 +3672,7 @@ pub(super) mod dispatch_device_tests {
                     }),
                     "{round}"
                 );
-                assert_eq!(d.open.dispatch_count(id), 4, "{round}");
+                assert_eq!(dispatches(&d, &p), 4, "{round}");
                 submit_and_wait(&d, encoder);
             }
             // 1 回の投入で `a` は 4 増え、`b` は `a` より 1 小さくなる。
@@ -3224,7 +3686,6 @@ pub(super) mod dispatch_device_tests {
     fn rejected_dispatches_leave_the_recorded_list_unchanged() {
         let d = open();
         let p = scale_add(&d);
-        let id = p.__backend_id();
         let align = d.min_storage_buffer_offset_alignment;
         assert!(align > 1, "an unaligned offset needs an alignment above 1");
         let elements = usize::try_from(align.max(4) / 4 * 4).expect("the length fits in usize");
@@ -3289,7 +3750,7 @@ pub(super) mod dispatch_device_tests {
                 record(&d, &mut encoder, &p, &bindings, &constants, 1, local_size),
                 invalid(&message)
             );
-            assert_eq!(d.open.dispatch_count(id), 1, "{message}");
+            assert_eq!(dispatches(&d, &p), 1, "{message}");
         }
 
         let arguments = [Binding::new(0, &src, 0), Binding::new(1, &dst, 0)];
@@ -3316,7 +3777,7 @@ pub(super) mod dispatch_device_tests {
                     "dispatch_ex: threadgroup memory total {total} bytes does not match the 0 bytes the kernel uses"
                 ))
             );
-            assert_eq!(d.open.dispatch_count(id), 1, "{total}");
+            assert_eq!(dispatches(&d, &p), 1, "{total}");
         }
 
         submit_and_wait(&d, encoder);
