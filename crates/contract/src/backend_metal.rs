@@ -26041,6 +26041,10 @@ mod imp {
             self.inner.lost_generation()
         }
 
+        fn lost_notify(&self) -> Option<&dyn fandhe_silicon_core::device_lost::DeviceLostNotify> {
+            self.inner.lost_notify()
+        }
+
         fn memory(&self) -> &dyn MemoryOps {
             self.inner.memory()
         }

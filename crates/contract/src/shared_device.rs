@@ -190,6 +190,10 @@ impl<D: Device> Device for SharedDevice<D> {
         self.inner.lost_generation()
     }
 
+    fn lost_notify(&self) -> Option<&dyn fandhe_silicon_core::device_lost::DeviceLostNotify> {
+        self.inner.lost_notify()
+    }
+
     fn feature_level_support(&self, level: FeatureLevel) -> FeatureLevelSupport {
         self.inner.feature_level_support(level)
     }
@@ -345,6 +349,7 @@ impl<D: Device> Device for SharedDevice<D> {
 mod tests {
     use super::*;
     use fandhe_silicon_core::device::NativeDeviceHandle;
+    use fandhe_silicon_core::device_lost::{DeviceLostNotify, LostCallback};
     use fandhe_silicon_core::diagnostic_message::{
         DiagnosticMessageNotify, DiagnosticMessageRouter, DroppedLogCount, DroppedLogCounter,
         DroppedLogReport,
@@ -463,6 +468,14 @@ mod tests {
         dropped_logs: DroppedLogCounter,
         dropped: Count,
         destroyed: Count,
+        /// ロストの通知先の登録を受けた回数。
+        registrations: Cell<u32>,
+    }
+
+    impl DeviceLostNotify for Counted {
+        fn set_lost_callback(&self, _: LostCallback) {
+            self.registrations.set(self.registrations.get() + 1);
+        }
     }
 
     impl Drop for Counted {
@@ -481,6 +494,9 @@ mod tests {
     }
 
     impl Device for Counted {
+        fn lost_notify(&self) -> Option<&dyn DeviceLostNotify> {
+            Some(self)
+        }
         fn backend(&self) -> BackendKind {
             BackendKind::Cuda
         }
@@ -546,7 +562,18 @@ mod tests {
             dropped_logs: DroppedLogCounter::counting(),
             dropped: Rc::clone(dropped),
             destroyed: Rc::clone(destroyed),
+            registrations: Cell::new(0),
         }
+    }
+
+    /// ロストの通知先の登録は、中の device の口へ届く。
+    #[test]
+    fn a_lost_callback_is_registered_on_the_shared_device() {
+        let inner = Rc::new(counted(1, &Count::default(), &Count::default()));
+        let shared = SharedDevice::new(Rc::clone(&inner));
+        let notify = shared.lost_notify().expect("lost_notify");
+        notify.set_lost_callback(Box::new(|_| {}));
+        assert_eq!(inner.registrations.get(), 1);
     }
 
     /// 分け合う 3 つと、落とされた回数・`destroy` の回数。
