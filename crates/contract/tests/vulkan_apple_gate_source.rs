@@ -125,13 +125,9 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// この crate の [`sources_under`]。
+/// crate の `src/` と `tests/` の下の、crate の中の相対の名前と本文の組。
 fn sources() -> Vec<(String, String)> {
-    sources_under(Path::new(env!("CARGO_MANIFEST_DIR")))
-}
-
-/// `root` の `src/` と `tests/` の下の、`root` からの相対の名前と本文の組。
-fn sources_under(root: &Path) -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut paths = Vec::new();
     rust_files(&root.join("src"), &mut paths);
     rust_files(&root.join("tests"), &mut paths);
@@ -248,24 +244,16 @@ fn a_new_test_without_a_condition_is_found() {
     assert!(problems("tests/sample.rs", &gated).is_empty());
 }
 
-/// 下位のディレクトリのファイルの抜けを、走査から判定まで通して見つける対照。
+/// 下位のディレクトリのファイルの対照。走査が下位まで見ることは、
+/// [`every_vulkan_condition_has_the_apple_term`] が `tests/common/mod.rs` で見る。
 #[test]
 fn a_nested_test_without_a_condition_is_found() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("vulkan_apple_gate_source");
-    let nested = root.join("tests/sub/deeper");
-    fs::create_dir_all(root.join("src")).expect("the src directory");
-    fs::create_dir_all(&nested).expect("the nested directory");
+    let files = sources();
+    let name = "tests/common/mod.rs";
     let sample = "use fandhe_silicon_contract::backend_vulkan;\n";
-    fs::write(nested.join("bare.rs"), sample).expect("the bare sample");
-    let gated = format!("{FILE_HEAD}\n{sample}");
-    fs::write(nested.join("gated.rs"), gated).expect("the gated sample");
-
-    let found: Vec<String> = sources_under(&root)
-        .iter()
-        .flat_map(|(name, body)| problems(name, body))
-        .collect();
+    let copy = format!("{}\n{sample}", body_of(&files, name));
     assert_eq!(
-        found,
-        ["tests/sub/deeper/bare.rs: Vulkan test code without the Apple term"]
+        problems(name, &copy),
+        ["tests/common/mod.rs: Vulkan test code without the Apple term"]
     );
 }
