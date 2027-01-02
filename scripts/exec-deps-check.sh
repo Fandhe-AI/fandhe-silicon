@@ -11,7 +11,7 @@
 #   (c) ソース: crate ディレクトリ配下のすべての .rs の、コメント・文字列を除いた識別子トークンのうち、
 #       禁じる名前（`-` は `_`）と一致するものを位置に関係なくすべて数える（ローカルの同名も数える過検出の側）。
 #   (d) feature の転送: `cargo metadata` の対象 crate の features のどれもが、値が
-#       `<許す依存の名前>/<同じ feature 名>` の 1 つだけであること（`default` も同じ扱い。features が空なら合格）。
+#       `<転送先の名前>/<同じ feature 名>` の 1 つだけであること（`default` も同じ扱い。features が空なら合格）。
 #   (e) unsafe の禁止: 対象の `src/lib.rs` に、コメント・文字列を除き、丸・角・波括弧のどれの中でもない位置の
 #       `#![forbid(..)]` で `unsafe_code` を並べた宣言があること。見るのは lib の crate root だけで、
 #       tests/ などの別の crate は見ない。
@@ -40,7 +40,8 @@
 # 数え方: 対象の位置、許す依存、チップの crate の名前、依存の種類、名前の折りたたみ、cargo の引数は、
 #   Python 部の先頭の「数え方の定義」ブロックにだけ置く（値をここへ書き写さない）。
 # 検査しないもの: マクロが生成するパス、`include!`・`#[path]` で crate ディレクトリの外から読むファイル、
-#   `target/` と隠しディレクトリ（`.` 始まり）、resolve による feature の統一、対象の feature の形、`unsafe` の有無。
+#   `target/` と隠しディレクトリ（`.` 始まり）、resolve による feature の統一、
+#   lib の crate root 以外（tests/ などの別の crate）の `unsafe` の有無。
 # ホストの絶対パス・環境変数の値は出力に出さない。ソースと Cargo.lock を変更しない。ネットワークを使わない。
 # Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
@@ -70,6 +71,8 @@ if sys.version_info < (3, 8):
 TARGET_MANIFEST_REL = "crates/exec/Cargo.toml"
 # 対象の直接依存に許す package 名（折りたたんだ形で完全一致）。
 ALLOWED_DIRECT = ("fandhe-silicon-core",)
+# feature の転送先の package 名（Cargo.toml に書く綴りのまま。`ALLOWED_DIRECT` の 1 つ）。
+FORWARD_TARGET = "fandhe-silicon-core"
 # 許す依存の path の先（workspace_root からの相対。crate のディレクトリ）。
 ALLOWED_DIRECT_DIR_REL = "crates/core"
 # 許す依存の manifest（禁じる名前から除く member の位置）。
@@ -396,7 +399,7 @@ def check_features(pkg):
     bad = []
     for name, values in feats.items():
         need(isinstance(values, list) and all(isinstance(v, str) for v in values), "malformed feature")
-        if values != ["%s/%s" % (ALLOWED_DIRECT[0], name)]:
+        if values != ["%s/%s" % (FORWARD_TARGET, name)]:
             bad.append(name)
     return len(feats), sorted(bad)
 
