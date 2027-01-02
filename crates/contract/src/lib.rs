@@ -528,6 +528,16 @@ mod metal_cache_check_device_tests;
 ))]
 mod metal_broken_artifact_device_tests;
 
+// metallib のバイト列の入力の、壊れた中身・別の種類の中身の device の要る試験とその純粋な部品（TASK-1680 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "test-support",
+    feature = "artifact-inspection",
+    feature = "native-blocking-wait"
+))]
+mod metal_metallib_input_device_tests;
+
 // 定数と数学モード・関数の精度を付けた特殊化の MSL の作成と投入の device の要る試験とその純粋な部品（TASK-486 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_specialized_options_device_tests;

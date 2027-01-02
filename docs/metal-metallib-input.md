@@ -89,7 +89,29 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 | `backend_metal.rs` の `pipeline_creation_failures_hide_the_scratch_name` | 関数を取り出した後の 6 か所の失敗が、置き場の名前を隠す説明文を使う（字句） | 触らない |
 | `backend_metal.rs` の `compute_accepts_the_listed_kinds_and_names_them_when_it_rejects` | 12 種の分類が受け付けの表と合い、断る理由が受ける種類を並べる | 触らない |
 | `backend_metal.rs` の `a_cache_refuses_only_metallib_bytes_and_before_the_creation` | キャッシュとの組の照らしがほかの種類を通して `Metallib` を断り、知らない種類の腕も断ること。入れ物の照らしの後・作成の前に呼ぶ（腕と順は字句） | 触らない |
+| `metal_metallib_input_device_tests` の `pure_tests` | 子のプロセスが途中で終わっても、その件が「終わり方」の行になり、残りが流れること。1 つの子に渡す件の上限。壊した中身の一覧と判定 | 触らない |
+| 同 `device::broken_and_foreign_bytes_come_back_as_values` | 壊した 47 の中身、ソースの文、binary archive、動的ライブラリ、無い入口、頂点・フラグメント・`[[visible]]` の入口を、2 つの作成の口に子のプロセスで渡す | 要る |
+| 同 `device::a_native_dynamic_library_comes_back_as_a_value` | GPU の機械語にした動的ライブラリ | 要る |
+| 同 `device::a_missing_temporary_directory_is_a_backend_failure` | 一時の場所が無いときの `BackendFailure` と、その文にパスが出ないこと | 要る |
+| 同 `device::the_validated_entries_take_the_bytes`（feature `shader-validation`） | 検証つきの 2 つの作成の口を、`MTL_SHADER_VALIDATION=1` を付けた子のプロセスで流す。正しい中身はでき、`metallib` でない中身は `metallib` の拒否 | 要る |
+| 同 `device::the_bytes_and_the_path_give_the_same_result` | バイト列の口とファイルのパスの口の値が等しい（17 ケースの宣言・`C2`・`C3`・無い入口・必須の定数・頂点の入口） | 要る |
+| 同 `device::every_creation_entry_runs_the_bytes_after_their_file_is_removed` | 元のファイルを消した後のバイト列から作ったパイプラインの書いた値、`layout.slots` の重複、2 つの差し替えの口（頂点の関数は断り、前の中身のまま）、診断とキーの口 | 要る |
+| 同 `device::a_cache_with_metallib_bytes_is_refused_before_any_file` | キャッシュとの組の拒否が、一時の場所が無くても同じ値で、在る一時の場所に何も残さないこと | 要る |
+| 同 `device::the_cache_data_of_a_source_pipeline_holds_no_scratch_name_or_home_path` | MSL から作って足したキャッシュの取り出しが成功し、データに一時の置き場の名前・ホームのパス・一時の場所のパスが無いこと | 要る |
+| `backend_metal::imp::device_tests::metallib_bytes` の `rejected_bytes_leave_the_tables_unchanged` | 読み込み・入口・関数の種類・必須の定数・宣言の照らしの拒否の後に、パイプラインの 3 つの表の件数が変わらない | 要る |
+| 同 `only_the_entries_created_through_the_cache_are_in_the_archive` | MSL の入力で、キャッシュを渡して作った入口は archive だけから作れ、渡さずに作った入口は作れない | 要る |
+| 同 `a_refused_cache_with_metallib_bytes_changes_neither_tables_nor_archive` | キャッシュと `Metallib` の組の拒否の後に、3 つの表の件数が変わらず、入れ物に足されていないこと。対照として、足した MSL の関数は入れ物だけから作れる | 要る |
+| 同 `a_metallib_function_added_to_an_archive_leaves_the_scratch_name_in_the_data` | 断る理由。`metallib` から取り出した関数を archive に直接足して取り出すと、データに一時の置き場とファイルの名前が入る | 要る |
+| `metal_options_parity_device_tests` の `metallib_bytes_run_the_17_cases_with_zero_error` | GEMM・Relu・Top-k の 17 ケースが CPU の参照と一致し、誤差が 0 | 要る |
+
+壊した中身と動的ライブラリの 2 本は、1 件ごとに `metallib-input case=<口>/<入口>/<中身> result=<結果>` の行を出し、最後に件数と、途中で終わった子の件数の行を出す。
+途中で終わった件の結果は `ended` で始まり、シグナルの番号・終了コード・時間切れのどれかが付く。1 つの子に渡すのは 16 件までで、時間の上限は子ごとに数える。全部の件を流し、後片付けをしてから失敗にする。
+壊した中身から作れたパイプラインは投入しない。
+
+device の要る試験は `#[ignore]` 付きで、CI では流れない。Xcode の Metal のツールチェーン（`xcrun` の `metal`・`metallib`。動的ライブラリの機械語の試験は `metal-tt`・`metal-config` も）が要る。
 
 ```sh
 cargo test -p fandhe-silicon-contract --all-features --lib metal_cache_scratch
+cargo test -p fandhe-silicon-contract --all-features --lib metal_metallib_input_device_tests
+cargo test -p fandhe-silicon-contract --all-features --lib -- --ignored --test-threads=1 metal_metallib_input_device_tests::device metallib_bytes
 ```
