@@ -18,7 +18,7 @@ use super::validate::{Budget, EntryPoint};
 use crate::binding::ShaderStageSet;
 
 const DISCARD_STAGE: &str = "discard needs a fragment entry point";
-const MANY_IMMEDIATES: &str = "entry point uses more than one immediate variable";
+pub(super) const MANY_IMMEDIATES: &str = "entry point uses more than one immediate variable";
 const SAME_BINDING: &str = "entry point uses two resources with the same @group and @binding";
 const BINDING_VALUE: &str = "resource binding value is unavailable";
 

@@ -15,6 +15,7 @@ use super::entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_e
 use super::extensions::{
     binding_array_variables, check_element_features, check_language_extensions_located,
 };
+use super::immediates::required_immediate_size;
 use super::implicit_types::check_implicit_types_located;
 use super::override_expressions::{OverrideEvaluation, resolve_override_expressions};
 use super::program::ComputeProgram;
@@ -112,6 +113,7 @@ pub struct ValidatedCompute {
     workgroup_size: [u32; 3],
     storage_buffer_bindings: Vec<WgslBinding>,
     storage_buffers: Vec<WgslStorageBuffer>,
+    immediate_size: u32,
     program: ComputeProgram,
 }
 
@@ -129,6 +131,13 @@ impl ValidatedCompute {
     /// `override` を代入した後の `@workgroup_size`。省いた次元は 1。
     pub fn workgroup_size(&self) -> [u32; 3] {
         self.workgroup_size
+    }
+
+    /// 入口点から届く `var<immediate>` の型の大きさ（バイト）。届かなければ 0。
+    ///
+    /// 型の間と末尾の詰め物を含む。配置との照らしは [`check_immediate_size`](super::check_immediate_size)。
+    pub fn immediate_size(&self) -> u32 {
+        self.immediate_size
     }
 
     /// 入口点から届く `var<storage>` の組。`(group, binding)` の昇順で重複なし。
@@ -300,7 +309,7 @@ fn check_limits<C: Capabilities + ?Sized>(
 ///
 /// 照らす順は、入口点の名前、ソースの意味の検査、規則の検証、入口点の解決、
 /// `override` の代入と評価、代入した後の添字とレイアウト、`bindings` の集合、`workgroup` の上限、
-/// `capabilities` に照らした受理の規則。最初の 1 件で止め、誤りの種類は次のとおり。
+/// `capabilities` に照らした受理の規則、届く `var<immediate>` の大きさ。最初の 1 件で止め、誤りの種類は次のとおり。
 /// 名前に NUL があれば `InvalidArgument`、それ以外の拒否は `ArtifactRejected`
 /// （CUDA で描画の段を指したときだけ `Unsupported`）。
 /// 入口点から届く `@group`・`@binding` つきの `var` は、`bindings` の集合に入っていなければならない。
@@ -496,12 +505,22 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
         &evaluator,
         &budget,
     )?;
+    let immediate_size = required_immediate_size(
+        &checker,
+        unit,
+        &reached.variables,
+        &structs,
+        &counts,
+        &Budget::with_limit(MAX_STEPS),
+    )
+    .map_err(|e| located(e, source))?;
     let (functions, variables) = (reached.functions.clone(), reached.variables.clone());
     Ok(ValidatedCompute {
         entry_point: entry.name().to_string(),
         workgroup_size: evaluation.workgroup_size(),
         storage_buffer_bindings,
         storage_buffers,
+        immediate_size,
         program: ComputeProgram {
             entry: entry.declaration(),
             functions,
