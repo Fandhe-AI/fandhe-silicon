@@ -181,6 +181,11 @@ mod buffer_memory;
 mod complex_ops;
 mod compute_extension;
 mod host_memory;
+mod library_call;
+// cuBLAS のライブラリが要る試験（TASK-2882 のポインタ）。
+#[cfg(test)]
+mod library_call_device_tests;
+mod library_status;
 mod managed_memory;
 mod nvrtc_diagnostics;
 // 共有メモリの上限の宣言を確かめる device の要る試験（TASK-2066 のポインタ）。
