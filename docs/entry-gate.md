@@ -321,3 +321,115 @@ base の作業木で流した結果。対象の 5 ファイルは base と差が
 ### CI の run
 
 7/8 のマージ `b7d2a4802c589884ed006cf381af826c03267cfc` を祖先に持つ main の push の run は `50016385957`（workflow は CI、head は `f2b91e754ee5d601f902d5cbad595e2a31cac96b`）で、結論は success。
+
+## 口の群と、提供しない背後実装の問合せの値（TASK-2741 の 2/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-2741。ポインタのみ）。
+
+### 所在
+
+- ファイル: `crates/core/src/entry_group.rs`
+- 公開のパス: `fandhe_silicon_core::entry_group`（feature の条件なし）
+
+### 型と関数
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `EntryGroup` | 操作の口の群（11 値）。`#[non_exhaustive]` |
+| `ENTRY_GROUPS` | `EntryGroup` の全部の値の一覧 |
+| `EntryGroup::provider` | 群を提供する背後実装の種類を返す |
+| `query_entry_group` | 群の問合せの値を返す |
+
+### 返す値
+
+- `backend` が `group.provider()` と違えば、`provided` を呼ばずに `ProbeOutcome::NoApi` の値（段階 `Unsupported`・理由 `NoApi`・根拠なし）
+- 同じなら `provided` を 1 回だけ呼び、返った値をそのまま返す
+- 判定の材料は背後実装の種類と群だけで、ビルドの feature では変わらない
+- 能力の取得に失敗した device の `S0` は、この関数を呼ぶ前に呼び手が返す
+- 口の側の関数は足していない。口は `admit_entry` を通す
+
+### 試験
+
+`crates/core/src/entry_group.rs` の単体の試験（4 件）と doctest。
+
+- `group_list_has_each_group_once`・`provider_matches_the_table`
+- `other_backends_get_no_api_without_calling_provided`・`provider_backend_gets_the_provided_value_unchanged`
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --lib entry_group
+cargo test -p fandhe-silicon-core --doc -- entry_group
+```
+
+## 口の群ごとの拒否の試験（TASK-2741 の 4/6）
+
+`crates/core/tests/entry_group_unsupported.rs`（feature `test-support` と `fault-injection` が要る）。
+
+- 模擬の device は背後実装の種類と静的な能力の表を持ち、`query_ex` を `query_from_table` と `query_entry_group` で作る
+- 模擬の口（17 行）は `admit_entry` を通った後だけ下位の呼び出しを数えて出力を書く。拒まれる試験では、出力が前のバイト列のままで下位の呼び出しが 0 回であることを見る
+- 試験 7 件と、それぞれが返す値
+    - `port_table_covers_every_group`: 口の表に全部の群がある
+    - `other_backends_reject_every_port`: 問合せは `Unsupported`（理由 `NoApi`）、口は `Unsupported { op, backend }`。引数の検査は 0 回で、2 回呼んでも同じ
+    - `group_entry_port_returns_an_error_and_hides_the_inner_port`: 群の値を返す模擬の口が `Unsupported` を返し、群の中の口へ届かない。提供する種類では届く
+    - `missing_row_changes_the_reason_but_not_the_port_error`: 行があれば理由は `NoApi`、行が無ければ `UnknownFeature`。口はどちらも `Unsupported`
+    - `provider_backend_runs_or_reports_its_own_reason`: 提供する種類では、使えれば下位を 1 回呼び、非対応なら理由は `NotSupported` のまま
+    - `query_failure_is_s0_on_every_backend`: `FaultInjecting` で取得の失敗を差し込むと、どの種類でも問合せは `S0`、口は `CapabilityInsufficient { required: S2, actual: S0 }`
+    - `lost_comes_before_the_entry_and_the_entry_before_arguments`: `DeviceLost`、`Unsupported` の順。提供する種類では引数の誤りが返る
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support,fault-injection --test entry_group_unsupported
+```
+
+## 口の群の完了の条件の確かめ（TASK-2741 の 6/6）
+
+2/6 と 4/6 が足した型・関数・試験の所在と、流したコマンドの結果を置く。
+
+### 型・関数・試験の所在
+
+出力は `パス:行:宣言` の形。試験の補助の型・関数は載せていない。
+
+```text
+crates/core/src/entry_group.rs:14:pub enum EntryGroup {
+crates/core/src/entry_group.rs:40:pub const ENTRY_GROUPS: &[EntryGroup] = &[
+crates/core/src/entry_group.rs:57:    pub const fn provider(self) -> BackendKind {
+crates/core/src/entry_group.rs:98:pub fn query_entry_group(
+crates/core/src/entry_group.rs:140:    fn group_list_has_each_group_once() {
+crates/core/src/entry_group.rs:148:    fn provider_matches_the_table() {
+crates/core/src/entry_group.rs:155:    fn other_backends_get_no_api_without_calling_provided() {
+crates/core/src/entry_group.rs:175:    fn provider_backend_gets_the_provided_value_unchanged() {
+crates/core/tests/entry_group_unsupported.rs:221:fn port_table_covers_every_group() {
+crates/core/tests/entry_group_unsupported.rs:228:fn other_backends_reject_every_port() {
+crates/core/tests/entry_group_unsupported.rs:248:fn group_entry_port_returns_an_error_and_hides_the_inner_port() {
+crates/core/tests/entry_group_unsupported.rs:268:fn missing_row_changes_the_reason_but_not_the_port_error() {
+crates/core/tests/entry_group_unsupported.rs:293:fn provider_backend_runs_or_reports_its_own_reason() {
+crates/core/tests/entry_group_unsupported.rs:314:fn query_failure_is_s0_on_every_backend() {
+crates/core/tests/entry_group_unsupported.rs:346:fn lost_comes_before_the_entry_and_the_entry_before_arguments() {
+```
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --lib entry_group` | 4 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc -- entry_group` | 1 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support,fault-injection --test entry_group_unsupported` | 7 | 0 | 0 |
+
+2 つのソースのファイルに `#[ignore]` の属性の行は無い。
+
+### 検査の結果
+
+2/6 と 4/6 の変更を含む作業木で流し、どれも終了コード 0 だった。
+
+- `make check`
+- `make verify`
+- `make deny`
+- `make build-profiles`
+- `make darwin-clippy`
+- `make wasm-verify`
+- `make doctest-error-code-check`
+- `make public-name-check`
+
+### 依存と unsafe の差
+
+`Cargo.lock`・`deps-approved.toml`・ルートの `Cargo.toml` に差は無い。`crates/core/Cargo.toml` の差は `[[test]]` の 1 項目（`name` と `required-features`）だけ。`unsafe` を含む行は増えていない。
