@@ -169,6 +169,8 @@ fn references_reject_unusable_inputs() {
     assert_invalid(sum(&[&[0; 4], &[0; 8]], DType::U32));
     assert_invalid(sum(&[&[0; 6]], DType::U32));
     assert_invalid(sum(&[&[0; 4]], DType::Bool));
+    assert_invalid(sum(&[&[0; 8]], DType::ComplexF32));
+    assert_invalid(sum(&[&[0; 4]], DType::ComplexF16));
     assert_invalid(reference_all_reduce(&[&[0; 4]], DType::U32, ReduceOp::Mean));
     assert_invalid(reference_all_gather(&[]));
     assert_invalid(reference_all_gather(&[&[], &[]]));
@@ -181,6 +183,8 @@ fn references_reject_unusable_inputs() {
     assert_invalid(reference_reduce_scatter(&[&[0; 4], &[0; 8]], DType::U32));
     assert_invalid(reference_reduce_scatter(&[&[0; 6]], DType::U32));
     assert_invalid(reference_reduce_scatter(&[&[0; 4]], DType::Bool));
+    assert_invalid(reference_reduce_scatter(&[&[0; 8]], DType::ComplexF32));
+    assert_invalid(reference_reduce_scatter(&[&[0; 4]], DType::ComplexF16));
     assert_invalid(reference_copy_from_rank(&[], 0));
     assert_invalid(reference_copy_from_rank(&[&[], &[]], 0));
     assert_invalid(reference_copy_from_rank(&[&[0; 4], &[0; 8]], 0));

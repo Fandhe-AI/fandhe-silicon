@@ -16,6 +16,7 @@ use fandhe_silicon_core::execution::{
 };
 
 use super::super::gl::{Program, ShaderStage};
+use super::compute_shaders::SourceKind;
 use super::*;
 
 /// 定数の鍵の所有の形。
@@ -38,7 +39,9 @@ enum ConstantBits {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ProgramKey {
     stage: ShaderStage,
-    /// WGSL の全文。
+    /// ソースの種類。同じ文字のソースでも、種類が違えば共有しない。
+    kind: SourceKind,
+    /// ソースの全文。
     source: String,
     entry_point: String,
     zero_initialize_workgroup: bool,
@@ -52,6 +55,7 @@ pub(super) struct ProgramKey {
 impl ProgramKey {
     /// 計算の段の組を作る。知らない種類の定数の鍵・値があれば `None`。
     pub(super) fn compute(
+        kind: SourceKind,
         source: &str,
         entry_point: &str,
         zero_initialize_workgroup: bool,
@@ -80,6 +84,7 @@ impl ProgramKey {
         constants.sort_by(|(a, _), (b, _)| a.cmp(b));
         Some(Self {
             stage: ShaderStage::Compute,
+            kind,
             source: source.to_owned(),
             entry_point: entry_point.to_owned(),
             zero_initialize_workgroup,
@@ -313,7 +318,8 @@ mod tests {
     }
 
     fn key_with(constants: &[PipelineConstant<'_>]) -> ProgramKey {
-        ProgramKey::compute("src", "main", true, constants, &[0, 1], &[(0, 3)]).unwrap()
+        let kind = SourceKind::TranslatedWgsl;
+        ProgramKey::compute(kind, "src", "main", true, constants, &[0, 1], &[(0, 3)]).unwrap()
     }
 
     fn key() -> ProgramKey {
@@ -389,7 +395,16 @@ mod tests {
         let one = constant(PipelineConstantKey::Id(1), FunctionConstantValue::U32(1));
         let base = ["src", "main"];
         let compute = |[source, entry]: [&str; 2], zero, slots: &[u32], numbers: &[(u32, u32)]| {
-            ProgramKey::compute(source, entry, zero, &[one], slots, numbers).unwrap()
+            ProgramKey::compute(
+                SourceKind::TranslatedWgsl,
+                source,
+                entry,
+                zero,
+                &[one],
+                slots,
+                numbers,
+            )
+            .unwrap()
         };
         let keys = [
             compute(base, true, &[0, 1], &[(0, 3)]),
@@ -431,6 +446,23 @@ mod tests {
             ..key()
         };
         assert_ne!(key(), other);
+    }
+
+    #[test]
+    fn keys_that_differ_only_in_the_kind_do_not_share_a_program() {
+        let fixture = Fixture::new(&[71, 72]);
+        let device = fixture.open();
+        let gl = device.enter().unwrap();
+        let other = ProgramKey {
+            kind: SourceKind::Untranslated,
+            ..key()
+        };
+        let (ids, calls) =
+            fixture.during(|| [key(), other].map(|key| acquire(&device, &gl, key).unwrap()));
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(calls, [created(), created()]);
+        let release = fixture.during(|| device.release_program(OP, &gl, ids[1]));
+        assert_eq!(release, (Ok(()), vec![deleted(72)]));
     }
 
     #[test]

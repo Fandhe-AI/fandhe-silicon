@@ -9,7 +9,7 @@ use crate::capability::FeatureId;
 use crate::device::Device;
 use crate::error::ContractError;
 use crate::feature_key::{FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP};
-use crate::memory::{BufferHandle, BufferUsage, MemoryOps, validate_allocation_size};
+use crate::memory::{BufferHandle, BufferUsage, MemoryOps, same_buffer, validate_allocation_size};
 
 /// 印のバッファの大きさ（u32 1 個）のバイト数。
 pub const MARKER_BYTES: u64 = 4;
@@ -129,16 +129,6 @@ pub struct NativeKernelRequest {
 
 fn invalid(msg: &str) -> ContractError {
     ContractError::InvalidArgument(msg.to_string())
-}
-
-/// 2 つのハンドルが同じバッファを指すとき `true`。
-///
-/// 世代・識別子・device の識別子の 3 つで照らす。大きさと用途は見ない。識別子は device ごとの番号なので、
-/// device の識別子が違えば別のバッファ。
-fn same_buffer(a: &BufferHandle, b: &BufferHandle) -> bool {
-    a.__backend_generation() == b.__backend_generation()
-        && a.__backend_id() == b.__backend_id()
-        && a.__backend_device_id() == b.__backend_device_id()
 }
 
 impl NativeKernelRequest {

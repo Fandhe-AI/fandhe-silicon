@@ -1,4 +1,4 @@
-//! `ScopedDevice` の計算・テクスチャ・束縛・計測・パイプラインのキャッシュ・外部連携・ネイティブの操作（TASK-140 のポインタ）。
+//! `ScopedDevice` の計算・テクスチャ・束縛・計測・パイプラインのキャッシュ・外部連携・ネイティブ・複素数の操作（TASK-140・TASK-2803 のポインタ）。
 //!
 //! 各操作は中の device の同じ名前の method を 1 回だけ呼ぶ。`Result` を返す操作は `run` を通り、
 //! 中の口が無くなっていれば `Unsupported` を返す。`Result` を返さない操作は中へ渡すだけで、口が無ければ何も返さない・何もしない。
@@ -11,6 +11,7 @@ use crate::binding::{
 };
 use crate::capability_requirement::Requirement;
 use crate::compile_diagnostic::CompileDiagnostic;
+use crate::complex::{ComplexBuffer, ComplexOp, ComplexOps, ComplexPrecision, complex_feature};
 use crate::compute_extension::{
     ComputeExtensionValues, DYNAMIC_SHARED_MEMORY_OPT_IN, PipelineExtensionValues,
     SUBGROUP_SIZE_CONTROL,
@@ -1158,6 +1159,47 @@ impl ExternalInterop for ScopedDevice {
             |d| match d.external_interop() {
                 Some(ops) => ops.export_memory_shareable(buffer),
                 None => Err(self.unsupported("export_memory_shareable")),
+            },
+            |_| Vec::new(),
+        )
+    }
+}
+
+impl ComplexOps for ScopedDevice {
+    fn record_complex(
+        &self,
+        encoder: &mut CommandEncoder,
+        op: ComplexOp,
+        precision: ComplexPrecision,
+        elements: u64,
+        inputs: &[ComplexBuffer<'_>],
+        output: ComplexBuffer<'_>,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = vec![("encoder", encoder.__backend_id()), ("elements", elements)];
+            for input in inputs {
+                fields.extend([
+                    ("input", input.buffer.__backend_id()),
+                    ("offset", input.offset),
+                ]);
+            }
+            fields.extend([
+                ("output", output.buffer.__backend_id()),
+                ("offset", output.offset),
+            ]);
+            fields
+        });
+        self.run(
+            "complex.record_complex",
+            fields,
+            |d| {
+                self.gate("record_complex", complex_feature(op.class(), precision))?;
+                match d.complex() {
+                    Some(ops) => {
+                        ops.record_complex(encoder, op, precision, elements, inputs, output)
+                    }
+                    None => Err(self.unsupported("record_complex")),
+                }
             },
             |_| Vec::new(),
         )

@@ -166,16 +166,16 @@ impl GlDevice {
         self.encoders.check_open(encoder.__backend_id())?;
         let pipeline_id = pipeline.__backend_id();
         let pipeline = self.compute_pipeline(pipeline)?;
+        let language = pipeline.kind.language();
         if threads != pipeline.workgroup_size {
-            return Err(invalid(
-                "threads_per_threadgroup does not match the workgroup size of the WGSL source"
-                    .to_owned(),
-            ));
+            return Err(invalid(format!(
+                "threads_per_threadgroup does not match the workgroup size of the {language} source"
+            )));
         }
         if !memory.is_empty() {
-            return Err(invalid(
-                "threadgroup memory is not accepted by a WGSL pipeline".to_owned(),
-            ));
+            return Err(invalid(format!(
+                "threadgroup memory is not accepted by a {language} pipeline"
+            )));
         }
         if !constants.is_empty() {
             return Err(unsupported(op));
@@ -199,7 +199,7 @@ impl GlDevice {
             bound.push((binding.slot, entry.id, entry.byte_len, binding.offset));
             uses.push((entry.id, declared_buffer_uses(entry.usage)));
         }
-        let ranges = check_storage_ranges(&pipeline.buffers, &bound)?;
+        let ranges = check_storage_ranges(&pipeline.buffers, &bound, pipeline.kind)?;
         let groups = match size {
             DispatchSize::Direct(dims) => Groups::Direct(dims),
             DispatchSize::Indirect { buffer, offset } => Groups::Indirect {
@@ -525,7 +525,7 @@ mod tests {
     use super::super::super::values::{GlValues, SAMPLE};
     use super::super::super::version::ContextProfile;
     use super::super::compute_pipelines::ComputeRequest;
-    use super::super::compute_shaders::TranslatedBuffer;
+    use super::super::compute_shaders::{SourceKind, TranslatedBuffer};
     use super::*;
 
     mod indirect;
@@ -1038,6 +1038,63 @@ mod tests {
         assert_eq!(fixture.recorded(&encoder), []);
     }
 
+    #[test]
+    fn a_record_refusal_names_the_kind_of_the_source() {
+        let fixture = Fixture::new();
+        let [a, b, c] = &fixture.buffers();
+        let record = Recorded {
+            fixture: &fixture,
+            bindings: [
+                Binding::new(2, a, 0),
+                Binding::new(7, b, 0),
+                Binding::new(9, c, 0),
+            ],
+        };
+        // 大きさ 512 のバッファの終わりに束縛し、範囲の照らしで断らせる。
+        let short = [
+            Binding::new(2, a, 512),
+            Binding::new(7, b, 0),
+            Binding::new(9, c, 0),
+        ];
+        let none = DispatchOptions::new();
+        let memory = [ThreadgroupMemory::new(0, 16)];
+        let mut encoder = fixture.device.create_encoder();
+        let refusals = |encoder: &mut CommandEncoder| {
+            let pipeline = &fixture.pipeline;
+            [
+                record.with(encoder, pipeline, &[], [2, 3, 5], &[], &none),
+                record.with(encoder, pipeline, &[], THREADS, &memory, &none),
+                fixture.record_bindings(encoder, &short, [1; 3]),
+            ]
+        };
+        let refused = |message: &str| Err(ContractError::InvalidArgument(message.to_owned()));
+        assert_eq!(
+            refusals(&mut encoder),
+            [
+                refused(
+                    "threads_per_threadgroup does not match the workgroup size of the WGSL source"
+                ),
+                refused("threadgroup memory is not accepted by a WGSL pipeline"),
+                refused("binding slot 2 is smaller than the minimum size of its WGSL type"),
+            ]
+        );
+        // 種類を書き換えたパイプラインは、記録の断りまでで、投入しない。
+        fixture
+            .device
+            .set_compute_pipeline_kind(&fixture.pipeline, SourceKind::Untranslated);
+        assert_eq!(
+            refusals(&mut encoder),
+            [
+                refused(
+                    "threads_per_threadgroup does not match the workgroup size of the shader source"
+                ),
+                refused("threadgroup memory is not accepted by a shader pipeline"),
+                refused("binding slot 2 is smaller than the minimum size of its shader type"),
+            ]
+        );
+        assert_eq!(fixture.recorded(&encoder), []);
+    }
+
     /// `set` の添字 `beginning`・`end` へ時刻を書く指定。
     fn timed(
         set: &QuerySetHandle,
@@ -1450,7 +1507,7 @@ mod tests {
                 align: 4,
             })
             .collect();
-        check_storage_ranges(&declared, bound).unwrap()
+        check_storage_ranges(&declared, bound, SourceKind::TranslatedWgsl).unwrap()
     }
 
     #[test]

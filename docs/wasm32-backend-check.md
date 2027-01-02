@@ -11,7 +11,7 @@ private spec の TASK-238 のポインタ（内容は転記しない。決定の
 | 回帰テスト | `scripts/test-wasm-backend-check.sh`（`make test-wasm-backend-check`） |
 | CI | `deny` ジョブの 2 ステップ（`make wasm-backend-check`・`make test-wasm-backend-check`。ジョブ・check 名・`ci-complete` の `needs` は不変） |
 
-`scripts/build-profiles.sh` の wasm32 の組（`contract-core,cpu-isa,cpu-ops` に背後実装の feature を足した 4 組）は、`cargo check` が通るかどうかだけを見る。
+`scripts/build-profiles.sh` の wasm32 の組（`contract-core,cpu-isa,cpu-ops` に背後実装の feature を足した 5 組）は、`cargo check` が通るかどうかだけを見る。
 この検査は、それに加えてモジュールの有無と依存グラフの件数を行ごとに出す（置き換えではなく、判別できる事実を足す役）。
 `scripts/profile-dep-graph-check.sh` の数え方（`--target all`）は変えず、wasm32 の target の数え方はこの検査の「定義」ブロックに置く。
 

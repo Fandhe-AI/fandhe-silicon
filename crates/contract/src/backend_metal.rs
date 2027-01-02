@@ -194,7 +194,8 @@ use fandhe_silicon_core::surface_extension_key::{
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureExtent, TextureUsage, validate_texture_descriptor,
+    ResolvedTextureView, TextureAspect, TextureDescriptor, TextureDimension, TextureExtent,
+    TextureUsage, TextureViewDimension, validate_texture_descriptor,
 };
 #[cfg(all(target_os = "macos", feature = "graphics"))]
 use fandhe_silicon_core::texture::{TextureHandle, TextureOrigin};
@@ -6003,7 +6004,7 @@ struct TexturePlan {
 /// `Rg32Sint` は `STORAGE_ATOMIC` を受けない。Metal がこの形式の `ShaderAtomic` をエラーの値で返さず、作成の中で
 /// プロセスを止めるので、呼ぶ前に断る。
 /// `None` の形式はこの背後実装が作らない。
-/// `texture_plan` と、`render_descriptor` の描画先の可否の照らし（`renderable`）が使う。
+/// `texture_plan` と `texture_format_accepts` が使う。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u64)> {
@@ -6076,7 +6077,7 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
     Some(row)
 }
 
-/// 形式ごとに、`create_texture` が受ける最も低い Apple GPU family の世代を返す。`texture_plan` と `render_descriptor` の `renderable` が使う。
+/// 形式ごとに、`create_texture` が受ける最も低い Apple GPU family の世代を返す。`texture_plan` と `texture_format_accepts` が使う。
 /// ETC2・EAC と ASTC の LDR（`Unorm`・`UnormSrgb`）は 2、ASTC の `Hdr` は 6、16 ビット正規化の 6 形式と depth-stencil の 5 形式（`Stencil8`・`Depth16Unorm`・`Depth24Plus`・`Depth24PlusStencil8`・`Depth32FloatStencil8`）は 2、ほかは 1。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -6114,8 +6115,26 @@ fn texture_format_min_family(format: TextureFormat) -> u8 {
     }
 }
 
+/// 捕捉した世代の device で、形式が用途 `usage` を受けるかをテクスチャの作成と同じ表で返す。
+/// `STORAGE_ATOMIC` を含むときは `storage_atomic_min_family` の下限も照らす。MSL の版は照らさない。
+/// 世代を捕捉していないとき、表に無い形式は偽。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn texture_format_accepts(
+    format: TextureFormat,
+    usage: TextureUsage,
+    apple_family: Option<u8>,
+) -> bool {
+    texture_format_floor(format).is_some_and(|(allowed, _, _)| allowed.contains(usage))
+        && apple_family.is_some_and(|family| {
+            family >= texture_format_min_family(format)
+                && (!usage.contains(TextureUsage::STORAGE_ATOMIC)
+                    || family >= storage_atomic_min_family(format))
+        })
+}
+
 /// 形式ごとに、`STORAGE_ATOMIC` を含むテクスチャを作る最も低い Apple GPU family の世代を返す。
-/// `STORAGE_ATOMIC` を受けない形式は、どの世代も届かない値を返す。`texture_plan` が使う。
+/// `STORAGE_ATOMIC` を受けない形式は、どの世代も届かない値を返す。`texture_plan` と `texture_format_accepts` が使う。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn storage_atomic_min_family(format: TextureFormat) -> u8 {
@@ -6265,6 +6284,80 @@ fn texture_plan(
         sample_count: to_usize(desc.sample_count)?,
         usage,
         requested_bytes,
+    })
+}
+
+/// view の Metal の種類（TASK-386）。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextureViewKind {
+    D1,
+    D2,
+    D2Multisample,
+    D2Array,
+    Cube,
+    D3,
+}
+
+/// view を Metal の値へ写した結果（TASK-386）。`texture_view_plan` が作る。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TextureViewPlan {
+    kind: TextureViewKind,
+    base_mip_level: usize,
+    mip_level_count: usize,
+    base_array_layer: usize,
+    array_layer_count: usize,
+}
+
+/// 解決済みの view の値を Metal の種類と mip・層の範囲へ写す（TASK-386）。device に触らない。
+///
+/// `view` は同じ `source` から `resolve_texture_view` で作った値を渡す。写せない組
+/// （一時の添え物の元、形式が変わる面、形式が受けない用途、種類の無い次元）は `Unsupported`、
+/// `usize` に収まらない範囲は `InvalidArgument`。BC の性質（`bc_creatable`）は呼び手が照らす。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn texture_view_plan(
+    source: &TextureDescriptor<'_>,
+    view: &ResolvedTextureView,
+    apple_family: Option<u8>,
+) -> Result<TextureViewPlan, ContractError> {
+    let unsupported = || ContractError::Unsupported {
+        op: "create_view",
+        backend: BackendKind::Metal,
+    };
+    if source.usage.contains(TextureUsage::TRANSIENT_ATTACHMENT) {
+        return Err(unsupported());
+    }
+    // 面を選んだ view は、形式が元と同じときだけ Metal の形式も同じになる。
+    if view.aspect() != TextureAspect::All && view.format() != source.format {
+        return Err(unsupported());
+    }
+    if !texture_format_accepts(view.format(), view.usage(), apple_family) {
+        return Err(unsupported());
+    }
+    let kind = match (view.dimension(), source.sample_count > 1) {
+        (TextureViewDimension::D1, false) => TextureViewKind::D1,
+        (TextureViewDimension::D2, false) => TextureViewKind::D2,
+        (TextureViewDimension::D2, true) => TextureViewKind::D2Multisample,
+        (TextureViewDimension::D2Array, false) => TextureViewKind::D2Array,
+        (TextureViewDimension::Cube, false) => TextureViewKind::Cube,
+        (TextureViewDimension::D3, false) => TextureViewKind::D3,
+        _ => return Err(unsupported()),
+    };
+    let to_usize = |v: u32| {
+        usize::try_from(v).map_err(|_| {
+            ContractError::InvalidArgument(format!("texture view value does not fit in usize: {v}"))
+        })
+    };
+    Ok(TextureViewPlan {
+        kind,
+        base_mip_level: to_usize(view.base_mip_level())?,
+        mip_level_count: to_usize(view.mip_level_count())?,
+        base_array_layer: to_usize(view.base_array_layer())?,
+        array_layer_count: to_usize(view.array_layer_count())?,
     })
 }
 
@@ -8661,6 +8754,396 @@ mod render_pipeline_input_tests {
                 }
             );
         }
+    }
+}
+
+/// view を Metal の値へ写す関数（`texture_view_plan`）の単体試験。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod texture_view_plan_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::{
+        Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    };
+    use fandhe_silicon_core::error::UnsupportedReason;
+    use fandhe_silicon_core::texture::{
+        TextureExtent, TextureViewDescriptor, resolve_texture_view,
+    };
+    use fandhe_silicon_core::texture_format::TextureFormat;
+    use fandhe_silicon_core::texture_format_features::{
+        TextureFormatFeature, TextureFormatFeatures,
+    };
+
+    const APPLE9: Option<u8> = Some(9);
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0, 0, 0],
+        max_texture_size: 0,
+    };
+
+    const S2: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: None,
+    };
+
+    fn features(attachment: bool, storage: bool) -> TextureFormatFeatures {
+        let answer = |ok: bool| {
+            if ok {
+                S2
+            } else {
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NotSupported),
+                    evidence: None,
+                }
+            }
+        };
+        TextureFormatFeatures::new(
+            S2,
+            &[
+                (
+                    TextureFormatFeature::UsageRenderAttachment,
+                    answer(attachment),
+                ),
+                (TextureFormatFeature::UsageStorageBinding, answer(storage)),
+            ],
+        )
+        .expect("valid format features")
+    }
+
+    /// 能力の照らしを全部通す口。写す関数まで値を届かせる。
+    struct Permissive;
+
+    impl Capabilities for Permissive {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn texture_format_features(&self, _: TextureFormat) -> TextureFormatFeatures {
+            features(true, true)
+        }
+    }
+
+    /// 描画先と storage の要素を、作成の表で答える口。
+    struct FromTable(Option<u8>);
+
+    impl Capabilities for FromTable {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S2
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+            features(
+                texture_format_accepts(format, TextureUsage::RENDER_ATTACHMENT, self.0),
+                texture_format_accepts(format, TextureUsage::STORAGE_BINDING, self.0),
+            )
+        }
+    }
+
+    fn source(
+        dimension: TextureDimension,
+        width: u32,
+        height: u32,
+        layers: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> TextureDescriptor<'static> {
+        TextureDescriptor::new(
+            dimension,
+            TextureExtent {
+                width,
+                height,
+                depth_or_array_layers: layers,
+            },
+            format,
+            usage,
+        )
+    }
+
+    fn rgba(dimension: TextureDimension, layers: u32) -> TextureDescriptor<'static> {
+        let height = if dimension == TextureDimension::D1 {
+            1
+        } else {
+            8
+        };
+        source(
+            dimension,
+            8,
+            height,
+            layers,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING,
+        )
+    }
+
+    fn view_desc(
+        dimension: TextureViewDimension,
+        (base_mip, mips): (u32, u32),
+        (base_layer, layers): (u32, u32),
+    ) -> TextureViewDescriptor {
+        let mut desc = TextureViewDescriptor::new();
+        desc.dimension = Some(dimension);
+        desc.base_mip_level = base_mip;
+        desc.mip_level_count = Some(mips);
+        desc.base_array_layer = base_layer;
+        desc.array_layer_count = Some(layers);
+        desc
+    }
+
+    /// 能力を全部通して解決した view を写す。解決が通ることも確かめる。
+    fn plan(
+        texture: &TextureDescriptor<'_>,
+        desc: &TextureViewDescriptor,
+        apple_family: Option<u8>,
+    ) -> Result<TextureViewPlan, ContractError> {
+        let view = resolve_texture_view(texture, desc, &Permissive).expect("resolved view");
+        texture_view_plan(texture, &view, apple_family)
+    }
+
+    fn unsupported() -> ContractError {
+        ContractError::Unsupported {
+            op: "create_view",
+            backend: BackendKind::Metal,
+        }
+    }
+
+    fn expected(
+        kind: TextureViewKind,
+        (base_mip_level, mip_level_count): (usize, usize),
+        (base_array_layer, array_layer_count): (usize, usize),
+    ) -> TextureViewPlan {
+        TextureViewPlan {
+            kind,
+            base_mip_level,
+            mip_level_count,
+            base_array_layer,
+            array_layer_count,
+        }
+    }
+
+    #[test]
+    fn each_dimension_maps_to_its_kind_and_ranges() {
+        use TextureViewDimension as V;
+        use TextureViewKind as K;
+        let mut one = rgba(TextureDimension::D1, 1);
+        one.mip_level_count = 1;
+        let mut flat = rgba(TextureDimension::D2, 1);
+        flat.mip_level_count = 4;
+        let mut layered = rgba(TextureDimension::D2, 12);
+        layered.mip_level_count = 4;
+        let mut volume = rgba(TextureDimension::D3, 8);
+        volume.mip_level_count = 4;
+        let mut multisample = rgba(TextureDimension::D2, 1);
+        multisample.sample_count = 4;
+
+        let cases = [
+            (&one, V::D1, (0, 1), (0, 1), K::D1),
+            (&flat, V::D2, (1, 2), (0, 1), K::D2),
+            (&layered, V::D2, (1, 1), (3, 1), K::D2),
+            (&multisample, V::D2, (0, 1), (0, 1), K::D2Multisample),
+            (&layered, V::D2Array, (1, 3), (2, 4), K::D2Array),
+            (&layered, V::Cube, (2, 2), (6, 6), K::Cube),
+            (&volume, V::D3, (1, 3), (0, 1), K::D3),
+        ];
+        for (texture, dimension, mips, layers, kind) in cases {
+            assert_eq!(
+                plan(texture, &view_desc(dimension, mips, layers), APPLE9),
+                Ok(expected(
+                    kind,
+                    (mips.0 as usize, mips.1 as usize),
+                    (layers.0 as usize, layers.1 as usize),
+                )),
+                "{dimension:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn three_dimensional_depth_is_not_a_layer_count() {
+        let volume = rgba(TextureDimension::D3, 8);
+        assert_eq!(
+            plan(&volume, &TextureViewDescriptor::new(), APPLE9),
+            Ok(expected(TextureViewKind::D3, (0, 1), (0, 1)))
+        );
+    }
+
+    #[test]
+    fn dimensions_without_a_kind_are_unsupported() {
+        let cube_array = rgba(TextureDimension::D2, 12);
+        let desc = view_desc(TextureViewDimension::CubeArray, (0, 1), (0, 12));
+        assert_eq!(plan(&cube_array, &desc, APPLE9), Err(unsupported()));
+
+        let mut multisample = rgba(TextureDimension::D2, 1);
+        multisample.sample_count = 4;
+        let desc = view_desc(TextureViewDimension::D2Array, (0, 1), (0, 1));
+        assert_eq!(plan(&multisample, &desc, APPLE9), Err(unsupported()));
+    }
+
+    #[test]
+    fn transient_source_is_unsupported() {
+        let texture = source(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT,
+        );
+        let desc = TextureViewDescriptor::new();
+        assert_eq!(plan(&texture, &desc, APPLE9), Err(unsupported()));
+    }
+
+    #[test]
+    fn aspect_is_accepted_only_when_the_format_is_unchanged() {
+        use TextureAspect as A;
+        use TextureFormat as F;
+        let cases = [
+            (F::Depth32FloatStencil8, A::DepthOnly, false),
+            (F::Depth32FloatStencil8, A::StencilOnly, false),
+            (F::Depth24PlusStencil8, A::DepthOnly, false),
+            (F::Depth24PlusStencil8, A::StencilOnly, false),
+            (F::Depth32Float, A::DepthOnly, true),
+            (F::Stencil8, A::StencilOnly, true),
+        ];
+        for (format, aspect, accepted) in cases {
+            let texture = source(
+                TextureDimension::D2,
+                8,
+                8,
+                1,
+                format,
+                TextureUsage::TEXTURE_BINDING,
+            );
+            let mut desc = TextureViewDescriptor::new();
+            desc.aspect = aspect;
+            let got = plan(&texture, &desc, APPLE9);
+            if accepted {
+                assert_eq!(
+                    got,
+                    Ok(expected(TextureViewKind::D2, (0, 1), (0, 1))),
+                    "{format:?} {aspect:?}"
+                );
+            } else {
+                assert_eq!(got, Err(unsupported()), "{format:?} {aspect:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn format_needs_a_captured_and_sufficient_family() {
+        let desc = TextureViewDescriptor::new();
+        let texture = rgba(TextureDimension::D2, 1);
+        assert_eq!(plan(&texture, &desc, None), Err(unsupported()));
+
+        let depth = source(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            TextureFormat::Depth32FloatStencil8,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        assert_eq!(plan(&depth, &desc, Some(1)), Err(unsupported()));
+    }
+
+    #[test]
+    fn usage_acceptance_matches_texture_creation() {
+        for &format in TextureFormat::all() {
+            let (width, height) = format.block_dimensions();
+            for usage in [
+                TextureUsage::RENDER_ATTACHMENT,
+                TextureUsage::STORAGE_BINDING,
+                TextureUsage::STORAGE_ATOMIC,
+            ] {
+                for family in [None, Some(1), Some(2), Some(6), Some(9)] {
+                    let texture = source(TextureDimension::D2, width, height, 1, format, usage);
+                    assert_eq!(
+                        texture_format_accepts(format, usage, family),
+                        texture_plan(&texture, 16384, family).is_ok(),
+                        "{format:?} {usage:?} {family:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn usage_acceptance_has_the_expected_values() {
+        use TextureFormat as F;
+        let cases = [
+            (F::Rgba8Unorm, true, true),
+            (F::Rgba8UnormSrgb, true, false),
+            (F::Bc1RgbaUnorm, false, false),
+        ];
+        for (format, attachment, storage) in cases {
+            assert_eq!(
+                texture_format_accepts(format, TextureUsage::RENDER_ATTACHMENT, APPLE9),
+                attachment,
+                "{format:?}"
+            );
+            assert_eq!(
+                texture_format_accepts(format, TextureUsage::STORAGE_BINDING, APPLE9),
+                storage,
+                "{format:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_is_checked_against_the_view_format() {
+        const SRGB: &[TextureFormat] = &[TextureFormat::Rgba8UnormSrgb];
+        let mut texture = source(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING | TextureUsage::STORAGE_BINDING,
+        );
+        texture.view_formats = SRGB;
+        let mut desc = TextureViewDescriptor::new();
+        desc.format = Some(TextureFormat::Rgba8UnormSrgb);
+
+        assert!(matches!(
+            resolve_texture_view(&texture, &desc, &FromTable(APPLE9)),
+            Err(ContractError::CapabilityInsufficient {
+                required: CapabilityLevel::S2,
+                actual: CapabilityLevel::Unsupported,
+                ..
+            })
+        ));
+        assert_eq!(plan(&texture, &desc, APPLE9), Err(unsupported()));
+    }
+
+    #[test]
+    fn u32_limit_ranges_are_carried_over_unchanged() {
+        let mut texture = rgba(TextureDimension::D2, u32::MAX);
+        texture.mip_level_count = u32::MAX;
+        let max = u32::MAX as usize;
+
+        let last = (u32::MAX - 1, 1);
+        assert_eq!(
+            plan(
+                &texture,
+                &view_desc(TextureViewDimension::D2, last, last),
+                APPLE9
+            ),
+            Ok(expected(TextureViewKind::D2, (max - 1, 1), (max - 1, 1)))
+        );
+        let all = (0, u32::MAX);
+        assert_eq!(
+            plan(
+                &texture,
+                &view_desc(TextureViewDimension::D2Array, all, all),
+                APPLE9
+            ),
+            Ok(expected(TextureViewKind::D2Array, (0, max), (0, max)))
+        );
     }
 }
 
@@ -24803,6 +25286,10 @@ mod imp {
 
         fn query_sets(&self) -> Option<&dyn QuerySetOps> {
             self.inner.query_sets()
+        }
+
+        fn complex(&self) -> Option<&dyn fandhe_silicon_core::complex::ComplexOps> {
+            self.inner.complex()
         }
 
         fn pipeline_caches(&self) -> Option<&dyn PipelineCacheOps> {

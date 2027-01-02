@@ -406,14 +406,19 @@ pub enum DType {
     I32,
     /// 真偽値。
     Bool,
+    /// 成分が 32 bit 浮動小数点の複素数（実部、虚部の順）。
+    ComplexF32,
+    /// 成分が binary16 の複素数（実部、虚部の順）。
+    ComplexF16,
 }
 
 impl DType {
-    /// 1 要素のバイト数を返す（`F32`・`U32`・`I32` は 4、`F16` は 2、`Bool` は 1）。
+    /// 1 要素のバイト数を返す（`ComplexF32` は 8、`F32`・`U32`・`I32`・`ComplexF16` は 4、`F16` は 2、`Bool` は 1）。
     #[must_use]
     pub const fn byte_size(self) -> u64 {
         match self {
-            Self::F32 | Self::U32 | Self::I32 => 4,
+            Self::ComplexF32 => 8,
+            Self::F32 | Self::U32 | Self::I32 | Self::ComplexF16 => 4,
             Self::F16 => 2,
             Self::Bool => 1,
         }
@@ -645,11 +650,25 @@ mod tests {
     }
 
     #[test]
-    fn execution_dtype_has_five_variants() {
-        let all = [DType::F32, DType::F16, DType::U32, DType::I32, DType::Bool];
+    fn execution_dtype_has_seven_variants() {
+        let all = [
+            DType::F32,
+            DType::F16,
+            DType::U32,
+            DType::I32,
+            DType::Bool,
+            DType::ComplexF32,
+            DType::ComplexF16,
+        ];
         for d in all {
             match d {
-                DType::F32 | DType::F16 | DType::U32 | DType::I32 | DType::Bool => {}
+                DType::F32
+                | DType::F16
+                | DType::U32
+                | DType::I32
+                | DType::Bool
+                | DType::ComplexF32
+                | DType::ComplexF16 => {}
             }
         }
         for (i, a) in all.iter().enumerate() {
@@ -657,6 +676,6 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
-        assert_eq!(all.len(), 5);
+        assert_eq!(all.len(), 7);
     }
 }

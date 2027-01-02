@@ -17,7 +17,7 @@ base は `e7abb1f7`。コードと公開テストが示す事実だけを置く�
 | 値の型と `BYTE_SIZE` | `Complex32`（8）・`Complex64`（16）・`ComplexBinary16`（4）・`ComplexBfloat16`（4）。直列化の並びは実部、虚部の順 |
 | 区分と演算の種類 | `ComplexClass`（3 値）と `ComplexOp`（14 値）。対応は `ComplexOp::class` |
 | 試験 | `byte_size_and_layout`・`op_classes_cover_all_values`。`crates/core/tests/complex_bytes.rs` の `complex_bytes_round_trip`・`complex_slice_bytes_length_cases`・`complex_parts_extract_exactly` |
-| `DType` | `crates/core/src/execution.rs`。値は `F32`・`F16`・`U32`・`I32`・`Bool` の 5 つで、大きさは `DType::byte_size` |
+| `DType` | `crates/core/src/execution.rs`。値は `F32`・`F16`・`U32`・`I32`・`Bool` の 5 つ（この base の時点。2/6 で足した値は下の節）で、大きさは `DType::byte_size` |
 
 ### CPU 参照
 
@@ -55,18 +55,78 @@ base は `e7abb1f7`。コードと公開テストが示す事実だけを置く�
 | 積和をまとめない指定 | `CudaCOptions::with_fmad(false)` を `PipelineInput::CudaCWithOptions` で渡すと、`backend_cuda/nvrtc_options.rs` の `nvrtc_options` が `--fmad=false` を足す（[cuda-cudac-options](cuda-cudac-options.md)）。`native_pipeline` は `CudaC` を渡すので、この指定を使わない | `fmad_true_adds_nothing_and_false_adds_one` |
 | 投入の門 | `DISPATCH_EXECUTION_ENABLED` は `cfg!(test)`、`PRODUCT_RUNNABLE_ORIGINS` は空。製品のビルドでは dispatch の記録を含む `submit` が `Unsupported` | `the_product_list_is_empty_and_refuses_every_origin`・`only_listed_origins_pass_and_one_refused_pipeline_refuses_all`・`gate_rejects_lists_with_a_dispatch_only_when_closed` |
 
+## 現状（2/6）
+
+共通の crate（`crates/core`）の、複素数の演算を記録先に積む口と、その周り。
+
+| 項目 | 事実 | 試験 |
+| ---- | ---- | ---- |
+| 口 | `complex::ComplexOps::record_complex` が、記録先・`ComplexOp`・`ComplexPrecision`・要素数・入力の列・出力を受ける。`Device::complex` の既定は `None` | `complex_defaults_to_none` |
+| 精度 | `ComplexPrecision` は `F16`・`Bf16`・`F32`・`F64`。1 要素は成分の 2 倍 | `exact_sizes_pass_and_one_byte_short_is_rejected` |
+| 能力の鍵 | `cap:COMPLEX_<区分>_<精度>` の 12 件（`COMPLEX_CAPABILITY_KEYS`・`complex_feature`） | `crates/core/tests/complex_capability_keys.rs` |
+| 引数の形 | 入力は、`Real`・`Imag`・`Abs`・`Neg`・`Conj` が 1 本、`FromParts`・`Eq`・`Ne`・`Add`・`Sub`・`Mul`・`Div` が 2 本。`Real`・`Imag`・`Abs` の出力と `FromParts` の入力は成分 1 つ、`Eq`・`Ne` の出力は 1 バイト | `exact_sizes_pass_and_one_byte_short_is_rejected` |
+| 引数の検査 | `validate_complex_operands`。受けない演算（`Read`・`Write`）、要素数 0、引数ごと（入力、出力の順）の offset の倍数・あふれ・範囲の超過、出力と入力の重なり、入力の本数の順に `InvalidArgument` | `checks_are_applied_in_a_fixed_order`・`zero_count_misalignment_and_overflow_are_rejected`・`output_must_not_overlap_an_input_of_the_same_buffer`・`input_count_and_unrecorded_operations_are_rejected` |
+| 包み | `ScopedDevice` は `complex.record_complex` の 1 行を記録し、失敗を範囲へ写す。`STRICT_WEBGPU_COMPLIANCE` の下では中を呼ばず `Unsupported` | `a_complex_operation_is_written_with_its_numbers`・`every_operation_copies_one_failure_once`・`strict_rejects_only_the_listed_operations_before_the_inner_device` |
+| 試験用の device | `CpuOnly` は `None`。ほかは引数を照らし、通れば `Unsupported` | `crates/core/tests/complex_ops_stub.rs` |
+| `DType` | `ComplexF32`（8 バイト）と `ComplexF16`（4 バイト）を足して 7 値。集約の演算は複素数を受けない | `execution_dtype_has_seven_variants`・`execution_dtype_byte_sizes`。集約は `crates/core/tests/collective_match.rs` の `malformed_ranges_and_types_are_rejected` と `crates/core/tests/collective_ops.rs` の `references_reject_unusable_inputs` |
+
+## 現状（3/6）
+
+CUDA の同梱のカーネルと、記録先に積む口。この節の試験はどれも device を使わない。カーネルの NVRTC でのコンパイルと CUDA の device での実行は、この段の確かめに含まない。
+
+### 口と能力
+
+| 項目 | 事実 | 試験（`backend_cuda::complex_ops::tests`） |
+| ---- | ---- | ------------------------------------------ |
+| 口 | `CudaDevice` の `Device::complex` は `Some`。`record_complex` は記録先に積むだけで、投入も待ちもしない | — |
+| 照らす順 | ロスト、提供しない組（`Unsupported`）、引数（`validate_complex_operands`）、段階の不足（`CapabilityInsufficient`）、記録先 | core の `admit_order_by_removing_one_cause_at_a_time`（`admit_entry` の順） |
+| 記録 | 全部の dispatch を内部の記録先に積めた後、`OpenEncoders::move_records` で利用者の記録先へまとめて移す。移せないときはどちらの列も変えない | `move_records_appends_in_order_and_changes_nothing_on_refusal` |
+| 起動の分け方 | 1 block 256 thread。block 数が `max_dispatch_dims[0]` を超えれば分ける。定数は `n`・`base_group` の 16 バイト | `launch_plan_covers_the_blocks_without_gaps`・`params_bytes_follow_the_declared_layout` |
+| パイプライン | （演算, 精度）ごとに `complex_pipelines` の表に 1 つ。`CudaCOptions::with_fmad(false)` で作り、出どころは `Bundled` | — |
+| 能力の鍵 | 単体の試験のビルドでは、f32 の鍵は compute capability 7.5 以上で `S2`（未満は `Unsupported`）、f16 の鍵は `SHADER_F16` の値に従い、bf16・f64 の鍵は `S0`。ほかのビルドでは 12 件とも `S0` | `complex_query_answers_by_precision_and_build`・`the_device_capability_rules_answer_the_complex_keys` |
+
+### 入口ごとに照らした結果
+
+[bundled-kernel-review](bundled-kernel-review.md) の 4 点。ソースは `backend_cuda/complex_kernels.cu`。入口名は `fandhe_complex_<演算>_<f32|f16>`。
+
+全部の入口に共通の事実は次のとおり。
+
+- 添字 `i` は `fandhe_complex_index` が 64 ビットで計算し、読み書きは全部 `if (i < p.n)` の中にある。`p.n` は `validate_complex_operands` を通った要素数。
+- 束縛は、入力を slot 0 から順、出力、`Params` の順。入力は `const` で宣言する。
+- バリアと threadgroup のメモリは使わない。
+
+| 入口（f32・f16） | 範囲（`i < p.n` の中） | 終わること | 束縛（入力の後に出力と定数） | 要る機能 | 引数の境目の試験 |
+| ---------------- | ---------------------- | ---------- | ---------------------------- | -------- | ---------------- |
+| `real`・`imag` | `a[2i]` か `a[2i+1]` を読み、`out[i]` に書く | 繰り返しなし | 入力 1 | `COMPLEX_CORE_*`。`record_complex` が断る | なし（device の要る試験はこの段に無い） |
+| `from_parts` | `re[i]`・`im[i]` を読み、`out[2i+1]` まで書く | 繰り返しなし | 入力 2 | 同上 | 同上 |
+| `eq`・`ne` | `a`・`b` の `[2i+1]` まで読み、`out[i]` に 1 バイト書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 2 | `COMPLEX_COMPARE_*`。同上 | 同上 |
+| `add`・`sub`・`mul`・`div` | `a`・`b`・`out` の `[2i+1]` まで | 同上 | 入力 2 | `COMPLEX_MATH_*`。同上 | 同上 |
+| `neg`・`conj` | `a`・`out` の `[2i+1]` まで | 繰り返しなし | 入力 1 | 同上 | 同上 |
+| `abs` | `a[2i+1]` まで読み、`out[i]` に書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 1 | 同上 | 同上 |
+
+f16 の 2 つの変換の関数は、接頭辞を除いて `native_kernels.cu` と同じ（`conversion_functions_match_the_native_kernels_except_the_prefix`）。
+
 ## 確かめ方
 
 名前の所在は `grep -rn <名前> crates/core crates/contract` で引ける。次の試験は device なしで流れる。
 
 ```bash
 cargo test -p fandhe-silicon-core --lib complex
+cargo test -p fandhe-silicon-core --test complex_capability_keys
+cargo test -p fandhe-silicon-core --features test-support --test complex_ops_stub
+cargo test -p fandhe-silicon-core --test device_trace_ops --test scoped_device_scopes --test scoped_device_strict
+cargo test -p fandhe-silicon-core --test query_set_device_default complex_defaults_to_none
+cargo test -p fandhe-silicon-core --lib execution_dtype_has_seven_variants
+cargo test -p fandhe-silicon-core --test execution_operand_spec execution_dtype_byte_sizes
+cargo test -p fandhe-silicon-core --features test-support --test collective_match malformed_ranges_and_types_are_rejected
+cargo test -p fandhe-silicon-core --features test-support --test collective_ops references_reject_unusable_inputs
 cargo test -p fandhe-silicon-core --features test-support --test complex_bytes --test complex_reference
 cargo test -p fandhe-silicon-core --lib entry_gate
 cargo test -p fandhe-silicon-core --lib buffer_check
 cargo test -p fandhe-silicon-core --lib shape_check
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib native_kernel_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib nvrtc_options
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib complex_ops
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib pipeline_origin_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib gate_rejects_lists_with_a_dispatch_only_when_closed
 ```

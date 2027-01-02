@@ -222,7 +222,9 @@ fn malformed_ranges_and_types_are_rejected() {
         assert_invalid(bench.submit(0, reduce(offset, size, DType::F32, ReduceOp::Sum), &[], ""));
     }
     for op in [ReduceOp::Sum, ReduceOp::Mean, ReduceOp::Max, ReduceOp::Min] {
-        assert_invalid(bench.submit(0, reduce(0, 8, DType::Bool, op), &[], ""));
+        for dtype in [DType::Bool, DType::ComplexF32, DType::ComplexF16] {
+            assert_invalid(bench.submit(0, reduce(0, 8, dtype, op), &[], ""));
+        }
     }
     for dtype in [DType::U32, DType::I32] {
         assert_invalid(bench.submit(0, reduce(0, 8, dtype, ReduceOp::Mean), &[], ""));
@@ -241,6 +243,8 @@ fn malformed_ranges_and_types_are_rejected() {
         scatter(range(&a, 0, 24), range(&b, 0, 4), DType::U32),
         scatter(range(&a, 0, 24), range(&a, 16, 8), DType::U32),
         scatter(range(&a, 0, 12), range(&b, 0, 4), DType::Bool),
+        scatter(range(&a, 0, 24), range(&b, 0, 8), DType::ComplexF32),
+        scatter(range(&a, 0, 24), range(&b, 0, 8), DType::ComplexF16),
     ] {
         assert_invalid(bench.submit(0, request, &[], ""));
     }

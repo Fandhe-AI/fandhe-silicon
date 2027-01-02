@@ -178,6 +178,7 @@ mod buffer_map;
 mod buffer_map_device_tests;
 mod buffer_map_ops;
 mod buffer_memory;
+mod complex_ops;
 mod compute_extension;
 mod managed_memory;
 mod nvrtc_diagnostics;
@@ -1234,6 +1235,7 @@ fn open_device_with(
             pipelines: Mutex::new(PipelineTable::default()),
             #[cfg(feature = "native-blocking-wait")]
             native_pipelines: Mutex::new(std::collections::HashMap::new()),
+            complex_pipelines: Mutex::new(std::collections::HashMap::new()),
             textures: Mutex::new(texture::TextureTable::default()),
             base_event: Arc::new(base_event),
             query_sets: Mutex::new(query::QuerySetTable::default()),
@@ -1557,6 +1559,7 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// 常駐の 4 つの鍵も表を引かず、捕捉の値によらず `NO_API_QUERY` を返す（TASK-1826）。
 /// WGSL の言語機能の口の鍵も表を引かず、捕捉の値によらず `CUSTOM_PORT_AVAILABLE` を返す（TASK-153）。
 /// 表示の拡張の 20 の鍵も表を引かず、表示先の鍵の答えを渡した `surface_extension_query` の値を返す（TASK-2356）。
+/// 複素数の 12 の鍵も表を引かず、`complex_ops::complex_query` の値を返す（TASK-2803）。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
     if let Some(q) = cuda_pipeline_compile_info_query(feature) {
         return q;
@@ -1584,6 +1587,17 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
         return PROVIDED_BY_VULKAN_QUERY;
     }
     if let Some(q) = preset_query(feature) {
+        return q;
+    }
+    // 下の呼び出しは `FEATURE_SHADER_F16` の値を再帰で引くので、鍵を先に絞る。
+    if fandhe_silicon_core::complex::COMPLEX_CAPABILITY_KEYS.contains(&feature)
+        && let Some(q) = complex_ops::complex_query(
+            complex_ops::COMPLEX_KERNELS_RUNNABLE,
+            runtime_decided(snapshot.compute_capability >= MIN_COMPUTE_CAPABILITY),
+            cuda_capability_of(snapshot, FEATURE_SHADER_F16),
+            feature,
+        )
+    {
         return q;
     }
     use fandhe_silicon_core::texture::{
@@ -4582,8 +4596,7 @@ const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);
 /// 公開の引数からは選べない。種類を足すときは、その種類を作る口を足す変更で一緒に足す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PipelineOrigin {
-    /// 基盤が同梱するカーネル。`native_pipeline` だけが付ける。
-    #[cfg_attr(not(feature = "native-blocking-wait"), allow(dead_code))]
+    /// 基盤が同梱するカーネル。`native_pipeline` と `complex_pipeline` だけが付ける。
     Bundled,
     /// 公開の作る口に渡された入力。
     Caller,
@@ -5100,6 +5113,24 @@ impl OpenEncoders {
                 "encoder is not open on this device".into(),
             )),
         }
+    }
+
+    /// `from` の記録を順のまま `to` の末尾へ移し、移した件数を返す。`from` は空の列で開いたまま残る。
+    ///
+    /// どちらかが開いていないか同じ識別子なら `InvalidArgument` で、どちらの列も変えない。
+    fn move_records(&self, from: u64, to: u64) -> Result<usize, ContractError> {
+        let mut open = self.lock();
+        if from == to || !open.contains_key(&from) || !open.contains_key(&to) {
+            return Err(ContractError::InvalidArgument(
+                "encoder is not open on this device".into(),
+            ));
+        }
+        let mut moved = open.get_mut(&from).map(std::mem::take).unwrap_or_default();
+        let count = moved.len();
+        if let Some(records) = open.get_mut(&to) {
+            records.append(&mut moved);
+        }
+        Ok(count)
     }
 
     /// 渡された識別子が全部開いていれば表から外し、各記録先の列を渡された順につないで返す。
@@ -6086,6 +6117,16 @@ struct CudaDevice {
             (
                 fandhe_silicon_core::native_kernel::NativeKernelOp,
                 fandhe_silicon_core::native_kernel::NativeKernelRoute,
+            ),
+            Arc<PipelineHandle>,
+        >,
+    >,
+    /// 複素数のカーネルのパイプライン。(演算, 精度) ごとに初回の `complex_pipeline` で作る。
+    complex_pipelines: Mutex<
+        std::collections::HashMap<
+            (
+                fandhe_silicon_core::complex::ComplexOp,
+                fandhe_silicon_core::complex::ComplexPrecision,
             ),
             Arc<PipelineHandle>,
         >,
@@ -9846,6 +9887,10 @@ impl Device for CudaDevice {
     }
     /// `create_pipeline` を持つ `ComputeOps` の実装（この型自身）を返す（TASK-166 のポインタ）。
     fn compute(&self) -> Option<&dyn ComputeOps> {
+        Some(self)
+    }
+    /// 複素数の演算を記録先に積む口（この型自身）を返す（TASK-2803）。
+    fn complex(&self) -> Option<&dyn fandhe_silicon_core::complex::ComplexOps> {
         Some(self)
     }
     /// N・G のカーネルを走らせる口（この型自身）を返す（TASK-952）。

@@ -10,7 +10,7 @@
 
 use fandhe_silicon_core::error::ContractError;
 
-use super::compute_shaders::TranslatedBuffer;
+use super::compute_shaders::{SourceKind, TranslatedBuffer};
 
 /// 束縛する位置に求める倍数（バイト）。
 ///
@@ -57,16 +57,18 @@ impl CheckedRange {
 /// `buffers` の並びの順に束縛を照らし、同じ順の範囲を返す。
 ///
 /// - 引数: `bound` の組は（slot, バッファの識別子, バッファの長さ, offset）の順。長さと offset はバイト。
+///   `kind` は、断りの文でソースを呼ぶ語を決める。
 /// - 前提: slot の重なりと `buffers` に無い slot は呼び手が照らす。
 /// - エラー: 束縛の欠け、位置の倍数・型の整列の違反、最小の大きさの不足、大きすぎる位置・範囲は
 ///   `InvalidArgument`。1 件でも失敗すれば範囲を返さない。
 pub(super) fn check_storage_ranges(
     buffers: &[TranslatedBuffer],
     bound: &[(u32, u64, u64, u64)],
+    kind: SourceKind,
 ) -> Result<Vec<CheckedRange>, ContractError> {
     buffers
         .iter()
-        .map(|declared| check_storage_range(declared, bound))
+        .map(|declared| check_storage_range(declared, bound, kind))
         .collect()
 }
 
@@ -74,12 +76,14 @@ pub(super) fn check_storage_ranges(
 fn check_storage_range(
     declared: &TranslatedBuffer,
     bound: &[(u32, u64, u64, u64)],
+    kind: SourceKind,
 ) -> Result<CheckedRange, ContractError> {
     let invalid = |msg: String| ContractError::InvalidArgument(msg);
     let slot = declared.binding;
+    let language = kind.language();
     let Some(&(_, buffer, byte_len, offset)) = bound.iter().find(|(s, ..)| *s == slot) else {
         return Err(invalid(format!(
-            "buffer slot {slot} of the WGSL source is not bound"
+            "buffer slot {slot} of the {language} source is not bound"
         )));
     };
     if offset.checked_rem(OFFSET_MULTIPLE) != Some(0) {
@@ -89,7 +93,7 @@ fn check_storage_range(
     }
     if offset.checked_rem(u64::from(declared.align)) != Some(0) {
         return Err(invalid(format!(
-            "binding slot {slot} offset is not a multiple of the alignment of its WGSL type"
+            "binding slot {slot} offset is not a multiple of the alignment of its {language} type"
         )));
     }
     let Some(size) = byte_len
@@ -97,7 +101,7 @@ fn check_storage_range(
         .filter(|rest| *rest >= declared.min_size)
     else {
         return Err(invalid(format!(
-            "binding slot {slot} is smaller than the minimum size of its WGSL type"
+            "binding slot {slot} is smaller than the minimum size of its {language} type"
         )));
     };
     // GL へは位置と大きさを `isize` で、長さの変数を `u32` で渡すため、それぞれに入ることを求める。
@@ -144,7 +148,9 @@ mod tests {
         byte_len: u64,
         offset: u64,
     ) -> Result<Vec<CheckedRange>, ContractError> {
-        check_storage_ranges(&[declared(3, min_size, align)], &[(3, 7, byte_len, offset)])
+        let buffers = [declared(3, min_size, align)];
+        let bound = [(3, 7, byte_len, offset)];
+        check_storage_ranges(&buffers, &bound, SourceKind::TranslatedWgsl)
     }
 
     fn range(binding: u32, buffer: u64, offset: u64, size: u64, length: u32) -> CheckedRange {
@@ -231,8 +237,28 @@ mod tests {
     fn reports_the_slot_that_is_not_bound() {
         let buffers = [declared(1, 4, 4), declared(5, 4, 4)];
         assert_eq!(
-            check_storage_ranges(&buffers, &[(1, 10, 16, 0)]),
+            check_storage_ranges(&buffers, &[(1, 10, 16, 0)], SourceKind::TranslatedWgsl),
             rejected("buffer slot 5 of the WGSL source is not bound")
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_the_kind_of_the_source() {
+        let check = |min_size, align, bound: &[(u32, u64, u64, u64)]| {
+            let buffers = [declared(3, min_size, align)];
+            check_storage_ranges(&buffers, bound, SourceKind::Untranslated)
+        };
+        assert_eq!(
+            check(4, 4, &[]),
+            rejected("buffer slot 3 of the shader source is not bound")
+        );
+        assert_eq!(
+            check(4, 512, &[(3, 7, 1024, 256)]),
+            rejected("binding slot 3 offset is not a multiple of the alignment of its shader type")
+        );
+        assert_eq!(
+            check(16, 4, &[(3, 7, 15, 0)]),
+            rejected("binding slot 3 is smaller than the minimum size of its shader type")
         );
     }
 
@@ -240,17 +266,28 @@ mod tests {
     fn returns_ranges_in_the_order_of_the_declarations() {
         let buffers = [declared(1, 4, 4), declared(5, 4, 4)];
         assert_eq!(
-            check_storage_ranges(&buffers, &[(5, 20, 768, 512), (1, 10, 16, 0)]),
+            check_storage_ranges(
+                &buffers,
+                &[(5, 20, 768, 512), (1, 10, 16, 0)],
+                SourceKind::TranslatedWgsl
+            ),
             Ok(vec![range(1, 10, 0, 16, 16), range(5, 20, 512, 256, 256)])
         );
-        assert_eq!(check_storage_ranges(&[], &[]), Ok(Vec::new()));
+        assert_eq!(
+            check_storage_ranges(&[], &[], SourceKind::TranslatedWgsl),
+            Ok(Vec::new())
+        );
     }
 
     #[test]
     fn returns_no_range_when_a_later_binding_fails() {
         let buffers = [declared(1, 4, 4), declared(3, 32, 4)];
         assert_eq!(
-            check_storage_ranges(&buffers, &[(1, 10, 16, 0), (3, 20, 16, 0)]),
+            check_storage_ranges(
+                &buffers,
+                &[(1, 10, 16, 0), (3, 20, 16, 0)],
+                SourceKind::TranslatedWgsl
+            ),
             rejected(TOO_SMALL)
         );
     }
