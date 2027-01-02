@@ -14,6 +14,7 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::panic::catch_unwind;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 
 use super::library_status::cublas_status_name;
 
@@ -137,17 +138,29 @@ impl StatusText {
 
 /// 状態の値の文字列を読む。表に無い値はライブラリに渡さず `None`。
 /// ライブラリか関数が無いとき、返るポインタが null のときも `None`。
+/// 番地は `StatusText` ごとに、最初の呼び出しの結果（無かったことを含む）を使い続ける。
 pub(super) fn status_text(text: StatusText, status: u32) -> Option<String> {
     cublas_status_name(status)?;
-    let address = cublas_address(text.symbol())?;
+    static DESCRIPTION: OnceLock<Option<extern "C" fn(u32) -> *const c_char>> = OnceLock::new();
+    #[cfg(test)]
+    static NAME: OnceLock<Option<extern "C" fn(u32) -> *const c_char>> = OnceLock::new();
+    let cache = match text {
+        StatusText::Description => &DESCRIPTION,
+        #[cfg(test)]
+        StatusText::Name => &NAME,
+    };
     // SAFETY: `StatusText` の関数はどれも状態 1 つを受けて文字列のポインタを返す。
     // 引数は C の enum の大きさの `u32` で渡し、値は表に在るものだけ。番地は null でない。
     let pointer = unsafe {
-        let function = std::mem::transmute::<*mut c_void, extern "C" fn(u32) -> *const c_char>(
-            address.as_ptr(),
-        );
-        function(status)
-    };
+        let function = cache.get_or_init(|| {
+            cublas_address(text.symbol()).map(|address| {
+                std::mem::transmute::<*mut c_void, extern "C" fn(u32) -> *const c_char>(
+                    address.as_ptr(),
+                )
+            })
+        });
+        function.map(|function| function(status))
+    }?;
     if pointer.is_null() {
         return None;
     }
