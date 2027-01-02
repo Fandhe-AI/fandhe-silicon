@@ -102,6 +102,12 @@ fn the_shared_metal_device_forwards_the_identifiers() {
     assert!(body.contains("self.inner.fingerprint()"));
 }
 
+/// 同じく、記録の状態を読む口の転送（TASK-1423 のポインタ）。
+#[test]
+fn the_shared_metal_device_forwards_the_trace_status() {
+    assert!(shared_metal_device_impl().contains("self.inner.trace_status()"));
+}
+
 /// `impl Device for SharedMetalDevice` のブロックの字句。
 fn shared_metal_device_impl() -> &'static str {
     let source = include_str!("../src/backend_metal.rs");

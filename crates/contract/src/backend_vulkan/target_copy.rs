@@ -263,7 +263,11 @@ impl VulkanDevice {
             )
             // 読み戻しを待つ写し先は、記録の時点で断る。
             .and_then(|record| {
-                readback::check_not_waiting(&buffers.reads, [record.dst.buffer_id])?;
+                readback::check_not_waiting(
+                    &buffers.reads,
+                    &buffers.blocking_reads,
+                    [record.dst.buffer_id],
+                )?;
                 Ok(record)
             })?
         };

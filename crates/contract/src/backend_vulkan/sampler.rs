@@ -856,11 +856,20 @@ mod tests {
             compression: None,
             out_of_bounds: None,
         };
+        let old_version = CapabilitySnapshot {
+            api_version: vk::API_VERSION_1_2,
+            ..captured
+        };
         for (snapshot, level) in [
             (Some(&captured), CapabilityLevel::S2),
+            (Some(&old_version), CapabilityLevel::S0),
             (None, CapabilityLevel::S0),
         ] {
-            for key in [API_DEVICE_CREATE_TEXTURE, API_DEVICE_CREATE_SAMPLER] {
+            for key in [
+                API_DEVICE_CREATE_TEXTURE,
+                API_DEVICE_CREATE_SAMPLER,
+                fandhe_silicon_core::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER,
+            ] {
                 let q = vulkan_capability_of(snapshot, key);
                 assert!(q.level == level);
                 assert!(q.unsupported_reason.is_none());

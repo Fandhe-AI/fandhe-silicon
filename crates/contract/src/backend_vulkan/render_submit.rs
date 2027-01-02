@@ -518,7 +518,7 @@ impl VulkanDevice {
         };
         let ids: Vec<u64> = used.iter().copied().collect();
         // 読み戻しを待つバッファを使う投入は、何も積まずに断る。
-        readback::check_not_waiting(&buffers.reads, ids.iter().copied())?;
+        readback::check_not_waiting(&buffers.reads, &buffers.blocking_reads, ids.iter().copied())?;
         buffers
             .resolves
             .check_submission(&[RecordedUse::Buffers(&ids)])?;
