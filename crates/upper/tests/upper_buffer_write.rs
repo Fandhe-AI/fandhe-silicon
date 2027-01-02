@@ -239,3 +239,97 @@ fn write_buffer_returns_the_contract_error_as_is() {
         assert_eq!(contents(&*dev, &buffer, 8), before);
     }
 }
+
+#[test]
+fn mapped_range_mut_returns_a_writable_view_of_the_given_range() {
+    let (dev, path) = traced("view");
+    let mut buffer = create(&*dev, 32, BufferUsage::MAP_WRITE);
+    map_write_async(&*dev, &buffer, 8, 16).unwrap();
+    let upper = UpperDevice::new(&*dev);
+
+    let mut view = buffer.mapped_range_mut(&upper, 16, 4).unwrap();
+    assert_eq!(view.len(), 4);
+    view.copy_from_slice(&[1, 2, 3, 4]).unwrap();
+    assert_one_call(
+        &path,
+        "memory.mapped_range_mut",
+        "ok",
+        &["offset=16", "bytes=4"],
+    );
+
+    drop(view);
+    buffer.unmap(&upper).unwrap();
+}
+
+#[test]
+fn mapped_range_mut_returns_the_contract_error_as_is() {
+    // 名前、対応付けるか、ビューの位置、長さ。対応付ける範囲は 8 から 16 バイト。
+    for (name, map, offset, len) in [
+        ("view-err-unmapped", false, 8, 4),
+        ("view-err-outside", true, 16, 16),
+        ("view-err-overflow", true, u64::MAX - 7, 16),
+    ] {
+        let (dev, path) = traced(name);
+        let mut buffer = create(&*dev, 32, BufferUsage::MAP_WRITE);
+        if map {
+            map_write_async(&*dev, &buffer, 8, 16).unwrap();
+        }
+
+        let upper = buffer
+            .mapped_range_mut(&UpperDevice::new(&*dev), offset, len)
+            .map(|view| view.len())
+            .expect_err(name);
+
+        // 直の呼び出しも記録に載るので、その前に行を数える。
+        assert_one_call(
+            &path,
+            "memory.mapped_range_mut",
+            "InvalidArgument",
+            &[&format!("offset={offset}"), &format!("bytes={len}")],
+        );
+        let direct = dev
+            .memory()
+            .mapped_range_mut(buffer.handle_mut(), offset, len)
+            .map(|view| view.len())
+            .expect_err(name);
+        assert_eq!(upper, direct);
+    }
+}
+
+#[test]
+fn mapped_range_mut_on_another_device_returns_the_contract_error_as_is() {
+    let owner = stub();
+    let other = stub();
+    let mut buffer = create(&owner, 32, BufferUsage::MAP_WRITE);
+    map_write_async(&owner, &buffer, 0, 16).unwrap();
+
+    let upper = buffer
+        .mapped_range_mut(&UpperDevice::new(&other), 0, 4)
+        .map(|view| view.len())
+        .expect_err("device mismatch");
+    let direct = other
+        .memory()
+        .mapped_range_mut(buffer.handle_mut(), 0, 4)
+        .map(|view| view.len())
+        .expect_err("device mismatch");
+
+    assert_eq!(upper, direct);
+    assert!(matches!(upper, ContractError::DeviceMismatch), "{upper:?}");
+}
+
+#[test]
+fn unmap_is_rejected_after_a_view_is_forgotten() {
+    let dev = stub();
+    let mut buffer = create(&dev, 32, BufferUsage::MAP_WRITE);
+    map_write_async(&dev, &buffer, 0, 16).unwrap();
+    let upper = UpperDevice::new(&dev);
+
+    std::mem::forget(buffer.mapped_range_mut(&upper, 0, 4).unwrap());
+
+    let through_upper = buffer.unmap(&upper).expect_err("view is alive");
+    let direct = dev
+        .memory()
+        .unmap(buffer.handle_mut())
+        .expect_err("view is alive");
+    assert_eq!(through_upper, direct);
+}
