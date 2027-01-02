@@ -341,6 +341,10 @@ impl Device for ValidationLayer {
         self.inner.bindings()
     }
 
+    fn matrices(&self) -> Option<&dyn crate::matrix::MatrixOps> {
+        self.inner.matrices()
+    }
+
     fn query_sets(&self) -> Option<&dyn crate::query_set::QuerySetOps> {
         self.inner
             .query_sets()

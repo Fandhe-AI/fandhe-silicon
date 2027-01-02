@@ -26147,6 +26147,10 @@ mod imp {
             self.inner.compute()
         }
 
+        fn matrices(&self) -> Option<&dyn fandhe_silicon_core::matrix::MatrixOps> {
+            self.inner.matrices()
+        }
+
         fn bindings(&self) -> Option<&dyn fandhe_silicon_core::binding::BindingOps> {
             self.inner.bindings()
         }
