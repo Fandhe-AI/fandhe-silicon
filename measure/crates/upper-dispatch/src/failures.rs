@@ -102,7 +102,7 @@ pub fn compare(observations: &[Observation]) -> Result<(), Vec<&Observation>> {
 ///
 /// - 前提: `device` と `other` は別の device。`device` は compute の口を持つ。`kernel` は `device` が受け付ける入力を返す。
 /// - 戻り値: 操作ごとの値の組と、`device` 自身のバッファの中身の組。
-/// - エラー: 準備の失敗のみ。
+/// - エラー: 準備の失敗と、非同期の知らせが上限の時間内に届かないとき。
 pub fn foreign_buffer(
     device: &dyn Device,
     other: &dyn Device,
@@ -119,7 +119,7 @@ pub fn foreign_buffer(
 ///
 /// - 前提: `device` は compute の口を持つ。`kernel` は `device` が受け付ける入力。
 /// - 戻り値: 操作ごとの値の組と、`device` 自身のバッファの中身の組。
-/// - エラー: 準備の失敗のみ。
+/// - エラー: 準備の失敗と、非同期の知らせが上限の時間内に届かないとき。
 pub fn unusable_handles(
     device: &dyn Device,
     kernel: Kernel<'_>,
@@ -149,7 +149,7 @@ pub fn unusable_handles(
 ///
 /// - 前提: `device` はロストしていない。確保の上限は呼ぶ前の値へ戻す。
 /// - 戻り値: 断られた確保・戻した後の確保・読み書きの組。
-/// - エラー: 上限を設定できないとき。
+/// - エラー: 上限を設定できないとき、読み戻しの知らせが上限の時間内に届かないとき。
 pub fn allocation_limit(device: &dyn Device) -> Result<Vec<Observation>, ProcedureError> {
     let before = device.memory().memory_report().held().limit();
     let direct = limited_allocation(device, before, false)?;
@@ -282,14 +282,21 @@ pub fn destroyed_device(
     {
         std::thread::sleep(Duration::from_millis(1));
     }
+    let notices = (
+        direct_count.load(Ordering::SeqCst),
+        upper_count.load(Ordering::SeqCst),
+    );
+    if notices.0 == 0 || notices.1 == 0 {
+        return Err(ProcedureError::NoCompletion);
+    }
 
     let direct_queue = survivor.queue();
     let upper_queue = UpperDevice::new(survivor).queue();
     probe.push(
         "destroyed_device",
         "work_done_notices",
-        Value::Notices(direct_count.load(Ordering::SeqCst)),
-        Value::Notices(upper_count.load(Ordering::SeqCst)),
+        Value::Notices(notices.0),
+        Value::Notices(notices.1),
     );
     probe.push(
         "destroyed_device",
