@@ -21,8 +21,7 @@ use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::sampler::SamplerDescriptor;
 use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureUsage,
-    TextureViewDescriptor,
+    TextureDescriptor, TextureDimension, TextureExtent, TextureUsage, TextureViewDescriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use std::sync::mpsc;
@@ -349,14 +348,16 @@ fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_
             TextureFormat::Rgba8Unorm,
             TextureUsage::TEXTURE_BINDING,
         );
-        let texture = TextureHandle::__backend_new(1, 1, 1, &texture_desc);
-        let view = device
-            .textures()
-            .expect("texture ops")
+        let textures = device.textures().expect("texture ops");
+        let texture = textures
+            .create_texture(&texture_desc)
+            .expect("create texture");
+        let view = textures
             .create_view(&texture, &TextureViewDescriptor::new())
             .err();
         assert_eq!(view, unsupported("create_view"));
         errors.extend(view);
+        textures.destroy_texture(texture);
 
         let sampler = device
             .textures()
