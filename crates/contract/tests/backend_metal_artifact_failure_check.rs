@@ -1,8 +1,8 @@
-//! Metal の背後実装が、壊れた MSL と無い入口名に返す `ArtifactRejected` を、公開の `Device` の compute の入口から確かめる（TASK-489 のポインタ）。
+//! Metal の背後実装が、壊れた MSL・無い入口名・compute の関数でない入口に返す `ArtifactRejected` を、公開の `Device` の compute の入口から確かめる（TASK-489 のポインタ）。
 //!
 //! `compute()` の 4 つの作成の入口に同じ入力を渡し、返る `kind` と `reason` を照らす。
 //! device に触る試験は ignore を付け、専用の device の回でだけ流す。本体は別のスレッドで流し、上限の時間を過ぎたら失敗とする。
-//! パイプライン状態の作成だけが失敗する入力 3 つは、`kind` が `compute-pipeline` の拒否だけを通す。
+//! パイプライン状態の作成だけが失敗する入力 2 つは、`kind` が `compute-pipeline` の拒否だけを通す。
 //! 結果の名前と判定の部品と、その device の要らない試験を持つ。macOS 以外ではこのファイルは 0 件になる。
 
 #![cfg(target_os = "macos")]
@@ -13,7 +13,9 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle, PipelineInput};
+use fandhe_silicon_core::execution::{
+    BindingLayout, MslFloatFunctions, MslMathMode, PipelineHandle, PipelineInput,
+};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -237,11 +239,6 @@ const MAX_THREADS_HEAVY: &str = "#include <metal_stdlib>\n\
     [[max_total_threads_per_threadgroup(4096)]]\n\
     kernel void k(device float* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) { out[tid] = 1.0; }\n";
 
-/// 頂点関数だけを持つ MSL。入口は `v`。
-const VERTEX_ONLY: &str = "#include <metal_stdlib>\n\
-    using namespace metal;\n\
-    vertex float4 v(uint id [[vertex_id]]) { return float4(0); }\n";
-
 /// 候補 1 つを `create_pipeline` に渡し、結果の名前を 1 行で出す。パイプライン状態の作成の失敗でなければ panic する。
 fn report_candidate(
     candidate: &'static str,
@@ -292,8 +289,96 @@ fn candidate_max_total_threads_over_the_limit() {
     });
 }
 
+/// compute の関数 `k` のほかに、頂点の関数 `v`・フラグメントの関数 `f` を持つ MSL。
+const MIXED_KINDS: &str = "#include <metal_stdlib>\n\
+    using namespace metal;\n\
+    kernel void k(device float* out [[buffer(0)]]) { out[0] = 1.0; }\n\
+    vertex float4 v(uint id [[vertex_id]]) { return float4(0); }\n\
+    fragment float4 f() { return float4(0); }\n";
+
+/// 必須の定数を使う頂点の関数 `c` だけを持つ MSL。
+const VERTEX_WITH_CONSTANT: &str = "#include <metal_stdlib>\n\
+    using namespace metal;\n\
+    constant uint N [[function_constant(0)]];\n\
+    vertex float4 c(uint id [[vertex_id]]) { return float4(float(N)); }\n";
+
+/// compute の関数でない入口は、4 つの作成の入口と 4 つの MSL の入力のどれでも `msl` で断られ、番号を消費しない。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
-fn candidate_vertex_function_as_compute_entry() {
-    run_within(|| report_candidate("vertex_function_as_compute_entry", VERTEX_ONLY, "v", vec![]));
+fn a_function_of_another_kind_is_rejected_with_the_msl_kind_by_every_compute_entry() {
+    run_within(|| {
+        let baseline = first_pipeline_id();
+        let device = compute_device();
+        let compute = device.compute().expect("compute ops");
+        let one = BindingLayout::new(vec![0]);
+        let none = BindingLayout::new(vec![]);
+        for (entry_point, source) in [
+            ("v", MIXED_KINDS),
+            ("c", VERTEX_WITH_CONSTANT),
+            ("f", MIXED_KINDS),
+        ] {
+            let inputs = || {
+                [
+                    PipelineInput::Msl {
+                        source,
+                        entry_point,
+                    },
+                    PipelineInput::MslSpecialized {
+                        source,
+                        entry_point,
+                        function_constants: &[],
+                    },
+                    PipelineInput::MslWithOptions {
+                        source,
+                        entry_point,
+                        math_mode: MslMathMode::Safe,
+                    },
+                    PipelineInput::MslSpecializedWithOptions {
+                        source,
+                        entry_point,
+                        function_constants: &[],
+                        math_mode: MslMathMode::Safe,
+                        float_functions: MslFloatFunctions::Precise,
+                    },
+                ]
+            };
+            let mut results = Vec::new();
+            for input in inputs() {
+                results.push(compute.create_pipeline(input, &one));
+            }
+            for input in inputs() {
+                results.push(compute.create_pipeline_checked(input, &none, &[]));
+            }
+            for input in inputs() {
+                results.push(compute.create_pipeline_with_requirements(input, &one, &[]));
+            }
+            for input in inputs() {
+                results.push(compute.create_pipeline_checked_with_requirements(
+                    input,
+                    &none,
+                    &[],
+                    &[],
+                ));
+            }
+            assert_eq!(results.len(), 16);
+            for (i, result) in results.into_iter().enumerate() {
+                let label = format!("{entry_point} {i}");
+                assert_eq!(
+                    expect_msl_rejection(result, &label),
+                    format!("entry point `{entry_point}` is not a kernel function"),
+                    "{label}: reason"
+                );
+            }
+        }
+        let handle = compute
+            .create_pipeline(
+                PipelineInput::Msl {
+                    source: MIXED_KINDS,
+                    entry_point: "k",
+                },
+                &one,
+            )
+            .expect("the kernel of the same source must be accepted");
+        assert_eq!(handle.__backend_id(), baseline);
+    });
 }

@@ -63,7 +63,7 @@ fn a_refused_request_makes_no_queue_and_a_logging_device_uses_the_logging_queue(
 #[test]
 fn both_compile_paths_and_the_cache_key_follow_the_device() {
     let plan = "CompilePlan{logging:self.shader_log.is_some(),..compile_plan(";
-    for head in ["fn compile_function(", "fn compile_diagnostics("] {
+    for head in ["fn compile_function_of(", "fn compile_diagnostics("] {
         assert_eq!(body(SOURCE, head).matches(plan).count(), 1, "{head}");
     }
     let key = body(SOURCE, "fn pipeline_cache_key(");

@@ -12,7 +12,7 @@ private spec 側の記録に従う（ポインタのみ）。対象は TASK-489�
 | `[[test]]` の節 | `crates/contract/Cargo.toml`（`required-features = ["backend-metal"]`） | `git grep -n -A2 "backend_metal_artifact_failure_check" -- crates/contract/Cargo.toml` |
 | cfg | `target_os = "macos"`（それ以外では 0 件） | ファイル先頭の `#![cfg(...)]` |
 | ignore の理由 | `touches the Metal device; run only in a dedicated device session` | `git grep -n "touches the Metal device" -- crates/contract/tests/backend_metal_artifact_failure_check.rs` |
-| MSL のコンパイルと入口名の探し | `compile_function` | `git grep -n "fn compile_function" -- crates/contract/src` |
+| MSL のコンパイルと入口名の探し・関数の種類の照らし | `compile_function`・`compile_function_of`・`check_kernel_function` | `git grep -n "fn compile_function\|fn check_kernel_function" -- crates/contract/src` |
 | パイプライン状態の作成 | `create_pipeline`・`create_pipeline_with_requirements`・`reflect_function` | `git grep -n "fn create_pipeline\|fn reflect_function" -- crates/contract/src/backend_metal.rs` |
 
 ## 返る値
@@ -23,6 +23,9 @@ private spec 側の記録に従う（ポインタのみ）。対象は TASK-489�
 | ---- | ------ | -------- |
 | 文法の誤った MSL | `msl` | `MSL compilation failed: <Metal の説明文>` |
 | 正しい MSL と、無い入口名 | `msl` | ``entry point `<名前>` was not found in the MSL source`` |
+| 正しい MSL と、compute の関数でない入口（頂点・フラグメントなど） | `msl` | ``entry point `<名前>` is not a kernel function`` |
+
+関数の種類は、関数を取り出した直後に照らす。必須の function constant の照らし・特殊化・パイプライン状態の作成より前で、binary archive の 3 つの口（feature `artifact-inspection`）と差し替えの 2 つの口（feature `hot-reload`）も同じ所を通る。
 
 パイプライン状態の作成が失敗したときは、`kind` が `compute-pipeline`、`reason` が `pipeline state creation failed: <説明文>` の形で返る。
 
@@ -44,6 +47,8 @@ Metal の説明文（`NSError` の `localizedDescription`）は `reason` の文�
 - device の要らない試験 `outcome_name_maps_each_result_shape` が、4 通りと `render-pipeline`・`InvalidArgument` を照らす。
 - device の要らない試験 `only_the_compute_pipeline_kind_is_a_pipeline_state_rejection` は、判定の部品 `is_pipeline_state_rejection` が `compute-pipeline` の拒否だけを通し、`Ok`・`msl`・`render-pipeline`・`InvalidArgument` を通さないことを照らす。
 - device の要る試験 `a_broken_msl_and_a_missing_entry_are_rejected_with_the_msl_kind_by_every_compute_entry` は、4 つの入口 × 2 つの入力で上の表の値を照らす。壊れた MSL は `reason` の頭と空でない説明文を、無い入口名は `reason` の全文を照らす。最後に同じ device で正しい kernel が受け付けられ、その番号が拒否を起こさなかった別の device の最初の番号と等しい（拒否が番号を消費しない）ことを照らす。
+- device の要る試験 `a_function_of_another_kind_is_rejected_with_the_msl_kind_by_every_compute_entry` は、頂点・必須の定数を宣言する頂点・フラグメントの 3 つの入口を、4 つの作成の入口 × 4 つの MSL の入力に渡し、`reason` の全文と、番号を消費しないことを照らす。
+- `crates/contract/src/backend_metal.rs` の `device_tests::function_kind` の 2 本（device が要る）は、差し替えの 2 つの口が断って中身を変えないことと、binary archive の 3 つの口がファイルに触る前に断ることを照らす。device の要らない `the_kernel_check_comes_before_the_constants_and_only_rendering_skips_it` は、値と、照らす所の順の字句を照らす。
 
 ## パイプライン状態の作成が失敗しうる入力の候補（2/3）
 
@@ -53,7 +58,6 @@ MSL のコンパイルは通り、パイプライン状態の作成だけが失�
 | ------ | ------ | ----------------- | ------ |
 | `threadgroup_memory_over_the_limit` | `candidate_threadgroup_memory_over_the_limit` | `threadgroup float big[16384];`（64 KiB）を持つ kernel | `k` |
 | `max_total_threads_over_the_limit` | `candidate_max_total_threads_over_the_limit` | `[[max_total_threads_per_threadgroup(4096)]]` を付けた kernel | `k` |
-| `vertex_function_as_compute_entry` | `candidate_vertex_function_as_compute_entry` | 頂点関数 `v` を compute の入口に指す | `v` |
 
 ### 出力の行の形
 
