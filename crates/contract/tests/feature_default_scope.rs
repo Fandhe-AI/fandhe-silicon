@@ -552,20 +552,26 @@ fn script_array_rejects_malformed_inputs() {
 #[test]
 fn control_portability_set_removed_or_moved_in_script() {
     let script = real_script();
-    let line = script
-        .lines()
-        .find(|l| {
-            l.trim_start()
-                .starts_with(&format!("\"{PORTABILITY_WASM_SET}\""))
-        })
-        .expect("wasm32 row must exist");
-    let removed = script.replacen(&format!("{line}\n"), "", 1);
-    assert_ne!(removed, script, "mutation must change the text");
-    let moved = removed.replacen("NATIVE_SETS=(\n", &format!("NATIVE_SETS=(\n{line}\n"), 1);
-    assert_ne!(moved, removed, "mutation must change the text");
-    let want = format!("{PORTABILITY_WASM_SET} appears 0 times in WASM_SETS");
-    for text in [removed, moved] {
-        assert!(portability_set_problems(&text).contains(&want));
+    for (name, set, other) in [
+        ("NATIVE_SETS", PORTABILITY_NATIVE_SET, "WASM_SETS"),
+        ("WASM_SETS", PORTABILITY_WASM_SET, "NATIVE_SETS"),
+    ] {
+        let line = script
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("\"{set}\"")))
+            .unwrap_or_else(|| panic!("{name} row must exist"));
+        let row = format!("{line}\n");
+        let removed = script.replacen(&row, "", 1);
+        assert_ne!(removed, script, "mutation must change the text");
+        let open = format!("{other}=(\n");
+        let moved = removed.replacen(&open, &format!("{open}{row}"), 1);
+        assert_ne!(moved, removed, "mutation must change the text");
+        let duplicated = script.replacen(&row, &row.repeat(2), 1);
+        assert_ne!(duplicated, script, "mutation must change the text");
+        for (text, n) in [(removed, 0), (moved, 0), (duplicated, 2)] {
+            let want = format!("{set} appears {n} times in {name}");
+            assert!(portability_set_problems(&text).contains(&want), "{want}");
+        }
     }
 }
 
