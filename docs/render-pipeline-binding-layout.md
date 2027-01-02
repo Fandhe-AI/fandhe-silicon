@@ -64,10 +64,25 @@ make doctest-error-code-check
 | compute のパイプラインの表に無い（描画のパイプラインを含む） | `InvalidArgument` |
 | Metal の feature `artifact-inspection` の、配置を受けない 3 つの入口で作った | `InvalidArgument` |
 
-試験は `crates/core/tests/compute_binding_layout_stub.rs`（feature `test-support`。描画のパイプラインを渡す場合は `graphics`、検証の層を通す場合は `api-validation` も）。Metal・Vulkan・CUDA の返しは、上の試験では走らない。
+試験は `crates/core/tests/compute_binding_layout_stub.rs`（feature `test-support`。描画のパイプラインを渡す場合は `graphics`、検証の層を通す場合は `api-validation` も）。
+背後実装に依らない確かめの本体は `crates/contract/src/binding_layout_cases.rs` の `check_binding_layout`（契約の crate の試験のビルドの中だけ）。
+
+| 試験 | 流す所 | 確かめること |
+| ---- | ------ | ------------ |
+| `the_stub_device_passes_the_shared_checks` | `binding_layout_cases.rs`（device は要らない） | 順不同の配置と空が等しく返り、2 回呼んで同じ。番号が同じ別の device のパイプラインは `DeviceMismatch`、作っていない番号は `InvalidArgument` |
+| `the_metal_device_passes_the_shared_checks` | `metal_binding_layout_device_tests.rs` | 上と同じ本体を Metal の device で流す |
+| `a_render_pipeline_is_not_in_the_compute_table`（`graphics`） | 同上 | 描画のパイプラインは `InvalidArgument` |
+| `pipelines_made_without_a_caller_layout_are_rejected`（`artifact-inspection`・`native-blocking-wait`） | 同上 | 配置を受けない 3 つの入口で作った分は `InvalidArgument` |
+| `a_replaced_pipeline_keeps_the_layout_it_was_made_with`（`hot-reload`） | 同上 | 差し替えの後も、作ったときの配置が返る |
+| `a_lost_device_answers_device_lost_before_the_other_refusals`（`fault-injection`） | 同上 | 模擬のロストで記録した後は、自分の物・別の device の物・作っていない番号のどれも `DeviceLost` |
+
+Metal の試験は `#[ignore]` を付けていて、device のある Mac でだけ流す。Vulkan・CUDA の返しは、上の試験では走らない。
 
 ```sh
 cargo test -p fandhe-silicon-core --all-features --test compute_binding_layout_stub
+cargo test -p fandhe-silicon-contract --features test-support --lib binding_layout_cases
+# device のある Mac で
+cargo test -p fandhe-silicon-contract --all-features --lib metal_binding_layout_device_tests -- --ignored --test-threads=1
 ```
 
 ## 関連
