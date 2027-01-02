@@ -100,7 +100,7 @@ pub(super) fn complex_query(
     shader_f16: CapabilityQuery,
     feature: FeatureId,
 ) -> Option<CapabilityQuery> {
-    const NOT_YET: CapabilityQuery = CapabilityQuery {
+    const S0_QUERY: CapabilityQuery = CapabilityQuery {
         level: CapabilityLevel::S0,
         unsupported_reason: None,
         evidence: None,
@@ -118,11 +118,11 @@ pub(super) fn complex_query(
         .any(|class| complex_feature(class, precision) == feature)
     };
     let answer = if !runnable {
-        NOT_YET
+        S0_QUERY
     } else if of(ComplexPrecision::F32) {
         f32_base
     } else if !of(ComplexPrecision::F16) {
-        NOT_YET
+        S0_QUERY
     } else if matches!(
         shader_f16.level,
         CapabilityLevel::S2
@@ -283,7 +283,10 @@ impl ComplexOps for CudaDevice {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{OpenEncoders, RecordedBuffer, TransferRecord, runtime_decided};
+    use super::super::{
+        CapabilitySnapshot, OpenEncoders, RecordedBuffer, TransferRecord, cuda_capability_of,
+        runtime_decided,
+    };
     use super::*;
 
     fn clear(buffer_id: u64) -> TransferRecord {
@@ -380,6 +383,28 @@ mod tests {
             complex_query(true, runtime_decided(true), runtime_decided(true), other),
             None
         );
+    }
+
+    #[test]
+    fn the_device_capability_rules_answer_the_complex_keys() {
+        use fandhe_silicon_core::complex::{COMPLEX_CORE_BF16, COMPLEX_MATH_F16, COMPLEX_MATH_F32};
+        let level = |compute_capability, key| {
+            let snapshot = CapabilitySnapshot {
+                compute_capability,
+                can_map_host_memory: None,
+            };
+            cuda_capability_of(&snapshot, key).level
+        };
+        for key in [COMPLEX_MATH_F32, COMPLEX_MATH_F16] {
+            assert_eq!(level((7, 5), key), CapabilityLevel::S2, "{}", key.0);
+            assert_eq!(
+                level((7, 4), key),
+                CapabilityLevel::Unsupported,
+                "{}",
+                key.0
+            );
+        }
+        assert_eq!(level((7, 5), COMPLEX_CORE_BF16), CapabilityLevel::S0);
     }
 
     /// `prefix` で始まる 2 つの変換の関数の定義を切り出す。

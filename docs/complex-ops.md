@@ -83,7 +83,7 @@ CUDA の同梱のカーネルと、記録先に積む口。この節の試験は
 | 記録 | 全部の dispatch を内部の記録先に積めた後、`OpenEncoders::move_records` で利用者の記録先へまとめて移す。移せないときはどちらの列も変えない | `move_records_appends_in_order_and_changes_nothing_on_refusal` |
 | 起動の分け方 | 1 block 256 thread。block 数が `max_dispatch_dims[0]` を超えれば分ける。定数は `n`・`base_group` の 16 バイト | `launch_plan_covers_the_blocks_without_gaps`・`params_bytes_follow_the_declared_layout` |
 | パイプライン | （演算, 精度）ごとに `complex_pipelines` の表に 1 つ。`CudaCOptions::with_fmad(false)` で作り、出どころは `Bundled` | — |
-| 能力の鍵 | 単体の試験のビルドでは、f32 の鍵は compute capability 7.5 以上で `S2`（未満は `Unsupported`）、f16 の鍵は `SHADER_F16` の値に従い、bf16・f64 の鍵は `S0`。ほかのビルドでは 12 件とも `S0` | `complex_query_answers_by_precision_and_build` |
+| 能力の鍵 | 単体の試験のビルドでは、f32 の鍵は compute capability 7.5 以上で `S2`（未満は `Unsupported`）、f16 の鍵は `SHADER_F16` の値に従い、bf16・f64 の鍵は `S0`。ほかのビルドでは 12 件とも `S0` | `complex_query_answers_by_precision_and_build`・`the_device_capability_rules_answer_the_complex_keys` |
 
 ### 入口ごとに照らした結果
 

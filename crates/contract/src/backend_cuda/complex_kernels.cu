@@ -108,7 +108,7 @@ static __device__ float fandhe_complex_magnitude(float a, float b) {
   if (a != a || b != b) {
     return __uint_as_float(0x7FC00000u);
   }
-  float s = fmaxf(fabsf(a), fabsf(b));
+  float s = fabsf(a) > fabsf(b) ? fabsf(a) : fabsf(b);
   float x = a / s;
   float y = b / s;
   return s * sqrtf(x * x + y * y);
