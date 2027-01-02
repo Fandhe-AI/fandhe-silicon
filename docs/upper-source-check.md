@@ -387,3 +387,24 @@ make test-upper-source-check
 ## 今の値の補い（base f4b9d8f）
 
 上の 3/4 と 4/4 の `ci.yml` の行番号は、今の `.github/workflows/ci.yml` では `run: make upper-source-check` が 274 行目、`run: make test-upper-source-check` が 347 行目（`grep -n 'run: make upper-source-check\|run: make test-upper-source-check' .github/workflows/ci.yml` の出力）。
+
+## backend の隠しの口の走査
+
+上の節の記録より後に足した走査。上の節の「2 つ」「4 つ」の走査の数と `record:` の例は、それぞれの時点のもの。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 対象 | `crates/upper/src` と `crates/exec/src` の `.rs`。`tests/`・`benches/`・`build.rs` は見ない。`crates/exec` には、この走査だけを当てる |
+| 字句 | 頭が `__backend_` の識別子。コメント・文字列の中も数える。識別子の途中（`my__backend_x`）は数えない |
+| 期待 | 0 件。許しの一覧は持たない |
+| 引数 | `--exec-dir <dir>` で下-2 の crate を差し替える。`--crate-dir` だけを渡したときは `crates/exec` を読まない |
+| 違反の行 | `violation: check=backend-hidden file=<相対パス> line=<n> word=<識別子>`。下-2 のファイルは末尾に ` crate=exec`（`scanned:` の行も同じ） |
+| `record:` の欄 | 末尾に `exec_rs_files=<n> backend_hidden=<n>`。下-2 を読まないとき `exec_rs_files=0` |
+| 終了コード 2 | 下-2 を読むとき、crate や `src/` が無い・`.rs` が 0 件・UTF-8 でない・シンボリックリンク |
+
+確かめ方:
+
+```bash
+make upper-source-check
+make test-upper-source-check
+```
