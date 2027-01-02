@@ -100,9 +100,9 @@ CUDA の同梱のカーネルと、記録先に積む口。この節の試験は
 | `real`・`imag` | `a[2i]` か `a[2i+1]` を読み、`out[i]` に書く | 繰り返しなし | 入力 1 | `COMPLEX_CORE_*`。`record_complex` が断る | `parts_and_sign_operations_match_the_reference_bits` |
 | `from_parts` | `re[i]`・`im[i]` を読み、`out[2i+1]` まで書く | 繰り返しなし | 入力 2 | 同上 | `parts_and_sign_operations_match_the_reference_bits` |
 | `eq`・`ne` | `a`・`b` の `[2i+1]` まで読み、`out[i]` に 1 バイト書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 2 | `COMPLEX_COMPARE_*`。同上 | `comparisons_match_the_reference_truth_values` |
-| `add`・`sub`・`mul`・`div` | `a`・`b`・`out` の `[2i+1]` まで | 同上 | 入力 2 | `COMPLEX_MATH_*`。同上 | `arithmetic_and_magnitude_stay_within_the_tolerance`・`arithmetic_on_special_values_keeps_the_class` |
+| `add`・`sub`・`mul`・`div` | `a`・`b`・`out` の `[2i+1]` まで | 同上 | 入力 2 | `COMPLEX_MATH_*`。同上 | `arithmetic_and_magnitude_stay_within_the_tolerance`・`arithmetic_on_special_values_follows_the_formula_or_the_class` |
 | `neg`・`conj` | `a`・`out` の `[2i+1]` まで | 繰り返しなし | 入力 1 | 同上 | `parts_and_sign_operations_match_the_reference_bits` |
-| `abs` | `a[2i+1]` まで読み、`out[i]` に書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 1 | 同上 | `arithmetic_and_magnitude_stay_within_the_tolerance`・`arithmetic_on_special_values_keeps_the_class` |
+| `abs` | `a[2i+1]` まで読み、`out[i]` に書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 1 | 同上 | `arithmetic_and_magnitude_stay_within_the_tolerance`・`arithmetic_on_special_values_follows_the_formula_or_the_class` |
 
 f16 の 2 つの変換の関数は、接頭辞を除いて `native_kernels.cu` と同じ（`conversion_functions_match_the_native_kernels_except_the_prefix`）。
 
@@ -128,7 +128,7 @@ CUDA の device が要る試験。`backend_cuda::complex_ops_device_tests`（`cr
 | `parts_and_sign_operations_match_the_reference_bits` | 取り出し・組み立て・符号反転・共役が、特別な値と生成した値で CPU 参照と成分のビット列で一致（NaN どうしは一致） |
 | `comparisons_match_the_reference_truth_values` | `Eq`・`Ne` の出力のバイトが CPU 参照の真偽と一致 |
 | `arithmetic_and_magnitude_stay_within_the_tolerance` | 生成した値の四則と絶対値が、下の式の範囲 |
-| `arithmetic_on_special_values_keeps_the_class` | 特別な値の四則と絶対値が、成分ごとの 0・+∞・−∞・NaN・ほかの有限の別で一致 |
+| `arithmetic_on_special_values_follows_the_formula_or_the_class` | 特別な値の四則と絶対値が、下の式の対象の要素は式の範囲、対象外の要素は成分ごとの 0・+∞・−∞・NaN・ほかの有限の別で一致 |
 | `the_bytes_around_an_offset_output_are_unchanged` | offset を付けた 1・2・4・8 バイトの要素の出力で、範囲の前後のバイトが変わらない |
 | `split_launches_match_the_reference` | device の上限を下げて 2,049 要素の加算を 3 回の起動に分けた結果が、下の式の範囲 |
 | `refused_calls_leave_the_encoder_and_output_unchanged` | 断られた呼び出しは `InvalidArgument` で、記録先に何も積まず、投入の後もバッファの全バイトが変わらない |
@@ -141,7 +141,9 @@ CUDA の device が要る試験。`backend_cuda::complex_ops_device_tests`（`cr
 - f16: `d <= (32 * 2^-24 + 2 * 2^-11) * r`
 - どちらも、`d` がその型の最小の正規化数より小さければ通る。
 
-判定の関数と入力の生成は、device の要らない 3 本（`the_tolerance_accepts_the_boundary_and_rejects_beyond`・`the_judges_reject_one_changed_element`・`generated_inputs_stay_inside_the_formula`）が確かめる。
+式の対象外は、入力か CPU 参照の出力に無限大・NaN がある要素（あふれを含む）と、除算で除数が 0 か式の分母が f32 であふれる要素。比べる試験は、比べた要素・ビット列で違った要素・式の対象外の要素の数を印字する。
+
+判定の関数と入力の生成は、device の要らない 5 本（`the_tolerance_accepts_the_boundary_and_rejects_beyond`・`the_judges_reject_one_changed_element`・`generated_inputs_stay_inside_the_formula`・`the_formula_excludes_non_finite_zero_divisor_and_overflow`・`differences_are_counted_in_elements`）が確かめる。
 
 ## 確かめ方
 

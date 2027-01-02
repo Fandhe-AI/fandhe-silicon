@@ -254,19 +254,15 @@ fn components<'a>(
     Ok(actual.chunks(size).zip(expected.chunks(size)))
 }
 
-/// 成分のビット列の一致（NaN どうしは一致）。通ればビット列で違った成分の数、外れれば最初の成分の番号。
-fn judge_bits<E: Element>(actual: &[u8], expected: &[u8]) -> Result<usize, usize> {
+/// 成分のビット列の一致（NaN どうしは一致）。外れれば最初の成分の番号。
+fn judge_bits<E: Element>(actual: &[u8], expected: &[u8]) -> Result<(), usize> {
     let size = E::PRECISION.component_bytes() as usize;
-    let mut differing = 0;
     for (i, (a, e)) in components(actual, expected, size)?.enumerate() {
-        if a != e {
-            if !(E::widen(a).is_nan() && E::widen(e).is_nan()) {
-                return Err(i);
-            }
-            differing += 1;
+        if a != e && !(E::widen(a).is_nan() && E::widen(e).is_nan()) {
+            return Err(i);
         }
     }
-    Ok(differing)
+    Ok(())
 }
 
 /// 参照との差の大きさが許す範囲か。参照が有限で実際の値が NaN・無限大なら偽。
@@ -277,12 +273,8 @@ fn within<E: Element>(actual: (f64, f64), expected: (f64, f64)) -> bool {
 
 /// 1 要素が `parts` 成分（複素数は 2、実数は 1）の列を、要素の差の大きさで判定する。
 ///
-/// 通ればビット列で違った要素の数、外れれば最初の要素の番号。
-fn judge_tolerance<E: Element>(
-    actual: &[u8],
-    expected: &[u8],
-    parts: usize,
-) -> Result<usize, usize> {
+/// 外れれば最初の要素の番号。
+fn judge_tolerance<E: Element>(actual: &[u8], expected: &[u8], parts: usize) -> Result<(), usize> {
     let size = E::PRECISION.component_bytes() as usize;
     let value = |bytes: &[u8]| {
         let first = E::widen(&bytes[..size]);
@@ -293,14 +285,12 @@ fn judge_tolerance<E: Element>(
         };
         (first, second)
     };
-    let mut differing = 0;
     for (i, (a, e)) in components(actual, expected, size * parts)?.enumerate() {
         if !within::<E>(value(a), value(e)) {
             return Err(i);
         }
-        differing += usize::from(a != e);
     }
-    Ok(differing)
+    Ok(())
 }
 
 /// 0・+∞・−∞・NaN・ほかの有限の別。
@@ -318,17 +308,79 @@ fn class(value: f64) -> u8 {
     }
 }
 
-/// 成分ごとの値の別の一致。通ればビット列で違った成分の数、外れれば最初の成分の番号。
-fn judge_class<E: Element>(actual: &[u8], expected: &[u8]) -> Result<usize, usize> {
+/// 成分ごとの値の別の一致。外れれば最初の成分の番号。
+fn judge_class<E: Element>(actual: &[u8], expected: &[u8]) -> Result<(), usize> {
     let size = E::PRECISION.component_bytes() as usize;
-    let mut differing = 0;
     for (i, (a, e)) in components(actual, expected, size)?.enumerate() {
         if class(E::widen(a)) != class(E::widen(e)) {
             return Err(i);
         }
-        differing += usize::from(a != e);
     }
-    Ok(differing)
+    Ok(())
+}
+
+/// 四則と絶対値の出力 1 要素の成分の数。
+fn output_parts(op: ComplexOp) -> usize {
+    if op == ComplexOp::Abs { 1 } else { 2 }
+}
+
+/// 要素ごとに、式で合否を付けるか。
+///
+/// 外れるのは、入力か参照の出力に無限大・NaN がある要素（あふれを含む）と、
+/// 除算で除数が 0 か、式の分母が f32 であふれる要素。
+fn formula_mask<E: Element>(op: ComplexOp, a: &[E], b: &[E], expected: &[u8]) -> Vec<bool> {
+    let size = E::PRECISION.component_bytes() as usize;
+    let finite = |bytes: &[u8]| bytes.chunks(size).all(|c| E::widen(c).is_finite());
+    expected
+        .chunks(size * output_parts(op))
+        .zip(a.iter().zip(b))
+        .map(|(out, (&x, &y))| {
+            let (x, y) = (complex_bytes(&[x]), complex_bytes(&[y]));
+            let valid = finite(out) && finite(&x) && (op == ComplexOp::Abs || finite(&y));
+            if op != ComplexOp::Div {
+                return valid;
+            }
+            let (c, d) = (E::widen(&y[..size]) as f32, E::widen(&y[size..]) as f32);
+            let denominator = if c.abs() >= d.abs() {
+                c + d * (d / c)
+            } else {
+                c * (c / d) + d
+            };
+            // 除数が 0 なら分母は NaN。
+            valid && denominator.is_finite()
+        })
+        .collect()
+}
+
+/// `formula` が真の要素は式で、偽の要素は成分の値の別で判定する。
+///
+/// 通れば式の対象外の要素の数、外れれば最初の要素の番号。
+fn judge_math<E: Element>(
+    actual: &[u8],
+    expected: &[u8],
+    parts: usize,
+    formula: &[bool],
+) -> Result<usize, usize> {
+    let width = E::PRECISION.component_bytes() as usize * parts;
+    for (i, (a, e)) in components(actual, expected, width)?.enumerate() {
+        let judged = if formula[i] {
+            judge_tolerance::<E>(a, e, parts)
+        } else {
+            judge_class::<E>(a, e)
+        };
+        judged.map_err(|_| i)?;
+    }
+    Ok(formula.iter().filter(|&&inside| !inside).count())
+}
+
+/// ビット列で違った要素の数。1 要素の幅は `expected` の長さを `n` で割った値。
+fn differing_elements(actual: &[u8], expected: &[u8], n: usize) -> usize {
+    let width = expected.len() / n;
+    actual
+        .chunks(width)
+        .zip(expected.chunks(width))
+        .filter(|(a, e)| a != e)
+        .count()
 }
 
 /// `all` のうち `offset` から `len` バイトを返す。その前後が番兵でなければ `None`。
@@ -469,24 +521,34 @@ fn run(
     got
 }
 
-/// `run` の結果を `judge` で照らし、比べた数・違った数・式の対象外の数を印字する。
+/// `run` の結果を `judge` で照らし、比べた要素・ビット列で違った要素・式の対象外の要素の数を印字する。
+///
+/// `judge` は通れば式の対象外の要素の数を返す。
 fn check<E: Element>(
     d: &CudaDevice,
     op: ComplexOp,
     n: usize,
     a: &[E],
     b: &[E],
-    excluded: usize,
     judge: impl Fn(&[u8], &[u8]) -> Result<usize, usize>,
 ) {
     let precision = E::PRECISION;
     let (inputs, expected) = case(op, a, b);
     let got = run(d, op, precision, n, &inputs, expected.len(), 1);
-    let differing = judge(&got, &expected)
+    let excluded = judge(&got, &expected)
         .unwrap_or_else(|at| panic!("{op:?} {precision:?} n={n}: mismatch at {at}"));
+    let differing = differing_elements(&got, &expected, n);
     println!(
         "{op:?} {precision:?} n={n}: compared={n} bit_differences={differing} outside_formula={excluded}"
     );
+}
+
+/// 四則か絶対値を走らせ、`formula_mask` の分け方で照らす。
+fn check_math<E: Element>(d: &CudaDevice, op: ComplexOp, n: usize, a: &[E], b: &[E]) {
+    check(d, op, n, a, b, |got: &[u8], expected: &[u8]| {
+        let formula = formula_mask(op, a, b, expected);
+        judge_math::<E>(got, expected, output_parts(op), &formula)
+    });
 }
 
 // device の要らない試験。
@@ -517,11 +579,11 @@ fn judges_reject<E: Element>() {
     let size = E::PRECISION.component_bytes() as usize;
     let of = |re: f32, im: f32| E::from_real_imag(E::from_f32(re), E::from_f32(im));
     let good = complex_bytes(&[of(1.0, 2.0), of(0.0, f32::INFINITY), of(f32::NAN, -3.0)]);
-    assert_eq!(judge_bits::<E>(&good, &good), Ok(0));
-    assert_eq!(judge_class::<E>(&good, &good), Ok(0));
+    assert_eq!(judge_bits::<E>(&good, &good), Ok(()));
+    assert_eq!(judge_class::<E>(&good, &good), Ok(()));
     let finite = &good[..2 * size];
-    assert_eq!(judge_tolerance::<E>(finite, finite, 2), Ok(0));
-    assert_eq!(judge_tolerance::<E>(finite, finite, 1), Ok(0));
+    assert_eq!(judge_tolerance::<E>(finite, finite, 2), Ok(()));
+    assert_eq!(judge_tolerance::<E>(finite, finite, 1), Ok(()));
 
     let replaced = |at: usize, value: f32| {
         let mut bytes = Vec::new();
@@ -583,6 +645,9 @@ fn inputs_stay_inside<E: Element>() {
         let (inputs, expected) = case(op, &a, &b);
         assert!(inputs.iter().all(|i| finite(i)), "{op:?}");
         assert!(finite(&expected), "{op:?}");
+        let formula = formula_mask(op, &a, &b, &expected);
+        assert_eq!(formula.len(), n, "{op:?}");
+        assert!(formula.iter().all(|&inside| inside), "{op:?}");
     }
     let size = E::PRECISION.component_bytes() as usize;
     let mut branches = [0usize; 2];
@@ -598,6 +663,50 @@ fn inputs_stay_inside<E: Element>() {
 fn generated_inputs_stay_inside_the_formula() {
     inputs_stay_inside::<Complex32>();
     inputs_stay_inside::<ComplexBinary16>();
+}
+
+fn formula_exclusions<E: Element>() {
+    let of = E::from_real_imag;
+    let [zero, _, infinity, _, nan, _, _, max, one] = E::SPECIALS;
+    let applies = |op: ComplexOp, x: E, y: E| {
+        let (_, expected) = case(op, &[x], &[y]);
+        formula_mask(op, &[x], &[y], &expected)[0]
+    };
+    let (unit, largest) = (of(one, one), of(max, max));
+    for op in MATH_OPS {
+        assert!(applies(op, unit, unit), "{op:?}");
+        assert!(!applies(op, of(infinity, one), unit), "{op:?}");
+        assert!(!applies(op, of(one, nan), unit), "{op:?}");
+    }
+    assert!(!applies(ComplexOp::Div, unit, of(zero, zero)));
+    assert!(!applies(ComplexOp::Add, largest, largest));
+    assert!(!applies(ComplexOp::Mul, largest, largest));
+    assert!(!applies(ComplexOp::Abs, largest, unit));
+    assert!(applies(ComplexOp::Sub, largest, largest));
+}
+
+#[test]
+fn the_formula_excludes_non_finite_zero_divisor_and_overflow() {
+    formula_exclusions::<Complex32>();
+    formula_exclusions::<ComplexBinary16>();
+    // f32 の分母だけがあふれる除算は、参照の出力が有限でも外れる。
+    let x = Complex32 { re: 1.0, im: 1.0 };
+    let y = Complex32 {
+        re: f32::MAX,
+        im: f32::MAX,
+    };
+    let (_, expected) = case(ComplexOp::Div, &[x], &[y]);
+    let formula = formula_mask(ComplexOp::Div, &[x], &[y], &expected);
+    assert_eq!(formula, [false]);
+}
+
+#[test]
+fn differences_are_counted_in_elements() {
+    let expected = [1, 2, 3, 4, 5, 6, 7, 8];
+    let actual = [9, 9, 3, 4, 5, 6, 7, 9];
+    assert_eq!(differing_elements(&actual, &expected, 2), 2);
+    assert_eq!(differing_elements(&actual, &expected, 4), 2);
+    assert_eq!(differing_elements(&expected, &expected, 4), 0);
 }
 
 // device の要る試験。
@@ -635,18 +744,20 @@ fn user_kernel<E: Element>(d: &CudaDevice, entry_point: &str, dtypes: (DType, DT
     let element = E::PRECISION.element_bytes() as usize;
     let component = E::PRECISION.component_bytes() as usize;
     let shape = [n as u64];
+    // 実部の出力（slot 2）は成分の大きさの奇数倍の offset に束縛する。
+    let real_alignment = u32::try_from(component).expect("alignment");
     let declared = [
-        (0, dtypes.0, &shape[..]),
-        (1, dtypes.0, &shape[..]),
-        (2, dtypes.1, &shape[..]),
-        (3, DType::U32, &[1][..]),
+        (0, dtypes.0, &shape[..], 4),
+        (1, dtypes.0, &shape[..], 4),
+        (2, dtypes.1, &shape[..], real_alignment),
+        (3, DType::U32, &[1][..], 4),
     ]
-    .map(|(slot, dtype, shape)| OperandSpec {
+    .map(|(slot, dtype, shape, alignment)| OperandSpec {
         slot,
         dtype,
         shape,
         stride: &[1],
-        alignment: 4,
+        alignment,
     });
     let pipeline = d
         .create_pipeline_checked(
@@ -711,7 +822,9 @@ fn parts_and_signs<E: Element>(d: &CudaDevice) {
         let specials: Vec<E> = special.iter().copied().cycle().take(n).collect();
         for values in [specials, generated::<E>(1, n)] {
             for op in PARTS_OPS {
-                check(d, op, n, &values, &values, 0, judge_bits::<E>);
+                check(d, op, n, &values, &values, |got: &[u8], expected: &[u8]| {
+                    judge_bits::<E>(got, expected).map(|()| 0)
+                });
             }
         }
     }
@@ -732,13 +845,11 @@ fn comparisons<E: Element>(d: &CudaDevice) {
         let (a, b) = cycled(&pool, n);
         for op in COMPARE_OPS {
             // CPU 参照の出力は 0 か 1 だけなので、一致は出力のバイトが 0 か 1 であることも照らす。
-            check(d, op, n, &a, &b, 0, |got: &[u8], expected: &[u8]| match got
-                .iter()
-                .zip(expected)
-                .position(|(g, e)| g != e)
-            {
-                None if got.len() == expected.len() => Ok(0),
-                at => Err(at.unwrap_or(0)),
+            check(d, op, n, &a, &b, |got: &[u8], expected: &[u8]| {
+                match got.iter().zip(expected).position(|(g, e)| g != e) {
+                    None if got.len() == expected.len() => Ok(0),
+                    at => Err(at.unwrap_or(0)),
+                }
             });
         }
     }
@@ -757,10 +868,7 @@ fn within_the_tolerance<E: Element>(d: &CudaDevice) {
     for n in SIZES {
         let (a, b) = (generated::<E>(1, n), generated::<E>(2, n));
         for op in MATH_OPS {
-            let parts = if op == ComplexOp::Abs { 1 } else { 2 };
-            check(d, op, n, &a, &b, 0, |got: &[u8], expected: &[u8]| {
-                judge_tolerance::<E>(got, expected, parts)
-            });
+            check_math(d, op, n, &a, &b);
         }
     }
 }
@@ -773,23 +881,23 @@ fn arithmetic_and_magnitude_stay_within_the_tolerance() {
     within_the_tolerance::<ComplexBinary16>(&d);
 }
 
-fn special_classes<E: Element>(d: &CudaDevice) {
+fn special_values<E: Element>(d: &CudaDevice) {
     require_level::<E>(d);
     let pool = special_pairs::<E>();
     for n in SIZES {
         let (a, b) = cycled(&pool, n);
         for op in MATH_OPS {
-            check(d, op, n, &a, &b, n, judge_class::<E>);
+            check_math(d, op, n, &a, &b);
         }
     }
 }
 
 #[test]
 #[ignore = "requires a CUDA device"]
-fn arithmetic_on_special_values_keeps_the_class() {
+fn arithmetic_on_special_values_follows_the_formula_or_the_class() {
     let d = new_device();
-    special_classes::<Complex32>(&d);
-    special_classes::<ComplexBinary16>(&d);
+    special_values::<Complex32>(&d);
+    special_values::<ComplexBinary16>(&d);
 }
 
 fn offset_outputs<E: Element>(d: &CudaDevice) {
@@ -799,9 +907,14 @@ fn offset_outputs<E: Element>(d: &CudaDevice) {
         let (a, b) = (generated::<E>(1, n), generated::<E>(2, n));
         for op in [ComplexOp::Eq, ComplexOp::Real, ComplexOp::Add] {
             let (inputs, expected) = case(op, &a, &b);
-            // 範囲の前後は `run` の中の読み戻しが照らす。
+            // 範囲の前後は `run` の中の読み戻しが照らす。ここは範囲の中に結果が書かれたことを照らす。
             let got = run(d, op, E::PRECISION, n, &inputs, expected.len(), 1);
-            assert_eq!(got.len(), expected.len(), "{op:?} {:?} n={n}", E::PRECISION);
+            let judged = match op {
+                ComplexOp::Eq => (got == expected).then_some(()).ok_or(0),
+                ComplexOp::Real => judge_bits::<E>(&got, &expected),
+                _ => judge_tolerance::<E>(&got, &expected, 2),
+            };
+            assert_eq!(judged, Ok(()), "{op:?} {:?} n={n}", E::PRECISION);
         }
     }
 }
