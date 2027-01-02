@@ -801,6 +801,10 @@ name = "wgsl_validation"
 required-features = ["wgsl"]
 
 [[test]]
+name = "wgsl_immediate_size"
+required-features = ["wgsl"]
+
+[[test]]
 name = "stub_device_memory_destroy"
 required-features = ["test-support"]
 
