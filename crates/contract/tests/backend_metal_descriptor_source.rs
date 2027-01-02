@@ -3,6 +3,7 @@
 
 const SOURCE: &str = include_str!("../src/backend_metal.rs");
 const REQUEST: &str = include_str!("../src/backend_metal/device_request.rs");
+const TRANSIENT: &str = include_str!("../src/backend_metal/imp/transient_heap.rs");
 
 /// 空白と改行を除いた文字列。
 fn squeeze(s: &str) -> String {
@@ -95,6 +96,43 @@ fn consent_is_checked_before_the_capabilities_and_the_compile() {
             "check_experimental_use(self.experimental,requirements)?",
             "check_requirements(self,&merged)?",
             "self.new_render_pipeline(",
+        ],
+    );
+}
+
+#[test]
+fn the_memory_hint_reaches_the_device_and_keeps_returning_devices_off_the_shared_table() {
+    assert_order(
+        &body(SOURCE, "fn request_build("),
+        &[
+            "check_memory_hints(descriptor.memory_hints)?",
+            "letuse_table=use_table&&released_memory==ReleasedMemory::Keep;",
+            "ifshared&&use_table{",
+            "created.released_memory=released_memory;",
+        ],
+    );
+}
+
+#[test]
+fn releases_are_rerouted_only_after_the_submissions_finish() {
+    assert_order(
+        &body(SOURCE, "fn release_finished("),
+        &["take_finished_unless(", "self.finish_release("],
+    );
+    assert_order(
+        &body(SOURCE, "fn let_go("),
+        &[
+            "letto=super::release_to_for(self.released_memory,to);",
+            "retire_disposition(&entry.origin,entry.class,to)",
+        ],
+    );
+    assert_order(
+        &body(TRANSIENT, "fn finish_transient("),
+        &[
+            "finish_region(",
+            "self.released_memory",
+            "drop(heap)",
+            "record_returned(",
         ],
     );
 }
