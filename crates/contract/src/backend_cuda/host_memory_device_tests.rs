@@ -51,7 +51,8 @@ fn settle(d: &CudaDevice) {
 
 /// context に失敗の記録が無い。
 fn assert_no_record(d: &CudaDevice) {
-    assert_eq!(d.stream.context().check_err(), Ok(()));
+    // device の記録と `cudarc` の context の記録の両方を見る。
+    assert_eq!(d.context.check_err(), Ok(()));
 }
 
 /// `free` と、その中で済んだ解放の失敗の照らし。次の解放が記録を取り出す前に見る。

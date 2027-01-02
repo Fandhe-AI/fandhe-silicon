@@ -22,8 +22,8 @@ use super::context::DeviceContext;
 use super::library_call;
 use super::status::DriverFailure;
 use super::{
-    BACKEND, BufferHandle, CommandEncoder, CudaDevice, CudaEvent, RecordedBuffer, RecordedQuerySet,
-    TransferJob, TransferOperand, TransferRecord, UsageRole, backend_failure,
+    BACKEND, BufferHandle, CommandEncoder, CudaDevice, DeviceEvent, RecordedBuffer,
+    RecordedQuerySet, TransferJob, TransferOperand, TransferRecord, UsageRole, backend_failure,
     check_transfer_operand, check_transfer_usage, remove_issued,
 };
 
@@ -419,8 +419,8 @@ pub(super) fn value_runs(dst_offset: u64, values: &[Option<u64>]) -> Vec<(u64, V
 /// 基準の event から `end` の event までの経過（ミリ秒）。完了を確かめた後に呼ぶ。同期しない。
 pub(super) fn event_elapsed(
     context: &DeviceContext,
-    start: &CudaEvent,
-    end: &CudaEvent,
+    start: &DeviceEvent,
+    end: &DeviceEvent,
 ) -> Result<f32, DriverFailure> {
     context.bind_current_thread()?;
     let mut milliseconds = 0.0_f32;
@@ -428,7 +428,7 @@ pub(super) fn event_elapsed(
     // 同じ stream に時刻つきで記録している。context は直前でこのスレッドに結んだ。呼ぶのは投入の完了を確かめた後で、
     // どちらの event も stream の順で完了している。出力のポインタはこの関数の局所の値で、driver は保持しない。
     let status = unsafe {
-        library_call::cuEventElapsedTime(&mut milliseconds, start.cu_event(), end.cu_event())
+        library_call::cuEventElapsedTime(&mut milliseconds, start.handle(), end.handle())
     };
     DriverFailure::check("cuEventElapsedTime", status).map(|()| milliseconds)
 }
@@ -490,7 +490,7 @@ pub(super) fn commit_timestamps<E>(
 
 impl CudaDevice {
     /// 組の表の錠を取る。poison されていても中身を使う。
-    fn lock_query_sets(&self) -> std::sync::MutexGuard<'_, QuerySetTable<CudaEvent>> {
+    fn lock_query_sets(&self) -> std::sync::MutexGuard<'_, QuerySetTable<DeviceEvent>> {
         self.query_sets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -520,12 +520,12 @@ impl CudaDevice {
     /// 解決の範囲の枠の event を捕まえる。組の表の錠は葉なので、バッファの表と投入済みの表の錠を持ったまま呼べる。
     pub(super) fn capture_resolve_events(
         &self,
-        staged: &[StagedTimestamp<CudaEvent>],
+        staged: &[StagedTimestamp<DeviceEvent>],
         query_set_id: u64,
         generation: u64,
         first_query: u32,
         query_count: u32,
-    ) -> Vec<Option<Arc<CudaEvent>>> {
+    ) -> Vec<Option<Arc<DeviceEvent>>> {
         capture_events(
             &self.lock_query_sets(),
             staged,
@@ -537,7 +537,7 @@ impl CudaDevice {
     }
 
     /// 投入で積んだ event を枠へ入れる。バッファの表と投入済みの表の錠を持ったまま呼べる。
-    pub(super) fn commit_timestamps(&self, staged: Vec<StagedTimestamp<CudaEvent>>) {
+    pub(super) fn commit_timestamps(&self, staged: Vec<StagedTimestamp<DeviceEvent>>) {
         if !staged.is_empty() {
             let released = commit_timestamps(&mut self.lock_query_sets(), staged);
             // 錠は上の文の終わりで放している。event の破棄はその後に行う。
