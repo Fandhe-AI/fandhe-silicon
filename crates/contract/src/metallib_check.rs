@@ -22,7 +22,9 @@ const EXECUTABLE: u8 = 0;
 const FUNCTION_TYPES: [u8; 5] = [0, 1, 2, 4, 6];
 
 /// 関数のタグの群れに在ってよい、値を読まないタグ。中身の長さが固定の値のときだけ通す。
-const VERSION_TAG: (&[u8; 4], u64) = (b"VERS", 8);
+///
+/// `RFLT` は、ソースから 1 回の `metal` の呼び出しで作った `metallib` の群れにもある。値は照らさない。
+const UNREAD_TAGS: [(&[u8; 4], u64); 2] = [(b"VERS", 8), (b"RFLT", 8)];
 
 /// 4 つの区画の 1 つ。`start..end` がファイルの中の範囲。
 #[derive(Debug, Clone, Copy)]
@@ -196,7 +198,7 @@ fn check_function(
                 let value = (length == 8).then(|| read_u64(bytes, at)).flatten();
                 once(&mut found.bitcode_size, value, "MDSZ")
             }
-            _ if &name == VERSION_TAG.0 && length == VERSION_TAG.1 => Ok(()),
+            _ if UNREAD_TAGS.contains(&(&name, length)) => Ok(()),
             _ => Err(format!(
                 "a function has an unknown tag {} of {length} bytes",
                 name.escape_ascii()
@@ -474,12 +476,13 @@ mod tests {
         }
         let mut more = tags();
         more.push((b"VERS", vec![0; 8]));
+        more.push((b"RFLT", vec![0; 8]));
         assert_eq!(check_metallib(&library(&more)), Ok(()));
     }
 
     #[test]
     fn a_function_group_holds_only_the_known_tags() {
-        for (name, length) in [(b"RFLT", 8), (b"VERS", 7), (b"XXXX", 0)] {
+        for (name, length) in [(b"RFLT", 7), (b"VERS", 7), (b"XXXX", 8)] {
             let mut more = tags();
             more.push((name, vec![0; length]));
             refused(&library(&more), "unknown tag");
