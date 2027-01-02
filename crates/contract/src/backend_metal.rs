@@ -14921,6 +14921,25 @@ mod webgpu_port_tests {
         }
     }
 
+    /// 外部テクスチャの作成を断る間、その鍵の問合せは、どの捕捉の値・probe の結果でも使える段階を返さない（TASK-373）。
+    /// 作成の返しと問合せの答えの突き合わせは、device の要る `tests/backend_metal_texture.rs` が持つ。
+    #[test]
+    fn the_external_texture_feature_is_not_usable_for_any_capture() {
+        for s in all_captures() {
+            for p in probes() {
+                let q = metal_capability_with_ledger(
+                    s.as_ref(),
+                    p.as_ref(),
+                    fandhe_silicon_core::feature_key::FEATURE_EXTERNAL_TEXTURE,
+                );
+                assert!(
+                    matches!(q.level, CapabilityLevel::S0 | CapabilityLevel::Unsupported),
+                    "{s:?} {p:?} {q:?}"
+                );
+            }
+        }
+    }
+
     // TASK-155 のポインタ。
     #[test]
     fn webgpu_ports_are_outside_every_key_list_and_table() {

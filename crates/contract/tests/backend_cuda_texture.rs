@@ -16,6 +16,7 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::{ContractError, DeviceLostReason};
 use fandhe_silicon_core::fault::{HookFault, inject};
+use fandhe_silicon_core::feature_key::FEATURE_EXTERNAL_TEXTURE;
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::texture::{
     ExternalTextureDescriptor, ExternalTextureFormat, TextureDescriptor, TextureDimension,
@@ -271,12 +272,20 @@ fn queries_return_the_creation_values_for_each_dimension() {
         );
         let plane = TextureView::__backend_new(&handle, 1, 1, 1);
         let external = ExternalTextureDescriptor::new(ExternalTextureFormat::Rgba);
+        let refused = ops.create_external_texture(&external, &[&plane]).err();
         assert_eq!(
-            ops.create_external_texture(&external, &[&plane]).err(),
+            refused,
             Some(ContractError::Unsupported {
                 op: "create_external_texture",
                 backend: BackendKind::Cuda,
             })
+        );
+        // 作成を断ることと、鍵が使えないと答えることを突き合わせる（TASK-373）。
+        let level = device.query_ex(FEATURE_EXTERNAL_TEXTURE).level;
+        assert_eq!(
+            matches!(refused, Some(ContractError::Unsupported { .. })),
+            matches!(level, CapabilityLevel::S0 | CapabilityLevel::Unsupported),
+            "{refused:?} {level:?}"
         );
         ops.destroy_texture(handle);
     }
