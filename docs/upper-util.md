@@ -47,7 +47,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 先頭の語が逆の語順の magic number で、長さが 4 の倍数 | 全語のバイトを入れ替えた語の列を返す |
 | 空、先頭の語が違う、長さが 4 の倍数でない | `ContractError::ArtifactRejected`（`kind` は `"spir-v"`） |
 
-`spirv_words_const!` は、受け付ける入力では同じ語の列を作り、拒む入力ではコンパイルが失敗する。`SpirvModule::pipeline_input` が返すのは core の `PipelineInput` で、`UpperDevice::create_compute_pipeline` にそのまま渡せる型。
+`spirv_words_const!` は、受け付ける入力では同じ語の列を作り、拒む入力ではコンパイルが失敗する。`SpirvModule::pipeline_input` が返すのは core の `PipelineInput` で、上の層の `ComputePipeline::create_checked` の `input` にそのまま渡せる型。
 
 ## 上の層の依存
 
@@ -56,7 +56,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 この変更の上で `make upper-layer-check` を流した結果の行（終了コード 0。`commit` はコミット前の作業木）:
 
 ```text
-record: commit=77244043b7e4-dirty rs_files=39 direct_deps=3 forbid=yes unsafe_total=0 chip_deps=0 chip_paths=0 other_deps=0 measure_pkgs=11 measure_contract_pkgs=4 measure_forbidden=0
+record: commit=26bf6143dac92d8574b2729fa986df4aebcc6c7f-dirty rs_files=41 direct_deps=3 forbid=yes unsafe_total=0 chip_deps=0 chip_paths=0 other_deps=0 measure_pkgs=12 measure_contract_pkgs=4 measure_forbidden=0
 ```
 
 ## 確かめ方
