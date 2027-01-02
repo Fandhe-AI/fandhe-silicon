@@ -318,6 +318,10 @@ enum OwnedInput {
         entry_point: String,
         options: WgslOptions,
     },
+    Metallib {
+        bytes: Vec<u8>,
+        entry_point: String,
+    },
 }
 
 impl OwnedInput {
@@ -428,6 +432,10 @@ impl OwnedInput {
                 entry_point: copy_str(entry_point)?,
                 options: *options,
             },
+            PipelineInput::Metallib { bytes, entry_point } => Self::Metallib {
+                bytes: copy_slice(bytes)?,
+                entry_point: copy_str(entry_point)?,
+            },
         })
     }
 
@@ -448,7 +456,8 @@ impl OwnedInput {
             | Self::WgslWithOptions { .. }
             | Self::MslSpecialized { .. }
             | Self::MslWithOptions { .. }
-            | Self::MslSpecializedWithOptions { .. } => Ok(Vec::new()),
+            | Self::MslSpecializedWithOptions { .. }
+            | Self::Metallib { .. } => Ok(Vec::new()),
         }
     }
 
@@ -472,7 +481,8 @@ impl OwnedInput {
             | Self::WgslWithOptions { .. }
             | Self::MslSpecialized { .. }
             | Self::MslWithOptions { .. }
-            | Self::MslSpecializedWithOptions { .. } => Ok(Vec::new()),
+            | Self::MslSpecializedWithOptions { .. }
+            | Self::Metallib { .. } => Ok(Vec::new()),
         }
     }
 
@@ -573,6 +583,7 @@ impl OwnedInput {
                 entry_point,
                 options: *options,
             },
+            Self::Metallib { bytes, entry_point } => PipelineInput::Metallib { bytes, entry_point },
         }
     }
 }
@@ -737,6 +748,10 @@ mod tests {
                 entry_point: "e10",
                 options: WgslOptions::new()
                     .with_runtime_checks(ShaderRuntimeChecks::checked().with_bounds_checks(false)),
+            },
+            PipelineInput::Metallib {
+                bytes: &[7, 6, 5],
+                entry_point: "e11",
             },
         ];
         for input in &inputs {

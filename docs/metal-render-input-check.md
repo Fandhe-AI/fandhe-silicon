@@ -20,7 +20,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 描画の 4 つの口は `create_render_pipeline`・`create_render_pipeline_with_depth`・`create_render_pipeline_with_requirements`・`create_render_pipeline_with_depth_and_requirements`。後ろ 2 つには空の宣言を渡す。深度つきの口は `Depth32Float`、配置は `[0, 1]`。
 
-5 つの variant を 4 つの口へ頂点・フラグメントのどちらに渡しても、返りは `ArtifactRejected { kind: "unsupported-input", reason }` で、`Unsupported` は返さない。`reason` の頭は `<vertex|fragment> stage: pipeline input <variant> `。もう片方の段には受け付ける MSL を渡す。
+6 つの variant を 4 つの口へ頂点・フラグメントのどちらに渡しても、返りは `ArtifactRejected { kind: "unsupported-input", reason }` で、`Unsupported` は返さない。`reason` の頭は `<vertex|fragment> stage: pipeline input <variant> `。もう片方の段には受け付ける MSL を渡す。
 
 | variant | 4 つの口 | 照らす試験 |
 | ------- | -------- | ---------- |
@@ -29,6 +29,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `CudaCWithOptions` | 拒否 | 同上 |
 | `Ptx` | 拒否 | 同上 |
 | `Dxil` | 拒否 | 同上 |
+| `Metallib` | 拒否 | 下の 3 本 |
 
 入力の入口名はどれも `k`。`Dxil` だけは実際に生成した DXIL ではなく、container の形を持つ最小の入力（下の表）。
 
@@ -40,12 +41,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `CudaCWithOptions` | `CudaC` と同じ関数 `k`・置き場所 `include`・`fmad` 無効・seed 7 |
 | `Ptx` | `.version 7.0`・`.target sm_52`・`.address_size 64`・`.visible .entry k()` |
 | `Dxil` | 部 `DXIL` を 1 つ持つ 76 バイトの DXBC の container。bitcode は印と文字 `k` だけの 8 バイトで、関数定義や入口のメタデータを持つ実際に生成した DXIL ではない。Metal の背後実装は variant だけで拒み中身を読まないので、container の形の入力で拒否の判定を照らす |
+| `Metallib` | 先頭の 4 文字 `MTLB` だけ。variant だけで拒み、中身は読まない |
 
 | 試験 | 入力 | 照らす値 |
 | ---- | ---- | -------- |
-| `well_formed_inputs_of_other_languages_are_rejected_by_every_render_entry` | 4 口 × 2 段 × 5 入力の 40 回 | `kind` が `unsupported-input`、`reason` が上の頭で始まり、variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` を語の境界で含む。拒否の後に受ける MSL の `create_render_pipeline` が成功し、その番号は拒否を起こしていない別の device の最初の描画パイプラインの番号と等しい |
-| `every_render_entry_returns_the_same_value_for_each_input` | 5 入力 × 2 段のそれぞれで 4 口 | 4 口の `(kind, reason)` が等しい |
-| `the_unsupported_input_kind_is_told_apart_from_the_generation_failure_kinds` | 無い入口名の頂点・`[[stage_in]]` の頂点・5 入力 | 無い入口名は `msl`、`[[stage_in]]` は `render-pipeline` で `reason` が `pipeline state creation failed: ` で始まる、5 入力は `unsupported-input`。3 つの `kind` は互いに異なり、`unsupported-input` は `msl`・`render-pipeline`・`metallib`・`binary-archive`・`compute-pipeline` の一覧に入らない |
+| `well_formed_inputs_of_other_languages_are_rejected_by_every_render_entry` | 4 口 × 2 段 × 6 入力の 48 回 | `kind` が `unsupported-input`、`reason` が上の頭で始まり、variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` を語の境界で含む。拒否の後に受ける MSL の `create_render_pipeline` が成功し、その番号は拒否を起こしていない別の device の最初の描画パイプラインの番号と等しい |
+| `every_render_entry_returns_the_same_value_for_each_input` | 6 入力 × 2 段のそれぞれで 4 口 | 4 口の `(kind, reason)` が等しい |
+| `the_unsupported_input_kind_is_told_apart_from_the_generation_failure_kinds` | 無い入口名の頂点・`[[stage_in]]` の頂点・6 入力 | 無い入口名は `msl`、`[[stage_in]]` は `render-pipeline` で `reason` が `pipeline state creation failed: ` で始まる、6 入力は `unsupported-input`。3 つの `kind` は互いに異なり、`unsupported-input` は `msl`・`render-pipeline`・`metallib`・`binary-archive`・`compute-pipeline` の一覧に入らない |
 
 受け付ける入力は `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` の 4 つで、頂点・フラグメントの 16 組を通す試験は `backend_metal.rs` の `every_pair_of_msl_inputs_is_accepted`（device に触らない）と `every_pair_of_msl_inputs_makes_a_pipeline`（device の要る）。`MslWithOptions` は受け付けるので拒否の表に無い。`Wgsl` は今は `Unsupported` を返すので拒否の表に入れていない。
 

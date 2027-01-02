@@ -142,6 +142,10 @@ fn execution_pipeline_input_stays_non_exhaustive() {
             entry_point: e,
             options: WgslOptions::new(),
         },
+        PipelineInput::Metallib {
+            bytes: &[],
+            entry_point: e,
+        },
     ];
     let label = |i: &PipelineInput<'_>| match i {
         PipelineInput::Msl { .. } => "msl",
@@ -155,6 +159,7 @@ fn execution_pipeline_input_stays_non_exhaustive() {
         PipelineInput::MslSpecializedWithOptions { .. } => "msl-spec-opt",
         PipelineInput::CudaCWithOptions { .. } => "cuda-opt",
         PipelineInput::WgslWithOptions { .. } => "wgsl-opt",
+        PipelineInput::Metallib { .. } => "metallib",
         _ => "other",
     };
     let labels: Vec<_> = inputs.iter().map(label).collect();
@@ -171,7 +176,8 @@ fn execution_pipeline_input_stays_non_exhaustive() {
             "msl-opt",
             "msl-spec-opt",
             "cuda-opt",
-            "wgsl-opt"
+            "wgsl-opt",
+            "metallib"
         ]
     );
 }

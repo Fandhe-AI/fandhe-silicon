@@ -21,7 +21,8 @@ fn entry_of<'a>(input: &PipelineInput<'a>) -> &'a str {
         | PipelineInput::MslWithOptions { entry_point, .. }
         | PipelineInput::MslSpecializedWithOptions { entry_point, .. }
         | PipelineInput::CudaCWithOptions { entry_point, .. }
-        | PipelineInput::WgslWithOptions { entry_point, .. } => entry_point,
+        | PipelineInput::WgslWithOptions { entry_point, .. }
+        | PipelineInput::Metallib { entry_point, .. } => entry_point,
         _ => "",
     }
 }
@@ -30,6 +31,7 @@ fn entry_of<'a>(input: &PipelineInput<'a>) -> &'a str {
 fn execution_source_variants_keep_fields() {
     let words = [0x0723_0203_u32, 1, 2];
     let bytes = *b"DXIL";
+    let library = *b"MTLB";
     let inputs = [
         PipelineInput::Msl {
             source: "m",
@@ -65,6 +67,10 @@ fn execution_source_variants_keep_fields() {
             entry_point: "e7",
             options: WgslOptions::new(),
         },
+        PipelineInput::Metallib {
+            bytes: &library,
+            entry_point: "e8",
+        },
     ];
     for (i, input) in inputs.iter().enumerate() {
         assert_eq!(entry_of(input), format!("e{i}"));
@@ -75,6 +81,10 @@ fn execution_source_variants_keep_fields() {
     }
     match &inputs[4] {
         PipelineInput::Dxil { bytes: b, .. } => assert_eq!(*b, &bytes[..]),
+        _ => panic!("unexpected variant"),
+    }
+    match &inputs[8] {
+        PipelineInput::Metallib { bytes: b, .. } => assert_eq!(*b, &library[..]),
         _ => panic!("unexpected variant"),
     }
     match &inputs[0] {
