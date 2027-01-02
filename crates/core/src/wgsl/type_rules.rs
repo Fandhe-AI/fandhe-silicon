@@ -519,6 +519,18 @@ mod tests {
     use crate::wgsl::parse_source;
     use std::cell::Cell;
 
+    /// シェーダーの格納形式の名前の表と、`to_storage_format` が値を返す形式は同じ集合（TASK-2401 のポインタ）。
+    #[test]
+    fn storage_format_table_matches_to_storage_format() {
+        for &format in TextureFormat::all() {
+            assert_eq!(
+                storage_format_name(format).is_some(),
+                format.to_storage_format().is_some(),
+                "{format:?}"
+            );
+        }
+    }
+
     static LIMITS: LimitsTable = LimitsTable {
         max_buffer_bytes: 0,
         max_dispatch_dims: [0, 0, 0],
