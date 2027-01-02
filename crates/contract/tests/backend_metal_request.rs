@@ -9,11 +9,14 @@
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_contract::backend_metal::MetalDefaultDeviceNoneProvider;
 use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
-use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel};
+use fandhe_silicon_core::capability_requirement::Requirement;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, NativeDeviceHandle, Profile,
 };
+use fandhe_silicon_core::device_descriptor::{DeviceDescriptor, MemoryHints};
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::feature_key::{FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_TIMESTAMP_QUERY};
 
 /// `Box<dyn Device>` は `Debug` を持たないので、失敗側だけを取り出す。成功したら試験を落とす。
 fn expect_err(r: Result<Box<dyn Device>, ContractError>) -> ContractError {
@@ -171,4 +174,80 @@ fn request_checks_profile_before_ownership() {
         DeviceOwnership::Shared,
     )));
     assert!(matches!(e, ContractError::InvalidCombination(_)), "{e:?}");
+}
+
+fn described(backend: BackendKind, descriptor: &DeviceDescriptor) -> ContractError {
+    expect_err(MetalDeviceProvider::request_with_descriptor(
+        request(
+            backend,
+            Profile::ComputeOnly,
+            DeviceOwnership::ProductIndependent,
+        ),
+        descriptor,
+    ))
+}
+
+/// 承諾なしの実験機能の申告・段階 `S0`・範囲の誤り。
+fn bad_values() -> [DeviceDescriptor; 3] {
+    let require = |feature, required| {
+        let mut descriptor = DeviceDescriptor::default();
+        descriptor
+            .required_features
+            .push(Requirement { feature, required });
+        descriptor
+    };
+    let mut range = DeviceDescriptor::default();
+    range.memory_hints = MemoryHints::Manual {
+        min_block_bytes: 2,
+        max_block_bytes: 1,
+    };
+    [
+        require(FEATURE_EXPERIMENTAL_RAY_QUERY, CapabilityLevel::S1),
+        require(FEATURE_TIMESTAMP_QUERY, CapabilityLevel::S0),
+        range,
+    ]
+}
+
+#[test]
+fn a_descriptor_with_a_wrong_value_is_an_invalid_argument() {
+    for descriptor in bad_values() {
+        let e = described(BackendKind::Metal, &descriptor);
+        assert!(
+            matches!(e, ContractError::InvalidArgument(_)),
+            "{descriptor:?}: {e:?}"
+        );
+    }
+}
+
+#[test]
+fn hints_other_than_performance_are_unsupported() {
+    for hints in [
+        MemoryHints::MemoryUsage,
+        MemoryHints::Manual {
+            min_block_bytes: 1,
+            max_block_bytes: 2,
+        },
+    ] {
+        let mut descriptor = DeviceDescriptor::default();
+        descriptor.memory_hints = hints;
+        assert_eq!(
+            described(BackendKind::Metal, &descriptor),
+            ContractError::Unsupported {
+                op: "request(memory hints)",
+                backend: BackendKind::Metal,
+            },
+            "{hints:?}"
+        );
+    }
+}
+
+#[test]
+fn the_backend_mismatch_comes_before_the_descriptor_values() {
+    for descriptor in bad_values() {
+        let e = described(BackendKind::Vulkan, &descriptor);
+        assert!(
+            matches!(e, ContractError::InvalidCombination(_)),
+            "{descriptor:?}: {e:?}"
+        );
+    }
 }

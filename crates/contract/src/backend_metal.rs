@@ -262,6 +262,10 @@ mod shader_log;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod multi_queue;
 
+// device の記述子の照らしと、記録つきの包み（TASK-1423 のポインタ）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod device_request;
+
 // 検証を有効にした投入の報告の判定と説明（TASK-1570 のポインタ）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod validation_report;
@@ -25078,6 +25082,9 @@ mod imp {
     use fandhe_silicon_core::capability_requirement::Requirement;
     use fandhe_silicon_core::capture::{CaptureDestination, CaptureRegion, DeviceCapture};
     use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
+    use fandhe_silicon_core::device_descriptor::{
+        DeviceDescriptor, ExperimentalFeatures, check_experimental_use,
+    };
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::execution::ConstantBinding;
     #[cfg(feature = "graphics")]
@@ -25314,7 +25321,13 @@ mod imp {
     /// 最初に当たったものを返し、そのあいだは Metal の呼び出しをしない。
     #[cfg(any(test, feature = "fault-injection"))]
     fn request_with(req: DeviceRequest, faults: Faults) -> Result<Box<dyn Device>, ContractError> {
-        request_inner(req, faults, false, MemoryBudgetThresholds::default())
+        request_inner(
+            req,
+            faults,
+            false,
+            MemoryBudgetThresholds::default(),
+            &DeviceDescriptor::default(),
+        )
     }
 
     /// 本体が返す device。共有の device は `Rc` で包んだ形で返る。
@@ -25330,15 +25343,22 @@ mod imp {
         req: DeviceRequest,
         thresholds: MemoryBudgetThresholds,
     ) -> Result<Box<dyn Device>, ContractError> {
-        request_inner(req, Faults::default(), true, thresholds)
+        request_inner(
+            req,
+            Faults::default(),
+            true,
+            thresholds,
+            &DeviceDescriptor::default(),
+        )
     }
 
-    /// `request_with` の本体。`use_table` が真で閾値の指定が無いときだけ、`Shared` で共有の表を読み書きする。
+    /// `request_with` の本体。`use_table` が真で、閾値の指定も実験機能の承諾も無いときだけ、`Shared` で共有の表を読み書きする。
     fn request_inner(
         req: DeviceRequest,
         faults: Faults,
         use_table: bool,
         thresholds: MemoryBudgetThresholds,
+        descriptor: &DeviceDescriptor,
     ) -> Result<Box<dyn Device>, ContractError> {
         request_build(
             req,
@@ -25346,6 +25366,7 @@ mod imp {
             use_table,
             thresholds,
             ShaderLogOptions::default(),
+            descriptor,
         )
         .map(|built| match built {
             Built::Fresh(d) => d as Box<dyn Device>,
@@ -25366,7 +25387,9 @@ mod imp {
         faults: Faults,
         logs: ShaderLogOptions,
     ) -> Result<MetalDevice, ContractError> {
-        match request_build(req, faults, false, MemoryBudgetThresholds::default(), logs)? {
+        let thresholds = MemoryBudgetThresholds::default();
+        let descriptor = DeviceDescriptor::default();
+        match request_build(req, faults, false, thresholds, logs, &descriptor)? {
             Built::Fresh(d) => Ok(*d),
             Built::Shared(_) => Err(ContractError::InvalidCombination(
                 "request_concrete does not serve Shared".into(),
@@ -25375,12 +25398,14 @@ mod imp {
     }
 
     /// `request` の本体。`logs` はシェーダーのログの受け取りの指定で、範囲は `log_buffer_of` が照らす。
+    /// `descriptor` の値と扱えるヒントは、Metal の API と共有の表より前に照らす。申告と記録は扱わない。
     fn request_build(
         req: DeviceRequest,
         faults: Faults,
         use_table: bool,
         thresholds: MemoryBudgetThresholds,
         logs: ShaderLogOptions,
+        descriptor: &DeviceDescriptor,
     ) -> Result<Built, ContractError> {
         if req.backend != BACKEND {
             return Err(ContractError::InvalidCombination(format!(
@@ -25431,11 +25456,16 @@ mod imp {
             }
         };
 
+        descriptor.check_values()?;
+        super::device_request::check_memory_hints(descriptor.memory_hints)?;
+
         let shared = matches!(req.ownership, DeviceOwnership::Shared);
         let log_buffer = log_buffer_of(&logs, shared)?;
         let slot = shared_slot(req.profile);
         // 共有の表は閾値を持たないので、閾値を指定した要求は表の device を受け取らず、表にも置かない。
         let use_table = use_table && thresholds == MemoryBudgetThresholds::default();
+        // 承諾は device ごとなので、承諾のある要求も表を読み書きしない。
+        let use_table = use_table && !descriptor.experimental_features.is_enabled();
         if shared && use_table {
             // 借用は弱い参照の複製だけの間で、upgrade と破棄は借用の外で行う。
             let weak = slot.and_then(|i| SHARED_DEVICES.with(|t| t.borrow()[i].clone()));
@@ -25511,6 +25541,7 @@ mod imp {
         let mut created = MetalDevice::new(id, generation, adapter_name, limits, device, queue);
         created.ownership = req.ownership;
         created.thresholds = thresholds;
+        created.experimental = descriptor.experimental_features;
         created.workgroup_size = Some(workgroup_size);
         created.shader_log = shader_log;
         if let Some(ceiling) = faults.apple_family_no_above {
@@ -25999,15 +26030,114 @@ mod imp {
         /// - 既定の device またはコマンドキューが得られない: `DeviceUnavailable`。
         ///
         /// 別の背後実装へは切り替えない。返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
+        /// 既定の記述子を渡した `request_with_descriptor` と同じで、実験機能は承諾なし。
         fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
-            note_request_call();
-            request_inner(
-                req,
-                Faults::default(),
-                true,
-                MemoryBudgetThresholds::default(),
-            )
-            .map(fandhe_silicon_core::scoped_device::__backend_scoped)
+            request_described(req, &DeviceDescriptor::default())
+        }
+
+        /// 要求と記述子から device を作る（TASK-1423 のポインタ）。
+        ///
+        /// 順は、要求の組、記述子の値（`InvalidArgument`）、ヒント（`Performance` 以外は `Unsupported`）、
+        /// device の作成、機能・上限・ページ可能の申告（`CapabilityInsufficient`・`LimitInsufficient`）、
+        /// 記録の開始（`DeviceUnavailable`）。申告か記録で断るときは、device を返さず手放す。
+        /// 承諾の無い device は、実験機能を要求に宣言したパイプラインの作成を `InvalidArgument` で断る。
+        fn request_with_descriptor(
+            req: DeviceRequest,
+            descriptor: &DeviceDescriptor,
+        ) -> Result<Box<dyn Device>, ContractError> {
+            request_described(req, descriptor)
+        }
+    }
+
+    /// `MetalDeviceProvider` の 2 つの口が共有する本体。
+    fn request_described(
+        req: DeviceRequest,
+        descriptor: &DeviceDescriptor,
+    ) -> Result<Box<dyn Device>, ContractError> {
+        note_request_call();
+        let device = request_inner(
+            req,
+            Faults::default(),
+            true,
+            MemoryBudgetThresholds::default(),
+            descriptor,
+        )?;
+        super::device_request::finish_request(device, descriptor)
+    }
+
+    /// 記述子の指定が、Metal の API を呼ぶ前に照らされる順。既定の device の取得を `None` にする差し込みで、
+    /// 取得まで進んだ要求を `DeviceUnavailable` として見分ける。
+    #[cfg(test)]
+    mod described_request_tests {
+        use std::path::PathBuf;
+
+        use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel};
+        use fandhe_silicon_core::capability_requirement::Requirement;
+        use fandhe_silicon_core::device_descriptor::{MemoryHints, Trace};
+        use fandhe_silicon_core::feature_key::{
+            FEATURE_EXPERIMENTAL_RAY_QUERY, FEATURE_TIMESTAMP_QUERY,
+        };
+
+        use super::*;
+
+        fn refused(descriptor: &DeviceDescriptor) -> ContractError {
+            let faults = Faults {
+                default_device_none: true,
+                ..Faults::default()
+            };
+            let req = DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            };
+            let thresholds = MemoryBudgetThresholds::default();
+            match request_inner(req, faults, false, thresholds, descriptor) {
+                Ok(_) => panic!("the injected request must fail"),
+                Err(e) => e,
+            }
+        }
+
+        fn injected(e: &ContractError) -> bool {
+            matches!(e, ContractError::DeviceUnavailable(m) if m.contains("(injected)"))
+        }
+
+        #[test]
+        fn values_and_hints_are_refused_before_the_device_is_taken() {
+            let mut descriptor = DeviceDescriptor::default();
+            descriptor.required_features.push(Requirement {
+                feature: FEATURE_EXPERIMENTAL_RAY_QUERY,
+                required: CapabilityLevel::S1,
+            });
+            let e = refused(&descriptor);
+            assert!(matches!(e, ContractError::InvalidArgument(_)), "{e:?}");
+            let mut descriptor = DeviceDescriptor::default();
+            descriptor.memory_hints = MemoryHints::MemoryUsage;
+            assert!(matches!(
+                refused(&descriptor),
+                ContractError::Unsupported {
+                    op: "request(memory hints)",
+                    ..
+                }
+            ));
+        }
+
+        #[test]
+        fn other_settings_reach_the_device() {
+            let mut claim = DeviceDescriptor::default();
+            claim.required_features.push(Requirement {
+                feature: FEATURE_TIMESTAMP_QUERY,
+                required: CapabilityLevel::S1,
+            });
+            let mut consent = DeviceDescriptor::default();
+            consent.experimental_features = ExperimentalFeatures::enabled();
+            let mut trace = DeviceDescriptor::default();
+            trace.trace = Trace::Directory(PathBuf::from("unused"));
+            let mut pageable = DeviceDescriptor::default();
+            pageable.pageable_device_memory = true;
+            for descriptor in [claim, consent, trace, pageable] {
+                let e = refused(&descriptor);
+                assert!(injected(&e), "{descriptor:?}: {e:?}");
+            }
         }
     }
 
@@ -27619,6 +27749,8 @@ mod imp {
         ownership: DeviceOwnership,
         /// 作るときに指定されたメモリの予算の閾値。既定はどちらも無し。
         thresholds: MemoryBudgetThresholds,
+        /// 作るときに指定された実験機能の承諾。既定は承諾なし。
+        experimental: ExperimentalFeatures,
         /// 試験専用。閾値の照らしに使う予算を差し替える。製品のビルドには存在しない。
         #[cfg(test)]
         budget_override: Option<u64>,
@@ -30273,6 +30405,7 @@ mod imp {
                 shader_log: None,
                 ownership: DeviceOwnership::ProductIndependent,
                 thresholds: MemoryBudgetThresholds::default(),
+                experimental: ExperimentalFeatures::disabled(),
                 #[cfg(test)]
                 budget_override: None,
                 adapter_name,
@@ -33688,7 +33821,7 @@ mod imp {
 
         /// 能力の要求を照らしてから compute パイプラインを作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
         ///
-        /// 順は、ロスト、宣言のまとめ、入力の分類、計画・slot・定数の検査、能力、Metal の API。
+        /// 順は、ロスト、実験機能の承諾（無ければ `InvalidArgument`）、宣言のまとめ、入力の分類、計画・slot・定数の検査、能力、Metal の API。
         /// 変換の口がある WGSL の入力は、宣言のまとめの後に選択、slot の重複、能力、WGSL の検証と変換の順に照らし、変換した MSL を上の順に通す。
         /// 不足は最初の 1 件の `CapabilityInsufficient` で、WGSL のソースを読まず、Metal の API も呼ばずに返す。
         fn create_pipeline_with_requirements(
@@ -33698,6 +33831,7 @@ mod imp {
             requirements: &[Requirement],
         ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
+            check_experimental_use(self.experimental, requirements)?;
             merge_requirements(&[], requirements)?;
             with_msl_input(
                 self.wgsl_translator(input.kind()),
@@ -34334,7 +34468,7 @@ mod imp {
 
         /// 描画のパイプラインを、能力の要求を照らしてから作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
         ///
-        /// 順は、ロスト、宣言のまとめ、入力の照らし、能力の照らし（最初の不足 1 件）、`new_render_pipeline`。
+        /// 順は、ロスト、実験機能の承諾（無ければ `InvalidArgument`）、宣言のまとめ、入力の照らし、能力の照らし（最初の不足 1 件）、`new_render_pipeline`。
         /// 不足のときは Metal の API を呼ばず、表も変えない。
         fn new_render_pipeline_requiring(
             &self,
@@ -34346,6 +34480,7 @@ mod imp {
             requirements: &[Requirement],
         ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
+            check_experimental_use(self.experimental, requirements)?;
             let merged = merge_requirements(&[], requirements)?;
             check_render_inputs(op, vs, fs, &layout.slots)?;
             check_requirements(self, &merged)?;
@@ -40698,13 +40833,16 @@ mod imp {
         fn create_pipeline_with_requirements_keeps_the_merged_requirements() {
             use crate::backend_metal::METAL_FEATURE_TABLE;
             use fandhe_silicon_core::capability_requirement::{merge_requirements, satisfies};
+            use fandhe_silicon_core::device_descriptor::is_experimental_feature;
 
             let device = new_device();
             let layout = BindingLayout::new(vec![0]);
             let feature = METAL_FEATURE_TABLE
                 .iter()
                 .map(|row| row.feature)
-                .find(|f| satisfies(device.query(*f), CapabilityLevel::S1))
+                .find(|f| {
+                    !is_experimental_feature(*f) && satisfies(device.query(*f), CapabilityLevel::S1)
+                })
                 .expect("a feature the device satisfies at S1");
             let declared = [
                 Requirement {
@@ -57725,6 +57863,7 @@ mod imp {
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn a_render_pipeline_keeps_the_declared_requirements() {
+            use fandhe_silicon_core::device_descriptor::is_experimental_feature;
             let d = new_graphics_device();
             let layout = BindingLayout::new(vec![0, 1]);
             for result in both(&d, &layout, &[]) {
@@ -57733,7 +57872,9 @@ mod imp {
             let feature = METAL_FEATURE_TABLE
                 .iter()
                 .map(|row| row.feature)
-                .find(|f| satisfies(d.query(*f), CapabilityLevel::S1))
+                .find(|f| {
+                    !is_experimental_feature(*f) && satisfies(d.query(*f), CapabilityLevel::S1)
+                })
                 .expect("a feature the device satisfies at S1");
             let requirement = Requirement {
                 feature,
