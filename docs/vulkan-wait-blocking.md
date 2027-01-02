@@ -61,7 +61,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `poll`・`poll_device` | `Lost`（`poll_device` は、ほかに未完了があれば `Pending`） |
 | `download_async`（その投入が使ったバッファ） | `BackendFailure { op: "download_async", .. }` |
 
-`download_blocking`（長さ 0 を除く）は、手放す前は使用中で `InvalidArgument`、手放した後は `BackendFailure { op: "download_blocking", .. }`。どちらの読み出しも、後の投入が全体を上書きして成功しても失敗のまま。解決先の台帳は、印の付いた投入の完了を確かめた状態にしないので、問合せの結果の解決先は、手放す前後とも先に `InvalidArgument` になる（上の 2 つの読み出しの値は当たらない）。
+`download_blocking`（長さ 0 を除く）は、手放す前は待たずに使用中の `InvalidArgument`（`download_blocking` 自身の待ちが失敗した投入も同じ印を持つ）、手放した後は `BackendFailure { op: "download_blocking", .. }`。どちらの読み出しも、後の投入が全体を上書きして成功しても失敗のまま。解決先の台帳は、印の付いた投入の完了を確かめた状態にしないので、問合せの結果の解決先は、手放す前後とも先に `InvalidArgument` になる（上の 2 つの読み出しの値は当たらない）。
 
 ### 試験
 
