@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use fandhe_silicon_core::capability::{
-    CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
 };
 use fandhe_silicon_core::complex::{
     COMPLEX_CAPABILITY_KEYS, ComplexBuffer, ComplexClass, ComplexOp, ComplexOps, ComplexPrecision,
@@ -142,6 +142,30 @@ pub(super) fn complex_query(
     Some(answer)
 }
 
+/// `record_complex` の、記録先に触る前の照らし。ロスト、提供しない組、引数、段階の不足の順。
+fn admit_complex<C: Capabilities + ?Sized>(
+    lost: Result<(), ContractError>,
+    caps: &C,
+    op: ComplexOp,
+    precision: ComplexPrecision,
+    elements: u64,
+    inputs: &[ComplexBuffer<'_>],
+    output: ComplexBuffer<'_>,
+) -> Result<(), ContractError> {
+    lost?;
+    admit_entry(
+        None,
+        caps,
+        BACKEND,
+        &OperationEntry {
+            op: "record_complex",
+            feature: complex_feature(op.class(), precision),
+            required: CapabilityLevel::S2,
+        },
+        || validate_complex_operands(op, precision, elements, inputs, output).map(|()| Vec::new()),
+    )
+}
+
 impl CudaDevice {
     /// (演算, 精度) のパイプラインを返す。無ければ積和をまとめない指定で作って device の表に置く。
     ///
@@ -231,20 +255,14 @@ impl ComplexOps for CudaDevice {
         output: ComplexBuffer<'_>,
     ) -> Result<(), ContractError> {
         let _deliver = self.lost_delivery();
-        self.check_not_lost()?;
-        admit_entry(
-            None,
+        admit_complex(
+            self.check_not_lost(),
             self,
-            BACKEND,
-            &OperationEntry {
-                op: "record_complex",
-                feature: complex_feature(op.class(), precision),
-                required: CapabilityLevel::S2,
-            },
-            || {
-                validate_complex_operands(op, precision, elements, inputs, output)
-                    .map(|()| Vec::new())
-            },
+            op,
+            precision,
+            elements,
+            inputs,
+            output,
         )?;
         self.ensure_encoder_open(encoder)?;
         let plan = launch_plan(elements, self.limits.max_dispatch_dims[0])?;
