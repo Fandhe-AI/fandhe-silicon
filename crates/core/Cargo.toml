@@ -729,6 +729,10 @@ name = "entry_gate_shape"
 required-features = ["test-support"]
 
 [[test]]
+name = "entry_group_unsupported"
+required-features = ["test-support", "fault-injection"]
+
+[[test]]
 name = "pipeline_input_gate"
 required-features = ["test-support"]
 

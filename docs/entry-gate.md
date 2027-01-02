@@ -361,3 +361,22 @@ base の作業木で流した結果。対象の 5 ファイルは base と差が
 cargo test -p fandhe-silicon-core --lib entry_group
 cargo test -p fandhe-silicon-core --doc -- entry_group
 ```
+
+## 口の群ごとの拒否の試験（TASK-2741 の 4/6）
+
+`crates/core/tests/entry_group_unsupported.rs`（feature `test-support` と `fault-injection` が要る）。
+
+- 模擬の device は背後実装の種類と静的な能力の表を持ち、`query_ex` を `query_from_table` と `query_entry_group` で作る
+- 模擬の口（17 行）は `admit_entry` を通った後だけ下位の呼び出しを数えて出力を書く。拒まれる試験では、出力が前のバイト列のままで下位の呼び出しが 0 回であることを見る
+- 試験 7 件と、それぞれが返す値
+    - `port_table_covers_every_group`: 口の表に全部の群がある
+    - `other_backends_reject_every_port`: 問合せは `Unsupported`（理由 `NoApi`）、口は `Unsupported { op, backend }`。引数の検査は 0 回で、2 回呼んでも同じ
+    - `group_entry_port_returns_an_error_and_hides_the_inner_port`: 群の値を返す模擬の口が `Unsupported` を返し、群の中の口へ届かない。提供する種類では届く
+    - `missing_row_changes_the_reason_but_not_the_port_error`: 行があれば理由は `NoApi`、行が無ければ `UnknownFeature`。口はどちらも `Unsupported`
+    - `provider_backend_runs_or_reports_its_own_reason`: 提供する種類では、使えれば下位を 1 回呼び、非対応なら理由は `NotSupported` のまま
+    - `query_failure_is_s0_on_every_backend`: `FaultInjecting` で取得の失敗を差し込むと、どの種類でも問合せは `S0`、口は `CapabilityInsufficient { required: S2, actual: S0 }`
+    - `lost_comes_before_the_entry_and_the_entry_before_arguments`: `DeviceLost`、`Unsupported` の順。提供する種類では引数の誤りが返る
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support,fault-injection --test entry_group_unsupported
+```
