@@ -6,18 +6,18 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 項目 | 内容 |
 | ---- | ---- |
-| ファイル | `crates/core/src/wgsl/` の `validate.rs`・`validate_flow.rs`・`validate_index.rs`・`validate_types.rs`・`validate_layout.rs`・`validate_accept.rs`・`validate_builtin.rs`・`validate_usage.rs`・`validate_entry.rs`・`validate_uniformity.rs`・`uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs`・`validate_compute.rs`。module の中の試験は `validate_tests.rs` と各ファイルの `tests` |
+| ファイル | `crates/core/src/wgsl/` の `validate.rs`・`validate_flow.rs`・`validate_index.rs`・`validate_types.rs`・`validate_layout.rs`・`validate_accept.rs`・`validate_builtin.rs`・`validate_usage.rs`・`validate_entry.rs`・`validate_uniformity.rs`・`uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs`・`validate_compute.rs`・`immediates.rs`。module の中の試験は `validate_tests.rs` と各ファイルの `tests` |
 | 公開のパス | `fandhe_silicon_core::wgsl`。feature `wgsl` の裏 |
 | 公開しないもの | 上の module は crate の中だけ。公開するのは次節の名前だけ |
-| 呼び出し元 | CUDA の背後実装の `Wgsl` の入力が、作る操作で `validate_compute_for_slots`、`compile_diagnostics` で `compile_diagnostics_for_slots` を呼ぶ（[cuda-wgsl-input.md](./cuda-wgsl-input.md)）。Metal の背後実装の compute の作る操作は、WGSL を MSL にする変換の口がある入力で `validate_compute_for_slots` を呼ぶ。単体試験のほかのビルドで口があるのは `Wgsl` だけ（[metal-wgsl-input.md](./metal-wgsl-input.md)）。Metal の `compile_diagnostics` は、口に関わらず `compile_diagnostics_for_slots` を呼ぶ（[wgsl-compile-diagnostics.md](./wgsl-compile-diagnostics.md)）。Vulkan の背後実装と描画の操作からは呼ばれていない |
+| 呼び出し元 | CUDA の背後実装の `Wgsl` の入力が、作る操作で `validate_compute_for_slots`、`compile_diagnostics` で `compile_diagnostics_for_slots` を呼ぶ（[cuda-wgsl-input.md](./cuda-wgsl-input.md)）。Metal の背後実装の compute の作る操作は、WGSL を MSL にする変換の口がある入力で `validate_compute_for_slots` を呼ぶ。単体試験のほかのビルドで口があるのは `Wgsl` だけ（[metal-wgsl-input.md](./metal-wgsl-input.md)）。Metal の `compile_diagnostics` は、口に関わらず `compile_diagnostics_for_slots` を呼ぶ（[wgsl-compile-diagnostics.md](./wgsl-compile-diagnostics.md)）。Vulkan の背後実装と描画の操作からは呼ばれていない。`check_immediate_size` は背後実装から呼ばれていない |
 
 ## 公開の入口
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 公開の名前 | `validate_compute`・`validate_compute_for_slots`・`ValidatedCompute`（`entry_point()`・`workgroup_size()`・`storage_buffer_bindings()`・`storage_buffers()`）・`WgslBinding`（`new`・フィールド `group`・`binding`）・`WgslStorageBuffer`（フィールド `binding`・`layout`）・`WgslBufferLayout`（フィールド `min_size`・`align`）・`ValidationFailure`（`diagnostics()`・`into_diagnostics()`・`to_contract_error()`） |
+| 公開の名前 | `validate_compute`・`validate_compute_for_slots`・`ValidatedCompute`（`entry_point()`・`workgroup_size()`・`storage_buffer_bindings()`・`storage_buffers()`・`immediate_size()`）・`check_immediate_size`・`WgslBinding`（`new`・フィールド `group`・`binding`）・`WgslStorageBuffer`（フィールド `binding`・`layout`）・`WgslBufferLayout`（フィールド `min_size`・`align`）・`ValidationFailure`（`diagnostics()`・`into_diagnostics()`・`to_contract_error()`） |
 | 入力 | ソース・入口点の名前・`WgslBinding` の列（`validate_compute_for_slots` はバッファの番号の `u32` の列）・`PipelineConstant` の列・`Capabilities`・`BackendKind` |
-| 照らす順 | 名前、ソースの意味の検査、規則の検証、入口点の解決、`override` の代入と評価、代入した後の添字とレイアウト、束縛、`workgroup` の上限、能力に照らした受理の規則 |
+| 照らす順 | 名前、ソースの意味の検査、規則の検証、入口点の解決、`override` の代入と評価、代入した後の添字とレイアウト、束縛、`workgroup` の上限、能力に照らした受理の規則、届く `var<immediate>` の大きさ |
 | 失敗 | 名前に NUL があれば `InvalidArgument`。描画の段は、渡した背後実装が描画の段を扱わないときだけ `Unsupported`。`validate_compute_for_slots` は受けない束縛も `Unsupported`（機能の足りない `binding_array` は下の「束縛と上限」のとおり `ArtifactRejected`）。ほかは `ArtifactRejected`（`kind` は `wgsl`）。最初の 1 件で止める |
 | 作り方 | `ValidatedCompute` は外から構造体式では作れない（`compile_fail` の doctest）。`Debug` は名前を出さない |
 
@@ -51,6 +51,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | `validate_entry.rs` | 全部の段の入口点の入出力。`@location`・`@builtin` の束縛・型・重なり、`@blend_src`・`@per_primitive`、task・mesh の出力、レイの段の `@incoming_payload`。頂点の入口点に `@builtin(position)` の出力が無いことと、fragment 以外の入口点の `@early_depth_test` は拒否する |
 | `uniformity.rs`・`uniformity_flow.rs`・`uniformity_coop.rs` | 値の一様性、制御の流れの一様性、協調行列の呼び出しが制御の流れの途切れの中にないか |
 | `validate_uniformity.rs` | 一様性の解析を検証へつなぐ。一様性を要する語の受理はこの解析が必ず走る経路だけで開く |
+| `immediates.rs` | 届く `var<immediate>` の型の大きさを数える。大きさを求められない型は断る。必要量と配置の大きさを照らす |
 
 ## 属性の引数の式の 16 ビットの値
 
@@ -65,7 +66,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## `RayIntersection` を置ける空間
 
-`RayIntersection` は `bool` のメンバーを持つので、ホストと共有できない。`uniform`・`storage`・`immediate` の `var` に置くと、そのまま・配列の要素・構造体のメンバーのどれでも `type is not allowed in this address space` で拒否する（`validate_types.rs` の `ray_intersection_is_not_host_shareable`）。`RayDesc` は置ける。
+`RayIntersection` は `bool` のメンバーを持つので、ホストと共有できない。`uniform`・`storage`・`immediate` の `var` に置くと、そのまま・配列の要素・構造体のメンバーのどれでも `type is not allowed in this address space` で拒否する（`validate_types.rs` の `ray_intersection_is_not_host_shareable`）。`RayDesc` は置ける。ただし `immediate` の `var` は、入口点から届くと大きさを求められないので、compute の検証が断る（`immediates.rs` の `rejects_type_without_layout`）。
 
 ## `binding_array` の型
 
@@ -98,6 +99,10 @@ private spec 側の記録に従う（ポインタのみ）。
 - 大きさは `u64` で、`i32::MAX` を超えることがある（1 要素分を足した値）。受け付ける型の範囲は変えない
 - 上限は次元ごとの 3 つと呼び出し数の 1 つの値の鍵から読む。読めないとき・超えるときは拒否し、上限なしは受理する
 - `override` を代入した後の `@workgroup_size`・添字・レイアウトを見直す。届かない宣言は見ない
+- `immediate_size()` は、入口点から届く `var<immediate>` の型の大きさ（バイト。間と末尾の詰め物を含む）を返す。届かなければ 0
+- `check_immediate_size` は、配置の大きさが必要量以上なら通し、足りなければ `ArtifactRejected`（`kind` は `wgsl`）。大きさの 4 の倍数と上限は `binding::validate_immediate_size` が照らす
+- `var<immediate>` を使うソースは、能力 `FEATURE_IMMEDIATES` が足りなければ `ArtifactRejected`
+- `validate_compute_for_slots` は、届く `var<immediate>` を `Unsupported` で断る
 
 ## 試験
 
@@ -105,6 +110,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | ---- | ---- |
 | module の中 | `validate_tests.rs` と各ファイルの `tests`（拒否 1 つ・受理 1 つ以上） |
 | `crates/core/tests/wgsl_validation.rs` | 最上位の 8 件、`mod validate_compute_public` の 10 件、`mod validate_compute_for_slots_public` の 15 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る |
+| `crates/core/tests/wgsl_immediate_size.rs` | 3 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。device は要らない |
 | `crates/core/tests/wgsl_render_validation.rs` | 3 件。`crates/core/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。compute の入口点を選んだ検証が、同じモジュールの描画の入口点の誤りを位置つきの診断 1 件で返すこと |
 | `crates/contract/tests/wgsl_validation_front.rs` | 4 件。`crates/contract/Cargo.toml` の `[[test]]`、feature `wgsl` が要る。device・背後実装には触れない |
 
@@ -155,6 +161,14 @@ private spec 側の記録に従う（ポインタのみ）。
 | `reached_binding_array_names_the_missing_feature` | 届く `binding_array` は、要素の機能が足りなければ機能名つきの拒否、足りれば `Unsupported` |
 | `only_the_refused_binding_array_is_queried` | 照らすのは断る変数の要素の機能だけで、束縛の段の順は変わらない |
 | `binding_array_without_its_enable_is_a_rule_violation` | `enable` の無い `binding_array` は、届くかに依らず、能力を問い合わせずに語の位置で拒否 |
+
+`crates/core/tests/wgsl_immediate_size.rs`:
+
+| 試験 | 入力と返し |
+| ---- | ---------- |
+| `layout_size_covers_the_required_size` | 必要量ちょうどと、それより大きい配置は通る。届かない `var<immediate>` は数えず、入口点ごとに別の大きさになる |
+| `short_layout_is_rejected` | 足りない配置は拒否し、理由は 2 つの大きさを載せて変数の名前を載せない |
+| `same_result_for_every_backend_kind` | `BackendKind` の 5 つの値で、受理と拒否（配置の不足・機能の不足・2 つの `var<immediate>`）の結果が同じ |
 
 `crates/contract/tests/wgsl_validation_front.rs`:
 
