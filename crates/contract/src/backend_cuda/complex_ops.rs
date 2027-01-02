@@ -589,7 +589,33 @@ mod tests {
         panic!("the braces are balanced");
     }
 
-    /// 字句と、入口ごとの要素数の条件と添字の形を照らす。
+    /// 入口 `entry` の配列 `array` に許す添字。要素ごとの成分が 1 つの配列は `i`、複素数の配列は実部と虚部。
+    /// 表に無い組はどの添字も許さない。
+    fn allowed_subscripts(entry: &str, array: &str) -> &'static [&'static str] {
+        use ComplexOp as Op;
+        const SINGLE: &[&str] = &["i"];
+        const PAIR: &[&str] = &["2 * i", "2 * i + 1"];
+        let op = OPS.into_iter().find(|&op| {
+            [ComplexPrecision::F32, ComplexPrecision::F16]
+                .into_iter()
+                .any(|p| kernel_entry(op, p) == Some(entry))
+        });
+        let Some(op) = op else {
+            return &[];
+        };
+        match (op, array) {
+            (Op::Real | Op::Imag | Op::Abs | Op::Eq | Op::Ne, "out") => SINGLE,
+            (Op::FromParts, "re" | "im") => SINGLE,
+            (Op::FromParts, "out") => PAIR,
+            (Op::Real | Op::Imag | Op::Abs | Op::Neg | Op::Conj, "a") => PAIR,
+            (Op::Neg | Op::Conj, "out") => PAIR,
+            (Op::Eq | Op::Ne, "a" | "b") => PAIR,
+            (Op::Add | Op::Sub | Op::Mul | Op::Div, "a" | "b" | "out") => PAIR,
+            _ => &[],
+        }
+    }
+
+    /// 字句と、入口ごとの要素数の条件と配列ごとの添字の形を照らす。
     fn source_problems(source: &str) -> Vec<SourceProblem> {
         const CONDITION: &str = "if (i < p.n) {";
         let mut problems: Vec<SourceProblem> = ["#include", "float2", "cuComplex", "fma"]
@@ -612,19 +638,27 @@ mod tests {
                 problems.push(SourceProblem::EntryIndex(name.clone()));
             }
             let parts: Vec<&str> = body.split(CONDITION).collect();
-            let [before, after] = parts[..] else {
+            let [before, _] = parts[..] else {
                 problems.push(SourceProblem::Condition(name));
                 continue;
             };
             let open = before.len() + CONDITION.len() - 1;
             let close = open + closing_brace(&body[open..]);
-            if before.contains('[') || body[close..].contains('[') || after.is_empty() {
+            if before.contains('[') || body[close..].contains('[') {
                 problems.push(SourceProblem::OutsideAccess(name.clone()));
             }
-            for piece in body[open..close].split('[').skip(1) {
-                let index = piece.split(']').next().unwrap_or(piece);
-                if !["i", "2 * i", "2 * i + 1"].contains(&index) {
-                    problems.push(SourceProblem::Subscript(name.clone(), index.to_string()));
+            let guarded = &body[open..close];
+            for (at, _) in guarded.match_indices('[') {
+                let head = &guarded[..at];
+                let array = head
+                    .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or(head);
+                let rest = &guarded[at + 1..];
+                let index = rest.split(']').next().unwrap_or(rest);
+                if !allowed_subscripts(&name, array).contains(&index) {
+                    let access = format!("{array}[{index}]");
+                    problems.push(SourceProblem::Subscript(name.clone(), access));
                 }
             }
         }
@@ -673,7 +707,18 @@ mod tests {
             (
                 "out[i] = a[2 * i];",
                 "out[i] = a[2 * i + 2];",
-                SourceProblem::Subscript(first(), "2 * i + 2".to_string()),
+                SourceProblem::Subscript(first(), "a[2 * i + 2]".to_string()),
+            ),
+            // 成分 1 つの配列を複素数の添字で、複素数の配列を `i` で読み書きする。
+            (
+                "out[i] = a[2 * i];",
+                "out[2 * i + 1] = a[2 * i];",
+                SourceProblem::Subscript(first(), "out[2 * i + 1]".to_string()),
+            ),
+            (
+                "out[i] = a[2 * i];",
+                "out[i] = a[i];",
+                SourceProblem::Subscript(first(), "a[i]".to_string()),
             ),
         ] {
             assert_eq!(source_problems(&altered(source, from, to)), [expected]);
