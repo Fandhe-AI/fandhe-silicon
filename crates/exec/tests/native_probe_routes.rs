@@ -20,6 +20,7 @@ use fandhe_silicon_exec::{
     AtomicAddOperands, Exec, F32DenormalBasis, F32DenormalBehavior, OpId, OptIn, Route,
     SubgroupSumF32Operands,
 };
+use std::cell::Cell;
 use std::sync::Mutex;
 
 const OPS: [OpId; 2] = [OpId::SubgroupSumF32, OpId::AtomicAdd];
@@ -84,6 +85,8 @@ struct ProbeDevice {
     query: CapabilityQuery,
     kernels: Kernels,
     recording: RecordingKernels,
+    /// `Some` のとき、この世代でロストへ移った device を装う。
+    lost: Cell<Option<u64>>,
 }
 
 impl ProbeDevice {
@@ -93,6 +96,7 @@ impl ProbeDevice {
             query,
             kernels,
             recording: RecordingKernels::default(),
+            lost: Cell::new(None),
         }
     }
 
@@ -137,7 +141,11 @@ impl Device for ProbeDevice {
     }
 
     fn generation(&self) -> u64 {
-        self.inner.generation()
+        self.lost.get().unwrap_or_else(|| self.inner.generation())
+    }
+
+    fn lost_generation(&self) -> Option<u64> {
+        self.lost.get()
     }
 
     fn memory(&self) -> &dyn MemoryOps {
@@ -310,5 +318,29 @@ fn lost_kernels_error_is_not_held() {
             ));
         }
         assert!(inner.native_kernel_requests().is_empty());
+    }
+}
+
+#[test]
+fn a_held_gpu_judgment_does_not_hide_the_loss_from_the_query() {
+    for op in OPS {
+        for (query, opt_in, route) in [
+            (S2, opt(false, false), Route::Native),
+            (S0, opt(true, false), Route::GpuEmulated),
+        ] {
+            let inner = stub(Profile::ComputeOnly);
+            let dev = ProbeDevice::new(inner, query, Kernels::Record);
+            let exec = Exec::new(&dev, opt_in);
+            assert_eq!(exec.query_route(op, None).unwrap().route, Some(route));
+            assert_eq!(dev.recorded().len(), 1);
+
+            dev.lost.set(Some(7));
+            assert_eq!(dev.lost_generation(), Some(7));
+            assert_eq!(
+                exec.query_route(op, None),
+                Err(ContractError::DeviceLost { generation: 7 })
+            );
+            assert_eq!(dev.recorded().len(), 1);
+        }
     }
 }

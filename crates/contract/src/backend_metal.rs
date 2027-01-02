@@ -25977,6 +25977,10 @@ mod imp {
             self.inner.generation()
         }
 
+        fn lost_generation(&self) -> Option<u64> {
+            self.inner.lost_generation()
+        }
+
         fn memory(&self) -> &dyn MemoryOps {
             self.inner.memory()
         }
@@ -26153,6 +26157,24 @@ mod imp {
             let c = MetalDeviceProvider::request(shared_request()).expect("recreated");
             assert_ne!(c.generation(), first_gen);
             c.destroy();
+        }
+
+        /// ロストの世代の口は、模擬のロストの前は `None`、後は取り直した世代。分け合う値も同じ値を返す。
+        #[cfg(feature = "fault-injection")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_lost_generation_is_given_after_a_simulated_loss() {
+            let device = MetalDeviceProvider::request(shared_request()).expect("device");
+            let before = device.generation();
+            assert_eq!(device.lost_generation(), None);
+            device
+                .fault_hooks()
+                .expect("hooks")
+                .simulate_device_lost(DeviceLostReason::Unknown)
+                .expect("lose");
+            assert!(device.generation() > before);
+            assert_eq!(device.lost_generation(), Some(device.generation()));
+            device.destroy();
         }
 
         /// ロストした device は共有せず、次の要求は新しく作る。
@@ -31686,6 +31708,11 @@ mod imp {
 
         fn generation(&self) -> u64 {
             self.current_generation()
+        }
+
+        /// 記録済みのロストの状態だけを読む。印を先に読み、世代を後に読む（移す側は世代を先に書く）。
+        fn lost_generation(&self) -> Option<u64> {
+            self.lost.is_lost().then(|| self.current_generation())
         }
 
         fn diagnostic_messages(

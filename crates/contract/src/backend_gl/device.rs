@@ -908,6 +908,11 @@ impl Device for GlDevice {
         self.generation.load(Ordering::Acquire)
     }
 
+    /// 記録済みのロストの状態だけを読み、GL を呼ばない。印を先に読み、世代を後に読む（移す側は世代を先に書く）。
+    fn lost_generation(&self) -> Option<u64> {
+        self.lost.get().is_some().then(|| self.generation())
+    }
+
     fn memory(&self) -> &dyn MemoryOps {
         self
     }
@@ -2287,6 +2292,31 @@ mod tests {
         named(1)
             .answering(GEN_BUFFERS, &names)
             .answering(GET_ERROR, &vec![0; usize::try_from(1 + 3 * count).unwrap()])
+    }
+
+    // TASK-920 のポインタ。
+    #[test]
+    fn the_lost_generation_is_given_after_the_loss_and_calls_no_gl() {
+        // 開く 1 回の次の、確保の前の印だけが失敗する。
+        let simulation = allocating(0).failing(MAKE_CURRENT, When::Nth(2), 0x3009);
+        let fixture = Fixture::new(simulation);
+        let device = fixture.open().unwrap();
+        let (value, calls) = fixture
+            .source
+            .simulation
+            .during(|| device.lost_generation());
+        assert_eq!(value, None);
+        assert_calls(&calls, &[]);
+
+        let before = device.generation();
+        assert_eq!(device.allocate(4, PLAIN).unwrap_err(), lost(&device));
+        let (value, calls) = fixture
+            .source
+            .simulation
+            .during(|| device.lost_generation());
+        assert!(device.generation() > before);
+        assert_eq!(value, Some(device.generation()));
+        assert_calls(&calls, &[]);
     }
 
     // GL-174・GL-176・GL-181、MEM-2

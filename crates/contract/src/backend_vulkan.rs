@@ -4725,6 +4725,12 @@ impl Device for VulkanDevice {
     fn generation(&self) -> u64 {
         self.current_generation()
     }
+
+    /// 記録済みのロストの状態だけを読む。印を先に読み、世代を後に読む（移す側は世代を先に書く）。
+    /// 失敗の印（`loss_seen`）だけが立ち、まだロストへ移していない間は `None`。
+    fn lost_generation(&self) -> Option<u64> {
+        self.lost.is_lost().then(|| self.current_generation())
+    }
     fn memory(&self) -> &dyn MemoryOps {
         self
     }
@@ -13087,6 +13093,50 @@ mod device_wide_device_tests {
             submit_empty(&d);
             assert_eq!(d.wait_device(None), Ok(()));
             assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+        });
+    }
+
+    /// ロストの世代の口は、ロストへ移した後だけ値を返す。失敗の印だけの間は `None` で、通知先も呼ばない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_lost_generation_is_given_only_after_the_device_moved_to_lost() {
+        within(|| {
+            let d = open();
+            let seen: Arc<Mutex<Vec<DeviceLostReason>>> = Arc::default();
+            let sink = Arc::clone(&seen);
+            d.lost
+                .set_callback(Box::new(move |reason| sink.lock().unwrap().push(reason)));
+            let before = d.generation();
+            assert_eq!(d.lost_generation(), None);
+            d.loss_seen.store(true, Ordering::Release);
+            assert_eq!(d.lost_generation(), None);
+            assert_eq!(d.generation(), before);
+            assert!(seen.lock().unwrap().is_empty());
+            assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+            assert!(d.generation() > before);
+            assert_eq!(d.lost_generation(), Some(d.generation()));
+            assert_eq!(*seen.lock().unwrap(), [DeviceLostReason::Unknown]);
+        });
+    }
+
+    /// 待ちの失敗の印が付くと `poll_device` は `Lost` を返すが、device は生きていて、ロストの世代の口は `None`。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_lost_generation_stays_none_after_a_failed_wait() {
+        within(|| {
+            let d = open();
+            let (src, dst) = (filled(&d, 7), filled(&d, 1));
+            keep_unfinished(&d);
+            let token = submit_copy(&d, &src, &dst);
+            assert!(fail_wait(&d, token).is_err());
+            clear(&d);
+            assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+            assert_eq!(d.lost_generation(), None);
+            let later = submit_empty(&d);
+            assert_eq!(d.wait_blocking(later, None), Ok(()));
+            assert_eq!(d.lost_generation(), None);
+            d.free(src);
+            d.free(dst);
         });
     }
 }

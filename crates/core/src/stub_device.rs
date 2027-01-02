@@ -2863,6 +2863,12 @@ impl Device for StubDevice {
         self.id
     }
 
+    /// この device はロストの状態を持たないので常に `None`。
+    /// N・G のカーネルの口の答えだけをロストにする `simulate_native_kernels_lost` の後も変わらない。
+    fn lost_generation(&self) -> Option<u64> {
+        None
+    }
+
     /// 入力の種類を照らさないので、`compute()` があれば 12 種の全部、なければ空を返す。
     fn accepted_pipeline_inputs(&self) -> PipelineInputKinds {
         match self.compute() {
