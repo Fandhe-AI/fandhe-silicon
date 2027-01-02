@@ -70,6 +70,42 @@ base は `e7abb1f7`。コードと公開テストが示す事実だけを置く�
 | 試験用の device | `CpuOnly` は `None`。ほかは引数を照らし、通れば `Unsupported` | `crates/core/tests/complex_ops_stub.rs` |
 | `DType` | `ComplexF32`（8 バイト）と `ComplexF16`（4 バイト）を足して 7 値。集約の演算は複素数を受けない | `execution_dtype_has_seven_variants`・`execution_dtype_byte_sizes`。集約は `crates/core/tests/collective_match.rs` の `malformed_ranges_and_types_are_rejected` と `crates/core/tests/collective_ops.rs` の `references_reject_unusable_inputs` |
 
+## 現状（3/6）
+
+CUDA の同梱のカーネルと、記録先に積む口。この節の試験はどれも device を使わない。カーネルの NVRTC でのコンパイルと CUDA の device での実行は、この段の確かめに含まない。
+
+### 口と能力
+
+| 項目 | 事実 | 試験（`backend_cuda::complex_ops::tests`） |
+| ---- | ---- | ------------------------------------------ |
+| 口 | `CudaDevice` の `Device::complex` は `Some`。`record_complex` は記録先に積むだけで、投入も待ちもしない | — |
+| 照らす順 | ロスト、提供しない組（`Unsupported`）、引数（`validate_complex_operands`）、段階の不足（`CapabilityInsufficient`）、記録先 | core の `admit_order_by_removing_one_cause_at_a_time`（`admit_entry` の順） |
+| 記録 | 全部の dispatch を内部の記録先に積めた後、`OpenEncoders::move_records` で利用者の記録先へまとめて移す。移せないときはどちらの列も変えない | `move_records_appends_in_order_and_changes_nothing_on_refusal` |
+| 起動の分け方 | 1 block 256 thread。block 数が `max_dispatch_dims[0]` を超えれば分ける。定数は `n`・`base_group` の 16 バイト | `launch_plan_covers_the_blocks_without_gaps`・`params_bytes_follow_the_declared_layout` |
+| パイプライン | （演算, 精度）ごとに `complex_pipelines` の表に 1 つ。`CudaCOptions::with_fmad(false)` で作り、出どころは `Bundled` | — |
+| 能力の鍵 | 単体の試験のビルドでは、f32 の鍵は compute capability 7.5 以上で `S2`（未満は `Unsupported`）、f16 の鍵は `SHADER_F16` の値に従い、bf16・f64 の鍵は `S0`。ほかのビルドでは 12 件とも `S0` | `complex_query_answers_by_precision_and_build` |
+
+### 入口ごとに照らした結果
+
+[bundled-kernel-review](bundled-kernel-review.md) の 4 点。ソースは `backend_cuda/complex_kernels.cu`。入口名は `fandhe_complex_<演算>_<f32|f16>`。
+
+全部の入口に共通の事実は次のとおり。
+
+- 添字 `i` は `fandhe_complex_index` が 64 ビットで計算し、読み書きは全部 `if (i < p.n)` の中にある。`p.n` は `validate_complex_operands` を通った要素数。
+- 束縛は、入力を slot 0 から順、出力、`Params` の順。入力は `const` で宣言する。
+- バリアと threadgroup のメモリは使わない。
+
+| 入口（f32・f16） | 範囲（`i < p.n` の中） | 終わること | 束縛（入力の後に出力と定数） | 要る機能 | 引数の境目の試験 |
+| ---------------- | ---------------------- | ---------- | ---------------------------- | -------- | ---------------- |
+| `real`・`imag` | `a[2i]` か `a[2i+1]` を読み、`out[i]` に書く | 繰り返しなし | 入力 1 | `COMPLEX_CORE_*`。`record_complex` が断る | なし（device の要る試験はこの段に無い） |
+| `from_parts` | `re[i]`・`im[i]` を読み、`out[2i+1]` まで書く | 繰り返しなし | 入力 2 | 同上 | 同上 |
+| `eq`・`ne` | `a`・`b` の `[2i+1]` まで読み、`out[i]` に 1 バイト書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 2 | `COMPLEX_COMPARE_*`。同上 | 同上 |
+| `add`・`sub`・`mul`・`div` | `a`・`b`・`out` の `[2i+1]` まで | 同上 | 入力 2 | `COMPLEX_MATH_*`。同上 | 同上 |
+| `neg`・`conj` | `a`・`out` の `[2i+1]` まで | 繰り返しなし | 入力 1 | 同上 | 同上 |
+| `abs` | `a[2i+1]` まで読み、`out[i]` に書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 1 | 同上 | 同上 |
+
+f16 の 2 つの変換の関数は、接頭辞を除いて `native_kernels.cu` と同じ（`conversion_functions_match_the_native_kernels_except_the_prefix`）。
+
 ## 確かめ方
 
 名前の所在は `grep -rn <名前> crates/core crates/contract` で引ける。次の試験は device なしで流れる。
@@ -90,6 +126,7 @@ cargo test -p fandhe-silicon-core --lib buffer_check
 cargo test -p fandhe-silicon-core --lib shape_check
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib native_kernel_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib nvrtc_options
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib complex_ops
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib pipeline_origin_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib gate_rejects_lists_with_a_dispatch_only_when_closed
 ```
