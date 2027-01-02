@@ -67,7 +67,7 @@ device に触らないもの:
 | ---- | ------------ |
 | `an_imported_payload_of_another_type_is_an_invalid_combination`（`crates/contract/tests/backend_cuda_request.rs`） | `u8`・`Arc<u8>`・`Option<Arc<CudaContext>>`・`Weak<CudaContext>` が `InvalidCombination` で、文言が受ける型を名指す |
 | `the_request_checks_come_before_an_injected_failure`（`crates/contract/tests/backend_cuda_fault.rs`、feature `fault-injection`） | 型の違う中身は、差し込みの入口でも本物と同じ値 |
-| `a_failure_in_a_drop_is_returned_by_the_next_call`（`backend_cuda/context.rs`。下の 2 つも同じ） | device の記録の失敗は、次の取り出しが 1 回だけ返す |
+| `a_failure_in_a_drop_is_returned_by_the_next_call`（`backend_cuda/context.rs`。下の 3 つも同じ） | device の記録の失敗は、次の取り出しが 1 回だけ返す |
 | `two_failures_are_returned_one_by_one_the_own_first` | 両方にあるときは device の記録を先に返し、渡された側は次の呼び出しが返す |
 | `taking_all_holds_both_records` | 控える口は両方の記録を取り出す |
 | `a_newer_failure_replaces_the_recorded_one_and_success_keeps_it` | 記録は新しい失敗が置き換え、成功では変わらない |

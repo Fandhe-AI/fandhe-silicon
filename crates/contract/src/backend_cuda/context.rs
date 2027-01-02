@@ -205,8 +205,9 @@ impl DeviceContext {
     pub(super) fn device_name(&self) -> Result<String, DriverFailure> {
         self.check_err()?;
         let mut name_bytes = [0_u8; 128];
-        let length = c_int::try_from(name_bytes.len()).unwrap_or(c_int::MAX);
-        // SAFETY: 出力のポインタは局所の配列の先頭で、`length` はその長さ。driver はその中にだけ書き、保持しない。
+        // 表せない長さは 0 にして、配列より長い値を渡さない（128 では起きない）。
+        let length = c_int::try_from(name_bytes.len()).unwrap_or(0);
+        // SAFETY: 出力のポインタは局所の配列の先頭で、`length` はその長さを超えない。driver はその中にだけ書き、保持しない。
         // device の番号は `self` の context が持つ有効な値。関数が見つからないときは、呼ばずに `None` が返る。
         let status = unsafe {
             library_call::cuDeviceGetName(
