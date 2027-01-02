@@ -36197,6 +36197,34 @@ mod imp {
         ))
     }
 
+    /// 既定の device が持つ計数器の組の有無を、1 行の文字列にする診断。行の組み立ては `counter_sets_report`。
+    ///
+    /// 名前を読むだけで、device の状態は変えない。`counterSets` が OS に無ければ呼ばない。device を取れなければ `None`。
+    #[cfg(all(
+        test,
+        target_os = "macos",
+        feature = "native-blocking-wait",
+        feature = "test-support"
+    ))]
+    pub(crate) fn counter_sets_line() -> Option<String> {
+        use objc2_metal::MTLCounter;
+        let device = MTLCreateSystemDefaultDevice()?;
+        let sets = device.respondsToSelector(sel!(counterSets)).then(|| {
+            let sets = device.counterSets().map(|sets| sets.to_vec());
+            sets.unwrap_or_default()
+                .iter()
+                .map(|set| {
+                    let counters = set.counters().to_vec();
+                    super::counter_sets_report::CounterSetNames {
+                        name: set.name().to_string(),
+                        counters: counters.iter().map(|c| c.name().to_string()).collect(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        Some(super::counter_sets_report::line(sets.as_deref()))
+    }
+
     /// 診断の試験が解決先の bytes を読む、little-endian の `u64` の列。
     #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
     fn diagnosis_ticks(bytes: &[u8]) -> Vec<u64> {
@@ -60047,6 +60075,141 @@ mod imp {
     }
 }
 
+/// 計数器の組の名前の列から、診断の 1 行を組み立てる（TASK-1881 のポインタ）。
+///
+/// device の要る診断 `counter_sets_line` が呼ぶ。行に出すのは真偽と数だけで、受けた名前は出さない。
+#[cfg(test)]
+mod counter_sets_report {
+    /// 1 つの計数器の組の名前と、組が持つ計数器の名前の列。
+    pub(super) struct CounterSetNames {
+        pub(super) name: String,
+        pub(super) counters: Vec<String>,
+    }
+
+    /// `sets` が `None` のときは一覧の口が OS に無い（`api=false`）。名前は大文字と小文字を区別せずに比べる。
+    ///
+    /// `others` は時刻・段の利用・統計のどれでもない組の数、`statistic_counters` は統計の組の計数器の数。
+    pub(super) fn line(sets: Option<&[CounterSetNames]>) -> String {
+        let all = sets.unwrap_or_default();
+        let is = |set: &CounterSetNames, name: &str| set.name.eq_ignore_ascii_case(name);
+        let has = |name: &str| all.iter().any(|set| is(set, name));
+        let others = all
+            .iter()
+            .filter(|set| {
+                !["timestamp", "stageutilization", "statistic"]
+                    .iter()
+                    .any(|name| is(set, name))
+            })
+            .count();
+        let counters: Vec<&String> = all
+            .iter()
+            .filter(|set| is(set, "statistic"))
+            .flat_map(|set| &set.counters)
+            .collect();
+        let counter = |name: &str| counters.iter().any(|c| c.eq_ignore_ascii_case(name));
+        format!(
+            "counter-sets api={} timestamp={} stage_utilization={} statistic={} others={others} \
+                statistic_counters={} vertex={} clipper_in={} clipper_out={} fragment={} compute={}",
+            sets.is_some(),
+            has("timestamp"),
+            has("stageutilization"),
+            has("statistic"),
+            counters.len(),
+            counter("VertexInvocations"),
+            counter("ClipperInvocations"),
+            counter("ClipperPrimitivesOut"),
+            counter("FragmentInvocations"),
+            counter("ComputeKernelInvocations"),
+        )
+    }
+
+    fn set(name: &str, counters: &[&str]) -> CounterSetNames {
+        CounterSetNames {
+            name: name.to_string(),
+            counters: counters.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    const STATISTICS: [&str; 5] = [
+        "VertexInvocations",
+        "ClipperInvocations",
+        "ClipperPrimitivesOut",
+        "FragmentInvocations",
+        "ComputeKernelInvocations",
+    ];
+
+    #[test]
+    fn a_missing_list_api_is_reported_as_absent() {
+        assert_eq!(
+            line(None),
+            "counter-sets api=false timestamp=false stage_utilization=false statistic=false \
+                others=0 statistic_counters=0 vertex=false clipper_in=false clipper_out=false \
+                fragment=false compute=false"
+        );
+    }
+
+    #[test]
+    fn counters_outside_the_statistic_set_are_not_counted() {
+        let sets = [
+            set("timestamp", &["GPUTimestamp"]),
+            set("stageutilization", &STATISTICS),
+        ];
+        assert_eq!(
+            line(Some(&sets)),
+            "counter-sets api=true timestamp=true stage_utilization=true statistic=false \
+                others=0 statistic_counters=0 vertex=false clipper_in=false clipper_out=false \
+                fragment=false compute=false"
+        );
+    }
+
+    #[test]
+    fn every_set_and_counter_is_reported() {
+        let sets = [
+            set("timestamp", &[]),
+            set("stageutilization", &[]),
+            set("statistic", &STATISTICS),
+        ];
+        assert_eq!(
+            line(Some(&sets)),
+            "counter-sets api=true timestamp=true stage_utilization=true statistic=true \
+                others=0 statistic_counters=5 vertex=true clipper_in=true clipper_out=true \
+                fragment=true compute=true"
+        );
+    }
+
+    #[test]
+    fn unknown_names_are_counted_but_never_printed() {
+        let sets = [
+            set("secret-set", &["VertexInvocations"]),
+            set("statistic", &["FragmentInvocations", "secret-counter"]),
+            set("another-secret", &[]),
+        ];
+        assert_eq!(
+            line(Some(&sets)),
+            "counter-sets api=true timestamp=false stage_utilization=false statistic=true \
+                others=2 statistic_counters=2 vertex=false clipper_in=false clipper_out=false \
+                fragment=true compute=false"
+        );
+    }
+
+    #[test]
+    fn names_are_compared_ignoring_ascii_case() {
+        let upper: Vec<String> = STATISTICS.iter().map(|c| c.to_ascii_uppercase()).collect();
+        let upper: Vec<&str> = upper.iter().map(String::as_str).collect();
+        let sets = [
+            set("TIMESTAMP", &[]),
+            set("StageUtilization", &[]),
+            set("Statistic", &upper),
+        ];
+        assert_eq!(
+            line(Some(&sets)),
+            "counter-sets api=true timestamp=true stage_utilization=true statistic=true \
+                others=0 statistic_counters=5 vertex=true clipper_in=true clipper_out=true \
+                fragment=true compute=true"
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use imp::MetalDeviceProvider;
 
@@ -60056,7 +60219,7 @@ pub use imp::MetalDeviceProvider;
     feature = "native-blocking-wait",
     feature = "test-support"
 ))]
-pub(crate) use imp::counter_sampling_support_line;
+pub(crate) use imp::{counter_sampling_support_line, counter_sets_line};
 
 #[cfg(all(
     test,

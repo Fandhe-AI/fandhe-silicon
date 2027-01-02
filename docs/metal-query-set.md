@@ -119,6 +119,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 | `create_reports_type_and_count_and_rejects_others` | 種類・個数を返す。`Occlusion`・`PipelineStatistics` は `Unsupported`、個数 0・4097 は `InvalidArgument` |
 | `labels_are_accepted_and_a_nul_is_rejected` | 名前なし・空・複数バイトの文字の名前で作れ、途中に NUL のある名前は `InvalidArgument` |
 | `counter_sampling_support_is_reported` | 標本の取り先の境界ごとの対応を 1 行で出す診断（device を取れることだけを照らす） |
+| `counter_sets_are_reported` | 計数器の組と統計の組の計数器の有無を、真偽と数だけの 1 行で出す診断（TASK-1881。device を取れることだけを照らす。行の組み立ては device の要らない `backend_metal::counter_sets_report` の試験） |
 | `two_timestamps_resolve_to_nonzero_ascending_ticks` | 2 つの添字に書いて解決し、待った後の値が 0 でなく後が前以上。書かれていない添字を含む範囲でも完了する |
 | `unconfirmed_resolve_destination_is_rejected_until_confirmed` | 確かめる前は解決先を使う投入・`upload`・`download_blocking` が `InvalidArgument`、確かめた後は通る |
 | `device_wide_calls_leave_the_destination_unconfirmed` | `poll_device`・`wait_device` が完了を返しても解決先は拒まれ、その投入の印の `poll`・`poll_ex`・`wait_blocking` の後は通る |
@@ -136,6 +137,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 
 ```bash
 cargo test -p fandhe-silicon-contract --all-features --lib metal_query_set_device_tests -- --ignored
+cargo test -p fandhe-silicon-contract --all-features --lib counter_sets_are_reported -- --ignored --nocapture
 cargo test -p fandhe-silicon-contract --all-features --test backend_metal_query_set -- --ignored
 ```
 
