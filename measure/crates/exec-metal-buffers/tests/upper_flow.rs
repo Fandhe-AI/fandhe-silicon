@@ -120,7 +120,7 @@ fn assert_cpu_report(report: RouteReport, host: RouteReport) {
     assert_eq!(report, host);
 }
 
-/// `UpperExec` の呼び出しが `Unsupported` で、全部の buffer が呼ぶ前のままであることを照らす。
+/// `UpperExec` の呼び出しが Metal の投入の `Unsupported` で、全部の buffer が呼ぶ前のままであることを照らす。
 fn assert_refused(
     upper: &UpperDevice<'_>,
     tag: &str,
@@ -128,9 +128,10 @@ fn assert_refused(
     buffers: &[(&Buffer, Vec<u8>)],
 ) {
     match result {
-        Err(ContractError::Unsupported { op, .. }) => {
-            println!("{tag}: UpperExec refused with op {op}");
-        }
+        Err(ContractError::Unsupported {
+            op: "submit",
+            backend: BackendKind::Metal,
+        }) => {}
         other => panic!("{tag}: {other:?}"),
     }
     for (i, (buf, before)) in buffers.iter().enumerate() {
@@ -345,7 +346,13 @@ fn a_recorded_dispatch_is_refused_at_submit_and_leaves_the_device_usable() {
     assert_eq!(pass.dispatch_workgroups([1, 1, 1]), Ok(()));
     let submitted = queue.submit(pass.end().finish()).map(|_| ());
     assert!(
-        matches!(submitted, Err(ContractError::Unsupported { .. })),
+        matches!(
+            submitted,
+            Err(ContractError::Unsupported {
+                op: "submit",
+                backend: BackendKind::Metal,
+            })
+        ),
         "{submitted:?}"
     );
     println!("dispatch submit: {submitted:?}");
