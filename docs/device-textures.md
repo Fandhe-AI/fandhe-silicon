@@ -248,7 +248,7 @@ make wasm-verify
 
 記録時点の表と既存の節は書き換えない。試験用の device のサンプラーは次のとおり。
 
-- `create_sampler` は記述子を `check_sampler_descriptor` に要る段階 `S1` で通す（[sampler-descriptor-check.md](sampler-descriptor-check.md)）。
+- `create_sampler` は記述子を `check_sampler_descriptor` に要る段階 `S1` で通す（[sampler-descriptor-check.md](sampler-descriptor-check.md)）。「現状の形」の「記述子を検査せず」の記述と表の `Ok` は、この形に置き換わり、`Ok` は検査を通る記述子の値。
 - 通らなければ、そのエラーを返し、識別子を進めない。
 - 能力の問合せは `SAMPLER_SEPARATE_MIN_MAG_FILTER` に段階 `S2`・理由なし・根拠なしを返す。
 - 確かめる試験は `crates/core/tests/stub_device_samplers.rs` と `stub_device.rs` の単体試験。
