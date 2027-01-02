@@ -98,7 +98,7 @@ const GATED: CapabilityQuery = CapabilityQuery {
 /// [`TEXTURE_RENDER_ATTACHMENT`]、
 /// [`TEXTURE_TRANSIENT_ATTACHMENT`]、
 /// [`TEXTURE_MULTISAMPLE`]、
-/// [`SAMPLER_SEPARATE_MIN_MAG_FILTER`](crate::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER)。
+/// [`SAMPLER_SEPARATE_MIN_MAG_FILTER`]。
 ///
 /// ```
 /// use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
