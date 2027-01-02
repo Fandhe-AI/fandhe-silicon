@@ -39,6 +39,7 @@ const GATED_OPS: &[(&str, &str)] = &[
     ("pipeline_max_threads", "pipeline_max_threads"),
     ("dispatch_threads_ex", "dispatch_threads_ex"),
     ("create_cache", "create_cache"),
+    ("create_external_texture", "create_external_texture"),
     ("pipeline_cache_data", "pipeline_cache_data"),
     (
         "create_pipeline_with_group_memory",

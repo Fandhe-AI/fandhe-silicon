@@ -254,6 +254,8 @@ make verify
 
 今の値の補い: `TextureOps` の操作は 5 つ（上の 4 つと `create_view`）で、どれも既定の本体は無い。`create_view` は末尾の「view を作る操作」。
 
+今の値の補い（TASK-373）: `TextureOps` の操作は 7 つ（上の 5 つと `create_external_texture`・`destroy_external_texture`）で、どれも既定の本体は無い。2 つの所在は [external-texture-descriptor.md](external-texture-descriptor.md)。試験用の device の `destroy_view` は view の記録を除き、`destroy_texture` はそのテクスチャを元に持つ view と外部テクスチャの記録も除く。
+
 ## 今の値の補い（base 6b35dd9）
 
 上の表の項目 (7) の `ci.yml` の行番号は記録時点の値で、書き換えない。今の `.github/workflows/ci.yml` では `make verify` が 177・505 行目、`make wasm-verify` が 276・466 行目、`make profile-test-count-check` が 186・511 行目である（数えたコマンド: `grep -nE 'run: make (verify|wasm-verify|build-profiles|profile-test-count-check)$' .github/workflows/ci.yml`）。
