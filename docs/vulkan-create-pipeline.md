@@ -121,14 +121,6 @@ device の要る試験は `crates/contract/tests/backend_vulkan_create_pipeline.
 | `create_pipeline_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
 
 もう 1 組は `compute.rs` の `mod pipeline_device_tests` で、契約の crate の単体試験のビルドで動く。
-device に触らない `test_kernels.rs` の `mod tests` は、次を確かめる。
-
-| 試験 | 確かめること |
-| ---- | ------------ |
-| `the_words_are_the_fixed_spirv_modules` | 3 つの語の列の SHA-256 |
-| `every_added_row_checks_the_lengths_and_the_version_its_words_need` | 足した行が要る長さの関数を持ち、SPIR-V 1.6 の行が 1.3 を要る |
-| `a_device_outside_the_version_or_the_local_size_is_refused_before_any_call` | 版 1.2、`LocalSize` の各軸か総数が 1 足りない上限で、下位を呼ばずに `Unsupported`。ちょうどの上限では作る |
-
 下位の作成へ進める入力は、門の表の行と一致し、その行の番号が `slots` に全部あるものだけ。この module の試験は
 `ADMITTED_WORDS` の行を使う。
 
@@ -138,6 +130,14 @@ device に触らない `test_kernels.rs` の `mod tests` は、次を確かめ�
 | `accepted_inputs_match_the_kind_check` | 受け付ける種類が `SpirV` だけで、10 種とも問合せの値と成否が一致する |
 | `pipelines_are_released_with_the_device` | 64 個作り、投入の完了の後に device を落とせて、作り直した device でも `Ok` |
 | `create_pipeline_after_the_loss_leaves_the_table_unchanged`（feature `fault-injection`） | 模擬のロストの後は `DeviceLost` で、表の件数と最後の識別子が変わらない |
+
+device に触らない `test_kernels.rs` の `mod tests` は、次を確かめる。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `the_words_are_the_fixed_spirv_modules` | 3 つの語の列の SHA-256 |
+| `every_added_row_checks_the_lengths_and_the_version_its_words_need` | 足した行が要る長さの関数を持ち、SPIR-V 1.6 の行が 1.3 を要る |
+| `a_device_outside_the_version_or_the_local_size_is_refused_before_any_call` | 版 1.2、`LocalSize` の各軸か総数が 1 足りない上限で、下位を呼ばずに `Unsupported`。ちょうどの上限では作る |
 
 device の要らない試験は `crates/contract/tests/backend_vulkan_pipeline_gate.rs`（ソースの行を照らす）。
 

@@ -164,8 +164,8 @@ feature `hot-reload` のビルドでは、この頁の「パイプラインご�
 | 同上 | `a_submitted_set_is_not_taken_until_its_submission_finishes` | 終わるまで渡さない |
 | `backend_vulkan.rs` の `mod copy_clear_tests` | `barrier_masks_order_transfer_writes_before_transfers_and_host_reads` | バリアの段と access の値 |
 | `dispatch.rs` の `mod tests` | `binding_writes_cover_the_rest_of_each_buffer_in_slot_order` | 書き込みの長さと順 |
-| 同上 | `x_only_kernels_reject_dispatch_dims_y_and_z_other_than_one` | y・z の拒否と、欄が偽の事実では通ること |
-| 同上 | `x_only_kernels_reject_an_x_invocation_total_that_does_not_fit_in_u32` | 積が収まる最大の x の受け入れと超える x の拒否、欄が偽の事実では通ること |
+| 同上 | `x_only_kernels_reject_dispatch_dims_y_and_z_other_than_one` | y・z の拒否と、`write_axes` が `Unchecked` の事実では通ること |
+| 同上 | `x_only_kernels_reject_an_x_invocation_total_that_does_not_fit_in_u32` | 積が収まる最大の x の受け入れと超える x の拒否、`write_axes` が `Unchecked` の事実では通ること |
 | 同上 | `x_only_kernels_reject_one_buffer_on_two_kernel_slots` | 同じバッファの拒否と、別のバッファ・使わない番号の受け入れ |
 | 同上 | `earlier_kernel_facts_are_reported_before_the_x_only_checks` | 11 行目の中の順 |
 | 同上 | `two_axis_kernels_require_z_of_one_both_products_and_distinct_buffers` | `XAndY` の z の拒否、x・y の積、バッファの重なり |
