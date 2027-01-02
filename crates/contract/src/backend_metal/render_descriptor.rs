@@ -240,6 +240,7 @@ fn stage_input<'a>(
             entry_point,
             options,
         },
+        S::Metallib { bytes } => P::Metallib { bytes, entry_point },
         _ => return None,
     })
 }
@@ -392,6 +393,7 @@ mod tests {
             ShaderModuleSource::CudaC { source: "" },
             ShaderModuleSource::Ptx { source: "" },
             ShaderModuleSource::Dxil { bytes: &[] },
+            ShaderModuleSource::Metallib { bytes: &[] },
             ShaderModuleSource::Wgsl { source: "" },
             ShaderModuleSource::WgslWithOptions {
                 source: "",

@@ -32,8 +32,8 @@ const BACKENDS: [BackendKind; 5] = [
     BackendKind::Gl,
 ];
 
-/// 宣言の順の 11 種。
-const ALL: [K; 11] = [
+/// 宣言の順の 12 種。
+const ALL: [K; 12] = [
     K::Msl,
     K::SpirV,
     K::CudaC,
@@ -45,10 +45,11 @@ const ALL: [K; 11] = [
     K::MslSpecializedWithOptions,
     K::CudaCWithOptions,
     K::WgslWithOptions,
+    K::Metallib,
 ];
 
-/// 宣言の順の 11 入力。呼ぶたびに作り直す。
-fn inputs() -> [PipelineInput<'static>; 11] {
+/// 宣言の順の 12 入力。呼ぶたびに作り直す。
+fn inputs() -> [PipelineInput<'static>; 12] {
     let (src, entry) = ("kernel", "main");
     [
         PipelineInput::Msl {
@@ -101,6 +102,10 @@ fn inputs() -> [PipelineInput<'static>; 11] {
             source: src,
             entry_point: entry,
             options: WgslOptions::new(),
+        },
+        PipelineInput::Metallib {
+            bytes: &[],
+            entry_point: entry,
         },
     ]
 }
@@ -278,7 +283,7 @@ fn query_matches_creation_for_every_backend_and_input() {
             }
         }
     }
-    assert_eq!(pairs, 110);
+    assert_eq!(pairs, 120);
 }
 
 #[test]

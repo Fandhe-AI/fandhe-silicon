@@ -290,7 +290,7 @@ CUDA C は NVRTC、`Wgsl` は共通の検証で診断の一覧を返す。パイ
 | 同、ほかの NVRTC の失敗（`CompileError::CompileError` でメモリ不足・内部エラーなどのコードのものを含む） | `create_pipeline` と同じ値の `Err` |
 | `Ptx` | `Unsupported { op: "compile_diagnostics" }` |
 | `Wgsl` | 検証の診断（NVRTC なし）。受けない束縛は `Unsupported`、NUL・slot の重複は `InvalidArgument` |
-| `Msl` 系・`SpirV`・`Dxil` | `ArtifactRejected { kind: "unsupported-input" }` |
+| `Msl` 系・`SpirV`・`Dxil`・`Metallib` | `ArtifactRejected { kind: "unsupported-input" }` |
 | NVRTC のライブラリが無い | `Unsupported { op: "compile_diagnostics" }` |
 
 対応する試験（`backend_cuda::compile_diagnostics_tests`）: `cuda_c_calls_the_compiler_once_without_a_list`・`options_input_calls_the_compiler_once_with_the_assembled_list`・`a_log_becomes_the_parsed_diagnostics`・`a_compiler_failure_is_returned_after_one_call`・`ptx_is_unsupported_without_a_call`・`wgsl_is_validated_in_order`・`other_languages_are_rejected_without_a_call`・`nul_bytes_are_rejected_source_first_without_a_call`・`duplicate_slots_are_rejected_after_nul_without_a_call`・`bad_include_paths_are_rejected_without_a_call`・`log_outcome_maps_each_nvrtc_result`・`only_the_create_pipeline_unsupported_is_renamed`。

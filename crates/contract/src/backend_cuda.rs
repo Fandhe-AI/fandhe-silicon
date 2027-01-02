@@ -2196,7 +2196,7 @@ impl Eq for AcceptedInput<'_> {}
 
 /// `create_pipeline` の入力を分類し、受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` の入力を返す。
 /// device にも下位の API にも触らない。`ComputeOps::create_pipeline` から最初に呼ばれる。
-/// `Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected { kind: "unsupported-input" }` で、理由に受け取った variant と
+/// `Msl` 系・`SpirV`・`Dxil`・`Metallib` は `ArtifactRejected { kind: "unsupported-input" }` で、理由に受け取った variant と
 /// 受け付ける `CudaC`・`CudaCWithOptions`・`Ptx`・`Wgsl` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
 fn classify_pipeline_input<'a>(
     input: &PipelineInput<'a>,
@@ -2243,6 +2243,7 @@ fn classify_pipeline_input<'a>(
         PipelineInput::Msl { .. } => ("Msl", ""),
         PipelineInput::SpirV { .. } => ("SpirV", ""),
         PipelineInput::Dxil { .. } => ("Dxil", ""),
+        PipelineInput::Metallib { .. } => ("Metallib", ""),
         PipelineInput::MslSpecialized { .. } => ("MslSpecialized", ""),
         PipelineInput::MslWithOptions { .. } => ("MslWithOptions", ""),
         PipelineInput::MslSpecializedWithOptions { .. } => {
@@ -11085,7 +11086,7 @@ impl ComputeOps for CudaDevice {
     ///
     /// - 順: ロスト。`Wgsl` は入口名の NUL、slot の重複、検証。ほかは入力の分類、ソースと入口名の NUL、slot の重複、`CudaCWithOptions` の列、NVRTC
     /// - 戻り値: コンパイル・検証の拒否は `Error` を含む一覧、成功は空の一覧
-    /// - エラー: `Ptx` と `Wgsl` の受けない束縛は `Unsupported`（機能の足りない `binding_array` を除く）、`Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected`、NUL・slot の
+    /// - エラー: `Ptx` と `Wgsl` の受けない束縛は `Unsupported`（機能の足りない `binding_array` を除く）、`Msl` 系・`SpirV`・`Dxil`・`Metallib` は `ArtifactRejected`、NUL・slot の
     ///   重複は `InvalidArgument`。NVRTC のコンパイルの失敗以外の失敗は `create_pipeline` と同じ値
     fn compile_diagnostics(
         &self,
@@ -14721,6 +14722,10 @@ mod tests {
                 bytes: &bytes,
                 entry_point: "main",
             },
+            PipelineInput::Metallib {
+                bytes: &bytes,
+                entry_point: "main",
+            },
             PipelineInput::Wgsl {
                 source: "s",
                 entry_point: "main",
@@ -15378,6 +15383,10 @@ mod tests {
                 entry_point: "e",
             },
             PipelineInput::Dxil {
+                bytes: &[],
+                entry_point: "e",
+            },
+            PipelineInput::Metallib {
                 bytes: &[],
                 entry_point: "e",
             },
@@ -23956,6 +23965,10 @@ mod compile_diagnostics_tests {
                 bytes: &[],
                 entry_point: "e",
             },
+            PipelineInput::Metallib {
+                bytes: &[],
+                entry_point: "e",
+            },
             PipelineInput::MslSpecialized {
                 source: "m",
                 entry_point: "e",
@@ -24294,7 +24307,7 @@ mod pipeline_error_tests {
     const SOURCE: &str = "SOURCE-TEXT-OF-THE-INPUT";
 
     // ERR-7
-    /// 受け付けない 6 つの入力は `unsupported-input` で、理由に受け取った variant と受け付ける `CudaC`・`Ptx` を載せる。
+    /// 受け付けない 7 つの入力は `unsupported-input` で、理由に受け取った variant と受け付ける `CudaC`・`Ptx` を載せる。
     /// `MslSpecializedWithOptions` の理由だけが Metal 専用であることを載せる。入力のソースは理由に載らない。
     #[test]
     fn unsupported_inputs_name_the_variant_and_the_accepted_inputs() {
@@ -24351,6 +24364,13 @@ mod pipeline_error_tests {
                     entry_point: "k",
                 },
                 "pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
+            ),
+            (
+                PipelineInput::Metallib {
+                    bytes: &bytes,
+                    entry_point: "k",
+                },
+                "pipeline input Metallib is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions, Ptx and Wgsl",
             ),
         ];
         for (input, expected) in &cases {
@@ -24573,8 +24593,8 @@ mod pipeline_error_device_tests {
     }
 
     // ERR-7
-    /// 受け付けない 6 つの入力は `unsupported-input` で、理由に受け取った variant と `CudaC`・`Ptx` を載せ、
-    /// `Metal` の語は `MslSpecializedWithOptions` の理由だけに載る。表に足さず、NVRTC の呼び出し口にも
+    /// 受け付けない 7 つの入力は `unsupported-input` で、理由に受け取った variant と `CudaC`・`Ptx` を載せ、
+    /// ` is Metal-only ` の句は `MslSpecializedWithOptions` の理由だけに載る。表に足さず、NVRTC の呼び出し口にも
     /// 下位の API の呼び出しにも入らない。続く `CudaC` の生成は NVRTC に 1 回、下位の API に 3 回入る。
     #[test]
     #[ignore = "requires a CUDA device"]
@@ -24647,6 +24667,14 @@ mod pipeline_error_device_tests {
                     "Dxil",
                     false,
                 ),
+                (
+                    PipelineInput::Metallib {
+                        bytes: b"MTLB",
+                        entry_point: "k",
+                    },
+                    "Metallib",
+                    false,
+                ),
             ];
             for (input, variant, metal_only) in cases {
                 match d.create_pipeline(input, &layout) {
@@ -24658,7 +24686,11 @@ mod pipeline_error_device_tests {
                         );
                         assert!(reason.contains("CudaC"), "{variant}: {reason}");
                         assert!(reason.contains("Ptx"), "{variant}: {reason}");
-                        assert_eq!(reason.contains("Metal"), metal_only, "{variant}: {reason}");
+                        assert_eq!(
+                            reason.contains(" is Metal-only "),
+                            metal_only,
+                            "{variant}: {reason}"
+                        );
                         assert!(!reason.contains("metal_stdlib"), "{variant}: {reason}");
                     }
                     other => panic!("{variant}: {other:?}"),

@@ -26,7 +26,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - `create_render_pipeline(vs, fs, layout)` は、次の順に照らしてから作る:
     1. ロストの後は、入力を照らす前に、呼んだ時点の `generation()` を載せた `DeviceLost`。
-    2. 頂点の入力、フラグメントの入力の順に種類を照らす。受けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` の 4 つで、2 つの段のどの組（16 組）も通る。`SpirV`・`CudaC`・`Ptx`・`Dxil` は `ArtifactRejected { kind: "unsupported-input", .. }` で、理由に段の名前・受け取った variant・受ける variant を載せる。`Wgsl` は `Unsupported { op: <呼ばれた操作の名前>, backend: Metal }`。
+    2. 頂点の入力、フラグメントの入力の順に種類を照らす。受けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` の 4 つで、2 つの段のどの組（16 組）も通る。`SpirV`・`CudaC`・`Ptx`・`Dxil`・`Metallib` は `ArtifactRejected { kind: "unsupported-input", .. }` で、理由に段の名前・受け取った variant・受ける variant を載せる。`Wgsl` は `Unsupported { op: <呼ばれた操作の名前>, backend: Metal }`。
     3. `layout.slots` に同じ番号が 2 つ以上あれば `InvalidArgument`。
     4. 頂点、フラグメントの順に、function constant の番号の範囲と重複を照らす。当たれば、文の頭に段の名前を付けた `InvalidArgument`。
     5. 頂点の関数を作る。`create_pipeline` と同じ手順でライブラリをコンパイルし、必須の function constant がそろっていることを確かめ、要るなら特殊化し、できた関数が頂点関数であることを照らす。どの失敗も `ArtifactRejected { kind: "msl", .. }` で、理由の頭に段の名前を付ける。
@@ -54,7 +54,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib re
 | 試験 | 確かめる動き |
 | ---- | ------------ |
 | `every_pair_of_msl_inputs_is_accepted` | 受ける 4 つの入力の頂点とフラグメントの 16 組が、照らしを通る |
-| `other_languages_are_rejected_with_the_stage_and_the_variant` | `SpirV`・`CudaC`・`Ptx`・`Dxil` を頂点・フラグメントに渡した 8 通りが `unsupported-input` で、理由に段の名前・variant・受ける 4 つがある |
+| `other_languages_are_rejected_with_the_stage_and_the_variant` | `SpirV`・`CudaC`・`Ptx`・`Dxil`・`Metallib`・`CudaCWithOptions` を頂点・フラグメントに渡した 12 通りが `unsupported-input` で、理由に段の名前・variant・受ける 4 つがある |
 | `wgsl_is_unsupported_with_the_called_operation` | `Wgsl` を頂点・フラグメントに渡すと、呼ばれた操作の名前を載せた `Unsupported` |
 | `duplicate_slots_and_bad_constants_are_invalid_arguments` | `slots` の重複と、function constant の番号の重複・範囲外が `InvalidArgument` |
 | `the_input_language_is_checked_before_slots_and_constants` | 入力の種類、`slots`、定数の順に照らす |
