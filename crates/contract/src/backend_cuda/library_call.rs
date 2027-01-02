@@ -3,14 +3,6 @@
 //! 束縛の関数は状態を Rust の enum で返すので呼ばず、同じ引数で戻り値が `u32` の関数の番地を
 //! ライブラリから引く。引数の型は束縛の関数とコンパイルのときに照らす。
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no product code calls a CUDA library function yet"
-    )
-)]
-
 use std::ffi::{CStr, c_char, c_void};
 use std::panic::catch_unwind;
 use std::ptr::NonNull;
@@ -23,6 +15,23 @@ use super::library_status::cublas_status_name;
 trait LibraryStatus {}
 
 impl LibraryStatus for cudarc::cublas::sys::cublasStatus_t {}
+impl LibraryStatus for cudarc::driver::sys::CUresult {}
+impl LibraryStatus for cudarc::nvrtc::sys::nvrtcResult {}
+
+/// `library_function!` の `=>` の後ろに書ける型の目印。状態の引数を渡すときの整数の型。
+trait StatusInteger {}
+
+impl StatusInteger for u32 {}
+
+/// `library_function!` の引数を渡すときの型。`=>` を書いた引数は、その後ろの型になる。
+macro_rules! passed_type {
+    ($binding:ty) => {
+        $binding
+    };
+    ($binding:ty, $passed:ty) => {
+        $passed
+    };
+}
 
 /// 束縛の module の共有ライブラリから、記号の番地を引く safe な関数を作る。
 /// 作る関数は、ライブラリが無い・取り出しが panic する・記号が無い・番地が null のとき `None`。
@@ -52,26 +61,25 @@ macro_rules! library_address {
 
 /// 束縛の関数と同じ名前・引数で、状態を `u32` で返す `unsafe fn` を作る。
 /// 作る関数は、ライブラリか関数が無ければ `None` を返し、最初の呼び出しの結果を使い続ける。
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_macros,
-        reason = "only test code declares functions with it yet"
-    )
-)]
+///
+/// 引数を `型 => u32` と書くと、束縛の型が `LibraryStatus` の状態の引数を整数で渡す。
 macro_rules! library_function {
     (
         $(#[$meta:meta])*
-        $vis:vis fn $name:ident($($arg:ident: $ty:ty),*) -> $status:ty;
+        $vis:vis fn $name:ident($($arg:ident: $ty:ty $(=> $passed:ty)?),*) -> $status:ty;
         address: $address:ident,
         binding: $($sys:ident)::+
     ) => {
         $(#[$meta])*
+        #[allow(
+            clippy::too_many_arguments,
+            reason = "the arguments are those of the C function"
+        )]
         ///
         /// # Safety
         ///
         /// ポインタとハンドルの引数は、同じ名前のライブラリの関数の条件を満たすこと。
-        $vis unsafe fn $name($($arg: $ty),*) -> Option<u32> {
+        $vis unsafe fn $name($($arg: passed_type!($ty $(, $passed)?)),*) -> Option<u32> {
             // この代入は、束縛の関数の引数がマクロの引数の並びと一致するときだけ型が合う。
             const _: unsafe fn($($ty),*) -> $status = $($sys::)+$name;
             // 戻り値を `u32` で受けるので、`$status` は目印を付けた状態の enum に限る。
@@ -83,13 +91,25 @@ macro_rules! library_function {
                 size_of::<$status>() == size_of::<u32>()
                     && align_of::<$status>() == align_of::<u32>()
             );
-            type Function = unsafe extern "C" fn($($ty),*) -> u32;
+            // `=>` を書いた引数は、束縛の型が状態の enum で、渡す整数と大きさ・整列が同じことを照らす。
+            $($(
+                const _: () = {
+                    const fn status_argument<T: LibraryStatus, U: StatusInteger>() {}
+                    status_argument::<$ty, $passed>();
+                    assert!(
+                        size_of::<$ty>() == size_of::<$passed>()
+                            && align_of::<$ty>() == align_of::<$passed>()
+                    );
+                };
+            )?)*
+            type Function =
+                unsafe extern "C" fn($(passed_type!($ty $(, $passed)?)),*) -> u32;
             static ADDRESS: std::sync::OnceLock<Option<Function>> = std::sync::OnceLock::new();
             let function = ADDRESS.get_or_init(|| {
                 $address(stringify!($name)).map(|address| {
                     // SAFETY: 番地は束縛の関数と同じ記号の null でない値。引数の型の並びは束縛の
-                    // 関数とコンパイルのときに照らす。戻り値は、`$status` を `LibraryStatus` の
-                    // 状態の enum に限り大きさ・整列も照らすので、`u32` で読める。
+                    // 関数とコンパイルのときに照らす。戻り値と `=>` を書いた引数は、束縛の型を
+                    // `LibraryStatus` の状態の enum に限り大きさ・整列も照らすので、`u32` で読み書きできる。
                     unsafe { std::mem::transmute::<*mut c_void, Function>(address.as_ptr()) }
                 })
             });
@@ -102,6 +122,171 @@ macro_rules! library_function {
 
 library_address!(
     fn cublas_address(cudarc::cublas::sys)
+);
+
+library_address!(
+    fn driver_address(cudarc::driver::sys)
+);
+
+library_address!(
+    fn nvrtc_address(cudarc::nvrtc::sys)
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuInit(flags: std::ffi::c_uint) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuDriverGetVersion(
+        driverVersion: *mut std::ffi::c_int
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuGetErrorString(
+        error: cudarc::driver::sys::CUresult => u32,
+        pStr: *mut *const c_char
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuArray3DCreate_v2(
+        pHandle: *mut cudarc::driver::sys::CUarray,
+        pAllocateArray: *const cudarc::driver::sys::CUDA_ARRAY3D_DESCRIPTOR
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuArrayDestroy(
+        hArray: cudarc::driver::sys::CUarray
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuFuncGetParamInfo(
+        func: cudarc::driver::sys::CUfunction,
+        param_index: usize,
+        param_offset: *mut usize,
+        param_size: *mut usize
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuLaunchKernel(
+        f: cudarc::driver::sys::CUfunction,
+        gridDimX: std::ffi::c_uint,
+        gridDimY: std::ffi::c_uint,
+        gridDimZ: std::ffi::c_uint,
+        blockDimX: std::ffi::c_uint,
+        blockDimY: std::ffi::c_uint,
+        blockDimZ: std::ffi::c_uint,
+        sharedMemBytes: std::ffi::c_uint,
+        hStream: cudarc::driver::sys::CUstream,
+        kernelParams: *mut *mut c_void,
+        extra: *mut *mut c_void
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuLaunchKernelEx(
+        config: *const cudarc::driver::sys::CUlaunchConfig,
+        f: cudarc::driver::sys::CUfunction,
+        kernelParams: *mut *mut c_void,
+        extra: *mut *mut c_void
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuEventElapsedTime(
+        pMilliseconds: *mut f32,
+        hStart: cudarc::driver::sys::CUevent,
+        hEnd: cudarc::driver::sys::CUevent
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuMemAdvise_v2(
+        devPtr: cudarc::driver::sys::CUdeviceptr,
+        count: usize,
+        advice: cudarc::driver::sys::CUmem_advise,
+        location: cudarc::driver::sys::CUmemLocation
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuMemPrefetchAsync_v2(
+        devPtr: cudarc::driver::sys::CUdeviceptr,
+        count: usize,
+        location: cudarc::driver::sys::CUmemLocation,
+        flags: std::ffi::c_uint,
+        hStream: cudarc::driver::sys::CUstream
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuMemHostGetDevicePointer_v2(
+        pdptr: *mut cudarc::driver::sys::CUdeviceptr,
+        p: *mut c_void,
+        Flags: std::ffi::c_uint
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+#[cfg(feature = "fault-injection")]
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuLaunchHostFunc(
+        hStream: cudarc::driver::sys::CUstream,
+        r#fn: cudarc::driver::sys::CUhostFn,
+        userData: *mut c_void
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn nvrtcVersion(
+        major: *mut std::ffi::c_int,
+        minor: *mut std::ffi::c_int
+    ) -> cudarc::nvrtc::sys::nvrtcResult;
+    address: nvrtc_address,
+    binding: cudarc::nvrtc::sys
 );
 
 #[cfg(test)]
@@ -131,7 +316,23 @@ pub(super) fn has_cublas_function(symbol: &'static str) -> bool {
     cublas_address(symbol).is_some()
 }
 
+/// 読み込んだ driver に関数が在るか。
+#[cfg(test)]
+pub(super) fn has_driver_function(symbol: &'static str) -> bool {
+    driver_address(symbol).is_some()
+}
+
+/// 読み込んだ NVRTC に関数が在るか。
+#[cfg(test)]
+pub(super) fn has_nvrtc_function(symbol: &'static str) -> bool {
+    nvrtc_address(symbol).is_some()
+}
+
 /// 状態の値から文字列を返す cuBLAS の関数。署名が同じものだけを並べる。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no product code reads a cuBLAS status yet")
+)]
 #[derive(Debug, Clone, Copy)]
 pub(super) enum StatusText {
     Description,
@@ -140,6 +341,10 @@ pub(super) enum StatusText {
 }
 
 impl StatusText {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no product code reads a cuBLAS status yet")
+    )]
     fn symbol(self) -> &'static str {
         match self {
             StatusText::Description => "cublasGetStatusString",
@@ -158,6 +363,10 @@ const _: () = assert!(
 /// 状態の値の文字列を読む。表に無い値はライブラリに渡さず `None`。
 /// ライブラリか関数が無いとき、返るポインタが null のときも `None`。
 /// 番地は `StatusText` ごとに、最初の呼び出しの結果（無かったことを含む）を使い続ける。
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "no product code reads a cuBLAS status yet")
+)]
 pub(super) fn status_text(text: StatusText, status: u32) -> Option<String> {
     cublas_status_name(status)?;
     // この代入は、束縛の関数が状態 1 つを受けて文字列のポインタを返すときだけ型が合う。

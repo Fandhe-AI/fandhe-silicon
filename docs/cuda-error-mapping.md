@@ -292,3 +292,7 @@ $ git diff 3dd568dec28b556be7b014adcf235cea8e90de29^ 298023cab4e686ba9487b1ad926
 記録時点の表と既存の節は書き換えない。以下は base `0703d22f` に対するこの変更の後の今の値（TASK-1629）。
 
 単体試験のほかのビルドの `create_pipeline` は、`PipelineInput::Wgsl` を CUDA C に変換して `CudaC` と同じ経路に通す。`WgslWithOptions` は、同じ `Unsupported { op: "create_pipeline", backend: Cuda }` を返す。
+
+## 今の値の補い（TASK-2974）
+
+記録時点の表と既存の節は書き換えない。背後実装が直に呼ぶ関数の状態の値は整数で受け、sticky error の値と試験の名前は [cuda-sticky-error](cuda-sticky-error.md) の 1/2 の節による。

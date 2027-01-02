@@ -1,4 +1,4 @@
-//! cuBLAS のライブラリが要る試験（TASK-2882）。ライブラリが無ければ失敗する。
+//! CUDA のライブラリが要る試験（TASK-2882・TASK-2974）。ライブラリが無ければ失敗する。
 
 use std::ffi::c_int;
 
@@ -69,4 +69,35 @@ fn every_declared_function_is_in_the_loaded_library() {
     ] {
         assert!(super::library_call::has_cublas_function(name), "{name}");
     }
+}
+
+// TASK-2974
+#[test]
+#[ignore = "requires the CUDA driver library"]
+fn every_declared_function_is_in_the_loaded_driver() {
+    for name in [
+        "cuArray3DCreate_v2",
+        "cuArrayDestroy",
+        "cuDriverGetVersion",
+        "cuEventElapsedTime",
+        "cuFuncGetParamInfo",
+        "cuGetErrorString",
+        "cuInit",
+        "cuLaunchHostFunc",
+        "cuLaunchKernel",
+        "cuLaunchKernelEx",
+        "cuMemAdvise_v2",
+        "cuMemHostGetDevicePointer_v2",
+        "cuMemPrefetchAsync_v2",
+    ] {
+        assert!(super::library_call::has_driver_function(name), "{name}");
+    }
+}
+
+// TASK-2974
+#[test]
+#[ignore = "requires the NVRTC library"]
+fn every_declared_function_is_in_the_loaded_compiler() {
+    let name = "nvrtcVersion";
+    assert!(super::library_call::has_nvrtc_function(name), "{name}");
 }

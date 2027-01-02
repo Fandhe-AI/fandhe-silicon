@@ -18,9 +18,11 @@ use fandhe_silicon_core::query_set::{
     QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType, RecordedUse, ResolveLedger,
 };
 
+use super::library_call;
+use super::status::DriverFailure;
 use super::{
-    BACKEND, BufferHandle, CommandEncoder, CudaDevice, CudaEvent, DriverError, RecordedBuffer,
-    RecordedQuerySet, TransferJob, TransferOperand, TransferRecord, UsageRole, backend_failure,
+    BACKEND, BufferHandle, CommandEncoder, CudaDevice, CudaEvent, RecordedBuffer, RecordedQuerySet,
+    TransferJob, TransferOperand, TransferRecord, UsageRole, backend_failure,
     check_transfer_operand, check_transfer_usage, remove_issued,
 };
 
@@ -414,12 +416,16 @@ pub(super) fn value_runs(dst_offset: u64, values: &[Option<u64>]) -> Vec<(u64, V
 }
 
 /// 基準の event から `end` の event までの経過（ミリ秒）。完了を確かめた後に呼ぶ。同期しない。
-pub(super) fn event_elapsed(start: &CudaEvent, end: &CudaEvent) -> Result<f32, DriverError> {
+pub(super) fn event_elapsed(start: &CudaEvent, end: &CudaEvent) -> Result<f32, DriverFailure> {
     start.context().bind_to_thread()?;
+    let mut milliseconds = 0.0_f32;
     // SAFETY: `start`・`end` は呼ぶ側が `Arc` で持つ生きた event で、どちらもこの device の同じ context で作り、
     // 同じ stream に時刻つきで記録している。context は直前でこのスレッドに結んだ。呼ぶのは投入の完了を確かめた後で、
-    // どちらの event も stream の順で完了している。
-    unsafe { cudarc::driver::result::event::elapsed(start.cu_event(), end.cu_event()) }
+    // どちらの event も stream の順で完了している。出力のポインタはこの関数の局所の値で、driver は保持しない。
+    let status = unsafe {
+        library_call::cuEventElapsedTime(&mut milliseconds, start.cu_event(), end.cu_event())
+    };
+    DriverFailure::check("cuEventElapsedTime", status).map(|()| milliseconds)
 }
 
 /// 投入の時の組の確かめ。記録した組が表に有り、表の世代が記録の世代と同じで、記録の世代が今の世代と同じことを照らす。
