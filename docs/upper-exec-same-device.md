@@ -299,3 +299,29 @@ origin/main のコミット `7dcbd25`、`docs/spec` の gitlink は `c7887a1` �
 | ---- | -------- | -------- |
 | `exec_failure_does_not_change_upper_submit` | 上書き `Some(OptIn { allow_gpu_emulated: true, allow_cpu: false })`（`Route::GpuEmulated` に決まる） | `Err(ContractError::Unsupported { op: "f16_fma", backend: BackendKind::Metal })`、記録の列 2 は変わらない。buffer の中身は埋めた値のまま |
 | `exec_cpu_route_writes_upper_buffer_between_upper_calls` | 上書き `Some(OptIn { allow_gpu_emulated: false, allow_cpu: true })`（`Route::Cpu` に決まる） | `Ok(Outcome::Ran { report })`、出力の buffer だけが変わる。`submit`・`wait_blocking` は `Ok`、記録は列 2 と同じ |
+
+## Metal の device で上の層の流れを下-2 に渡す試験
+
+上の節の試験は呼び出しを記録する試験用の device の上で流れる。この節の試験は Metal の device を使う。
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 試験 | `measure/crates/exec-metal-buffers/tests/upper_flow.rs`（macOS だけで組み込まれ、`#[ignore = "requires a Metal device"]`） |
+| 依存 | 同 crate の macOS 向けの `[dev-dependencies]` に `fandhe-silicon-upper`（feature `native-blocking-wait`） |
+| `fault-injection` | このファイルが使う口は `Exec::force_unsupported` だけ（`f16_fma`・`subgroup_sum_u32` の経路を `Cpu` にする） |
+
+上の層で buffer を作り、`copy_buffer_to_buffer` を記録して投入し、上限 60 秒で待ってから、写し先の `handle_mut()` を下-2 の device の形に渡す。要素数は 257。
+
+| 試験 | 期待 |
+| ---- | ---- |
+| `the_upper_flow_feeds_the_exec_operation_on_one_device` | `Exec` の呼び出しは `Outcome::Ran`・経路 `Cpu` で、出力と報告が host の形と一致し、書く範囲の外は不変。同じ操作を `UpperExec` で呼ぶと `ContractError::Unsupported` で、入力と出力は不変。その後に同じ流れがもう一度通る |
+| `a_recorded_dispatch_is_refused_at_submit_and_leaves_the_device_usable` | 上の層で dispatch を記録できるが、`submit` は `ContractError::Unsupported` で、束縛した buffer は不変。その後に同じ流れが通る |
+
+上の層の dispatch が GPU で走った値は、この試験では照らさない。
+
+### 流し方
+
+```bash
+cargo test --manifest-path measure/Cargo.toml -p measure-exec-metal-buffers --locked --test upper_flow -- --ignored --test-threads=1
+```
+
