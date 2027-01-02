@@ -34,6 +34,20 @@ Vulkan の試験を足すときは、次のどちらかを置く。
 - Vulkan だけの試験のファイル: `#![cfg(...)]` の上に `#![cfg(any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))]` の 1 行
 - ほかの背後実装の試験も持つファイル: `feature = "backend-vulkan"` の項を、すべて `all(feature = "backend-vulkan", any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"))` に置き換える
 
+## feature の範囲と実行の組を見る試験
+
+`crates/contract/tests/feature_default_scope.rs` は、`backend-vulkan-portability` について次を確かめる。
+
+- 中身が `["backend-vulkan"]` と完全に一致する（依存を足さない）
+- `default` と本番の 4 組から届かない
+- 足した組がテスト・診断専用の feature に届かない
+- `scripts/build-profiles.sh` の `NATIVE_SETS` と `WASM_SETS` に組が 1 行ずつある
+
+| 区画 | 組 |
+| ---- | -- |
+| `NATIVE_SETS` | `backend-vulkan-portability` |
+| `WASM_SETS` | `contract-core,cpu-isa,cpu-ops,backend-vulkan-portability` |
+
 ## feature を足す前の含まれ方（記録）
 
 `backend-vulkan-portability` を足す前は、macOS で `backend-vulkan` だけを有効にすると、module `backend_vulkan` が見え、`enabled_backends()` に Vulkan が入った。今の条件は上の表。
