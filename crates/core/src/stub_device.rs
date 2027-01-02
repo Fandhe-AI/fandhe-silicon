@@ -1207,7 +1207,7 @@ impl StubQueue {
             check_not_mapped(&buffers.mappings, *d)?;
         }
         for recording in &matrices.recordings {
-            recording.check(&buffers)?;
+            recording.check(&buffers, self.backend)?;
         }
         let mut ledger = lock(&self.ledger);
         ledger.check_submission(&recorded)?;

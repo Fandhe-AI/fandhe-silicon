@@ -24,8 +24,13 @@ pub(super) struct StubMatrixRecording {
 }
 
 impl StubMatrixRecording {
-    /// 写しが参照するバッファが解放されておらず、写し先が対応付け中でないことを照らす。
-    pub(super) fn check(&self, buffers: &Buffers) -> Result<(), ContractError> {
+    /// 写しが参照するバッファが解放も対応付けもされていないことと、写し元に書き込み用のビューを貸したことが無いことを
+    /// 照らす。ビューに書いた値は表の中身に入らないので、貸したことがある写し元は読み出しと同じく `Unsupported` にする。
+    pub(super) fn check(
+        &self,
+        buffers: &Buffers,
+        backend: BackendKind,
+    ) -> Result<(), ContractError> {
         for copy in &self.copies {
             for id in [copy.source.buffer, copy.destination.buffer] {
                 if !buffers.map.contains_key(&id) {
@@ -34,6 +39,12 @@ impl StubMatrixRecording {
                     ));
                 }
                 check_not_mapped(&buffers.mappings, id)?;
+            }
+            if buffers.write_lent.contains(&copy.source.buffer) {
+                return Err(ContractError::Unsupported {
+                    op: "submit",
+                    backend,
+                });
             }
         }
         Ok(())

@@ -51,7 +51,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 区間は、別の記録の一時の値を口へ渡す前に `InvalidArgument` で断る。
 - `StubDevice` は記録の時に引数を照らし、投入の時に CPU で写す。断った写しは記録先にも写し先にも何も足さない。
 - `StubDevice` の一時の記憶は `allocate_transient` で確保し、投入を登録した後か、記録を投入せずに捨てたとき（投入の失敗を含む）に手放す。
-- `StubDevice` は、写しが参照するバッファが投入の前に解放されていれば、投入を `InvalidArgument` で断る。
+- `StubDevice` は、写しが参照するバッファが投入の前に解放されていれば、投入を `InvalidArgument` で断る。写し元が書き込み用のビューを貸したことがあるバッファなら、`Unsupported` で断る。
 
 ## 試験
 
@@ -59,7 +59,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | ---------- |
 | `crates/core/tests/matrix_descriptor.rs` | 10 | 要素の大きさ・確保長の境界・0 の欄・間隔の条件・あふれ・小さい形の総当たりと 1 要素ずつの数えの一致 |
 | `crates/core/tests/matrix_copy_check.rs` | 7 | 通る形・型の違い・範囲の超え・確保長の不足・重なり・バッファの区別・小さい行列の総当たりと 1 要素ずつの数えの一致 |
-| `crates/core/tests/matrix_ops_stub.rs` | 8 | そのままの device と 2 つの包みでの写しの結果・一時の行列を経る写し・手放しが 1 回ずつであることの数・断りで何も足さないこと・別の記録の一時の値・上限・口の有無・既定の断り |
+| `crates/core/tests/matrix_ops_stub.rs` | 9 | そのままの device と 2 つの包みでの写しの結果・一時の行列を経る写し・手放しが 1 回ずつであることの数・断りで何も足さないこと・別の記録の一時の値・書き込み用のビューを貸した写し元・上限・口の有無・既定の断り |
 
 ## 確かめ方
 

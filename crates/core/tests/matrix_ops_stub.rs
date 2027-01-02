@@ -14,7 +14,7 @@ use fandhe_silicon_core::matrix::{
     MatrixDescriptor, MatrixElementType, MatrixOperand, MatrixOperandSide, MatrixOps, MatrixRegion,
     MatrixSection, TemporaryMatrix, VectorDescriptor,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode};
 use fandhe_silicon_core::scoped_device::__backend_scoped;
 use fandhe_silicon_core::stub_device::StubDevice;
 use fandhe_silicon_core::validation_layer::ValidationLayer;
@@ -271,6 +271,47 @@ fn a_rejected_copy_adds_nothing() {
         );
         device.queue().submit(encoder, &[]).expect("submit");
         assert_eq!(read(device, &out), [7; 16], "{name}");
+    }
+}
+
+/// 書き込み用のビューを貸したことがあるバッファは、写し元にすると投入が `Unsupported` になり、写し先にはできる。
+#[test]
+fn a_source_that_lent_a_write_view_is_refused_at_submit() {
+    for (name, device) in devices() {
+        let device = &*device;
+        let memory = device.memory();
+        let out = buffer(device, &[7; 16]);
+        let plain = buffer(device, &[1; 16]);
+        let usage = BufferUsage::STORAGE | BufferUsage::MAP_WRITE;
+        let mut lent = memory.allocate(32, usage).expect("allocate");
+        memory.map_async(
+            &lent,
+            MapMode::Write,
+            0,
+            32,
+            Box::new(|mapped| assert_eq!(mapped, Ok(()))),
+        );
+        drop(memory.mapped_range_mut(&mut lent, 0, 32).expect("view"));
+        memory.unmap(&mut lent).expect("unmap");
+
+        let ops = device.matrices().expect("matrix ops");
+        let submit = |from: &BufferHandle, to: &BufferHandle| {
+            let mut encoder = device.queue().create_encoder();
+            MatrixSection::new(ops, &mut encoder)
+                .copy(2, 3, region(from, descriptor()), region(to, descriptor()))
+                .expect("copy");
+            device.queue().submit(encoder, &[]).map(drop)
+        };
+        assert_eq!(
+            submit(&lent, &out),
+            Err(ContractError::Unsupported {
+                op: "submit",
+                backend: BackendKind::Vulkan,
+            }),
+            "{name}"
+        );
+        assert_eq!(read(device, &out), [7; 16], "{name}");
+        assert_eq!(submit(&plain, &lent), Ok(()), "{name}");
     }
 }
 
