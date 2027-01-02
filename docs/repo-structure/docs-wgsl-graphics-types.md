@@ -29,7 +29,7 @@
 ├── docs/parity-vertex-reference.md  # 頂点形式の値の CPU の参照の所在と確かめ（TASK-2212）
 ├── docs/parity-multisample-reference.md  # マルチサンプルの書き込み・alpha to coverage の mask・解決の CPU の参照の所在と確かめ（TASK-2232）
 ├── docs/parity-depth-stencil-reference.md  # 深度とステンシルの比較・操作・深度バイアスの CPU の参照の所在・規則・断る入力・確かめ方（TASK-2244）
-├── docs/draw-gate.md       # 描画の比較の入力・正解の画像・記録の行の所在と振る舞いと確かめ方、Metal の描画の口で描く試験と wgpu で描く腕の流し方（TASK-855）
+├── docs/draw-gate.md       # 描画の比較の入力・正解の画像・記録の行の所在と振る舞いと確かめ方、Metal の描画の口で描く試験と wgpu で描く腕の流し方、記録の行を集めて合否を出す道具（TASK-855）
 ├── docs/vertex-layout-types.md  # 頂点バッファの配置の型と検査の関数の所在（TASK-2211）
 ├── docs/blend-state-types.md  # ブレンドの状態の型と検査の関数の所在（TASK-2236）
 ├── docs/render-pass-descriptor.md  # 描画パスの記述子の型の所在（TASK-2251）

@@ -195,3 +195,13 @@
 | ------ | --------------- | -------- |
 | 「今の値の補い（base a742a221）」の `measure/Cargo.toml` の `members` | 9 crate → 10 crate（`cuda-code` が加わった） | `measure/Cargo.toml` の `members` |
 | 同じ節の `measure/Cargo.lock` の `[[package]]` の件数 | 26 件 → 27 件 | `grep -c '^\[\[package\]\]' measure/Cargo.lock`（27 が返る） |
+
+## 今の値の補い（base 2efc7062）
+
+記録時点の表と既存の節は書き換えない。以下は `measure-draw-gate`（TASK-855）を足した後の値。
+`exec-metal-buffers`（TASK-260）の分も、この節の前の値との差に含む。
+
+| 節・行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 「今の値の補い（base 721d0bdb）」の `measure/Cargo.toml` の `members` | 10 crate → 12 crate（`exec-metal-buffers`・`draw-gate` が加わった） | `measure/Cargo.toml` の `members` |
+| 同じ節の `measure/Cargo.lock` の `[[package]]` の件数 | 27 件 → 29 件 | `grep -c '^\[\[package\]\]' measure/Cargo.lock`（29 が返る） |
