@@ -108,6 +108,7 @@ fn every_declared_method_is_forwarded() {
             include_str!("../src/pipeline_cache.rs"),
             ops_src,
         ),
+        ("MatrixOps", include_str!("../src/matrix/ops.rs"), ops_src),
         #[cfg(feature = "ext-interop")]
         (
             "ExternalInterop",
