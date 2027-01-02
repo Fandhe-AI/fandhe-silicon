@@ -556,3 +556,27 @@ fn a_device_without_native_kernels_is_not_touched() {
         }
     }
 }
+
+#[test]
+fn a_rounded_length_over_the_limit_returns_the_allocation_error() {
+    for route in ROUTES {
+        // n = 3 の f16 は 6 バイトで入口の検査を通るが、確保は 4 の倍数の 8 バイトになる。
+        let (mut probe, opt) = probe_for(route);
+        probe.set_max_buffer_bytes(6);
+        let exec = Exec::new(&probe, opt);
+        probe.set_kernels(KernelScript {
+            output: Vec::new(),
+            marker: Some(marker_of(route)),
+        });
+        let ((r, out), calls) = probe.record(|| call(&exec, OpId::F16Fma, 3, 0));
+        match r {
+            Err(ContractError::InvalidArgument(msg)) => {
+                assert_eq!(msg, "allocation size (8) exceeds max_buffer_bytes (6)");
+            }
+            unexpected => panic!("{route:?}: {unexpected:?}"),
+        }
+        assert_eq!(shape(&calls), vec!["allocate"]);
+        assert_eq!(out, untouched(OpId::F16Fma, 3, 0));
+        assert_eq!(probe.live(), 0);
+    }
+}
