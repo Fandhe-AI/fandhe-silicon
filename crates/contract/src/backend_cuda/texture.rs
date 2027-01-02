@@ -17,8 +17,8 @@ use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureHandle, TextureOps, TextureUsage, TextureView,
-    TextureViewDescriptor, validate_texture_descriptor,
+    ExternalTexture, ExternalTextureDescriptor, TextureDescriptor, TextureDimension, TextureHandle,
+    TextureOps, TextureUsage, TextureView, TextureViewDescriptor, validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 
@@ -345,7 +345,8 @@ impl CudaDevice {
     }
 }
 
-/// テクスチャの作成と破棄を行う。`destroy_view` は何もせず、`create_view` と `create_sampler` は `Unsupported`。
+/// テクスチャの作成と破棄を行う。`destroy_view` と `destroy_external_texture` は何もせず、
+/// `create_view`・`create_external_texture`・`create_sampler` は `Unsupported`。
 impl TextureOps for CudaDevice {
     /// ロストの照らし、記述子の検査、作る形の照らしの順に照らしてから、配列を 1 つ作る。
     ///
@@ -418,6 +419,21 @@ impl TextureOps for CudaDevice {
 
     fn destroy_view<'t>(&self, view: TextureView<'t>) {
         let _ = view;
+    }
+
+    fn create_external_texture<'v>(
+        &self,
+        _desc: &ExternalTextureDescriptor<'_>,
+        _planes: &[&'v TextureView<'v>],
+    ) -> Result<ExternalTexture<'v>, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "create_external_texture",
+            backend: BACKEND,
+        })
+    }
+
+    fn destroy_external_texture(&self, texture: ExternalTexture<'_>) {
+        let _ = texture;
     }
 
     fn create_sampler(&self, desc: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {

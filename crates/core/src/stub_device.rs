@@ -104,10 +104,13 @@ use crate::sampler::{
 };
 use crate::shader_runtime_checks::__backend_check_wgsl_options;
 use crate::texture::{
+    ExternalTexture, ExternalTextureDescriptor, ExternalTexturePlane, ResolvedTextureView,
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
-    TextureView, TextureViewDescriptor, resolve_texture_view,
+    TextureView, TextureViewDescriptor, resolve_texture_view, validate_external_texture_descriptor,
+    validate_external_texture_planes,
 };
 use crate::texture_format::TextureFormat;
+use crate::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
 use crate::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
 
 /// 作って破棄していない組の識別子から種類と個数への表。問合せの組の口と描画の口が共有する。
@@ -1534,15 +1537,24 @@ impl StubTextureRecord {
     }
 }
 
+/// view を作ったときの記録。外部テクスチャの平面の照らしの正。
+struct StubViewRecord {
+    texture_id: u64,
+    view: ResolvedTextureView,
+}
+
 /// テクスチャの handle を払い出す `TextureOps`。`StubDevice` が持つ。
 ///
 /// 記述子は検査せず、handle の device の識別子と世代は device の `generation()` と同じ値で、
 /// 通し番号は device ごとに 1 から増える。尽きたら `BackendFailure { op: "create_texture", .. }` を返す（panic しない）。
-/// 作ったテクスチャを表に持ち、`destroy_texture` で表から除く。別 device の handle・作っていない handle の破棄と
-/// `destroy_view` は何もしない。破棄した識別子は再び払い出さない。
+/// 作ったテクスチャを表に持ち、`destroy_texture` で表から除く。別 device の handle・作っていない handle の破棄は何もしない。
+/// `destroy_view` は view の記録を除く。破棄した識別子は再び払い出さない。
 /// `create_view` は別の device の handle を `DeviceMismatch`、世代違いと表に無い handle を `InvalidArgument` とし、
 /// 作成時の記録に `resolve_texture_view` を当てる。view の番号は 1 から増え、尽きたら
 /// `BackendFailure { op: "create_view", .. }` を返す。
+/// `create_external_texture` は平面の device、view と元のテクスチャの表、記述子、平面の順に照らし、作成時の記録で判定する。
+/// 形式の能力は固定で `Filterable` が `S2`。番号は 1 から増え、尽きたら `BackendFailure` を返す。
+/// `destroy_texture` はそのテクスチャを元に持つ view と外部テクスチャの項目も除く。
 /// `create_sampler` は `check_sampler_descriptor` を要る段階 `S1` で通し、通らなければ番号を進めずにそのエラーを返す。
 /// handle の device の識別子と世代は `generation()` と同じ値で、
 /// 通し番号はテクスチャとは別に device ごとに 1 から増える。尽きたら `BackendFailure { op: "create_sampler", .. }` を返す（panic しない）。
@@ -1556,6 +1568,12 @@ struct StubTextures {
     next_view: AtomicU64,
     /// 作って破棄していないテクスチャの識別子と、作成時の記録。
     live: Mutex<HashMap<u64, StubTextureRecord>>,
+    /// 作って破棄していない view の記録。錠は `live` → `views` → `externals` の順に取る。
+    views: Mutex<HashMap<u64, StubViewRecord>>,
+    /// 作って破棄していない外部テクスチャと、その平面の元のテクスチャの識別子。
+    externals: Mutex<HashMap<u64, Vec<u64>>>,
+    /// 外部テクスチャの通し番号の源（ほかの番号とは別）。
+    next_external: AtomicU64,
 }
 
 impl StubTextures {
@@ -1567,8 +1585,19 @@ impl StubTextures {
             next_sampler: AtomicU64::new(1),
             next_view: AtomicU64::new(1),
             live: Mutex::new(HashMap::new()),
+            views: Mutex::new(HashMap::new()),
+            externals: Mutex::new(HashMap::new()),
+            next_external: AtomicU64::new(1),
         }
     }
+}
+
+/// 平面の照らしに使う固定の形式の能力。試験用の device は形式の鍵に非対応と答えるので問合せから引かない。
+fn stub_plane_features() -> Result<TextureFormatFeatures, ContractError> {
+    TextureFormatFeatures::new(
+        CREATE_OPERATION_QUERY,
+        &[(TextureFormatFeature::Filterable, CREATE_OPERATION_QUERY)],
+    )
 }
 
 impl TextureOps for StubTextures {
@@ -1601,7 +1630,12 @@ impl TextureOps for StubTextures {
 
     fn destroy_texture(&self, texture: TextureHandle) {
         if texture.__backend_device_id() == self.id && texture.__backend_generation() == self.id {
-            lock(&self.live).remove(&texture.__backend_id());
+            let id = texture.__backend_id();
+            let mut live = lock(&self.live);
+            if live.remove(&id).is_some() {
+                lock(&self.views).retain(|_, record| record.texture_id != id);
+                lock(&self.externals).retain(|_, sources| !sources.contains(&id));
+            }
         }
     }
 
@@ -1613,16 +1647,15 @@ impl TextureOps for StubTextures {
         if texture.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        {
-            let live = lock(&self.live);
-            let record = live
-                .get(&texture.__backend_id())
-                .filter(|_| texture.__backend_generation() == self.id)
-                .ok_or_else(|| {
-                    ContractError::InvalidArgument("texture handle is not live".to_string())
-                })?;
-            resolve_texture_view(&record.descriptor(), desc, &StubCaps)?;
-        }
+        // 記録を入れ終わるまで `live` を持ち、間に元が破棄されないようにする。
+        let live = lock(&self.live);
+        let record = live
+            .get(&texture.__backend_id())
+            .filter(|_| texture.__backend_generation() == self.id)
+            .ok_or_else(|| {
+                ContractError::InvalidArgument("texture handle is not live".to_string())
+            })?;
+        let resolved = resolve_texture_view(&record.descriptor(), desc, &StubCaps)?;
         let view_id = self
             .next_view
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
@@ -1633,13 +1666,82 @@ impl TextureOps for StubTextures {
                 backend: self.backend,
                 detail: "texture view id space is exhausted".to_string(),
             })?;
+        lock(&self.views).insert(
+            view_id,
+            StubViewRecord {
+                texture_id: texture.__backend_id(),
+                view: resolved,
+            },
+        );
         Ok(TextureView::__backend_new(
             texture, self.id, view_id, self.id,
         ))
     }
 
     fn destroy_view<'t>(&self, view: TextureView<'t>) {
-        let _ = view;
+        if view.__backend_device_id() == self.id && view.__backend_generation() == self.id {
+            lock(&self.views).remove(&view.__backend_id());
+        }
+    }
+
+    fn create_external_texture<'v>(
+        &self,
+        desc: &ExternalTextureDescriptor<'_>,
+        planes: &[&'v TextureView<'v>],
+    ) -> Result<ExternalTexture<'v>, ContractError> {
+        if planes.iter().any(|view| {
+            view.__backend_device_id() != self.id || view.texture().__backend_device_id() != self.id
+        }) {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let live = lock(&self.live);
+        let views = lock(&self.views);
+        let mut records = Vec::with_capacity(planes.len());
+        for view in planes {
+            let texture = view.texture();
+            let found = views
+                .get(&view.__backend_id())
+                .filter(|record| {
+                    view.__backend_generation() == self.id
+                        && texture.__backend_generation() == self.id
+                        && record.texture_id == texture.__backend_id()
+                })
+                .and_then(|record| Some((record, live.get(&record.texture_id)?)));
+            let Some(found) = found else {
+                return Err(ContractError::InvalidArgument(
+                    "texture view is not live".to_string(),
+                ));
+            };
+            records.push(found);
+        }
+        validate_external_texture_descriptor(desc, planes.len())?;
+        let features = stub_plane_features()?;
+        let checked: Vec<_> = records
+            .iter()
+            .map(|(view, texture)| {
+                ExternalTexturePlane::new(view.view, texture.sample_count, features)
+            })
+            .collect();
+        validate_external_texture_planes(desc.format, &checked)?;
+        let id = self
+            .next_external
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| ContractError::BackendFailure {
+                op: "create_external_texture",
+                backend: self.backend,
+                detail: "external texture id space is exhausted".to_string(),
+            })?;
+        let sources = records.iter().map(|(view, _)| view.texture_id).collect();
+        lock(&self.externals).insert(id, sources);
+        Ok(ExternalTexture::__backend_new(planes, self.id, id, self.id))
+    }
+
+    fn destroy_external_texture(&self, texture: ExternalTexture<'_>) {
+        if texture.__backend_device_id() == self.id && texture.__backend_generation() == self.id {
+            lock(&self.externals).remove(&texture.__backend_id());
+        }
     }
 
     fn create_sampler(&self, desc: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {
@@ -2612,7 +2714,8 @@ impl NativeKernelOps for StubNativeKernels {
 /// `Some` の `create_pipeline` は、`WgslWithOptions` の選択のほかは `Ok(PipelineHandle)` を返し、印の device の識別子は `generation()` と等しい。
 /// `textures()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
 /// `Some` の `create_texture` は記述子を検査せず `Ok(TextureHandle)` を返し、handle の device の識別子は `generation()` と等しい。
-/// `Some` の `destroy_texture` は作ったテクスチャを表から除き、別 device・作っていないテクスチャの破棄と `destroy_view` は何もしない。
+/// `Some` の `destroy_texture` は作ったテクスチャを表から除き、別 device・作っていないテクスチャの破棄は何もしない。`destroy_view` は view の記録を除く。
+/// `Some` の `create_external_texture` は作成時の記録で平面を照らし、`destroy_external_texture` は作った項目を除く。
 /// `Some` の `create_sampler` は記述子を `check_sampler_descriptor` に通し、通れば `Ok(SamplerHandle)` を返す。handle の device の識別子は `generation()` と等しい。
 ///
 /// `bindings()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
@@ -2965,7 +3068,7 @@ impl DeviceProvider for StubDeviceProvider {
 mod tests {
     use super::*;
     use crate::capability::{API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE};
-    use crate::texture::{TextureDimension, TextureExtent, TextureUsage};
+    use crate::texture::{ExternalTextureFormat, TextureDimension, TextureExtent, TextureUsage};
     use crate::texture_format::TextureFormat;
 
     fn request() -> DeviceRequest {
@@ -3435,6 +3538,76 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn external_desc() -> ExternalTextureDescriptor<'static> {
+        ExternalTextureDescriptor::new(ExternalTextureFormat::Rgba)
+    }
+
+    // TASK-373: 番号は 1 からで、ほかの番号とは別の源。尽きたら失敗する。
+    #[test]
+    fn external_numbering_is_separate_and_reports_exhaustion() {
+        let textures = StubTextures::new(BackendKind::Vulkan, 5);
+        let h = textures.create_texture(&texture_desc()).expect("texture");
+        let view = textures
+            .create_view(&h, &TextureViewDescriptor::new())
+            .expect("view");
+        let desc = external_desc();
+        let first = textures
+            .create_external_texture(&desc, &[&view])
+            .expect("external");
+        assert_eq!(first.__backend_id(), 1);
+        textures
+            .next_external
+            .store(u64::MAX - 1, Ordering::Relaxed);
+        textures
+            .create_external_texture(&desc, &[&view])
+            .expect("external");
+        assert!(matches!(
+            textures.create_external_texture(&desc, &[&view]),
+            Err(ContractError::BackendFailure {
+                op: "create_external_texture",
+                ..
+            })
+        ));
+    }
+
+    // TASK-373: view の破棄では残り、元のテクスチャの破棄で消える。
+    #[test]
+    fn external_entry_is_removed_with_source_texture_not_with_view() {
+        let textures = StubTextures::new(BackendKind::Vulkan, 5);
+        let h = textures.create_texture(&texture_desc()).expect("texture");
+        let view = textures
+            .create_view(&h, &TextureViewDescriptor::new())
+            .expect("view");
+        textures
+            .create_external_texture(&external_desc(), &[&view])
+            .expect("external");
+        textures.destroy_view(view);
+        assert!(lock(&textures.views).is_empty());
+        assert_eq!(lock(&textures.externals).len(), 1);
+        textures.destroy_texture(h);
+        assert!(lock(&textures.externals).is_empty());
+    }
+
+    // TASK-373: 別の device を名乗る値の破棄は何もしない。
+    #[test]
+    fn destroy_external_of_other_device_keeps_own_entry() {
+        let textures = StubTextures::new(BackendKind::Vulkan, 5);
+        let h = textures.create_texture(&texture_desc()).expect("texture");
+        let view = textures
+            .create_view(&h, &TextureViewDescriptor::new())
+            .expect("view");
+        let e = textures
+            .create_external_texture(&external_desc(), &[&view])
+            .expect("external");
+        let id = e.__backend_id();
+        textures.destroy_external_texture(ExternalTexture::__backend_new(&[], 9, id, 9));
+        textures.destroy_external_texture(ExternalTexture::__backend_new(&[], 5, id, 9));
+        textures.destroy_external_texture(ExternalTexture::__backend_new(&[], 9, id, 5));
+        assert_eq!(lock(&textures.externals).len(), 1);
+        textures.destroy_external_texture(e);
+        assert!(lock(&textures.externals).is_empty());
     }
 
     // DEV-154: 通し番号は 1 から増え、device の識別子と世代は generation() と同じ値。

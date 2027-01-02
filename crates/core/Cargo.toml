@@ -477,6 +477,10 @@ name = "texture_create_view"
 required-features = ["test-support"]
 
 [[test]]
+name = "texture_external"
+required-features = ["test-support"]
+
+[[test]]
 name = "stub_device_samplers"
 required-features = ["test-support"]
 

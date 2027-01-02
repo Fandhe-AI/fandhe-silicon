@@ -21,7 +21,8 @@ use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::sampler::SamplerDescriptor;
 use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureExtent, TextureUsage, TextureViewDescriptor,
+    ExternalTextureDescriptor, ExternalTextureFormat, TextureDescriptor, TextureDimension,
+    TextureExtent, TextureUsage, TextureView, TextureViewDescriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use std::sync::mpsc;
@@ -282,7 +283,7 @@ fn unsupported_languages_are_rejected_by_every_pipeline_entry_through_the_public
 }
 
 // ERR-13
-/// compute の `WgslWithOptions` と、描画の `Wgsl` と、提供しない操作（`create_view`・`create_sampler`・空でない `wait` の投入）が、操作の名前つきの `Unsupported` を返し、番号を消費しない。
+/// compute の `WgslWithOptions` と、描画の `Wgsl` と、提供しない操作（`create_view`・`create_external_texture`・`create_sampler`・空でない `wait` の投入）が、操作の名前つきの `Unsupported` を返し、番号を消費しない。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_with_their_names() {
@@ -357,6 +358,13 @@ fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_
             .err();
         assert_eq!(view, unsupported("create_view"));
         errors.extend(view);
+        let plane = TextureView::__backend_new(&texture, 1, 1, 1);
+        let external_desc = ExternalTextureDescriptor::new(ExternalTextureFormat::Rgba);
+        let external = textures
+            .create_external_texture(&external_desc, &[&plane])
+            .err();
+        assert_eq!(external, unsupported("create_external_texture"));
+        errors.extend(external);
         textures.destroy_texture(texture);
 
         let sampler = device
@@ -386,7 +394,7 @@ fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_
         assert_eq!(many, unsupported("submit_many(wait)"));
         errors.extend(many);
 
-        assert_eq!(errors.len(), 5);
+        assert_eq!(errors.len(), 6);
         for error in &errors {
             assert_eq!(error.failure_class(), FailureClass::Capability);
         }
