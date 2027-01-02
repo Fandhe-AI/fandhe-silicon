@@ -1459,16 +1459,18 @@ impl ComputeOps for VulkanDevice {
     /// 作成の時に表へ置いた `slots` の写しから `BindingLayout` を返す（TASK-778）。
     ///
     /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。
-    /// 下位の API は呼ばない。
+    /// ロストは記録済みの状態だけを読み（`lost_generation` と同じ）、投入の状態を取りに行かない。下位の API は呼ばない。
     fn pipeline_binding_layout(
         &self,
         pipeline: &PipelineHandle,
     ) -> Result<BindingLayout, ContractError> {
-        self.check_not_lost()?;
+        super::lost_result(self.lost.is_lost(), self.current_generation())?;
         if pipeline.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        self.lock_pipelines()
+        self.pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .dispatch_info(pipeline.__backend_id())
             .map(|(_, slots, _)| BindingLayout::new(slots))
             .ok_or_else(|| {

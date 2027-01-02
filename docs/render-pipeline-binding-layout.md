@@ -55,7 +55,7 @@ make doctest-error-code-check
 | 包む層の転送 | `crates/core/src/scoped_device/ops.rs`（検証の層は中の device の口をそのまま返す） |
 | Metal・Vulkan・CUDA の返し | `crates/contract/src/backend_metal.rs`・`crates/contract/src/backend_vulkan/compute.rs`・`crates/contract/src/backend_cuda.rs` |
 
-署名は `(&self, &PipelineHandle) -> Result<BindingLayout, ContractError>`。作ったときに渡した配置の写しを返す（並び・重なり・空も同じ）。手元の表を読むだけで、下位の API を呼ばず、GPU を待たない。中身を差し替えても、作ったときの配置を返す。
+署名は `(&self, &PipelineHandle) -> Result<BindingLayout, ContractError>`。作ったときに渡した配置の写しを返す（並び・重なり・空も同じ）。手元の表を読むだけで、下位の API を呼ばず、GPU を待たない。ロストは記録済みの状態だけを読む。中身を差し替えても、作ったときの配置を返す。
 
 | 照らす順 | 返し |
 | -------- | ---- |

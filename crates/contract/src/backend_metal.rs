@@ -33692,6 +33692,24 @@ mod imp {
             wgsl: Option<WgslDispatch>,
             validated: bool,
         ) -> Result<PipelineHandle, ContractError> {
+            self.insert_pipeline(state, function, layout, origin, wgsl, validated, true)
+        }
+
+        /// `register_pipeline_entry` の本体。`caller_layout` が偽（`layout` が呼び手の配置でない）なら、
+        /// その印も表の登録と同じ錠の区間で入れる。偽を渡すのは artifact を読む入口だけ。
+        #[allow(clippy::too_many_arguments)]
+        fn insert_pipeline(
+            &self,
+            state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+            function: &ProtocolObject<dyn MTLFunction>,
+            layout: &BindingLayout,
+            origin: PipelineOrigin,
+            wgsl: Option<WgslDispatch>,
+            validated: bool,
+            caller_layout: bool,
+        ) -> Result<PipelineHandle, ContractError> {
+            #[cfg(not(feature = "artifact-inspection"))]
+            let _ = caller_layout;
             #[cfg(not(feature = "hot-reload"))]
             let _ = validated;
             let entry_name = Self::entry_name_of(function, wgsl.as_ref());
@@ -33715,6 +33733,10 @@ mod imp {
             pipelines.map.insert(id, entry);
             pipelines.entry_names.insert(id, entry_name);
             pipelines.origins.insert(id, origin);
+            #[cfg(feature = "artifact-inspection")]
+            if !caller_layout {
+                pipelines.without_caller_layout.insert(id);
+            }
             Ok(PipelineHandle::__backend_new(id, self.id))
         }
 
@@ -34055,12 +34077,13 @@ mod imp {
         ///
         /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。
         /// 描画のパイプラインは compute の表に無い。呼び手の配置を受けない入口（feature `artifact-inspection`）で
-        /// 作ったものも `InvalidArgument`。Metal の API は呼ばない。
+        /// 作ったものも `InvalidArgument`。ロストは記録済みの状態だけを読み（`lost_generation` と同じ）、
+        /// command buffer の状態と使用量は取りに行かない。Metal の API は呼ばない。
         fn pipeline_binding_layout(
             &self,
             pipeline: &PipelineHandle,
         ) -> Result<BindingLayout, ContractError> {
-            self.check_not_lost()?;
+            super::lost_result(self.lost.is_lost(), self.current_generation())?;
             if pipeline.__backend_device_id() != self.id {
                 return Err(ContractError::DeviceMismatch);
             }
@@ -34477,17 +34500,15 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
-            let handle = self.register_pipeline(state, &function, layout, None, false)?;
-            self.note_without_caller_layout(&handle);
-            Ok(handle)
-        }
-
-        /// `handle` のパイプラインが呼び手の配置を受けていないことを覚える。artifact を読む 3 つの入口が、
-        /// handle を返す前に呼ぶ。
-        fn note_without_caller_layout(&self, handle: &PipelineHandle) {
-            self.lock_pipelines()
-                .without_caller_layout
-                .insert(handle.__backend_id());
+            self.insert_pipeline(
+                state,
+                &function,
+                layout,
+                PipelineOrigin::Caller,
+                None,
+                false,
+                false,
+            )
         }
     }
 
@@ -34614,9 +34635,15 @@ mod imp {
             let function = metallib_function(&library, entry_point)?;
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
-            let handle = self.register_pipeline(state, &function, &layout, None, false)?;
-            self.note_without_caller_layout(&handle);
-            Ok(handle)
+            self.insert_pipeline(
+                state,
+                &function,
+                &layout,
+                PipelineOrigin::Caller,
+                None,
+                false,
+                false,
+            )
         }
     }
 
