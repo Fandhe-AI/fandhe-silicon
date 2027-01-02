@@ -8445,6 +8445,22 @@ mod tests {
         }
     }
 
+    /// 外部テクスチャの作成を断る間、その鍵の問合せは、どの捕捉の値でも使える段階を返さない（TASK-373）。
+    /// 作成の返しと問合せの答えの突き合わせは、device の要る `tests/backend_vulkan_texture.rs` が持つ。
+    #[test]
+    fn the_external_texture_feature_is_not_usable_for_any_capture() {
+        for (i, s) in snapshots().into_iter().enumerate() {
+            let q = vulkan_capability_of(
+                s.as_ref(),
+                fandhe_silicon_core::feature_key::FEATURE_EXTERNAL_TEXTURE,
+            );
+            assert!(
+                matches!(q.level, CapabilityLevel::S0 | CapabilityLevel::Unsupported),
+                "snapshots()[{i}] {q:?}"
+            );
+        }
+    }
+
     /// 表に行の無い鍵は、どの捕捉の値でも core の `UNLISTED_FEATURE_QUERY` と等しい値を返す。
     #[test]
     fn keys_without_a_row_are_unlisted() {
