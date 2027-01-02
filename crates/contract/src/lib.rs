@@ -104,6 +104,14 @@ pub mod build_backends;
 #[cfg(feature = "contract-core")]
 pub mod instance;
 
+// 表示先の作成元を取り出す trait・作成元・表示先の型（TASK-654 のポインタ）。
+#[cfg(feature = "graphics")]
+pub mod surface;
+
+// 表示先の作成元が受ける生の値と、借りたハンドルの型（TASK-654 のポインタ）。
+#[cfg(feature = "graphics")]
+pub mod surface_handles;
+
 // 背後実装のモジュール。
 // Metal は feature のみでゲートする（spec BUILD-22）。
 #[cfg(feature = "backend-metal")]
