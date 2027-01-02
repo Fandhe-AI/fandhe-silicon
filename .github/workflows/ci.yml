@@ -550,6 +550,10 @@ jobs:
         # 上の層（crates/upper）と測定の workspace に 4 つの検査を当てる。ソースは変更せず、ネットワークも使わない
         run: make upper-layer-check
 
+      - name: make publish-config-check
+        # 公開しない crate の設定と、公開する crate の依存の向き・名前を照らす。公開はせず、crates.io の索引を読むだけ
+        run: make publish-config-check
+
       - name: make upper-source-check
         # 上の層のソースを字句で走査する。ソースは変更せず、cargo もネットワークも使わない
         run: make upper-source-check
