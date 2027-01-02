@@ -569,6 +569,7 @@ mod tests {
         Condition(String),
         OutsideAccess(String),
         Subscript(String, String),
+        BarePointer(String, String),
     }
 
     /// `text` の先頭の `{` に対応する `}` の位置。
@@ -615,7 +616,24 @@ mod tests {
         }
     }
 
-    /// 字句と、入口ごとの要素数の条件と配列ごとの添字の形を照らす。
+    /// 引数の後の本文で、添字を付けずに使っているポインタの引数の名前。間接参照とポインタ演算を見つける。
+    fn bare_pointers(body: &str) -> Vec<&str> {
+        let (params, statements) = body.split_once(") {").expect("the entry has a body");
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        params
+            .split(',')
+            .filter(|param| param.contains('*'))
+            .filter_map(|param| param.split_whitespace().last())
+            .filter(|name| {
+                statements.match_indices(name).any(|(at, _)| {
+                    let rest = &statements[at + name.len()..];
+                    !statements[..at].ends_with(word) && !rest.starts_with(|c| word(c) || c == '[')
+                })
+            })
+            .collect()
+    }
+
+    /// 字句と、入口ごとの要素数の条件、ポインタの引数の使い方、配列ごとの添字の形を照らす。
     fn source_problems(source: &str) -> Vec<SourceProblem> {
         const CONDITION: &str = "if (i < p.n) {";
         let mut problems: Vec<SourceProblem> = ["#include", "float2", "cuComplex", "fma"]
@@ -636,6 +654,12 @@ mod tests {
             let name = name.to_string();
             if !body.contains("unsigned long long i = fandhe_complex_index(p);\n") {
                 problems.push(SourceProblem::EntryIndex(name.clone()));
+            }
+            for pointer in bare_pointers(body) {
+                problems.push(SourceProblem::BarePointer(
+                    name.clone(),
+                    pointer.to_string(),
+                ));
             }
             let parts: Vec<&str> = body.split(CONDITION).collect();
             let [before, _] = parts[..] else {
@@ -719,6 +743,17 @@ mod tests {
                 "out[i] = a[2 * i];",
                 "out[i] = a[i];",
                 SourceProblem::Subscript(first(), "a[i]".to_string()),
+            ),
+            // 添字を使わない読み書き。
+            (
+                "out[i] = a[2 * i];\n  }",
+                "out[i] = a[2 * i];\n  }\n  *out = 0u;",
+                SourceProblem::BarePointer(first(), "out".to_string()),
+            ),
+            (
+                "out[i] = a[2 * i];",
+                "out[i] = *(a + 2 * i);",
+                SourceProblem::BarePointer(first(), "a".to_string()),
             ),
         ] {
             assert_eq!(source_problems(&altered(source, from, to)), [expected]);

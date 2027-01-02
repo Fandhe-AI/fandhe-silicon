@@ -113,10 +113,10 @@ f16 の 2 つの変換の関数は、接頭辞を除いて `native_kernels.cu` �
 | 項目 | 事実 | 試験 |
 | ---- | ---- | ---- |
 | 入口の表とソース | 12 演算 × f32・f16 の入口名は 24 個で互いに違い、ソースの入口の宣言と 1 対 1。`Read`・`Write` と bf16・f64 は入口が無い | `entry_table_and_source_are_one_to_one` |
-| ソースの字句と範囲 | `#include`・`float2`・`cuComplex`・`fma` が無い。1 block の thread 数と添字の式が口の値と合う。どの入口も、`[` は 1 つだけの `if (i < p.n)` の中にあり、添字は要素ごとの成分が 1 つの配列が `i`、複素数の配列が `2 * i`・`2 * i + 1` | `kernel_source_keeps_every_access_inside_the_element_count` |
+| ソースの字句と範囲 | `#include`・`float2`・`cuComplex`・`fma` が無い。1 block の thread 数と添字の式が口の値と合う。どの入口も、ポインタの引数は名前の直後が `[` の形でだけ使い、`[` は 1 つだけの `if (i < p.n)` の中にあり、添字は要素ごとの成分が 1 つの配列が `i`、複素数の配列が `2 * i`・`2 * i + 1` | `kernel_source_keeps_every_access_inside_the_element_count` |
 | 起動の分け方 | block の上限と要素数の境で、起動は 0 から隙間と重なりなく続き、block 数は 1 以上上限以下で、合計は要素数を 256 で割って切り上げた値 | `launch_plan_holds_at_the_boundary_sizes` |
 | 断る順と鍵 | ロスト、`Unsupported`、引数、段階の不足の順。鍵は演算の区分と精度の組。引数を 1 か所変えると `InvalidArgument` | `admit_complex_refuses_in_order`・`admit_complex_asks_the_key_of_the_class_and_precision`・`admit_complex_checks_the_operands_it_is_given` |
-| 能力の値 | f16 の鍵は、`SHADER_F16` が `S2` 以上なら `S2`、ほかはその値のまま。ビルドの可否・f32 の値・f16 の値は、それぞれ対応する鍵の答えだけを変える | `complex_query_follows_every_shader_f16_level`・`each_complex_query_input_changes_only_its_own_keys` |
+| 能力の値 | 走らせられるビルドでは、f16 の鍵は `SHADER_F16` が `S2` 以上なら `S2`、ほかはその値のまま。ビルドの可否・f32 の値・f16 の値は、それぞれ対応する鍵の答えだけを変える | `complex_query_follows_every_shader_f16_level`・`each_complex_query_input_changes_only_its_own_keys` |
 
 ## 確かめ方
 
