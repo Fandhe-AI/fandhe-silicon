@@ -31,7 +31,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 値 |
 | ---- | -- |
 | ファイル | `crates/contract/tests/backend_vulkan_submission_state.rs` |
-| ファイル先頭の `#![cfg]` | 非 wasm32 かつ `backend-vulkan`・`fault-injection`・`native-blocking-wait` |
+| ファイル先頭の `#![cfg]` | 非 wasm32 かつ `backend-vulkan`・`fault-injection`・`native-blocking-wait`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） |
 | `#[ignore]` | `requires a Vulkan device` |
 
 ## 門を開けた後の Complete と回収（2/6）
