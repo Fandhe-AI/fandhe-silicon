@@ -368,7 +368,7 @@ mod device {
     }
 
     // ART-80
-    /// 加算と Relu を 2 組ずつの切れに分けても（1961 要素で 16 切れ）、3 段が CPU の参照と一致する。
+    /// 加算と Relu を 2 組ずつの切れに分けても（1517 要素で 12 切れ）、3 段が CPU の参照と一致する。
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn vulkan_gemm_add_relu_in_parts_matches_reference() {
