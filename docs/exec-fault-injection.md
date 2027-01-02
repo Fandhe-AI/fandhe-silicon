@@ -93,7 +93,7 @@ cargo test -p fandhe-silicon-exec --features fault-injection --lib
 
 | 試験 | 入力 | 期待 |
 | ---- | ---- | ---- |
-| `entry::injected_tests::injected_fallback_route_is_reported` | `SubgroupSumF32`・`GpuEmulated` を許す・`GpuEmulated` に `FlushToZero` | 経路 `GpuEmulated`・`{ FlushToZero, Injected, None }`。入口は `Err(Unsupported { op: "subgroup_sum_f32", .. })` で出力の列は呼ぶ前のまま |
+| `entry::injected_tests::injected_fallback_route_is_reported` | `SubgroupSumF32`・`GpuEmulated` を許す・`GpuEmulated` に `FlushToZero` | 経路 `GpuEmulated`・`{ FlushToZero, Injected, None }`。入口は、feature `native-blocking-wait` ありでは本体が口に届き（要求が 1 件）、印が書かれないので `Err(BackendFailure { op: "subgroup_sum_f32", .. })`、無しでは `Err(Unsupported { op: "subgroup_sum_f32", .. })`。どちらも出力の列は呼ぶ前のまま |
 | `entry::injected_tests::injected_unknown_moves_to_next_route` | `AtomicAdd`・両方許す・`GpuEmulated` に `Unknown`・`Cpu` に `Preserve` | 経路 `Cpu`・`{ Preserve, Injected, None }` |
 | `entry::injected_tests::all_injected_unknown_is_unavailable` | `AtomicAdd`・両方許す・どちらも `Unknown` | 経路 `None`・`F32DenormalBehaviorUnknown`。入口が `Ok(Outcome::Unavailable)` で同じ報告 |
 | `entry::injected_tests::uninjected_route_keeps_unsupported_error` | `GpuEmulated` にだけ `Unknown`・`Cpu` は差し込まない | `query_route` が `Err(Unsupported { op: "query_route", .. })` |
