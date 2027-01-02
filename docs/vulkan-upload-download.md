@@ -151,4 +151,26 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
-| 「境界の入力の試験（1/3）」の照らす順（用途、次に範囲） | `upload`・`download_blocking` は `host_access_range` で、用途、コピー・クリアで最後に使った投入が終わっていないこと（`InvalidArgument("buffer is in use by an unfinished submission")`。待たない）、範囲の順に照らす。範囲は今も `access_range` が照らす | `grep -n 'fn host_access_range' crates/contract/src/backend_vulkan.rs` |
+| 「境界の入力の試験（1/3）」の照らす順（用途、次に範囲） | `upload` は `host_access_range` で、用途、コピー・クリアで使った投入が終わっていないこと（`InvalidArgument("buffer is in use by an unfinished submission")`。待たない）、範囲の順に照らす。`download_blocking` は用途と範囲を `access_range` で照らした後、下の節のとおり投入を待つ | `grep -n 'fn host_access_range\|fn read_after_wait' crates/contract/src/backend_vulkan.rs crates/contract/src/backend_vulkan/readback.rs` |
+
+## `download_blocking` の待ち
+
+`crates/contract/src/backend_vulkan/readback.rs` の `read_after_wait`・`HeldRead` と、`backend_vulkan.rs` の `wait_for_uses`・`wait_fence`。
+
+| 場面 | 動き |
+| ---- | ---- |
+| ロスト・ハンドル・確かめていない解決先・用途・範囲の誤り | 待たずにそのエラー |
+| 長さ 0 | 待たずに空 |
+| そのバッファを使った投入が残っている | 全部終わるまで待ってから読む。待つ間はバッファ・投入済み・パイプラインの表の錠を持たない |
+| 呼び出しが戻るまでの、そのバッファを使う投入・`upload` | `InvalidArgument`。ほかの読み戻しと、ほかのバッファの操作は拒まない |
+| 待つ間に `free` した | 内容を渡さず `InvalidArgument` |
+| バッファを最後に使った投入が、呼ぶ前に失敗して終わっていた | 待たずに `DeviceLost` |
+| 待ちの失敗の印の付いた投入で、完了を確かめていない | 待たずに `InvalidArgument("buffer is in use by an unfinished submission")` |
+| 印の付いた投入の完了を確かめた後 | 待たずに `BackendFailure`（`op` は `download_blocking`） |
+| この呼び出しの待ちが `VK_ERROR_DEVICE_LOST` を返した・待つ間に device を失った | 内容を渡さず `DeviceLost` |
+| この呼び出しの待ちが、ほかの失敗を返した | `BackendFailure`。`wait_blocking` と同じく、その投入に印を付ける |
+| 待った後も完了を確かめられない投入が残る | 内容を渡さず `BackendFailure` |
+
+ロストへ移らない呼び出しは、完了の callback と `download_async` の配達を中で呼ばず、次の駆動で呼ぶ。この呼び出しの待ちに期限は無い。`VulkanDevice` は `Sync` でないので、待つ間の拒否の試験は、`read_after_wait` の待ちを差し替えて同じスレッドから操作を呼ぶ。
+
+試験は `backend_vulkan::readback::blocking_read_device_tests` と、`a_failed_wait_inside_a_blocking_read_marks_the_submission`・`a_blocking_read_of_an_unconfirmed_use_gives_no_bytes`（どれも `#[ignore = "requires a Vulkan device"]`。feature `native-blocking-wait` と `fault-injection` が要る）。

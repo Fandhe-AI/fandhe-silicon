@@ -27,7 +27,7 @@ objc2-core-graphics = { version = "=0.3.2", optional = true, default-features = 
 # - ash（Vulkan）: ローダは実行時に動的に読み込む。承認の記録は deps-approved.toml（approval_ref #422）。
 # - libloading（GL）: EGL のライブラリ（Windows 以外）と、`opengl32.dll` などの OS のライブラリ（Windows）を実行時に開く。承認の記録は deps-approved.toml（approval_ref #1903）。
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-cudarc = { version = "=0.19.10", optional = true, default-features = false, features = ["driver", "nvrtc", "fallback-dynamic-loading", "cuda-12060"] }
+cudarc = { version = "=0.19.10", optional = true, default-features = false, features = ["driver", "nvrtc", "cublas", "fallback-dynamic-loading", "cuda-12060"] }
 ash = { version = "=0.38.0", optional = true, default-features = false, features = ["loaded", "std"] }
 libloading = { version = "=0.9.0", optional = true, default-features = false, features = ["std"] }
 
@@ -51,8 +51,8 @@ backend-vulkan = ["contract-core", "sync-request", "dep:ash"]
 # Apple の target で Vulkan の背後実装の module を含める。ほかの target では `backend-vulkan` と同じ（説明は docs/vulkan-apple-build.md）。
 backend-vulkan-portability = ["backend-vulkan"]
 backend-cuda = ["contract-core", "sync-request", "dep:cudarc", "wgsl"]
-# DX12 の compute の背後実装の置き場（中身なし・名前は仮。形は spec TASK-222、
-# モジュールの骨格と依存の閉じ込めは TASK-234。参照: BUILD-17・D-26・D-32）。
+# DX12 の compute の背後実装。Windows の target でだけ、公開の項目を持たないモジュール `backend_dx12_compute` を有効にする
+# （形は spec TASK-222、モジュールの骨格と依存の閉じ込めは TASK-234。参照: BUILD-17・D-26・D-32）。
 backend-dx12-compute = ["contract-core", "sync-request"]
 # GL（GLES）の背後実装。公開の項目を持たないモジュール `backend_gl` を有効にする（TASK-2583 のポインタ）。
 backend-gl = ["contract-core", "sync-request", "dep:libloading", "wgsl"]

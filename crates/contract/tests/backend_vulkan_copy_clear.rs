@@ -405,10 +405,11 @@ fn freeing_the_source_while_gated_keeps_the_result() {
     });
 }
 
-/// 門で止めた投入が参照する間、元・先への `upload`・`download_blocking` は使用中の `InvalidArgument`。待った後は通る。
+/// 門で止めた投入が参照する間、元・先への `upload` は使用中の `InvalidArgument`。`download_blocking` は投入の完了を待ち、
+/// コピーの後の内容を返す。完了の後は `upload` も通る。
 #[test]
 #[ignore = "requires a Vulkan device"]
-fn in_use_buffers_reject_upload_and_download_until_completion() {
+fn in_use_buffers_reject_upload_and_blocking_reads_wait_for_completion() {
     within(|| {
         let device = new_device();
         let d = device.as_ref();
@@ -427,10 +428,13 @@ fn in_use_buffers_reject_upload_and_download_until_completion() {
         };
         let in_use = invalid("buffer is in use by an unfinished submission");
         assert_eq!(memory.upload(&src, 0, &[0x77; 4]), Err(in_use.clone()));
-        assert_eq!(memory.upload(&dst, 0, &[0x77; 4]), Err(in_use.clone()));
-        assert_eq!(memory.download_blocking(&src, 0, 4), Err(in_use.clone()));
-        assert_eq!(memory.download_blocking(&dst, 0, 4), Err(in_use));
-        assert_eq!(hooks(d).open_gate(), Ok(()));
+        assert_eq!(memory.upload(&dst, 0, &[0x77; 4]), Err(in_use));
+        // 門は開けない（期限で開く）。読みは投入の完了を待つので、コピーの後の内容が返る。
+        assert_eq!(read(d, &dst), ramp());
+        assert_eq!(
+            memory.download_blocking(&src, 0, 4),
+            Ok(ramp()[..4].to_vec())
+        );
         wait(d, token);
         assert_eq!(read(d, &dst), ramp());
         assert_eq!(memory.upload(&src, 0, &[0x77; 4]), Ok(()));

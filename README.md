@@ -49,7 +49,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `backend-metal`・`backend-vulkan`・`backend-cuda` | | 各 GPU の背後実装。いずれも `contract-core` を有効にする（`--no-default-features` でも共通契約の入口は含まれる）。`backend-vulkan`・`backend-cuda` は `wasm32` では有効にならない。Apple の target では、`backend-vulkan` だけでは Vulkan の背後実装の module を含めない |
 | `backend-vulkan-portability` | | Apple の target で Vulkan の背後実装の module を含める（既定では無効）。`backend-vulkan` を有効にする。ほかの target では `backend-vulkan` と同じ（[docs/vulkan-apple-build.md](docs/vulkan-apple-build.md)） |
 | `backend-gl` | | GL（GLES）の背後実装。既定では無効。`contract-core` と `wgsl` を有効にする。`wasm32` ではモジュールが無い。公開の項目を持たない。Windows 以外では `enabled_backends` が GL を数え、`BundledInstance::new`・`request_with` が端末の EGL を開く（Apple の target では開かない。[docs/gl-egl-context.md](docs/gl-egl-context.md)） |
-| `backend-dx12-compute` | | DX12 の compute の背後実装の置き場（名前は仮）。現時点で中身はなく、既定では無効。`contract-core` を有効にする |
+| `backend-dx12-compute` | | DX12 の compute の背後実装。既定では無効。`contract-core` と `sync-request` を有効にする。Windows の target でだけ、公開の項目を持たないモジュール `backend_dx12_compute` をコンパイルする |
 | `graphics`・`ext-interop`・`native-blocking-wait` | | 描画・外部 API との相互運用・ブロッキング待機 |
 | `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-metal`・`backend-cuda`・`backend-gl` はこの feature を有効にする |
 | `native-handles` | | Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の行の値を選ぶ（既定では無効・空の feature） |
@@ -175,6 +175,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/surface-types.md` | 表示先の設定の大きさの検査と取得の結果の型（TASK-654）の所在・設定の大きさの検査（1/4）・取得の結果の型（2/4）・境界の入力と対応の試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 2f36d3d）・今の値の補い（base 801a89d） |
 | `docs/surface-mode-types.md` | 表示モードの型と一覧の作り方・解決（TASK-2320）の所在・表示モードの型と関数（1/6）・合成の方式の型と関数（2/6）・色空間の型と関数（3/6）・表示モードと合成の方式の全組の試験（4/6）・色空間の全組の試験（5/6）・公開 API の検査と完了の条件の確かめ（6/6） |
 | `docs/surface-config-types.md` | 表示装置の HDR 情報・提示の時刻・表示先の能力と設定の型（TASK-2321）の所在・HDR 情報の型（1/5）・提示の時刻の型（1/5）・表示先の能力と設定の型（2/5）・照らしの関数（2/5）・公開テスト（3/5）・公開 API の検査と確かめ（4/5） |
+| `docs/surface-handles.md` | 表示先の作成元と表示先の型（TASK-654）の所在・型の関係・誤りの値・落ちる順・対応するテスト・確かめ方 |
 | `docs/contract-memory-types.md` | バッファ・メモリ操作の公開の型（TASK-308）の所在と、本リポの現状の事実・現状の形（2/6）・試験（3/6）・試験（4/6）・試験（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 25d8dc2）・今の値の補い（base 3e32680） |
 | `docs/contract-binding-types.md` | 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型（TASK-419）と作る操作の口（TASK-152）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/binding-array-layout.md` | 束縛の能力の鍵と、配列の配置の型・検査（TASK-2004）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
@@ -246,7 +247,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/debug-labels.md` | 記録先の名前（TASK-1918）の所在と、本リポの現状の事実・操作・包む型の転送・鍵・Metal の動き・ほかの背後実装・捕捉・試験・確かめ方 |
 | `docs/capture-types.md` | 投入の捕捉の操作と値（TASK-1918）の所在と、本リポの現状の事実・操作・型・包む型の転送・鍵・Metal の動き・試験・確かめ方 |
 | `docs/texture-format-types.md` | テクスチャの形式の型（TASK-1312）の所在と、本リポの現状の事実・現状の形（2/6）・CI への組み込み（3/6）・試験（4/6・5/6）・完了の条件の確かめ（6/6）・既存の 2 型からの変換（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 2f36d3d） |
-| `docs/texture-types.md` | テクスチャの値・記述子・handle の型の所在と、本リポの現状の事実・現状の形（1/6・2/6・3/6）・試験（4/6）・CI への組み込み（5/6）・完了の条件の確かめ（6/6）（TASK-371） |
+| `docs/texture-types.md` | テクスチャの値・記述子・handle の型の所在と、本リポの現状の事実・現状の形（1/6・2/6・3/6）・試験（4/6）・CI への組み込み（5/6）・完了の条件の確かめ（6/6）（TASK-371）・理論上の大きさ（TASK-1949） |
 | `docs/texture-descriptor-check.md` | テクスチャの作成の記述子の検査の所在と、本リポの現状の事実・現状の振る舞い（1/6）・形式と次元の組・mip の段数（2/6）・一時的な描画先・マルチサンプル・view_formats（3/6）・操作の時点の用途と view の形式（4/6）・対応するテスト・項目ごとの受理と拒否の入力の試験（5/6）・確かめ方・完了の条件の確かめ（6/6）・作成の能力の検査（7/10）・描画先の鍵・形式の用途・view_formats（8/10）・作成の能力の検査の項目ごとの試験（9/10）・完了の条件の確かめ（10/10）・段の表（TASK-1942） |
 | `docs/transient-attachment-check.md` | 一時的な描画先を描画パスに置くときの検査（TASK-1942）の所在と、照らす順・返し・試験の一覧・確かめの結果（12/12） |
 | `docs/storage-texture-access.md` | storage texture のアクセスの型と束縛の検査の所在・アクセスの型（1/4）・束縛の用途とシェーダーとの照合（2/4）・項目ごとの受理と拒否の入力の試験（3/4）・完了の条件の確かめ（4/4）・アクセスと形式の能力の照らし（5/6）・dispatch の中の範囲の重なりの検査（6/6）（TASK-1944） |
@@ -312,7 +313,8 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/inventory-trace-check.md` | 一覧と項目の対応を確かめる検査（TASK-16）の所在・検査のスクリプト・対応するテスト・確かめ方・追随分の取り込みの手順（TASK-17） |
 | `docs/implementation-scope.md` | 実装に含める範囲の決定の記録の所在と、本リポの現状の事実（TASK-43） |
 | `docs/vulkan-operand-extraction.md` | Vulkan の成果物からオペランドの宣言を取り出す道具の所在と、本リポの現状の事実・置き場と有効になる条件・公開面・取り出す内容と対象・対象外の形と拒否する入力・振る舞いとテストの対応・確かめ方（TASK-98）・binding ごとの不明を返す関数・入口の名前で絞る関数（TASK-513） |
-| `docs/dx12-compute-check.md` | DX12 の compute に関する点検の記録の所在と、本リポの現状（feature・モジュール・公開面）の事実・本リポでの反映の方針（TASK-236） |
+| `docs/dx12-compute-check.md` | DX12 の compute に関する点検の記録の所在と、本リポの現状（feature・モジュール・公開面・数え方・Windows の clippy）の事実・本リポでの反映の方針（TASK-236） |
+| `docs/dx12-compute-dep-check.md` | DX12 の compute の 2 組の依存グラフの検査の組・target・判定の名前・回帰テスト・確かめ方と、完了の条件の確かめ（6/6）（TASK-234） |
 | `docs/ci-job-split.md` | CI の分け方の決定の記録の所在と、本リポの CI の現状（ジョブ・runner・呼ぶ make）の事実・今の値の補い（base d082bc1）・今の値の補い（base 55fd9c1）・今の値の補い（base 5fa953d）（TASK-18）・今の値の補い（base 3c5c6d1）・今の値の補い（base 7cb3d6e） |
 | `docs/ci-device-free-jobs.md` | 機材の要らないジョブの枠の所在と、本リポの現状の事実・枠の対象・分類（どのジョブに足すか）・実行場所・失敗したときの扱い・`ci-frame-check`・規則とテストの対応・検査を足すときの手順・確かめ方（TASK-112） |
 | `docs/ci-device-free-jobs-make-targets.md` | `ci.yml` が呼ぶ検査と make ターゲットの対応 |
@@ -724,9 +726,9 @@ direnv allow  # direnv を使う場合のみ。.envrc の読み込みを許可�
 | `make check` | `scripts/check.sh` | editorconfig-checker + shellcheck（ソースは変更しない） |
 | `make verify` | `scripts/verify.sh` | `cargo fmt --check` + `cargo clippy`（`-D warnings`）+ `cargo test`（ソースは変更しない）。`cargo test` の 1 回だけ試験の枠の記録を新しい一時ディレクトリへ書かせ、試験の後に集計の表（機材の組み合わせ × ラベルの件数）を標準出力に出して一時ディレクトリを消す。呼び出し側の環境に `FANDHE_SILICON_TEST_RECORD_DIR` が既にあるときは上書きせず、集計も片づけもしない |
 | `make darwin-clippy` | `scripts/darwin-clippy.sh` | macOS 向け（`aarch64-apple-darwin`）の clippy（`-D warnings`）を Linux でも流す型検査（workspace の `--all-features`、契約の crate の `backend-metal` だけの組、契約の crate の `backend-vulkan` を含む 3 組の計 5 回）。`rustup target add aarch64-apple-darwin` が要る（未導入は失敗）。ソースは変更しない。CI の `verify` ジョブも実行する |
-| `make gl-target-check` | `scripts/gl-target-check.sh` | GL の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに出す。`x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の target（`rustup target add`）が要る（未導入は失敗）。型検査だけでリンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
+| `make gl-target-check` | `scripts/gl-target-check.sh` | GL と DX12 の compute の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに出す。`x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の target（`rustup target add`）が要る（未導入は失敗）。型検査だけでリンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
 | `make test-gl-target-check` | `scripts/test-gl-target-check.sh` | `gl-target-check` 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・陽性対照）。`x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の target が要る（未導入は失敗）。依存が取得済みならネットワーク不要。リポジトリのファイルは変更しない。CI の `verify` ジョブも実行する |
-| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | Windows 向け（`x86_64-pc-windows-msvc`）の clippy（`-D warnings`）を、契約の crate の `backend-gl` だけの組と共通の crate の `ext-interop` だけの組で Linux でも流す型検査。`rustup target add x86_64-pc-windows-msvc` が要る（未導入は失敗）。リンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
+| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | Windows 向け（`x86_64-pc-windows-msvc`）の clippy（`-D warnings`）を、契約の crate の `backend-gl` だけの組、共通の crate の `ext-interop` だけの組、契約の crate の `backend-dx12-compute` を含む組の 3 組で Linux でも流す型検査。`rustup target add x86_64-pc-windows-msvc` が要る（未導入は失敗）。リンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
 | `make test-gl-windows-clippy` | `scripts/test-gl-windows-clippy.sh` | `gl-windows-clippy` 自体の回帰テスト（偽の cargo・rustup と、一時 workspace の実物の cargo・陽性対照）。`x86_64-pc-windows-msvc` の target が要る（未導入は失敗）。ネットワーク不要。リポジトリのファイルは変更しない。CI の `verify` ジョブも実行する |
 | `make build-profiles` | `scripts/build-profiles.sh` | contract crate の feature の組ごとに build / clippy / test、exec・upper の feature なしと `native-blocking-wait` 付きの clippy / test（exec は `fault-injection` 付きも）、wasm32 は check（contract・exec・upper。exec は `fault-injection` 付きも）と `crates/wasm-abi` の 2 版の release ビルド、core crate は feature なしで clippy / test（target は `rust-toolchain.toml` で導入。未導入なら失敗） |
 | `make build-profiles-shard-1`・`make build-profiles-shard-2` | `scripts/build-profiles.sh --shard <n>` | `build-profiles` の分担。2 つを合わせると全部になる（CI の `build-profiles-1`・`build-profiles-2` ジョブと、macOS の `test-hooks-macos`〔分担 1〕・`verify-macos`〔分担 2〕ジョブが実行する） |

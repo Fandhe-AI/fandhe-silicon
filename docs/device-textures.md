@@ -243,3 +243,12 @@ make wasm-verify
 | ------ | --------------- | -------------- |
 | 「今の値の補い（base 6b35dd9）」の `ci.yml` の行（`make verify` が 177・505、`make wasm-verify` が 276・466） | `make verify` は 177・520、`make wasm-verify` は 282・481 | `grep -nE 'run: make (verify\|wasm-verify)$' .github/workflows/ci.yml` |
 | 「現状の形（1/4）」の後の「今の値の補い:」の `TextureOps` のメソッドの 3 つ（`create_texture`・`destroy_texture`・`destroy_view`）と、続く「今の値の補い（base 1890c9a）」の 4 つ | 2 つの文は時点が違うだけで、今の値は 4 つ（`create_texture`・`destroy_texture`・`destroy_view`・`create_sampler`。どれも既定の本体は無い） | `grep -n '^    fn ' crates/core/src/texture/ops.rs` |
+
+## 今の値の補い（TASK-373）
+
+記録時点の表と既存の節は書き換えない。試験用の device のサンプラーは次のとおり。
+
+- `create_sampler` は記述子を `check_sampler_descriptor` に要る段階 `S1` で通す（[sampler-descriptor-check.md](sampler-descriptor-check.md)）。「現状の形」の「記述子を検査せず」の記述と表の `Ok` は、この形に置き換わり、`Ok` は検査を通る記述子の値。
+- 通らなければ、そのエラーを返し、識別子を進めない。
+- 能力の問合せは `SAMPLER_SEPARATE_MIN_MAG_FILTER` に段階 `S2`・理由なし・根拠なしを返す。
+- 確かめる試験は `crates/core/tests/stub_device_samplers.rs` と `stub_device.rs` の単体試験。

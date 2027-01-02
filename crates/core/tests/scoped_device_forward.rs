@@ -24,7 +24,7 @@ use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::scoped_device::{__backend_scoped, __backend_unscoped};
 
 use scoped_device::{
-    CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, complex_codes, failable, others,
+    CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, TRACE_STATUS, complex_codes, failable, others,
     port_failable, port_others, timed,
 };
 
@@ -282,11 +282,13 @@ fn values_are_returned_unchanged() {
     assert_eq!(device.diagnostics().adapter_name, "counted-adapter");
     assert_eq!(device.internal_counters(), scoped_device::counters());
     assert_eq!(device.allocator_report(), scoped_device::report());
+    assert_eq!(device.trace_status(), TRACE_STATUS);
     let reads = |name| gets.borrow().iter().filter(|n| **n == name).count();
     assert_eq!(
         (reads("internal_counters"), reads("allocator_report")),
         (1, 1)
     );
+    assert_eq!(reads("trace_status"), 1);
     assert!(gets.borrow().contains(&"backend"));
     assert_eq!(
         device.registry_entry_id(),

@@ -93,7 +93,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 解決の件ごとに、全体のメモリバリア（`ALL_COMMANDS` → `TRANSFER`）と `vkCmdCopyQueryPoolResults` を積む。間隔は 8、旗は `TYPE_64` だけで、`WAIT`・`PARTIAL`・`WITH_AVAILABILITY` は付けない
 - 書かれていない添字の値は決まらず、待たず、解決先のほかの範囲を変えない
 - 解決だけの投入でも、組を使う投入として先頭のバリアと初めて使う組の全範囲のリセットを積み、その投入の通し番号を使った投入の組に足す
-- 解決先のバッファは、コピー・クリアと同じく、投入が終わるまで `free` の手放しを遅らせ、`upload`・`download_blocking` を拒む
+- 解決先のバッファは、コピー・クリアと同じく、投入が終わるまで `free` の手放しを遅らせ、`upload` を拒む。`download_blocking` は、確かめていない解決先の照らし（次の節）で拒む
 
 ## 確かめていない解決先の拒否
 

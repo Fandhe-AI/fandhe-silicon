@@ -179,8 +179,16 @@ mod buffer_map_device_tests;
 mod buffer_map_ops;
 mod buffer_memory;
 mod complex_ops;
+// 複素数の演算を CUDA の device で照らす試験（TASK-2803 のポインタ）。
+#[cfg(all(test, feature = "test-support"))]
+mod complex_ops_device_tests;
 mod compute_extension;
 mod host_memory;
+mod library_call;
+// cuBLAS のライブラリが要る試験（TASK-2882 のポインタ）。
+#[cfg(test)]
+mod library_call_device_tests;
+mod library_status;
 mod managed_memory;
 mod nvrtc_diagnostics;
 // 共有メモリの上限の宣言を確かめる device の要る試験（TASK-2066 のポインタ）。

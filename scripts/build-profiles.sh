@@ -83,6 +83,7 @@ NATIVE_SETS=(
   "backend-vulkan,hot-reload"                                                      # spec TASK-1773（Vulkan の組に hot-reload を足した組）
   "backend-cuda,hot-reload"                                                        # spec TASK-1774（CUDA の組に hot-reload を足した組）
   "backend-vulkan-portability"                                                     # spec TASK-1514
+  "contract-core,cpu-isa,cpu-ops,backend-dx12-compute"  # spec TASK-234
 )
 
 # wasm32 の組
@@ -94,6 +95,7 @@ WASM_SETS=(
   "contract-core,cpu-isa,cpu-ops,backend-gl"      # spec TASK-2583
   "contract-core,cpu-isa,cpu-ops,api-validation"  # spec TASK-1563
   "contract-core,cpu-isa,cpu-ops,backend-vulkan-portability"  # spec TASK-1514
+  "contract-core,cpu-isa,cpu-ops,backend-dx12-compute"  # spec TASK-234
 )
 
 # 分担の指定が無ければ常に真。指定があれば、その分担の節だけ真。

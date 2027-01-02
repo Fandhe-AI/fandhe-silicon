@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use fandhe_silicon_core::capability::{
-    CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
 };
 use fandhe_silicon_core::complex::{
     COMPLEX_CAPABILITY_KEYS, ComplexBuffer, ComplexClass, ComplexOp, ComplexOps, ComplexPrecision,
@@ -142,6 +142,30 @@ pub(super) fn complex_query(
     Some(answer)
 }
 
+/// `record_complex` の、記録先に触る前の照らし。ロスト、提供しない組、引数、段階の不足の順。
+fn admit_complex<C: Capabilities + ?Sized>(
+    lost: Result<(), ContractError>,
+    caps: &C,
+    op: ComplexOp,
+    precision: ComplexPrecision,
+    elements: u64,
+    inputs: &[ComplexBuffer<'_>],
+    output: ComplexBuffer<'_>,
+) -> Result<(), ContractError> {
+    lost?;
+    admit_entry(
+        None,
+        caps,
+        BACKEND,
+        &OperationEntry {
+            op: "record_complex",
+            feature: complex_feature(op.class(), precision),
+            required: CapabilityLevel::S2,
+        },
+        || validate_complex_operands(op, precision, elements, inputs, output).map(|()| Vec::new()),
+    )
+}
+
 impl CudaDevice {
     /// (演算, 精度) のパイプラインを返す。無ければ積和をまとめない指定で作って device の表に置く。
     ///
@@ -231,20 +255,14 @@ impl ComplexOps for CudaDevice {
         output: ComplexBuffer<'_>,
     ) -> Result<(), ContractError> {
         let _deliver = self.lost_delivery();
-        self.check_not_lost()?;
-        admit_entry(
-            None,
+        admit_complex(
+            self.check_not_lost(),
             self,
-            BACKEND,
-            &OperationEntry {
-                op: "record_complex",
-                feature: complex_feature(op.class(), precision),
-                required: CapabilityLevel::S2,
-            },
-            || {
-                validate_complex_operands(op, precision, elements, inputs, output)
-                    .map(|()| Vec::new())
-            },
+            op,
+            precision,
+            elements,
+            inputs,
+            output,
         )?;
         self.ensure_encoder_open(encoder)?;
         let plan = launch_plan(elements, self.limits.max_dispatch_dims[0])?;
@@ -288,6 +306,8 @@ mod tests {
         runtime_decided,
     };
     use super::*;
+    use fandhe_silicon_core::capability::LimitsTable;
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 
     fn clear(buffer_id: u64) -> TransferRecord {
         TransferRecord::Clear {
@@ -424,5 +444,648 @@ mod tests {
             conversions(COMPLEX_KERNELS_CU, "fandhe_complex_"),
             conversions(&native, "fandhe_complex_")
         );
+    }
+
+    const OPS: [ComplexOp; 12] = [
+        ComplexOp::Real,
+        ComplexOp::Imag,
+        ComplexOp::FromParts,
+        ComplexOp::Eq,
+        ComplexOp::Ne,
+        ComplexOp::Add,
+        ComplexOp::Sub,
+        ComplexOp::Mul,
+        ComplexOp::Div,
+        ComplexOp::Neg,
+        ComplexOp::Conj,
+        ComplexOp::Abs,
+    ];
+    const PRECISIONS: [ComplexPrecision; 4] = [
+        ComplexPrecision::F16,
+        ComplexPrecision::Bf16,
+        ComplexPrecision::F32,
+        ComplexPrecision::F64,
+    ];
+    /// 入口の宣言の、名前の直前まで。
+    const ENTRY_HEAD: &str = "extern \"C\" __global__ void ";
+
+    /// `from` の最初の 1 か所を置き換える。置き換わらなければ失敗する。
+    fn altered(source: &str, from: &str, to: &str) -> String {
+        let changed = source.replacen(from, to, 1);
+        assert_ne!(changed, source, "{from}");
+        changed
+    }
+
+    /// ソースの入口の名前と本文（宣言から次の宣言の前まで）。重複も残す。
+    fn entries(source: &str) -> Vec<(&str, &str)> {
+        source
+            .split(ENTRY_HEAD)
+            .skip(1)
+            .map(|chunk| {
+                chunk
+                    .split_once('(')
+                    .expect("the entry has a parameter list")
+            })
+            .collect()
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum EntryProblem {
+        Missing(String),
+        Extra(String),
+        Duplicated(String),
+    }
+
+    fn table_names() -> Vec<&'static str> {
+        OPS.iter()
+            .flat_map(|&op| {
+                [ComplexPrecision::F32, ComplexPrecision::F16]
+                    .map(|p| kernel_entry(op, p).expect("the pair has an entry"))
+            })
+            .collect()
+    }
+
+    fn entry_table_problems(source: &str) -> Vec<EntryProblem> {
+        let table = table_names();
+        let declared: Vec<&str> = entries(source).iter().map(|(name, _)| *name).collect();
+        let mut problems = Vec::new();
+        for name in &table {
+            if !declared.contains(name) {
+                problems.push(EntryProblem::Missing((*name).to_string()));
+            }
+        }
+        for (at, name) in declared.iter().enumerate() {
+            if declared[..at].contains(name) {
+                problems.push(EntryProblem::Duplicated((*name).to_string()));
+            } else if !table.contains(name) {
+                problems.push(EntryProblem::Extra((*name).to_string()));
+            }
+        }
+        problems
+    }
+
+    #[test]
+    fn entry_table_and_source_are_one_to_one() {
+        let mut names = table_names();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 24);
+        for p in PRECISIONS {
+            assert_eq!(kernel_entry(ComplexOp::Read, p), None);
+            assert_eq!(kernel_entry(ComplexOp::Write, p), None);
+        }
+        for op in OPS {
+            assert_eq!(kernel_entry(op, ComplexPrecision::Bf16), None);
+            assert_eq!(kernel_entry(op, ComplexPrecision::F64), None);
+        }
+        let source = COMPLEX_KERNELS_CU;
+        assert_eq!(entry_table_problems(source), []);
+        assert_eq!(entries(source).len(), 24);
+
+        let name = "fandhe_complex_add_f32";
+        let renamed = altered(source, "fandhe_complex_add_f32(", "fandhe_complex_sum_f32(");
+        assert_eq!(
+            entry_table_problems(&renamed),
+            [
+                EntryProblem::Missing(name.to_string()),
+                EntryProblem::Extra("fandhe_complex_sum_f32".to_string()),
+            ]
+        );
+        for (added, expected) in [
+            (name, EntryProblem::Duplicated(name.to_string())),
+            ("other", EntryProblem::Extra("other".to_string())),
+        ] {
+            let more = format!("{source}\n{ENTRY_HEAD}{added}(Params p) {{}}\n");
+            assert_eq!(entry_table_problems(&more), [expected]);
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum SourceProblem {
+        Forbidden(&'static str),
+        BlockSize,
+        IndexExpression,
+        EntryIndex(String),
+        Condition(String),
+        OutsideAccess(String),
+        Subscript(String, String),
+        BarePointer(String, String),
+    }
+
+    /// `text` の先頭の `{` に対応する `}` の位置。
+    fn closing_brace(text: &str) -> usize {
+        let mut depth = 0usize;
+        for (at, c) in text.char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return at;
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("the braces are balanced");
+    }
+
+    /// 入口 `entry` の配列 `array` に許す添字。要素ごとの成分が 1 つの配列は `i`、複素数の配列は実部と虚部。
+    /// 表に無い組はどの添字も許さない。
+    fn allowed_subscripts(entry: &str, array: &str) -> &'static [&'static str] {
+        use ComplexOp as Op;
+        const SINGLE: &[&str] = &["i"];
+        const PAIR: &[&str] = &["2 * i", "2 * i + 1"];
+        let op = OPS.into_iter().find(|&op| {
+            [ComplexPrecision::F32, ComplexPrecision::F16]
+                .into_iter()
+                .any(|p| kernel_entry(op, p) == Some(entry))
+        });
+        let Some(op) = op else {
+            return &[];
+        };
+        match (op, array) {
+            (Op::Real | Op::Imag | Op::Abs | Op::Eq | Op::Ne, "out") => SINGLE,
+            (Op::FromParts, "re" | "im") => SINGLE,
+            (Op::FromParts, "out") => PAIR,
+            (Op::Real | Op::Imag | Op::Abs | Op::Neg | Op::Conj, "a") => PAIR,
+            (Op::Neg | Op::Conj, "out") => PAIR,
+            (Op::Eq | Op::Ne, "a" | "b") => PAIR,
+            (Op::Add | Op::Sub | Op::Mul | Op::Div, "a" | "b" | "out") => PAIR,
+            _ => &[],
+        }
+    }
+
+    /// 引数の後の本文で、添字を付けずに使っているポインタの引数の名前。間接参照とポインタ演算を見つける。
+    fn bare_pointers(body: &str) -> Vec<&str> {
+        let (params, statements) = body.split_once(") {").expect("the entry has a body");
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        params
+            .split(',')
+            .filter(|param| param.contains('*'))
+            .filter_map(|param| param.split_whitespace().last())
+            .filter(|name| {
+                statements.match_indices(name).any(|(at, _)| {
+                    let rest = &statements[at + name.len()..];
+                    !statements[..at].ends_with(word) && !rest.starts_with(|c| word(c) || c == '[')
+                })
+            })
+            .collect()
+    }
+
+    /// 字句と、入口ごとの要素数の条件、ポインタの引数の使い方、配列ごとの添字の形を照らす。
+    fn source_problems(source: &str) -> Vec<SourceProblem> {
+        const CONDITION: &str = "if (i < p.n) {";
+        let mut problems: Vec<SourceProblem> = ["#include", "float2", "cuComplex", "fma"]
+            .into_iter()
+            .filter(|word| source.contains(word))
+            .map(SourceProblem::Forbidden)
+            .collect();
+        let block = format!("#define FANDHE_COMPLEX_BLOCK {COMPLEX_THREADS_PER_BLOCK}u\n");
+        if !source.contains(&block) {
+            problems.push(SourceProblem::BlockSize);
+        }
+        if !source
+            .contains("return (p.base_group + blockIdx.x) * FANDHE_COMPLEX_BLOCK + threadIdx.x;\n")
+        {
+            problems.push(SourceProblem::IndexExpression);
+        }
+        for (name, body) in entries(source) {
+            let name = name.to_string();
+            if !body.contains("unsigned long long i = fandhe_complex_index(p);\n") {
+                problems.push(SourceProblem::EntryIndex(name.clone()));
+            }
+            for pointer in bare_pointers(body) {
+                problems.push(SourceProblem::BarePointer(
+                    name.clone(),
+                    pointer.to_string(),
+                ));
+            }
+            let parts: Vec<&str> = body.split(CONDITION).collect();
+            let [before, _] = parts[..] else {
+                problems.push(SourceProblem::Condition(name));
+                continue;
+            };
+            let open = before.len() + CONDITION.len() - 1;
+            let close = open + closing_brace(&body[open..]);
+            if before.contains('[') || body[close..].contains('[') {
+                problems.push(SourceProblem::OutsideAccess(name.clone()));
+            }
+            let guarded = &body[open..close];
+            for (at, _) in guarded.match_indices('[') {
+                let head = &guarded[..at];
+                let array = head
+                    .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or(head);
+                let rest = &guarded[at + 1..];
+                let index = rest.split(']').next().unwrap_or(rest);
+                if !allowed_subscripts(&name, array).contains(&index) {
+                    let access = format!("{array}[{index}]");
+                    problems.push(SourceProblem::Subscript(name.clone(), access));
+                }
+            }
+        }
+        problems
+    }
+
+    #[test]
+    fn kernel_source_keeps_every_access_inside_the_element_count() {
+        let source = COMPLEX_KERNELS_CU;
+        assert_eq!(source_problems(source), []);
+        for word in ["#include", "float2", "cuComplex", "fma"] {
+            let more = format!("{source}\n// {word}\n");
+            assert_eq!(source_problems(&more), [SourceProblem::Forbidden(word)]);
+        }
+        // 最初の入口を 1 か所だけ変える。
+        let first = || "fandhe_complex_real_f32".to_string();
+        let condition = "if (i < p.n) {";
+        for (from, to, expected) in [
+            ("BLOCK 256u", "BLOCK 128u", SourceProblem::BlockSize),
+            (
+                "+ threadIdx.x;",
+                "+ threadIdx.y;",
+                SourceProblem::IndexExpression,
+            ),
+            (
+                "i = fandhe_complex_index(p);",
+                "i = threadIdx.x;",
+                SourceProblem::EntryIndex(first()),
+            ),
+            (
+                condition,
+                "if (i <= p.n) {",
+                SourceProblem::Condition(first()),
+            ),
+            (condition, "{", SourceProblem::Condition(first())),
+            (
+                condition,
+                "out[0] = a[0];\n  if (i < p.n) {",
+                SourceProblem::OutsideAccess(first()),
+            ),
+            (
+                "out[i] = a[2 * i];\n  }",
+                "out[i] = a[2 * i];\n  }\n  out[0] = a[0];",
+                SourceProblem::OutsideAccess(first()),
+            ),
+            (
+                "out[i] = a[2 * i];",
+                "out[i] = a[2 * i + 2];",
+                SourceProblem::Subscript(first(), "a[2 * i + 2]".to_string()),
+            ),
+            // 成分 1 つの配列を複素数の添字で、複素数の配列を `i` で読み書きする。
+            (
+                "out[i] = a[2 * i];",
+                "out[2 * i + 1] = a[2 * i];",
+                SourceProblem::Subscript(first(), "out[2 * i + 1]".to_string()),
+            ),
+            (
+                "out[i] = a[2 * i];",
+                "out[i] = a[i];",
+                SourceProblem::Subscript(first(), "a[i]".to_string()),
+            ),
+            // 添字を使わない読み書き。
+            (
+                "out[i] = a[2 * i];\n  }",
+                "out[i] = a[2 * i];\n  }\n  *out = 0u;",
+                SourceProblem::BarePointer(first(), "out".to_string()),
+            ),
+            (
+                "out[i] = a[2 * i];",
+                "out[i] = *(a + 2 * i);",
+                SourceProblem::BarePointer(first(), "a".to_string()),
+            ),
+        ] {
+            assert_eq!(source_problems(&altered(source, from, to)), [expected]);
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum PlanProblem {
+        NotContiguous,
+        BlocksOutOfRange,
+        Total,
+    }
+
+    fn plan_problems(plan: &[Launch], elements: u64, max_blocks: u32) -> Vec<PlanProblem> {
+        let mut problems = Vec::new();
+        let mut next = 0u64;
+        for launch in plan {
+            if launch.base_group != next {
+                problems.push(PlanProblem::NotContiguous);
+            }
+            if launch.blocks == 0 || launch.blocks > max_blocks {
+                problems.push(PlanProblem::BlocksOutOfRange);
+            }
+            next = launch.base_group + u64::from(launch.blocks);
+        }
+        let total: u64 = plan.iter().map(|l| u64::from(l.blocks)).sum();
+        if total != elements.div_ceil(u64::from(COMPLEX_THREADS_PER_BLOCK)) {
+            problems.push(PlanProblem::Total);
+        }
+        problems
+    }
+
+    #[test]
+    fn launch_plan_holds_at_the_boundary_sizes() {
+        let threads = u64::from(COMPLEX_THREADS_PER_BLOCK);
+        for max in [1, 3, 4, 65_535, u32::MAX] {
+            let mut sizes = vec![1, threads - 1, threads, threads + 1];
+            // 上限が大きい組は起動の列が短い小さい要素数だけにする。
+            if max != u32::MAX {
+                let full = threads * u64::from(max);
+                sizes.extend([full - 1, full, full + 1]);
+            }
+            for elements in sizes {
+                let plan = launch_plan(elements, max).unwrap();
+                assert_eq!(plan_problems(&plan, elements, max), [], "{elements} {max}");
+            }
+        }
+
+        let (elements, max) = (threads * 10, 4);
+        let plan = launch_plan(elements, max).unwrap();
+        assert_eq!(plan.len(), 3);
+        let check = |change: &dyn Fn(&mut Vec<Launch>), expected: PlanProblem| {
+            let mut changed = plan.clone();
+            change(&mut changed);
+            assert_ne!(changed, plan);
+            let problems = plan_problems(&changed, elements, max);
+            assert!(problems.contains(&expected), "{changed:?} {problems:?}");
+        };
+        check(
+            &|p| {
+                p.remove(1);
+            },
+            PlanProblem::NotContiguous,
+        );
+        check(&|p| p[1].base_group -= 1, PlanProblem::NotContiguous);
+        check(&|p| p[1].base_group += 1, PlanProblem::NotContiguous);
+        check(&|p| p[2].blocks += 1, PlanProblem::Total);
+        check(&|p| p[2].blocks -= 1, PlanProblem::Total);
+        check(&|p| p[2].blocks = 0, PlanProblem::BlocksOutOfRange);
+        check(&|p| p[0].blocks = max + 1, PlanProblem::BlocksOutOfRange);
+    }
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0, 0, 0],
+        max_texture_size: 0,
+    };
+
+    /// `key` だけ `level`、ほかの鍵は `rest` を返す。
+    struct Keyed {
+        key: FeatureId,
+        level: CapabilityLevel,
+        rest: CapabilityLevel,
+    }
+
+    impl Capabilities for Keyed {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            if feature == self.key {
+                self.level
+            } else {
+                self.rest
+            }
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+    }
+
+    /// compute capability だけを決めた device の能力の規則を返す。
+    struct Rules((i32, i32));
+
+    impl Capabilities for Rules {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            let snapshot = CapabilitySnapshot {
+                compute_capability: self.0,
+                can_map_host_memory: None,
+            };
+            cuda_capability_of(&snapshot, feature).level
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+    }
+
+    const ELEMENTS: u64 = 2;
+
+    fn buffer(id: u64, len: u64) -> BufferHandle {
+        BufferHandle::__backend_new(0, id, 1, len, BufferUsage::STORAGE)
+    }
+
+    fn at(buffer: &BufferHandle, offset: u64) -> ComplexBuffer<'_> {
+        ComplexBuffer { buffer, offset }
+    }
+
+    /// `ELEMENTS` 要素にちょうど足りる入力と出力。
+    fn operands(op: ComplexOp, p: ComplexPrecision) -> (Vec<BufferHandle>, BufferHandle) {
+        let (real, complex) = (p.component_bytes(), p.element_bytes());
+        let (count, input, output) = match op {
+            ComplexOp::Real | ComplexOp::Imag | ComplexOp::Abs => (1, complex, real),
+            ComplexOp::FromParts => (2, real, complex),
+            ComplexOp::Eq | ComplexOp::Ne => (2, complex, 1),
+            ComplexOp::Neg | ComplexOp::Conj => (1, complex, complex),
+            _ => (2, complex, complex),
+        };
+        (
+            (0..count).map(|i| buffer(i, ELEMENTS * input)).collect(),
+            buffer(9, ELEMENTS * output),
+        )
+    }
+
+    /// 正しい引数で照らしを呼ぶ。`elements` だけ差し替えられる。
+    fn admit_valid(
+        lost: Result<(), ContractError>,
+        caps: &dyn Capabilities,
+        op: ComplexOp,
+        p: ComplexPrecision,
+        elements: u64,
+    ) -> Result<(), ContractError> {
+        let (inputs, output) = operands(op, p);
+        let inputs: Vec<_> = inputs.iter().map(|b| at(b, 0)).collect();
+        admit_complex(lost, caps, op, p, elements, &inputs, at(&output, 0))
+    }
+
+    #[test]
+    fn admit_complex_refuses_in_order() {
+        let lost = ContractError::DeviceLost { generation: 7 };
+        let add = ComplexOp::Add;
+        let single = ComplexPrecision::F32;
+        let old = Rules((7, 4));
+        assert_eq!(
+            admit_valid(Err(lost.clone()), &old, add, single, 0),
+            Err(lost)
+        );
+        assert_eq!(
+            admit_valid(Ok(()), &old, add, single, 0),
+            Err(ContractError::Unsupported {
+                op: "record_complex",
+                backend: BACKEND,
+            })
+        );
+        let new = Rules((7, 5));
+        let bf16 = ComplexPrecision::Bf16;
+        assert!(matches!(
+            admit_valid(Ok(()), &new, add, bf16, 0),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(
+            admit_valid(Ok(()), &new, add, bf16, ELEMENTS),
+            Err(ContractError::CapabilityInsufficient {
+                feature: complex_feature(add.class(), bf16),
+                required: CapabilityLevel::S2,
+                actual: CapabilityLevel::S0,
+            })
+        );
+        assert_eq!(admit_valid(Ok(()), &new, add, single, ELEMENTS), Ok(()));
+    }
+
+    #[test]
+    fn admit_complex_asks_the_key_of_the_class_and_precision() {
+        for op in OPS {
+            for p in PRECISIONS {
+                let key = complex_feature(op.class(), p);
+                let only = Keyed {
+                    key,
+                    level: CapabilityLevel::S2,
+                    rest: CapabilityLevel::S0,
+                };
+                assert_eq!(admit_valid(Ok(()), &only, op, p, ELEMENTS), Ok(()));
+                let all_but = Keyed {
+                    key,
+                    level: CapabilityLevel::S0,
+                    rest: CapabilityLevel::S2,
+                };
+                assert_eq!(
+                    admit_valid(Ok(()), &all_but, op, p, ELEMENTS),
+                    Err(ContractError::CapabilityInsufficient {
+                        feature: key,
+                        required: CapabilityLevel::S2,
+                        actual: CapabilityLevel::S0,
+                    }),
+                    "{op:?} {p:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn admit_complex_checks_the_operands_it_is_given() {
+        let all = Keyed {
+            key: complex_feature(ComplexClass::Math, ComplexPrecision::F32),
+            level: CapabilityLevel::S2,
+            rest: CapabilityLevel::S2,
+        };
+        // `a` は 4 バイトずらしても 2 要素が範囲に収まる大きさにする。
+        let (a, b, out) = (buffer(1, 24), buffer(2, 16), buffer(3, 16));
+        let short = buffer(4, 15);
+        let call = |op, n, inputs: &[ComplexBuffer<'_>], output| {
+            let p = ComplexPrecision::F32;
+            admit_complex(Ok(()), &all, op, p, n, inputs, output)
+        };
+        let add = ComplexOp::Add;
+        let good = [at(&a, 0), at(&b, 0)];
+        assert_eq!(call(add, 2, &good, at(&out, 0)), Ok(()));
+        for refused in [
+            call(add, 0, &good, at(&out, 0)),
+            call(add, 2, &[at(&a, 4), at(&b, 0)], at(&out, 0)),
+            call(add, 2, &[at(&short, 0), at(&b, 0)], at(&out, 0)),
+            call(add, 2, &good, at(&a, 0)),
+            call(add, 2, &good[..1], at(&out, 0)),
+            call(ComplexOp::Read, 2, &good, at(&out, 0)),
+        ] {
+            assert!(
+                matches!(refused, Err(ContractError::InvalidArgument(_))),
+                "{refused:?}"
+            );
+        }
+    }
+
+    fn level_query(level: CapabilityLevel) -> CapabilityQuery {
+        CapabilityQuery {
+            level,
+            unsupported_reason: None,
+            evidence: None,
+        }
+    }
+
+    fn complex_answers(
+        runnable: bool,
+        f32_base: CapabilityQuery,
+        shader_f16: CapabilityQuery,
+    ) -> Vec<(FeatureId, CapabilityQuery)> {
+        COMPLEX_CAPABILITY_KEYS
+            .iter()
+            .map(|&key| {
+                let answer = complex_query(runnable, f32_base, shader_f16, key);
+                (key, answer.expect("the key is complex"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn complex_query_follows_every_shader_f16_level() {
+        use CapabilityLevel::{S0, S1, S2, S3, S4, S5, S6, Unsupported};
+        let classes = [
+            ComplexClass::Core,
+            ComplexClass::Compare,
+            ComplexClass::Math,
+        ];
+        let f16_keys = classes.map(|c| complex_feature(c, ComplexPrecision::F16));
+        for level in [S0, S1, S2, S3, S4, S5, S6, Unsupported] {
+            let given = level_query(level);
+            let expected = match level {
+                S0 | S1 | Unsupported => given,
+                _ => runtime_decided(true),
+            };
+            for key in f16_keys {
+                assert_eq!(
+                    complex_query(true, runtime_decided(true), given, key),
+                    Some(expected),
+                    "{level:?} {}",
+                    key.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_complex_query_input_changes_only_its_own_keys() {
+        let yes = runtime_decided(true);
+        let base = complex_answers(true, yes, yes);
+        let changed = |other: &[(FeatureId, CapabilityQuery)]| -> Vec<&'static str> {
+            let mut keys: Vec<&str> = base
+                .iter()
+                .zip(other)
+                .filter(|(a, b)| a != b)
+                .map(|(a, _)| a.0.0)
+                .collect();
+            keys.sort_unstable();
+            keys
+        };
+        let keys = |p| {
+            let mut keys = [
+                ComplexClass::Core,
+                ComplexClass::Compare,
+                ComplexClass::Math,
+            ]
+            .map(|c| complex_feature(c, p).0)
+            .to_vec();
+            keys.sort_unstable();
+            keys
+        };
+        let (f32_keys, f16_keys) = (keys(ComplexPrecision::F32), keys(ComplexPrecision::F16));
+
+        let closed = complex_answers(false, yes, yes);
+        assert!(closed.iter().all(|(_, q)| q.level == CapabilityLevel::S0));
+        let mut both = [f32_keys.clone(), f16_keys.clone()].concat();
+        both.sort_unstable();
+        assert_eq!(changed(&closed), both);
+        let no = runtime_decided(false);
+        assert_eq!(changed(&complex_answers(true, no, yes)), f32_keys);
+        assert_eq!(changed(&complex_answers(true, yes, no)), f16_keys);
     }
 }

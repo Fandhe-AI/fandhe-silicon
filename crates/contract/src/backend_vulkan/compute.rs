@@ -2,7 +2,7 @@
 //!
 //! 入力の分類・`BindingLayout` の照合・作成に使う大きさ・下位の失敗の写しを、device に触らない関数で持つ。
 //! `create_pipeline` は計画の照らしの後、生成の門が開くビルド（この crate の単体試験のビルド）で、固定の語の列と入口名を
-//! 持ち、カーネルの使う番号が `slots` に全部ある入力だけを下位の作成へ進める。ほかの入力とほかのビルドには
+//! 持ち、カーネルの使う番号が `slots` に全部あり、版と `LocalSize` が device に収まる入力だけを下位の作成へ進める。ほかの入力とほかのビルドには
 //! `Unsupported` を返す。
 //! 作った物は device の表が持ち、device の `Drop` が破棄する。feature `hot-reload` のビルドでは、差し替え（`pipeline_replace`）で
 //! 使わなくなった物を、使う記録先と投入が無くなってから先に破棄する。
@@ -28,10 +28,10 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 
-use super::dispatch::{BindingWrite, DispatchTarget, KernelFacts};
+use super::dispatch::{BindingWrite, DispatchTarget, KernelFacts, WriteAxes};
 #[cfg(feature = "graphics")]
 use super::render_pipeline::{RenderFacts, RenderPipelineObjects};
-use super::{BACKEND, VulkanDevice};
+use super::{BACKEND, VulkanDevice, WorkgroupLimits, api_version_at_least_1_3};
 
 /// 失敗の値に載せる操作の名前。
 const OP: &str = "create_pipeline";
@@ -74,7 +74,7 @@ pub(super) fn check_pipeline_origins<K: Copy>(
     Ok(())
 }
 
-/// 門が通す 3 つの語の列の 1 つ。`Shader` だけを宣言し、storage buffer も push constant も使わず、何もしない compute の入口を持つ。
+/// `ADMITTED_KERNELS` の 3 つの語の列の 1 つ。`Shader` だけを宣言し、storage buffer も push constant も使わず、何もしない compute の入口を持つ。
 const ADMITTED_WORDS: [u32; 34] = [
     0x0723_0203, // magic
     0x0001_0000, // version 1.0
@@ -226,13 +226,37 @@ const INCREMENT_WORDS: [u32; 340] = [
 ];
 
 /// 門が通すカーネル 1 件の語の列・入口名・事実。
-struct AdmittedKernel {
-    words: &'static [u32],
-    entry_point: &'static CStr,
-    facts: KernelFacts,
+pub(super) struct AdmittedKernel {
+    pub(super) words: &'static [u32],
+    pub(super) entry_point: &'static CStr,
+    pub(super) facts: KernelFacts,
+    /// 真なら、実効の版が 1.3 未満の device へ渡さない（語の列が SPIR-V 1.6）。
+    pub(super) requires_api_1_3: bool,
 }
 
-/// 門が通すカーネルの表。
+/// 門がカーネルの版と `LocalSize` を照らす device の値。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct KernelLimits {
+    /// 実効の版。
+    pub(super) api_version: u32,
+    pub(super) workgroup: WorkgroupLimits,
+}
+
+/// 行の要る版が実効の版以下で、`LocalSize` の各軸と 3 軸の積が device の上限に収まるかを返す。device に触らない。
+fn kernel_fits(kernel: &AdmittedKernel, limits: &KernelLimits) -> bool {
+    let size = kernel.facts.local_size;
+    (!kernel.requires_api_1_3 || api_version_at_least_1_3(limits.api_version))
+        && size
+            .iter()
+            .zip(limits.workgroup.size)
+            .all(|(&axis, max)| axis <= max)
+        && size
+            .iter()
+            .try_fold(1_u32, |total, &axis| total.checked_mul(axis))
+            .is_some_and(|total| total <= limits.workgroup.invocations)
+}
+
+/// 門が通すカーネルの表。単体試験のビルドの門は `test_kernels` の行も見る（`admitted_rows`）。
 static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
     AdmittedKernel {
         words: &ADMITTED_WORDS,
@@ -242,8 +266,10 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             constant_bytes: 0,
             local_size: [1, 1, 1],
             threadgroup_memory_bytes: 0,
-            writes_by_x_only: false,
+            write_axes: WriteAxes::Unchecked,
+            required_bytes: None,
         },
+        requires_api_1_3: false,
     },
     AdmittedKernel {
         words: &SCALE_ADD_WORDS,
@@ -253,8 +279,10 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             constant_bytes: 8,
             local_size: [4, 1, 1],
             threadgroup_memory_bytes: 0,
-            writes_by_x_only: true,
+            write_axes: WriteAxes::X,
+            required_bytes: None,
         },
+        requires_api_1_3: false,
     },
     AdmittedKernel {
         words: &INCREMENT_WORDS,
@@ -264,28 +292,37 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             constant_bytes: 0,
             local_size: [1, 1, 1],
             threadgroup_memory_bytes: 0,
-            writes_by_x_only: true,
+            write_axes: WriteAxes::X,
+            required_bytes: None,
         },
+        requires_api_1_3: false,
     },
 ];
 
+/// 門が通してよい行の全部。
+fn admitted_rows() -> impl Iterator<Item = &'static AdmittedKernel> {
+    let rows = ADMITTED_KERNELS.iter();
+    #[cfg(test)]
+    let rows = rows.chain(&super::test_kernels::TEST_KERNELS);
+    rows
+}
+
 /// 語の列と入口名が完全に一致する表の行。
 fn admitted_kernel(words: &[u32], entry_point: &CStr) -> Option<&'static AdmittedKernel> {
-    ADMITTED_KERNELS
-        .iter()
-        .find(|kernel| kernel.words == words && kernel.entry_point == entry_point)
+    admitted_rows().find(|kernel| kernel.words == words && kernel.entry_point == entry_point)
 }
 
 /// 下位の作成へ進めてよい表の行。門が開いていて、語の列と入口名が 1 行と完全に一致し、その行の番号が全部
-/// `slots` にあるときだけ返す。
+/// `slots` にあり、版と `LocalSize` が device に収まる（`kernel_fits`）ときだけ返す。
 ///
-/// 下位の呼び出しの `// SAFETY:` はこの照らしに依る。緩めると、safe な口から未検証の語の列や、layout に無い番号を
-/// 使うカーネルがドライバーへ届く。
+/// 下位の呼び出しの `// SAFETY:` はこの照らしに依る。緩めると、safe な口から未検証の語の列、layout に無い番号を
+/// 使うカーネル、device が受けない版や大きさがドライバーへ届く。
 fn gate_admits(
     enabled: bool,
     words: &[u32],
     entry_point: &CStr,
     slots: &[u32],
+    limits: &KernelLimits,
 ) -> Option<&'static AdmittedKernel> {
     if !enabled {
         return None;
@@ -296,6 +333,7 @@ fn gate_admits(
             .storage_slots
             .iter()
             .all(|slot| slots.contains(slot))
+            && kernel_fits(kernel, limits)
     })
 }
 
@@ -621,9 +659,10 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     fn create_shader_module(&self, words: &[u32]) -> Result<vk::ShaderModule, vk::Result> {
         let info = vk::ShaderModuleCreateInfo::default().code(words);
         // SAFETY: `device` は開いている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。
-        // 語の列は製品側の定数だけで、`ADMITTED_KERNELS` の行（`create_pipeline` が `gate_admits` で照らす）か、描画の
-        // `ADMITTED_RENDER_PIPELINES` の行（`make_render_pipeline` が同じ形の門で照らす）のどれか。SPIR-V の版は、前者が
-        // 1.0、後者が 1.6。1.6 は Vulkan 1.3 が受ける版で、描画の口は実効の版が 1.3 以上のときだけここへ進む。
+        // 語の列はこの crate の定数だけで、`admitted_rows` の行（`admit_pipeline` が `gate_admits` で照らす）か、描画の
+        // `ADMITTED_RENDER_PIPELINES` の行（`make_render_pipeline` が同じ形の門で照らす）のどれか。SPIR-V の版は、表の行が
+        // 1.0 か 1.6、描画が 1.6。1.6 は Vulkan 1.3 が受ける版で、1.6 の表の行は `kernel_fits` が、描画は描画の口が、
+        // 実効の版が 1.3 以上のときだけここへ進める。
         unsafe { self.device.create_shader_module(&info, None) }
     }
 
@@ -693,9 +732,10 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
             .stage(stage)
             .layout(layout)];
         // SAFETY: `device` は開いている device で、`module` と `layout` は同じ device が作った生きている値。`infos` と
-        // 入口名は呼び出しの間だけ生きる値で、`pNext` は無い。`module` の語の列と入口名は `ADMITTED_KERNELS` の同じ
+        // 入口名は呼び出しの間だけ生きる値で、`pNext` は無い。`module` の語の列と入口名は `admitted_rows` の同じ
         // 1 行と一致し、入口の storage buffer の番号は全部 `slots` にあって layout が持つ（`gate_admits` と
-        // `set_layout_bindings`）。push constant は layout の offset 0 からの 128 バイトに収まる。
+        // `set_layout_bindings`）。`LocalSize` は device の上限に収まる（`kernel_fits`）。push constant は layout の
+        // offset 0 からの 128 バイトに収まる。
         let created = unsafe {
             self.device
                 .create_compute_pipelines(vk::PipelineCache::null(), &infos, None)
@@ -1281,11 +1321,18 @@ impl VulkanDevice {
             },
             PIPELINE_CREATION_ENABLED,
         )?;
+        let limits = KernelLimits {
+            api_version: self
+                .capabilities
+                .map_or(vk::API_VERSION_1_0, |captured| captured.api_version),
+            workgroup: self.workgroup_limits,
+        };
         let Some(kernel) = gate_admits(
             PIPELINE_CREATION_ENABLED,
             plan.words,
             &plan.entry_point,
             &plan.bindings,
+            &limits,
         ) else {
             return Err(super::unsupported(OP));
         };
@@ -1328,7 +1375,7 @@ impl ComputeOps for VulkanDevice {
     /// 全部を通ればパイプラインを作る。
     ///
     /// ロストの後は `DeviceLost`。門が通すのは、この crate の単体試験のビルドで、固定の語の列と入口名を持ち、
-    /// カーネルの使う番号が `slots` に全部ある入力だけ。ほかは `Unsupported` で、パイプライン生成の下位の API を
+    /// カーネルの使う番号が `slots` に全部あり、版と `LocalSize` が device に収まる入力だけ。ほかは `Unsupported` で、パイプライン生成の下位の API を
     /// 呼ばない。下位の失敗は呼び出しごとの値へ写し、表を変えない。
     /// 先頭のロストの確認は、未回収の投入の fence の状態を下位の API で取得し、ロストを観測すれば device をロストへ移すことがある。
     fn create_pipeline(
@@ -1979,10 +2026,51 @@ pub(super) mod tests {
         );
     }
 
+    /// どの行も版と大きさで断られない device の値。
+    pub(in super::super) fn roomy() -> KernelLimits {
+        KernelLimits {
+            api_version: vk::API_VERSION_1_3,
+            workgroup: WorkgroupLimits {
+                invocations: u32::MAX,
+                size: [u32::MAX; 3],
+            },
+        }
+    }
+
+    /// 作成と差し替えの本体と同じ順（計画、門、作成）を、偽の資源で通す。
+    pub(in super::super) fn create_through_the_gate(
+        calls: &Recorder,
+        input: &PipelineInput<'_>,
+        slots: Vec<u32>,
+        limits: &KernelLimits,
+    ) -> Result<PipelineObjects, ContractError> {
+        let plan = plan_pipeline(input, &BindingLayout::new(slots), count_limit(8), true)?;
+        let kernel = gate_admits(true, plan.words, &plan.entry_point, &plan.bindings, limits)
+            .ok_or_else(|| super::super::unsupported(OP))?;
+        create_objects(calls, &plan, &kernel.facts, PipelineOrigin::Caller)
+            .map_err(|(call, result)| pipeline_failure(call, result, 1))
+    }
+
+    #[test]
+    fn the_rows_without_a_version_requirement_pass_at_version_1_0_and_their_own_local_size() {
+        for row in &ADMITTED_KERNELS {
+            let size = row.facts.local_size;
+            let limits = KernelLimits {
+                api_version: vk::API_VERSION_1_0,
+                workgroup: WorkgroupLimits {
+                    invocations: size.iter().product(),
+                    size,
+                },
+            };
+            let admitted = gate_admits(true, row.words, row.entry_point, &[0, 1], &limits);
+            assert!(admitted.is_some_and(|kernel| std::ptr::eq(kernel, row)));
+        }
+    }
+
     #[test]
     fn gate_admits_only_the_fixed_words_and_entry_point() {
         let admits = |enabled, words: &[u32], entry_point: &CStr| {
-            gate_admits(enabled, words, entry_point, &[]).is_some()
+            gate_admits(enabled, words, entry_point, &[], &roomy()).is_some()
         };
         assert!(admits(true, &ADMITTED_WORDS, c"k"));
         assert!(!admits(false, &ADMITTED_WORDS, c"k"));
@@ -2002,9 +2090,12 @@ pub(super) mod tests {
 
     #[test]
     fn gate_returns_the_matching_row_when_slots_cover_it() {
-        for row in &ADMITTED_KERNELS {
-            for slots in [&[0, 1][..], &[1, 0], &[3, 1, 2, 0]] {
-                let admitted = gate_admits(true, row.words, row.entry_point, slots);
+        for row in admitted_rows() {
+            let exact = row.facts.storage_slots.to_vec();
+            let reversed: Vec<u32> = exact.iter().rev().copied().collect();
+            let extra: Vec<u32> = reversed.iter().copied().chain([3, 4]).collect();
+            for slots in [&exact, &reversed, &extra] {
+                let admitted = gate_admits(true, row.words, row.entry_point, slots, &roomy());
                 assert!(admitted.is_some_and(|kernel| std::ptr::eq(kernel, row)));
             }
         }
@@ -2012,11 +2103,12 @@ pub(super) mod tests {
 
     #[test]
     fn gate_rejects_any_difference_from_every_row() {
-        let slots = [0, 1];
-        for row in &ADMITTED_KERNELS {
+        for row in admitted_rows() {
+            let slots = row.facts.storage_slots;
             let admits = |enabled, words: &[u32], entry_point: &CStr| {
-                gate_admits(enabled, words, entry_point, &slots).is_some()
+                gate_admits(enabled, words, entry_point, slots, &roomy()).is_some()
             };
+            assert!(admits(true, row.words, row.entry_point));
             assert!(!admits(false, row.words, row.entry_point));
             let mut longer = row.words.to_vec();
             longer.push(0);
@@ -2032,7 +2124,7 @@ pub(super) mod tests {
                 assert!(!admits(true, &words, row.entry_point), "{index}");
             }
             assert!(!admits(true, row.words, c""));
-            for other in &ADMITTED_KERNELS {
+            for other in admitted_rows() {
                 if other.entry_point != row.entry_point {
                     assert!(!admits(true, row.words, other.entry_point));
                 }
@@ -2042,9 +2134,9 @@ pub(super) mod tests {
 
     #[test]
     fn gate_requires_every_slot_the_kernel_uses() {
-        for row in &ADMITTED_KERNELS {
+        for row in admitted_rows() {
             for slots in [&[][..], &[0], &[1], &[2, 3]] {
-                let admitted = gate_admits(true, row.words, row.entry_point, slots);
+                let admitted = gate_admits(true, row.words, row.entry_point, slots, &roomy());
                 assert_eq!(admitted.is_some(), row.facts.storage_slots.is_empty());
             }
         }
@@ -2052,7 +2144,7 @@ pub(super) mod tests {
 
     #[test]
     fn admitted_constants_fit_the_push_constant_range() {
-        for row in &ADMITTED_KERNELS {
+        for row in admitted_rows() {
             let bytes = row.facts.constant_bytes;
             assert!(u32::try_from(bytes).is_ok_and(|n| n <= PUSH_CONSTANT_CAPACITY));
             assert_eq!(bytes % 4, 0);
@@ -2178,6 +2270,11 @@ pub(super) mod tests {
             self.events
                 .borrow_mut()
                 .push(Event::Destroy(kind, handle.as_raw()));
+        }
+
+        /// 下位を呼んだ回数。
+        pub(in super::super) fn call_count(&self) -> usize {
+            self.events.borrow().len()
         }
 
         fn take(&self) -> Vec<Event> {
@@ -2429,7 +2526,7 @@ pub(super) mod tests {
         assert_eq!(kernel.facts.constant_bytes, 0);
         assert_eq!(kernel.facts.local_size, [1, 1, 1]);
         assert_eq!(kernel.facts.threadgroup_memory_bytes, 0);
-        assert!(!kernel.facts.writes_by_x_only);
+        assert_eq!(kernel.facts.write_axes, WriteAxes::Unchecked);
         assert!(admitted_kernel(&ADMITTED_WORDS, c"main").is_none());
         assert!(admitted_kernel(&ADMITTED_WORDS[..33], c"k").is_none());
         let scale_add = admitted_kernel(&SCALE_ADD_WORDS, c"main").expect("the fixed kernel");
@@ -2437,13 +2534,13 @@ pub(super) mod tests {
         assert_eq!(scale_add.facts.constant_bytes, 8);
         assert_eq!(scale_add.facts.local_size, [4, 1, 1]);
         assert_eq!(scale_add.facts.threadgroup_memory_bytes, 0);
-        assert!(scale_add.facts.writes_by_x_only);
+        assert_eq!(scale_add.facts.write_axes, WriteAxes::X);
         let increment = admitted_kernel(&INCREMENT_WORDS, c"main").expect("the fixed kernel");
         assert_eq!(increment.facts.storage_slots, [0, 1]);
         assert_eq!(increment.facts.constant_bytes, 0);
         assert_eq!(increment.facts.local_size, [1, 1, 1]);
         assert_eq!(increment.facts.threadgroup_memory_bytes, 0);
-        assert!(increment.facts.writes_by_x_only);
+        assert_eq!(increment.facts.write_axes, WriteAxes::X);
     }
 
     #[test]
@@ -2782,7 +2879,7 @@ pub(super) mod tests {
                 let name = CString::new(entry_point).expect("no NUL");
                 for slots in [&[][..], &[0, 1], &[0, 1, 2, 3]] {
                     assert!(
-                        gate_admits(true, words, &name, slots).is_none(),
+                        gate_admits(true, words, &name, slots, &roomy()).is_none(),
                         "{entry_point}"
                     );
                 }
@@ -2797,11 +2894,7 @@ pub(super) mod tests {
             input: &PipelineInput<'_>,
         ) -> Result<(), ContractError> {
             let (_, slots, _) = table.dispatch_info(1).expect("registered");
-            let plan = plan_pipeline(input, &BindingLayout::new(slots), count_limit(8), true)?;
-            let kernel = gate_admits(true, plan.words, &plan.entry_point, &plan.bindings)
-                .ok_or_else(|| super::super::super::unsupported(OP))?;
-            let objects = create_objects(calls, &plan, &kernel.facts, PipelineOrigin::Caller)
-                .map_err(|(call, result)| pipeline_failure(call, result, 1))?;
+            let objects = create_through_the_gate(calls, input, slots, &roomy())?;
             Unplaced::new(calls, objects).place(table, OP, 1)
         }
 
