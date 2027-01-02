@@ -410,6 +410,21 @@ fn classify_compute_input<'a>(
     }
 }
 
+/// キャッシュの入れ物を渡した作成が受けない入力を断る。device にも Metal の API にもファイルにも触らない。
+///
+/// `Metallib` は `Unsupported` にする。読み込み元のファイルから取り出した関数を binary archive に足すと、
+/// 取り出すキャッシュのデータに読み込み元のパスが入る。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn refuse_cached_metallib(input: &PipelineInput<'_>) -> Result<(), ContractError> {
+    match input {
+        PipelineInput::Metallib { .. } => Err(ContractError::Unsupported {
+            op: "create_pipeline_reported",
+            backend: BackendKind::Metal,
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// MSL の入力を分類する。device にも Metal の API にも触らない。
 ///
 /// `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` は取り出して返す
@@ -25070,6 +25085,7 @@ mod imp {
         precheck_native_run,
     };
     use super::pending_deps_to_wait;
+    use super::refuse_cached_metallib;
     use super::residency::{NativeSet, ResidencyTable};
     use super::shader_log::{check_shader_log_support, log_buffer_of, logging_cache_key};
     #[cfg(feature = "native-blocking-wait")]
@@ -33712,6 +33728,7 @@ mod imp {
         /// コンパイル済みの `Metallib`。
         /// `Metallib` のバイト列は、この呼び出しの中で一時ファイルに書いて読み込み、戻る前に消す（`function_from_metallib`）。
         /// 中身の拒否・入口の関数の不足・必須の function constant は `ArtifactRejected { kind: "metallib" }`、一時ファイルの失敗は `BackendFailure`。
+        /// `create_pipeline_reported` にキャッシュの入れ物と一緒に渡すと `Unsupported`。
         /// `WgslWithOptions` は `Unsupported`。
         /// オプション付きの入力は、`Safe` なら数学モードを設定し、`Fast` と `MslFloatFunctions::Fast` は
         /// 何も設定せず、`Precise` なら関数の精度を設定する。言語版は設定しない。設定の関数を持たない
@@ -33737,7 +33754,8 @@ mod imp {
         ///
         /// 入れ物が無ければ `create_pipeline` と同じ。あれば、順は `check_cache_operation`、別の device の入れ物
         /// （`DeviceMismatch`）、`create_pipeline` と同じ照らしとコンパイル、入れ物へ足す（失敗は `ArtifactRejected { kind: "binary-archive" }`）、入れ物を渡した状態の作成、表への登録。
-        /// 拒否では表を変えない。
+        /// `cache` と `Metallib` の組は、ロストと入れ物の照らしの後、ほかの照らしより前に `Unsupported`（`refuse_cached_metallib`）。
+        /// 拒否では表も入れ物も変えない。
         fn create_pipeline_reported(
             &self,
             input: PipelineInput<'_>,
@@ -33747,7 +33765,10 @@ mod imp {
             let cache = match options.cache {
                 Some(cache) => {
                     self.check_cache_operation("create_pipeline_reported")?;
-                    Some(self.own_cache(cache)?)
+                    let contents = self.own_cache(cache)?;
+                    // 一時ファイルを書く前に断る。`cache` を使わずに作る形にはしない。
+                    refuse_cached_metallib(&input)?;
+                    Some(contents)
                 }
                 None => None,
             };
@@ -40336,10 +40357,9 @@ mod imp {
                     "MTL_SHADER_VALIDATION must not be set for this test"
                 );
                 let device = new_device();
-                let bytes = library(SOURCE);
                 let layout = BindingLayout::new(vec![0]);
-                let input = |entry_point| PipelineInput::Metallib {
-                    bytes: &bytes,
+                let input = |entry_point| PipelineInput::Msl {
+                    source: SOURCE,
                     entry_point,
                 };
                 let cache = device
@@ -40374,6 +40394,66 @@ mod imp {
                 };
                 assert!(from_archive("one"));
                 assert!(!from_archive("two"));
+            }
+
+            /// キャッシュと `Metallib` の組の拒否は、パイプラインの 3 つの表も、入れ物の中身も変えない。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session without shader validation"]
+            fn a_refused_cache_with_metallib_bytes_changes_neither_tables_nor_archive() {
+                assert!(
+                    std::env::var_os("MTL_SHADER_VALIDATION").is_none(),
+                    "MTL_SHADER_VALIDATION must not be set for this test"
+                );
+                let device = new_device();
+                let bytes = library(SOURCE);
+                let layout = BindingLayout::new(vec![0]);
+                let metallib = || PipelineInput::Metallib {
+                    bytes: &bytes,
+                    entry_point: "two",
+                };
+                let cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let mut options = PipelineCreationOptions::new();
+                options.cache = Some(&cache);
+                let sizes = || {
+                    let pipelines = device.lock_pipelines();
+                    (
+                        pipelines.map.len(),
+                        pipelines.entry_names.len(),
+                        pipelines.origins.len(),
+                    )
+                };
+                let before = sizes();
+                assert_eq!(
+                    device
+                        .create_pipeline_reported(metallib(), &layout, &options)
+                        .map(drop),
+                    Err(ContractError::Unsupported {
+                        op: "create_pipeline_reported",
+                        backend: BackendKind::Metal,
+                    })
+                );
+                assert_eq!(sizes(), before);
+                let archive = &device.own_cache(&cache).expect("own_cache").archive;
+                let function = device
+                    .compile_function(&metallib(), &layout)
+                    .expect("the function");
+                let descriptor = MTLComputePipelineDescriptor::new();
+                descriptor.setComputeFunction(Some(&function));
+                descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
+                    std::slice::from_ref(archive),
+                )));
+                assert!(
+                    device
+                        .device
+                        .newComputePipelineStateWithDescriptor_options_reflection_error(
+                            &descriptor,
+                            MTLPipelineOption::FailOnBinaryArchiveMiss,
+                            None,
+                        )
+                        .is_err()
+                );
             }
         }
 
@@ -69903,6 +69983,54 @@ mod added_queue_order_tests {
         assert!(body("fn render_function(").contains(".compile_function_of("));
         let calls = concat!(".compile_", "function_of(");
         assert_eq!(whole.matches(calls).count(), 3);
+    }
+
+    /// キャッシュを渡した作成が断るのは `Metallib` だけで、`create_pipeline_reported` は入れ物の持ち主を照らした後、
+    /// 作成（一時ファイルを書き、Metal を呼ぶ所）の前にそれを呼ぶ。
+    #[test]
+    fn a_cache_refuses_only_metallib_bytes_and_before_the_creation() {
+        use super::{BackendKind, PipelineInput, refuse_cached_metallib};
+
+        let metallib = PipelineInput::Metallib {
+            bytes: &[],
+            entry_point: "k",
+        };
+        assert_eq!(
+            refuse_cached_metallib(&metallib),
+            Err(ContractError::Unsupported {
+                op: "create_pipeline_reported",
+                backend: BackendKind::Metal,
+            })
+        );
+        for input in [
+            PipelineInput::Msl {
+                source: "s",
+                entry_point: "k",
+            },
+            PipelineInput::MslSpecialized {
+                source: "s",
+                entry_point: "k",
+                function_constants: &[],
+            },
+            PipelineInput::Wgsl {
+                source: "s",
+                entry_point: "k",
+            },
+        ] {
+            assert_eq!(refuse_cached_metallib(&input), Ok(()), "{input:?}");
+        }
+        let whole = include_str!("backend_metal.rs");
+        let head = "        fn create_pipeline_reported(";
+        let text = &whole[whole
+            .find("\n    impl ComputeOps for MetalDevice {\n")
+            .expect("impl")..];
+        let text = &text[text.find(head).expect(head)..];
+        let text = &text[..text.find("\n        }\n").expect("end")];
+        let at = |part: &str| text.find(part).expect(part);
+        let own = at("self.own_cache(cache)?");
+        let refuse = at("refuse_cached_metallib(&input)?;");
+        assert!(at("self.check_cache_operation(") < own && own < refuse);
+        assert!(refuse < at("self.create_pipeline_of("));
     }
 
     /// `metallib` の関数が届く作成の口は、どれも一時の置き場の名前を隠す説明文を使う。

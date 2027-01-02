@@ -33,8 +33,9 @@
 | ---- | ---- |
 | 実装 | `crates/contract/src/backend_metal.rs` の `impl PipelineCacheOps for MetalDevice` と `create_pipeline_reported` |
 | 使える線 | Apple の GPU family の世代が 3 以上で、macOS の版が 11.0 以上（`pipeline_cache_supported`）。外れと、世代を捕捉できないときは `Unsupported` |
-| 照らす順 | ロスト（`DeviceLost`）→ 使える線（`Unsupported`）→ 別の device の入れ物（`DeviceMismatch`）→ `create_pipeline` と同じ照らし |
+| 照らす順 | ロスト（`DeviceLost`）→ 使える線（`Unsupported`）→ 別の device の入れ物（`DeviceMismatch`）→ 入れ物と組にできない入力（`Unsupported`）→ `create_pipeline` と同じ照らし |
 | 入れ物の中身 | `MTLBinaryArchive` |
+| 渡さない入力 | `Metallib` は、別の device の入れ物の照らしの後に `Unsupported`（取り出すデータに読み込み元のパスが入るため。[metal-metallib-input](metal-metallib-input.md)） |
 | 渡して作る | 関数を archive へ足してから、その archive を渡して状態を作る。足せなければ `ArtifactRejected { kind: "binary-archive" }` でパイプラインを作らない。報告の欄はどちらも `None` |
 | 取り出す | 一時の置き場のファイルへ書き出して読み、置き場を消してから封筒を付ける。作る・書き出す・読む・消すの失敗は `BackendFailure` |
 | 封筒の識別 | OS の版の文字列と device 名を NUL でつないだ文字列の SHA-256。先頭の 8 バイトは [pipeline-cache-key](pipeline-cache-key.md) の版の欄の値と同じ |

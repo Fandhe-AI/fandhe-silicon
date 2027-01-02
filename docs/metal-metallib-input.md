@@ -21,11 +21,14 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 | Metal の `create_pipeline`・`create_pipeline_checked`・`create_pipeline_reported`・`create_pipeline_with_requirements`、feature `shader-validation` の検証つきの作成、feature `hot-reload` の `replace_pipeline`・`replace_pipeline_checked` | 受ける |
 | Metal の `compile_diagnostics` | 診断を作るソースが無いので `Unsupported { op: "compile_diagnostics", backend: Metal }` |
 | Metal の `pipeline_cache_key` | `None` |
+| Metal の `create_pipeline_reported` にキャッシュの入れ物と一緒に渡す | `Unsupported { op: "create_pipeline_reported", backend: Metal }`。入れ物なしの指定は受ける |
 | Metal・Vulkan の描画のパイプラインの作成 | `ArtifactRejected { kind: "unsupported-input" }`。頭に段の名前が付く |
 | Vulkan・CUDA・GL の compute パイプラインの作成 | 下位の API を呼ぶ前に `ArtifactRejected { kind: "unsupported-input" }` |
 | 旗 `STRICT_WEBGPU_COMPLIANCE` を持たせた `ScopedDevice` | WGSL でない入力なので、中へ渡す前に断る |
 
 ## Metal の動き
+
+キャッシュの入れ物と `Metallib` の組は断る。読み込み元のファイルから取り出した関数を binary archive に足すと、取り出すキャッシュのデータに読み込み元のパスが入るため。照らす順は、ロスト、使える線、別の device の入れ物（[pipeline-cache-object](pipeline-cache-object.md#metal)）の後で、一時ファイルを書く前・Metal の API を呼ぶ前。表と入れ物は変わらない。
 
 1. ロスト・入力の種類・`layout.slots` の重複（`create_pipeline_checked` は宣言の件数と次元数も）を照らす
 2. バイト列を一時ファイルに書き、URL で読み込み、読み込みが戻った直後に一時ファイルを消す
@@ -76,7 +79,7 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 - 読み込みの成功・失敗・panic のどれでも、呼び出しの中で消す。プロセスが途中で止められたときは残る。読み込みと削除の両方が失敗したときは、読み込みの失敗を返し、削除の失敗は返さない
 - 空のバイト列は、読み込みの前の検査が断る。大きさの上限は設けない（入力と同じ量を一時の場所に書き、書けなければ `BackendFailure`）
 - 読み込みの説明文に一時ファイルのパスがあれば、ファイルの名前だけに置き換える。置き換えた後にも置き場の名前が残る説明文は載せず、失敗の領域の名前と番号にする
-- 関数を取り出した後（特殊化・キャッシュへ足す・パイプライン状態の作成）の説明文に置き場の名前があれば、失敗の領域の名前と番号にする。無ければ説明文のまま
+- 関数を取り出した後（特殊化・パイプライン状態の作成）の説明文に置き場の名前があれば、失敗の領域の名前と番号にする。無ければ説明文のまま
 
 ## 試験
 
@@ -85,6 +88,7 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 | `crates/contract/src/metal_cache_scratch.rs` の `tests` | 権限、既にある名前、成功・失敗・panic の後の削除、失敗の文にパスが出ないこと、説明文の置き換え | 触らない |
 | `backend_metal.rs` の `pipeline_creation_failures_hide_the_scratch_name` | 関数を取り出した後の 6 か所の失敗が、置き場の名前を隠す説明文を使う（字句） | 触らない |
 | `backend_metal.rs` の `compute_accepts_the_listed_kinds_and_names_them_when_it_rejects` | 12 種の分類が受け付けの表と合い、断る理由が受ける種類を並べる | 触らない |
+| `backend_metal.rs` の `a_cache_refuses_only_metallib_bytes_and_before_the_creation` | キャッシュとの組で断るのは `Metallib` だけで、入れ物の照らしの後・作成の前に断る（順は字句） | 触らない |
 | `metal_metallib_input_device_tests` の `pure_tests` | 子のプロセスが途中で終わっても、その件が「終わり方」の行になり、残りが流れること。1 つの子に渡す件の上限。壊した中身の一覧と判定 | 触らない |
 | 同 `device::broken_and_foreign_bytes_come_back_as_values` | 壊した 47 の中身、ソースの文、binary archive、動的ライブラリ、無い入口、頂点・フラグメント・`[[visible]]` の入口を、2 つの作成の口に子のプロセスで渡す | 要る |
 | 同 `device::a_native_dynamic_library_comes_back_as_a_value` | GPU の機械語にした動的ライブラリ | 要る |
@@ -92,9 +96,11 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 | 同 `device::the_validated_entries_take_the_bytes`（feature `shader-validation`） | 検証つきの 2 つの作成の口を、`MTL_SHADER_VALIDATION=1` を付けた子のプロセスで流す。正しい中身はでき、`metallib` でない中身は `metallib` の拒否 | 要る |
 | 同 `device::the_bytes_and_the_path_give_the_same_result` | バイト列の口とファイルのパスの口の値が等しい（17 ケースの宣言・`C2`・`C3`・無い入口・必須の定数・頂点の入口） | 要る |
 | 同 `device::every_creation_entry_runs_the_bytes_after_their_file_is_removed` | 元のファイルを消した後のバイト列から作ったパイプラインの書いた値、`layout.slots` の重複、2 つの差し替えの口（頂点の関数は断り、前の中身のまま）、診断とキーの口 | 要る |
-| 同 `device::the_cache_data_after_adding_a_function_holds_no_scratch_name` | 関数を足したパイプラインのキャッシュから取り出したデータに、一時の置き場の名前が無いこと。取り出しが失敗したときは、その説明文に名前が無いことだけを見る | 要る |
+| 同 `device::a_cache_with_metallib_bytes_is_refused_before_any_file` | キャッシュとの組の拒否が、一時の場所が無くても同じ値で、在る一時の場所に何も残さないこと | 要る |
+| 同 `device::the_cache_data_of_a_source_pipeline_holds_no_scratch_name_or_home_path` | MSL から作って足したキャッシュの取り出しが成功し、データに一時の置き場の名前・ホームのパス・一時の場所のパスが無いこと | 要る |
 | `backend_metal::imp::device_tests::metallib_bytes` の `rejected_bytes_leave_the_tables_unchanged` | 読み込み・入口・関数の種類・必須の定数・宣言の照らしの拒否の後に、パイプラインの 3 つの表の件数が変わらない | 要る |
-| 同 `only_the_entries_created_through_the_cache_are_in_the_archive` | キャッシュを渡して作った入口は archive だけから作れ、渡さずに作った入口は作れない | 要る |
+| 同 `only_the_entries_created_through_the_cache_are_in_the_archive` | MSL の入力で、キャッシュを渡して作った入口は archive だけから作れ、渡さずに作った入口は作れない | 要る |
+| 同 `a_refused_cache_with_metallib_bytes_changes_neither_tables_nor_archive` | キャッシュと `Metallib` の組の拒否の後に、3 つの表の件数が変わらず、入れ物に足されていないこと | 要る |
 | `metal_options_parity_device_tests` の `metallib_bytes_run_the_17_cases_with_zero_error` | GEMM・Relu・Top-k の 17 ケースが CPU の参照と一致し、誤差が 0 | 要る |
 
 壊した中身と動的ライブラリの 2 本は、1 件ごとに `metallib-input case=<口>/<入口>/<中身> result=<結果>` の行を出し、最後に件数と、途中で終わった子の件数の行を出す。

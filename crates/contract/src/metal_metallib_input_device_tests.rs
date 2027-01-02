@@ -32,14 +32,17 @@ enum Entry {
     Validated,
     /// `create_pipeline_checked_with_validation` の `Enabled`。
     ValidatedChecked,
+    /// キャッシュの入れ物を渡した `create_pipeline_reported`。
+    Cached,
 }
 
 impl Entry {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Plain,
         Self::Checked,
         Self::Validated,
         Self::ValidatedChecked,
+        Self::Cached,
     ];
 
     fn name(self) -> &'static str {
@@ -48,6 +51,7 @@ impl Entry {
             Self::Checked => "checked",
             Self::Validated => "validated",
             Self::ValidatedChecked => "validated-checked",
+            Self::Cached => "cached",
         }
     }
 }
@@ -769,6 +773,18 @@ mod device {
             let result = match case.via {
                 Entry::Plain => compute.create_pipeline(input, &layout),
                 Entry::Checked => compute.create_pipeline_checked(input, &layout, &plan.specs()),
+                Entry::Cached => {
+                    let cache = device
+                        .pipeline_caches()
+                        .expect("pipeline caches")
+                        .create_cache(&PipelineCacheDescriptor::new())
+                        .expect("create cache");
+                    let mut options = PipelineCreationOptions::new();
+                    options.cache = Some(&cache);
+                    compute
+                        .create_pipeline_reported(input, &layout, &options)
+                        .map(|(pipeline, _)| pipeline)
+                }
                 #[cfg(feature = "shader-validation")]
                 Entry::Validated => compute.create_pipeline_with_validation(
                     input,
@@ -1185,14 +1201,59 @@ mod device {
         u32::from_ne_bytes(bytes.try_into().expect("4 bytes"))
     }
 
-    /// バイト列から作ったパイプラインを足したキャッシュの取り出しは、値が返るか、番号だけの失敗になる。
-    /// 取り出したバイト列には、読み込みに使った一時ファイルの置き場とファイルの名前が入らない。
+    /// キャッシュを渡した `Metallib` の作成は、一時ファイルを書く前に断る。一時の場所が無くても `Unsupported` で
+    /// （同じ子の `create_pipeline` は `BackendFailure` になる）、在る場所には何も残らない。
     #[test]
     #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
-    fn the_cache_data_after_adding_a_function_holds_no_scratch_name() {
+    fn a_cache_with_metallib_bytes_is_refused_before_any_file() {
+        refuse_shader_validation();
+        let dir = ScratchDir::new("metallib-cached").expect("scratch directory");
+        let lib = build_library(&dir, "relu", Kernel::Relu.source());
+        let file = lib.file_name().expect("file name").to_string_lossy();
+        let name = |via| {
+            let case = Case {
+                file: file.to_string(),
+                entry: Kernel::Relu.entry().into(),
+                via,
+            };
+            case.name()
+        };
+        let refused = "Unsupported { op: \"create_pipeline_reported\", backend: Metal }";
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).expect("create temporary directory");
+        for (temporary, missing) in [(dir.path().join("missing"), true), (empty, false)] {
+            let mut names = vec![name(Entry::Cached)];
+            if missing {
+                names.push(name(Entry::Plain));
+            }
+            let report = dir.path().join(format!("report-{missing}"));
+            let (ended, text) =
+                run_input_child(Setting::Normal, &names, dir.path(), &report, &temporary);
+            assert_eq!(ended, Ok(()));
+            let (rows, open) = read_report(&text);
+            assert_eq!((rows.len(), open), (names.len(), None));
+            assert_eq!(rows[0].1, Outcome::Other(refused.into()));
+            if missing {
+                let Outcome::Other(plain) = &rows[1].1 else {
+                    panic!("{:?}", rows[1]);
+                };
+                assert!(plain.starts_with("BackendFailure "), "{plain}");
+            } else {
+                let left = std::fs::read_dir(&temporary)
+                    .expect("read temporary directory")
+                    .filter_map(Result::ok)
+                    .any(|e| e.file_name().to_string_lossy().starts_with(SCRATCH_PREFIX));
+                assert!(!left);
+            }
+        }
+    }
+
+    /// MSL から作ってキャッシュに足したパイプラインの取り出しは成功し、データに一時の置き場の名前も、
+    /// ホームと一時の場所のパスも入らない。
+    #[test]
+    #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+    fn the_cache_data_of_a_source_pipeline_holds_no_scratch_name_or_home_path() {
         let device = request_device();
-        let dir = ScratchDir::new("metallib-cache-data").expect("scratch directory");
-        let bytes = std::fs::read(build_library(&dir, "entries", ENTRIES_MSL)).expect("read");
         let compute = device.compute().expect("compute ops");
         let caches = device.pipeline_caches().expect("pipeline caches");
         let mut cache = caches
@@ -1202,35 +1263,28 @@ mod device {
         options.cache = Some(&cache);
         compute
             .create_pipeline_reported(
-                PipelineInput::Metallib {
-                    bytes: &bytes,
+                PipelineInput::Msl {
+                    source: ENTRIES_MSL,
                     entry_point: "seven",
                 },
                 &BindingLayout::new(vec![0]),
                 &options,
             )
             .expect("create with the cache");
-        match caches.pipeline_cache_data(&mut cache) {
-            Ok(data) => {
-                for name in ["fandhe-silicon-cache-", "library.metallib"] {
-                    let held = data.windows(name.len()).any(|w| w == name.as_bytes());
-                    assert!(!held, "the cache data holds {name}");
-                }
-                println!("cache-data bytes={}", data.len());
-            }
-            Err(ContractError::BackendFailure { op, detail, .. }) => {
-                assert_eq!(op, "pipeline_cache_data");
-                let number = detail
-                    .strip_prefix("binary archive serialization failed: ")
-                    .unwrap_or_else(|| panic!("another failure: {detail}"));
-                assert!(
-                    !number.contains(SCRATCH_PREFIX) && !number.contains('/'),
-                    "{number}"
-                );
-                println!("cache-data failed: {detail}");
-            }
-            Err(other) => panic!("another error: {other:?}"),
+        let data = caches.pipeline_cache_data(&mut cache).expect("cache data");
+        let home = std::env::var("HOME").expect("HOME");
+        let temporary = std::env::temp_dir().to_string_lossy().into_owned();
+        for (what, text) in [
+            ("the scratch directory name", "fandhe-silicon-cache-"),
+            ("the scratch file name", "library.metallib"),
+            ("the home path", home.trim_end_matches('/')),
+            ("the temporary path", temporary.trim_end_matches('/')),
+        ] {
+            assert!(text.len() > 1, "{what} is empty");
+            let held = data.windows(text.len()).any(|w| w == text.as_bytes());
+            assert!(!held, "the cache data holds {what}");
         }
+        println!("cache-data bytes={}", data.len());
     }
 
     /// 元のファイルを消した後のバイト列だけから、どの作成の口でも動くパイプラインができ、中身の差し替えにも使える。
@@ -1258,12 +1312,8 @@ mod device {
                 .accepted_pipeline_inputs()
                 .contains(PipelineInputKind::Metallib)
         );
-        let caches = device.pipeline_caches().expect("pipeline caches");
-        let cache = caches
-            .create_cache(&PipelineCacheDescriptor::new())
-            .expect("create cache");
-        let mut options = PipelineCreationOptions::new();
-        options.cache = Some(&cache);
+        // `Metallib` はキャッシュの入れ物と組にできないので、指定は入れ物なし。
+        let options = PipelineCreationOptions::new();
 
         // 省略可能な定数の入口は、空の値で特殊化した関数になる。
         for (entry, value) in [("seven", 7), ("optional_constant", 9)] {
