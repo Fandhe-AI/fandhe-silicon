@@ -12,8 +12,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 決定表 | `crates/core/src/decision.rs` の `decide` | [decision-table](decision-table.md) |
-| 利用コードの模擬 | `crates/contract/tests/policy_mocks/mod.rs`（試験のファイルが `mod policy_mocks;` で取り込む。このファイル自体は試験のバイナリにならない） | 同ファイル |
+| 利用コードの模擬 | 本体は `crates/core/tests/common/policy_mocks.rs`。契約の crate の試験は `crates/contract/tests/policy_mocks/mod.rs`（`mod policy_mocks;`。本体を再公開し、`request_or_fail` を足す）を取り込み、下-2 の `crates/exec/tests/route_matrix.rs` は本体を直接取り込む（TASK-934）。どちらのファイルも試験のバイナリにならない | 2 つのファイル |
 | device に触らない試験 | `crates/contract/tests/policy_mocks_decision.rs` | 下の「利用コードの模擬と device に触らない試験（1/3）」 |
+| 下-2 の経路の照合と合わせた試験 | `crates/exec/tests/route_matrix.rs` | [exec-gpu-route](exec-gpu-route.md) |
 
 ## 利用コードの模擬と device に触らない試験（1/3）
 
