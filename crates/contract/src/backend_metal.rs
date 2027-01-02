@@ -38450,7 +38450,7 @@ mod imp {
     #[cfg(test)]
     mod label_device_tests;
 
-    // device の記述子の申告・承諾・記録の、device の要る試験（TASK-1423 のポインタ）。
+    // device の記述子の申告・承諾・記録・メモリのヒントの、device の要る試験（TASK-1423 のポインタ）。
     #[cfg(test)]
     mod device_descriptor_device_tests;
 
