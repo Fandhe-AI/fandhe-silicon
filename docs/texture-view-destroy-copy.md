@@ -286,7 +286,8 @@ view の番号は 1 から増え、テクスチャ・サンプラーとは別の
 
 | 背後実装 | 返す値 |
 | -------- | ------ |
-| Metal・CUDA | どの引数でも `Unsupported { op: "create_view", .. }` |
+| CUDA | どの引数でも `Unsupported { op: "create_view", .. }` |
+| Metal | 引数を順に照らす。全部通った引数にも `Unsupported { op: "create_view", .. }`（[metal-texture-view](metal-texture-view.md)） |
 | Vulkan | 引数を照らして断りを返し、通れば `Unsupported { op: "create_view", .. }`（[vulkan-texture-view](vulkan-texture-view.md)） |
 
 包み（`ScopedDevice`）は呼び出しを中の device へ 1 回渡し、記録には `textures.create_view` の行を書く。欄は `texture`・`base_mip_level`・`base_array_layer` と、成功のときの `id`。

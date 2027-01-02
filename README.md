@@ -175,6 +175,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/surface-types.md` | 表示先の設定の大きさの検査と取得の結果の型（TASK-654）の所在・設定の大きさの検査（1/4）・取得の結果の型（2/4）・境界の入力と対応の試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 2f36d3d）・今の値の補い（base 801a89d） |
 | `docs/surface-mode-types.md` | 表示モードの型と一覧の作り方・解決（TASK-2320）の所在・表示モードの型と関数（1/6）・合成の方式の型と関数（2/6）・色空間の型と関数（3/6）・表示モードと合成の方式の全組の試験（4/6）・色空間の全組の試験（5/6）・公開 API の検査と完了の条件の確かめ（6/6） |
 | `docs/surface-config-types.md` | 表示装置の HDR 情報・提示の時刻・表示先の能力と設定の型（TASK-2321）の所在・HDR 情報の型（1/5）・提示の時刻の型（1/5）・表示先の能力と設定の型（2/5）・照らしの関数（2/5）・公開テスト（3/5）・公開 API の検査と確かめ（4/5） |
+| `docs/surface-handles.md` | 表示先の作成元と表示先の型（TASK-654）の所在・型の関係・誤りの値・落ちる順・対応するテスト・確かめ方 |
 | `docs/contract-memory-types.md` | バッファ・メモリ操作の公開の型（TASK-308）の所在と、本リポの現状の事実・現状の形（2/6）・試験（3/6）・試験（4/6）・試験（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 25d8dc2）・今の値の補い（base 3e32680） |
 | `docs/contract-binding-types.md` | 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型（TASK-419）と作る操作の口（TASK-152）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
 | `docs/binding-array-layout.md` | 束縛の能力の鍵と、配列の配置の型・検査（TASK-2004）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
@@ -223,7 +224,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/compute-extension-capability.md` | compute の拡張の能力の鍵・語彙の型・device の値の型・パイプラインに依る値と組の問合せ・鍵と行の返りの試験・値と組の問合せの試験・必須のメソッドの形の試験・完了の条件の確かめの出力（TASK-2041）の所在と、本リポの現状の事実 |
 | `docs/launch-attributes.md` | 起動に付ける属性の組・属性を付けた記録・共有メモリの上限を宣言する作成（TASK-2066）の所在と、本リポの現状の事実・断りの値と順・背後実装の返し・確かめ方 |
 | `docs/texture-extension-capability.md` | テクスチャまわりの拡張の能力の鍵（TASK-1950）の所在と、本リポの現状の事実 |
-| `docs/entry-gate.md` | 操作の入口の有無の照らしと、確かめの結果の問合せの値への写しと次元と範囲の形の検査と検査の順を 1 つにした入口の関数・非対応の入口の試験・取得の失敗の試験・形の不一致の試験・完了の条件の確かめ（TASK-2740）の所在と、本リポの現状の事実 |
+| `docs/entry-gate.md` | 操作の入口の有無の照らしと、確かめの結果の問合せの値への写しと次元と範囲の形の検査と検査の順を 1 つにした入口の関数・非対応の入口の試験・取得の失敗の試験・形の不一致の試験・完了の条件の確かめ（TASK-2740・TASK-2741）の所在と、本リポの現状の事実 |
 | `docs/launch-failure-mark.md` | 失敗した起動の印の表（TASK-1576）の所在と、本リポの現状の事実 |
 | `docs/diagnostic-message.md` | 診断メッセージの型と重大度と種類の写し・診断の口と既定の保持と配送の部品・破棄の件数の報告・公開のパスからの試験・完了の条件の確かめの出力（TASK-1562）の所在と、本リポの現状の事実 |
 | `docs/shader-log-request.md` | シェーダーのログの受け取りの指定（TASK-1567）の所在・記述子の欄・device の要求・試験・確かめ方 |
@@ -252,6 +253,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/storage-texture-access.md` | storage texture のアクセスの型と束縛の検査の所在・アクセスの型（1/4）・束縛の用途とシェーダーとの照合（2/4）・項目ごとの受理と拒否の入力の試験（3/4）・完了の条件の確かめ（4/4）・アクセスと形式の能力の照らし（5/6）・dispatch の中の範囲の重なりの検査（6/6）（TASK-1944） |
 | `docs/texture-view-destroy-copy.md` | テクスチャのコピーの指定の型・view の型・描画先の破棄の操作・テクスチャと view の破棄の操作の所在・コピーの転送元・転送先の指定の型（1/5）・view の型と元のテクスチャの問い合わせ（2/5）・描画先の破棄の操作と試験用の device の描画先の表（3/5）・項目ごとの共通の試験（4/5）・完了の条件の確かめ（5/5）・テクスチャと view の破棄の操作・今の値の補い（base 6b35dd9）・view を作る操作（TASK-372） |
 | `docs/texture-view-descriptor.md` | view の記述子・次元・aspect の型の所在・型（2/6）・解決と検査（3/6）・既定の解決と引数の拒否の試験（4/6）・能力の不足と順の試験（5/6）・完了の条件の確かめ（6/6）（TASK-1943） |
+| `docs/metal-texture-view.md` | Metal の背後実装のテクスチャの view を作る操作の、引数を照らす順と返す値（TASK-386） |
 | `docs/external-texture-descriptor.md` | 外部テクスチャの記述子の型と検査の所在・型と検査（2/4）（TASK-1946） |
 | `docs/sampler-types.md` | サンプラーの記述子の型の所在・値の型（1/4）・記述子と handle（2/4）・外の crate からの試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 6b35dd9）・比較関数の型と記述子の比較関数の欄（5/7）・比較関数の外の crate からの試験（6/7）・完了の条件の確かめ（7/7）（TASK-373）・今の値の補い（base 70ab958） |
 | `docs/sampler-descriptor-check.md` | サンプラーの記述子の検査と検査を通った値の型の所在（TASK-1945） |
@@ -614,6 +616,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-offscreen-lost.md` | Vulkan の背後実装の模擬のロストの後の描画先の作成（TASK-398）の所在と、本リポの現状の事実・所在・ロストの後の作成の返す値（1/2）・確かめ方・段・完了の条件の確かめ（2/2） |
 | `docs/vulkan-sampler-create.md` | Vulkan の背後実装のサンプラーの作成（TASK-404）の所在と、本リポの現状の事実・作成で照らす順と返す値（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 0970f0ec） |
 | `docs/vulkan-create-pipeline.md` | Vulkan の背後実装の compute の口と compute パイプラインの生成の門（TASK-790）の所在と、照らす順と返す値・問合せの値・試験 |
+| `docs/vulkan-pipeline-cache-key.md` | Vulkan の背後実装のパイプラインのキャッシュキー（TASK-519）の所在と、本リポの現状の事実・キーの欄・device に触らない試験・device の要る試験 |
 | `docs/vulkan-create-pipeline-checked.md` | Vulkan の `create_pipeline_checked` の引数の宣言の照らし（TASK-447）の所在と動き・試験・完了の条件の確かめ（4/4） |
 | `docs/vulkan-render-pipeline.md` | Vulkan の背後実装の描画パイプラインの生成の照らし（TASK-871）の所在と、照らす順と返す値・門の表の語の列・作る物と状態・下位の失敗・試験・完了の条件の確かめ（5/6） |
 | `docs/vulkan-dispatch-record.md` | Vulkan の背後実装の dispatch の記録の照らし・投入の計画・記述子セットの管理（TASK-791）の所在と、照らす順と返す値・試験・パイプラインの出どころの印（TASK-2969 の 1/9）・開いた記録先どうしで 1 つのパイプラインを使う試験（TASK-444） |

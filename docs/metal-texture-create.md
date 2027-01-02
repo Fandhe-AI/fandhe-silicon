@@ -35,7 +35,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 形式は `texture_format_floor` の 115 形式（16 ビット正規化・BC・ETC2・EAC・ASTC・depth-stencil の群を含む。群ごとは下の各節）を 1 対 1 に写す。`Depth24Plus` は `Depth32Float`、`Depth24PlusStencil8` と `Depth32FloatStencil8` は `Depth32Float_Stencil8` に写す。
 - Metal が作れなかった場合と識別子が尽きた場合は、1 テクセルのバイト数 × 幅 × 高さ × `depth_or_array_layers` × サンプル数を `requested_bytes` にして `AllocationFailed` を返す。
 - 返す handle の世代は呼び出しの時点の device の世代、識別子は 1 から、device の識別子は device の値で、大きさ・次元・mip の段数・サンプル数・形式・用途は記述子の値をそのまま持つ。
-- `destroy_texture(texture)` は、この device の識別子を持つ handle のテクスチャを表から外して解放する。別の device の handle と、表に無い識別子は何もしない。`destroy_view(view)` は何もしない。`create_view` は `Unsupported { op: "create_view", .. }`、`create_sampler(desc)` は `Unsupported { op: "create_sampler", backend: Metal }` を返す。
+- `destroy_texture(texture)` は、この device の識別子を持つ handle のテクスチャを表から外して解放する。別の device の handle と、表に無い識別子は何もしない。`create_view` と `destroy_view` は [metal-texture-view](metal-texture-view.md)。`create_sampler(desc)` は `Unsupported { op: "create_sampler", backend: Metal }` を返す。
 
 ### 確かめ方
 
