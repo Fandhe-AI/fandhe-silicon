@@ -4,6 +4,7 @@
 //! 契約の `CommandQueue` の操作をちょうど 1 回呼んで、結果を値のまま返す。
 //! ただし `Queue` の `write_buffer` は契約の `memory()` の `upload` を 1 回呼び、値のまま返す。
 //! `UpperDevice` の `poll`・`wait` も契約の `Device` の操作を 1 回呼んで値のまま返す。
+//! `UpperDevice::destroy` は借用ではなく値の `Box<dyn Device>` を受け取り、契約の `Device` の `destroy` を 1 回呼ぶ。
 //! `UpperDevice` の `create_buffer` は契約の `memory()` の `allocate` を 1 回呼び、結果を `Buffer` に包んで返す。
 //! `UpperDevice` の `push_error_scope`・`on_uncaptured_error` も契約の `errors()` の部品の操作を 1 回呼んで値のまま渡す。
 //! `compute_ops`・`graphics_ops`（feature `graphics`）は契約の操作の口を返し、持たない device では `Unsupported` を返す。
@@ -281,6 +282,70 @@ impl<'d> UpperDevice<'d> {
     /// 渡した `default_opt_in` を既定にした窓口を作る。呼ぶたびに新しい値で、契約の操作は呼ばない。
     pub fn exec_with_default(&self, default_opt_in: OptIn) -> UpperExec<'d> {
         UpperExec::from_exec(Exec::new(self.device, default_opt_in))
+    }
+
+    /// `device` を受け取り、下の層の `Device::destroy` を 1 回呼ぶ。値を消費するので、呼べるのは 1 回だけ。
+    ///
+    /// `UpperDevice` は device を借りるだけなので、`UpperDevice` を落としても device は破棄されない。
+    /// 破棄のときの背後実装ごとの動きは、下の層の `Device::destroy` を参照。
+    ///
+    /// バッファを破棄し、`UpperDevice` を使い終えた後に呼べる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::memory::BufferUsage;
+    /// use fandhe_silicon_upper::UpperDevice;
+    ///
+    /// fn probe(device: Box<dyn Device>) -> Result<(), ContractError> {
+    ///     let upper = UpperDevice::new(&*device);
+    ///     let buffer = upper.create_buffer(64, BufferUsage::STORAGE)?;
+    ///     buffer.destroy(&upper);
+    ///     let _ = upper.poll();
+    ///     UpperDevice::destroy(device);
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// `UpperDevice` が生きている間は呼べない。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_upper::UpperDevice;
+    ///
+    /// fn probe(device: Box<dyn Device>) {
+    ///     let upper = UpperDevice::new(&*device);
+    ///     UpperDevice::destroy(device);
+    ///     let _ = upper.poll();
+    /// }
+    /// ```
+    ///
+    /// `Queue` が生きている間も呼べない。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_upper::UpperDevice;
+    ///
+    /// fn probe(device: Box<dyn Device>) {
+    ///     let queue = UpperDevice::new(&*device).queue();
+    ///     UpperDevice::destroy(device);
+    ///     let _ = queue.create_command_encoder();
+    /// }
+    /// ```
+    ///
+    /// 2 回は呼べない。
+    ///
+    /// ```compile_fail,E0382
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_upper::UpperDevice;
+    ///
+    /// fn probe(device: Box<dyn Device>) {
+    ///     UpperDevice::destroy(device);
+    ///     UpperDevice::destroy(device);
+    /// }
+    /// ```
+    pub fn destroy(device: Box<dyn Device>) {
+        device.destroy()
     }
 }
 
