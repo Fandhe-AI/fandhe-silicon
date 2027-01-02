@@ -58,6 +58,18 @@ fn implemented(line: &str) -> Option<&str> {
     rest.strip_suffix(" {")
 }
 
+/// コメントの行を除き、改行をまたいで数えた `Device for` の件数。[`implemented`] が読めない複数行の見出しを見つける。
+fn headers(source: &str) -> usize {
+    let code: Vec<&str> = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(str::split_whitespace)
+        .collect();
+    code.windows(2)
+        .filter(|pair| pair[1] == "for" && pair[0].rsplit([':', '>']).next() == Some("Device"))
+        .count()
+}
+
 /// `source` の `name` の `impl` の、開きの行から同じ字下げの閉じ括弧まで。
 fn block<'a>(source: &'a str, name: &str) -> &'a str {
     let mut heads = source
@@ -72,7 +84,7 @@ fn block<'a>(source: &'a str, name: &str) -> &'a str {
     &rest[..rest.find(&end).expect("end of the block")]
 }
 
-/// `lost_generation` の本体。
+/// `lost_generation` の本体。最初の `}` までを読むので、中に波括弧を持つ本体は [`PRODUCT`] の字句と一致せずに落ちる。
 fn body(block: &str) -> Option<&str> {
     let rest = &block[block.find("fn lost_generation(&self) -> Option<u64> {")?..];
     Some(rest[rest.find('{')? + 1..rest.find('}')?].trim())
@@ -118,6 +130,11 @@ fn no_device_implementation_is_left_unlisted() {
             .to_string_lossy()
             .replace('\\', "/");
         let source = std::fs::read_to_string(&path).expect("source");
+        assert_eq!(
+            headers(&source),
+            source.lines().filter_map(implemented).count(),
+            "{file}: a header that is not on one line"
+        );
         for name in source.lines().filter_map(implemented) {
             if PRODUCT.iter().any(|(f, n, _)| *f == file && *n == name) {
                 product += 1;
@@ -141,6 +158,18 @@ fn only_device_implementations_are_read() {
     assert_eq!(implemented("impl a::device::Device for C {"), Some("C"));
     assert_eq!(implemented("/// impl Device for D {"), None);
     assert_eq!(implemented("impl NotADevice for E {"), None);
+    for split in [
+        "impl<D> Device for F<D>\nwhere\n    D: Copy,\n{",
+        "impl<\n    D: Copy,\n> a::Device for F<D> {",
+        "impl<D> Device\n    for F<D>\n{",
+    ] {
+        assert_eq!(split.lines().filter_map(implemented).count(), 0);
+        assert_eq!(headers(split), 1, "{split}");
+    }
+    assert_eq!(
+        headers("/// impl Device for D {\nimpl NotADevice for E {"),
+        0
+    );
     assert_eq!(
         body("fn lost_generation(&self) -> Option<u64> {\n None\n}"),
         Some("None")
