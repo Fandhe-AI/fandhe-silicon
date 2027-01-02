@@ -230,6 +230,10 @@ TASK-136 の作業を進めるにあたり、記録の所在と本リポの現�
 
 `Device` は feature `artifact-inspection` のビルドにだけ、既定が `None` のメソッド `artifact_hooks()`（`Option<&dyn ArtifactHooks>`）を持つ。詳細と試験は [metal-artifact-hooks](metal-artifact-hooks.md)。
 
+## `Device::trace_status` と `DeviceProvider::request_with_descriptor`（TASK-1423）
+
+どちらも既定の中身を持つメソッド。署名・返す値・試験は [device-descriptor](device-descriptor.md)。
+
 ## 今の値の補い（base 31705608）
 
 記録時点の表と既存の節は書き換えない。以下は base `31705608` で観測した今の値（実行環境は GPU なしの Linux）。
