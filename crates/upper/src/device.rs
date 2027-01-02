@@ -3,6 +3,7 @@
 //! `&dyn Device` を借用で包み、`Queue` の各操作は呼ぶたびに `device.queue()` で得た
 //! 契約の `CommandQueue` の操作をちょうど 1 回呼んで、結果を値のまま返す。
 //! ただし `Queue` の `write_buffer` は契約の `memory()` の `upload` を 1 回呼び、値のまま返す。
+//! `write_buffer_with` は契約の `memory()` の同名の操作を 1 回呼び、値のまま返す。
 //! `UpperDevice` の `poll`・`wait` も契約の `Device` の操作を 1 回呼んで値のまま返す。
 //! `UpperDevice::destroy` は借用ではなく値の `Box<dyn Device>` を受け取り、契約の `Device` の `destroy` を 1 回呼ぶ。
 //! `UpperDevice` の `create_buffer` は契約の `memory()` の `allocate` を 1 回呼び、結果を `Buffer` に包んで返す。
@@ -22,7 +23,7 @@ use fandhe_silicon_core::execution::{ComputeOps, GpuTiming};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::graphics::GraphicsOps;
 use fandhe_silicon_core::limit_value::LimitValueQuery;
-use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::memory::{BufferUsage, StagingWrite};
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
 use fandhe_silicon_core::value_key::ValueKey;
@@ -396,6 +397,70 @@ impl<'d> Queue<'d> {
         data: &[u8],
     ) -> Result<(), ContractError> {
         self.device.memory().upload(buffer.handle(), offset, data)
+    }
+
+    /// 契約の `write_buffer_with(buffer, offset, size)` を 1 回呼び、返った値をそのまま返す。
+    ///
+    /// 宛先へ書くのは、返った値の `finish` を呼んだときだけ。呼ばずに落とすと、宛先は変わらない。
+    /// 値はこの窓口と宛先のバッファを借り、device も借りたままになる。値を使う間は、窓口を束縛しておく。
+    ///
+    /// 確定した後は、バッファと device を破棄できる。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_upper::{Buffer, UpperDevice};
+    ///
+    /// fn probe(device: Box<dyn Device>, buffer: Buffer) -> Result<(), ContractError> {
+    ///     let upper = UpperDevice::new(&*device);
+    ///     let queue = upper.queue();
+    ///     let mut write = queue.write_buffer_with(&buffer, 0, 4)?;
+    ///     write.copy_from_slice(&[1, 2, 3, 4])?;
+    ///     write.finish()?;
+    ///     buffer.destroy(&upper);
+    ///     UpperDevice::destroy(device);
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// 値が生きている間は、宛先のバッファを破棄できない。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_upper::{Buffer, Queue, UpperDevice};
+    ///
+    /// fn probe(d: &UpperDevice<'_>, q: &Queue<'_>, buffer: Buffer) {
+    ///     let write = q.write_buffer_with(&buffer, 0, 4);
+    ///     buffer.destroy(d);
+    ///     drop(write);
+    /// }
+    /// ```
+    ///
+    /// device も破棄できない。
+    ///
+    /// ```compile_fail,E0505
+    /// use fandhe_silicon_core::device::Device;
+    /// use fandhe_silicon_upper::{Buffer, UpperDevice};
+    ///
+    /// fn probe(device: Box<dyn Device>, buffer: Buffer) {
+    ///     let queue = UpperDevice::new(&*device).queue();
+    ///     let write = queue.write_buffer_with(&buffer, 0, 4);
+    ///     UpperDevice::destroy(device);
+    ///     drop(write);
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// 契約の `write_buffer_with` が返した値。確定のときの失敗は `StagingWrite::finish` が返す。
+    pub fn write_buffer_with<'a>(
+        &'a self,
+        buffer: &'a Buffer,
+        offset: u64,
+        size: u64,
+    ) -> Result<StagingWrite<'a>, ContractError> {
+        self.device
+            .memory()
+            .write_buffer_with(buffer.handle(), offset, size)
     }
 
     /// 契約の `wait_blocking(token, timeout)` を 1 回呼び、結果を値のまま返す。

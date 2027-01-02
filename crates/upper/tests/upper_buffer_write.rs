@@ -333,3 +333,148 @@ fn unmap_is_rejected_after_a_view_is_forgotten() {
         .expect_err("view is alive");
     assert_eq!(through_upper, direct);
 }
+
+/// 記録の中の、device の操作の行の名前の列。
+fn call_names(path: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .expect("read")
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .filter(|name| name.contains('.'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn write_buffer_with_writes_only_through_finish() {
+    let (dev, path) = traced("staging");
+    let buffer = create(&*dev, 8, BufferUsage::UPLOAD);
+    let upper = UpperDevice::new(&*dev);
+    let queue = upper.queue();
+
+    let mut write = queue.write_buffer_with(&buffer, 4, 4).unwrap();
+    write.copy_from_slice(&[1, 2, 3, 4]).unwrap();
+    write.finish().unwrap();
+
+    assert_one_call(
+        &path,
+        "memory.write_buffer_with",
+        "ok",
+        &["offset=4", "bytes=4"],
+    );
+    assert_one_call(
+        &path,
+        "memory.finish_buffer_write",
+        "ok",
+        &["offset=4", "bytes=4"],
+    );
+    // 確保は作成の 1 回だけで、`upload` も投入も無い。
+    assert_eq!(
+        call_names(&path),
+        [
+            "memory.allocate",
+            "memory.write_buffer_with",
+            "memory.finish_buffer_write",
+        ]
+    );
+    assert_eq!(contents(&*dev, &buffer, 8), [0, 0, 0, 0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn write_buffer_with_dropped_without_finish_changes_nothing() {
+    let dev = stub();
+    let buffer = create(&dev, 8, BufferUsage::UPLOAD);
+    write(&dev, &buffer, 0, &[7; 8]).unwrap();
+
+    {
+        let queue = UpperDevice::new(&dev).queue();
+        let mut staged = queue.write_buffer_with(&buffer, 0, 8).unwrap();
+        staged.copy_from_slice(&[1; 8]).unwrap();
+    }
+
+    assert_eq!(contents(&dev, &buffer, 8), [7; 8]);
+}
+
+#[test]
+fn write_buffer_with_returns_the_contract_error_as_is() {
+    // 名前、用途、位置、大きさ。バッファは 16 バイト。
+    for (name, usage, offset, size) in [
+        ("staging-err-range", BufferUsage::UPLOAD, 12, 8),
+        ("staging-err-overflow", BufferUsage::UPLOAD, u64::MAX - 3, 8),
+        ("staging-err-offset", BufferUsage::UPLOAD, 2, 4),
+        ("staging-err-size", BufferUsage::UPLOAD, 0, 2),
+        ("staging-err-usage", BufferUsage::STORAGE, 0, 4),
+    ] {
+        let (dev, path) = traced(name);
+        let buffer = create(&*dev, 16, usage);
+
+        let upper = UpperDevice::new(&*dev)
+            .queue()
+            .write_buffer_with(&buffer, offset, size)
+            .map(|staged| staged.len())
+            .expect_err(name);
+
+        // 直の呼び出しも記録に載るので、その前に行を数える。
+        assert_one_call(
+            &path,
+            "memory.write_buffer_with",
+            "InvalidArgument",
+            &[&format!("offset={offset}"), &format!("bytes={size}")],
+        );
+        let direct = dev
+            .memory()
+            .write_buffer_with(buffer.handle(), offset, size)
+            .map(|staged| staged.len())
+            .expect_err(name);
+        assert_eq!(upper, direct, "{name}");
+    }
+}
+
+#[test]
+fn write_buffer_with_on_another_device_returns_the_contract_error_as_is() {
+    let owner = stub();
+    let other = stub();
+    let buffer = create(&owner, 16, BufferUsage::UPLOAD);
+
+    let upper = UpperDevice::new(&other)
+        .queue()
+        .write_buffer_with(&buffer, 0, 4)
+        .map(|staged| staged.len())
+        .expect_err("device mismatch");
+    let direct = other
+        .memory()
+        .write_buffer_with(buffer.handle(), 0, 4)
+        .map(|staged| staged.len())
+        .expect_err("device mismatch");
+
+    assert_eq!(upper, direct);
+    assert!(matches!(upper, ContractError::DeviceMismatch), "{upper:?}");
+}
+
+#[test]
+fn finish_returns_the_contract_error_when_the_buffer_is_mapped_in_between() {
+    let dev = stub();
+    let buffer = create(&dev, 16, BufferUsage::UPLOAD | BufferUsage::MAP_WRITE);
+    write(&dev, &buffer, 0, &[7; 16]).unwrap();
+    let upper_queue = UpperDevice::new(&dev).queue();
+
+    let mut through_upper = upper_queue.write_buffer_with(&buffer, 0, 4).unwrap();
+    let mut direct = dev
+        .memory()
+        .write_buffer_with(buffer.handle(), 0, 4)
+        .unwrap();
+    through_upper.copy_from_slice(&[1; 4]).unwrap();
+    direct.copy_from_slice(&[1; 4]).unwrap();
+    map_write_async(&dev, &buffer, 0, 16).unwrap();
+
+    let upper = through_upper.finish().expect_err("mapped");
+    assert_eq!(upper, direct.finish().expect_err("mapped"));
+    assert!(
+        matches!(upper, ContractError::InvalidArgument(_)),
+        "{upper:?}"
+    );
+
+    let mut buffer = buffer;
+    buffer.unmap(&UpperDevice::new(&dev)).unwrap();
+    assert_eq!(contents(&dev, &buffer, 16), [7; 16]);
+}
