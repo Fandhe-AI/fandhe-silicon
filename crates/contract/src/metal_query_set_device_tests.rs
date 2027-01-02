@@ -281,6 +281,14 @@ mod device {
         });
     }
 
+    /// 計数器の組の有無を 1 行で出す診断。device を取れることだけを照らす。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn counter_sets_are_reported() {
+        let line = crate::backend_metal::counter_sets_line().expect("default device");
+        println!("{line}");
+    }
+
     /// 標本の取り先の境界ごとの対応を 1 行で出す診断。device を取れることだけを照らす。
     #[test]
     #[ignore = "requires a Metal device"]
