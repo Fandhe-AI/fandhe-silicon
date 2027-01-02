@@ -219,6 +219,17 @@ pub trait Device: Capabilities + Any {
     /// device の世代。背後実装ごとにプロセスの中で 1 から単調に増える値で、device を作るときに 1 つ取る。
     fn generation(&self) -> u64;
 
+    /// device をロストへ移した後なら `Some`。値は呼んだ時点の [`Device::generation`] と同じ。
+    ///
+    /// `None` は、ロストと分かっていないことを表し、device が使えることは表さない。
+    /// 下位の API を呼ばず、通知の関数を呼ばず、投入の完了を待たず、device をロストへ移すこともしない。
+    /// そのため、まだ見つけていないロストは分からない。
+    /// 既定の本体は `None`。ロストの状態を持つ実装が上書きし、ほかの device を包む型は中の device の値を返す。
+    /// 対応するタスクのポインタ: TASK-920。
+    fn lost_generation(&self) -> Option<u64> {
+        None
+    }
+
     /// この device が段階 `level` に対応するかを返す。
     /// 既定は、`backend()` を [`crate::adapter::feature_level_support`] に渡した値。
     fn feature_level_support(&self, level: FeatureLevel) -> FeatureLevelSupport {
@@ -553,6 +564,7 @@ pub trait Device: Capabilities + Any {
     ///     fn allocator_report(&self) -> fandhe_silicon_core::allocator_report::AllocatorReport { unreachable!() }
     /// }
     /// assert_eq!(Bare.poll_device(), CompletionStateEx::Unknown);
+    /// assert_eq!(Bare.lost_generation(), None);
     /// ```
     fn poll_device(&self) -> CompletionStateEx {
         CompletionStateEx::Unknown

@@ -546,6 +546,7 @@ mod tests {
     use std::time::Duration;
 
     use fandhe_silicon_core::error::{CompletionState, CompletionStateEx};
+    use fandhe_silicon_core::execution::PipelineStatisticsFlags;
     use fandhe_silicon_core::instance_flags::InstanceFlags;
     #[cfg(feature = "native-blocking-wait")]
     use fandhe_silicon_core::query_set::ResolveDestinationState;
@@ -735,7 +736,10 @@ mod tests {
             assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
             assert_calls(&calls, &[]);
         }
-        let desc = QuerySetDescriptor::new(QueryType::PipelineStatistics, 1);
+        let desc = QuerySetDescriptor::new(
+            QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+            1,
+        );
         let (result, calls) = fixture.during(|| device.create_query_set(&desc));
         assert_eq!(
             result.err(),

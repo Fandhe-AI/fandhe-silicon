@@ -15,7 +15,7 @@ mod device {
         Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
     };
     use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
-    use fandhe_silicon_core::execution::{GpuTiming, SubmitToken};
+    use fandhe_silicon_core::execution::{GpuTiming, PipelineStatisticsFlags, SubmitToken};
     use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
     use fandhe_silicon_core::query_set::{
         QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType,
@@ -153,7 +153,10 @@ mod device {
                 let r = ops.create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, count));
                 assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
             }
-            for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+            for ty in [
+                QueryType::Occlusion,
+                QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+            ] {
                 let r = ops.create_query_set(&QuerySetDescriptor::new(ty, 4));
                 assert!(
                     matches!(&r, Err(e) if is_unsupported(e, "create_query_set")),

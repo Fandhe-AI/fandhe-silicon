@@ -174,8 +174,29 @@ crate ごとの件数（0 failed・0 ignored）。
 | `cargo test -p fandhe-silicon-exec --features fault-injection` | 158 passed | 158 passed |
 | `cargo test -p fandhe-silicon-exec --all-features` | 178 passed | 195 passed |
 
-試験の device は `StubDevice` とそれを包んだもので、背後実装の buffer を渡す試験はここに無い。
+`crates/exec` の試験の device は `StubDevice` とそれを包んだもの。Metal の device の buffer を渡す試験は、下の節の `measure/` の crate に置く。
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-260）。
+
+## Metal の device の buffer を渡す試験
+
+下-2 の crate は契約の crate に依存できないので、`measure/crates/exec-metal-buffers`（crate `measure-exec-metal-buffers`。依存は全部 macOS 向けの `[dev-dependencies]`）に置く。
+下-2 の feature `native-blocking-wait`・`fault-injection` を使い、契約の crate には `fault-injection` を付けない。
+device の要る試験は `tests/metal_buffers.rs`（macOS だけで組み込まれ、`#[ignore]`）。GPU への投入はしない。
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `output_of_the_cpu_route_matches_the_host_form` | core の入力の組（`f16_fma` は S と R、ほかは上の節と同じ組）の `FALLBACK_LENGTHS` の長さ。`force_unsupported` で `Native` を外し、CPU だけを許す印 | 出力のバイト列と報告が同じ `Exec` の host の形と同じで、経路は `Route::Cpu`。入力と、出力の書く範囲の外は不変 |
+| `native_route_is_unsupported_and_leaves_every_buffer` | `Native` を外さず、CPU を許す印。f32 の 2 つの入口は `inject_denormal` で `Native` の判定を差し込み、判定の試しの実行を流さない | 経路は `Route::Native` で、入口の名前の `Unsupported`。どの buffer も不変 |
+| `buffer_of_another_device_is_a_device_mismatch` | buffer のどれか 1 つが別の Metal の device のもの | `DeviceMismatch` で、どの buffer も不変 |
+
+照らしの関数（`src/lib.rs`）は device に触らず、1 バイトの違いと範囲の外の書き換えで失敗することを、どの OS でも単体試験で確かめる（`make measure-verify`）。
+Metal の転送は奇数の要素数の `f16_fma` の長さ（4 の倍数でないバイト数）を受けるので、長さはそのまま使う。
+
+device の要る試験は macOS で次のコマンドで流す。
+
+```text
+cargo test --manifest-path measure/Cargo.toml -p measure-exec-metal-buffers --locked -- --ignored --test-threads=1
+```
 
 ## 段の表
 
