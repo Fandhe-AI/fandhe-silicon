@@ -15,7 +15,7 @@ use fandhe_silicon_core::parity::complex_reference::{self as reference, ComplexA
 
 /// 照らす要素数。
 const SIZES: [usize; 5] = [1, 255, 256, 257, 65_537];
-/// 出力の範囲の外を埋めるバイト。
+/// 出力の範囲の前後を埋めるバイト。
 const GUARD: u8 = 0xA5;
 /// 束縛の offset を、1 要素の大きさの何倍にするか（奇数）。
 const OFFSET_ELEMENTS: usize = 3;
