@@ -117,6 +117,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 一覧の上限と、ゼロ化してから入れる順 | `pool_rejects_past_the_entry_limit_and_keeps_its_contents`・`pool_rejects_past_the_byte_limit_and_overflow`・`retire_zeroes_then_puts_when_the_pool_accepts`・`retire_does_not_zero_a_size_the_pool_will_not_accept`・`cached_memory_is_the_pool_and_the_empty_regions` | `backend_metal.rs` | 要らない |
 | 再利用と保留 | `reused_buffers_never_expose_previous_contents_over_1000_rounds`・`the_pool_is_bounded_and_matches_only_the_same_length`・`the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool`・`destroying_an_unused_buffer_skips_the_reuse_pool` | `backend_metal.rs` | 要る |
 | 一覧の手放し | `releasing_the_cache_returns_only_pooled_buffers` | `crates/contract/src/backend_metal/imp/resource_report_device_tests.rs` | 要る |
+| 満たさない申告・満たす申告・ページ可能の指定 | `an_unmet_feature_claim_returns_no_device`・`a_limit_claim_above_the_device_value_returns_no_device`・`a_met_claim_changes_neither_the_query_nor_the_limits`・`a_pageable_memory_claim_returns_no_device` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
+| 断った後の共有の device | `a_refused_shared_request_leaves_the_shared_device_usable` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
+| 承諾の有無とパイプラインの作成（描画の 1 本は feature `graphics`） | `an_experimental_declaration_without_consent_makes_no_pipeline`・`an_experimental_declaration_with_consent_follows_the_capability`・`a_render_pipeline_declaration_follows_the_consent` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
+| 記録の行・始められない記録先・指定の無いとき・要求ごとのファイル | `a_recording_holds_one_line_per_operation`・`a_recording_that_cannot_begin_returns_no_device`・`no_trace_setting_makes_no_file`・`a_refused_claim_makes_no_recording`・`each_shared_request_has_its_own_recording` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
 | 協調行列の問合せの値 | `selected_features_return_the_expected_values` | `crates/contract/tests/backend_metal_capability.rs` | 要る |
 | ページ可能の問合せの値 | `the_four_keys_follow_the_rule` | `backend_metal.rs` | 要らない |
 | 記述子の値の検査と申告の照らし（core の型） | `the_first_mistake_is_consent_then_level_then_range`・`features_come_before_limits_and_the_first_failure_stops`・`pageable_memory_is_checked_after_the_features_and_the_limits` | `crates/core/tests/device_descriptor_values.rs`・`device_descriptor_requirements.rs` | 要らない |
@@ -124,9 +128,14 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - `device_descriptor_values.rs` などの core の試験は core の型と関数を確かめる物で、Metal の口は通らない
 - `MemoryUsage` の device の保持の動きを、Metal の device で確かめる試験は無い（部品の試験とソースの字句の試験による）
-- Metal の device を作り終えた後の申告・記録・承諾の動きを、Metal の device で確かめる試験は無い（試験用の device とソースの字句の試験による）
+- Metal の device の上の申告・記録・承諾の試験は `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` にある。どれも `#[ignore]` で、流していない
 
 ## 確かめ方
 
 - device に触らない試験: `cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait,test-support`（macOS 向けの試験は macOS で走る）
 - device の要る試験の手順: [metal-run-procedure](metal-run-procedure.md)
+- 記述子の申告・承諾・記録の、device の要る試験（流していない）:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib device_descriptor_device_tests -- --ignored --test-threads=1
+```
