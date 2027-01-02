@@ -8,7 +8,8 @@
 #               公開しない側にも当たらない crate と、どの workspace の member にも数えられない Cargo.toml（.agents/ 配下を除く）を違反にする
 #           (2) 公開しない側の crate は、解決した publish が空の並び（false）で、`cargo publish --dry-run` が
 #               その設定を理由に失敗すること。ほかの理由の失敗は合格にしない
-#           (3) 公開する crate の通常・build の依存は、許可した向きの公開する crate と crates.io だけ
+#           (3) 公開する crate の通常・build の依存は、許可した向きの公開する crate と crates.io だけ。取得元は名前に依らず全部に
+#               照らし、path の依存は source も registry も持たないこと、ほかは crates.io であることを求める
 #           公開する側の publish の値は見ない
 #   names   公開する crate の名前が crates.io の索引に無いこと（`-` と `_` の入れ替えを含む）。読めないときは失敗にする
 #
@@ -211,14 +212,16 @@ def check_dependencies(found, member, members, product_root):
         dep, path, source = d["name"], d.get("path"), d.get("source")
         need(path is None or isinstance(path, str), "malformed dependency path: %s" % name)
         where = "package=%s kind=%s dependency=%s" % (name, kind or "normal", clean(dep))
-        # path の依存と workspace の member の名前の依存は、向きの表で照らす。残りは crates.io だけ。
+        # 取得元は向きと独立に全部に照らす（許可した名前でも git や代わりの registry は通さない）。
+        expected = None if path is not None else CRATES_IO_SOURCE
+        if source != expected or d.get("registry") is not None:
+            violation(found, "dep-source", where)
+        # path の依存と workspace の member の名前の依存は、向きの表で照らす。
         if path is not None or fold(dep) in known:
             if dep not in allowed:
                 violation(found, "dep-direction", where)
             elif path is not None and os.path.relpath(path, product_root).replace(os.sep, "/") != dirs.get(dep):
                 violation(found, "dep-direction", where + " reason=path-outside-listed-crate")
-        elif source != CRATES_IO_SOURCE or d.get("registry") is not None:
-            violation(found, "dep-source", where)
     return count
 
 

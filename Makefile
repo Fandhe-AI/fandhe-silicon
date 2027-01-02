@@ -229,7 +229,7 @@ upper-layer-check: ## 上の層（crates/upper）と測定の workspace（measur
 test-upper-layer-check: ## upper-layer-check の回帰テスト（合成の入力・ツールが無いとき・偽のコマンドと、一時 workspace の実物の cargo metadata・実物のリポジトリの合格。python3 + cargo + git・ネットワーク不要・リポジトリのファイルは変更しない・CI の deny ジョブも実行する）。直接: scripts/test-upper-layer-check.sh
 	@scripts/test-upper-layer-check.sh
 
-publish-config-check: ## 公開しない crate が publish の設定で公開できないこと・全 member の数え漏れ・公開する crate の依存の向き・名前が crates.io に未登録であることの検査（公開はしない。crates.io の索引を読むためネットワークが要る。違反は 1・前提の不足と索引が読めないときは 2。cargo + git + python3・CI の deny ジョブも実行する）。直接: scripts/publish-config-check.sh
+publish-config-check: ## 公開しない crate が publish の設定で公開できないこと・全 member の数え漏れ・公開する crate の依存の向きと取得元・名前が crates.io に未登録であることの検査（公開はしない。crates.io の索引を読むためネットワークが要る。違反は 1・前提の不足と索引が読めないときは 2。cargo + git + python3・CI の deny ジョブも実行する）。直接: scripts/publish-config-check.sh
 	@scripts/publish-config-check.sh
 
 test-publish-config-check: ## publish-config-check の回帰テスト（合成の入力と偽の cargo / git。合格・違反の種類ごと・索引の「在る」「無い」「読めない」・公開の操作の引数。python3・実物の cargo とネットワークは使わない・CI の deny ジョブも実行する）。直接: scripts/test-publish-config-check.sh

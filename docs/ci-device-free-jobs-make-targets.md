@@ -81,7 +81,7 @@
 | `deny` | `make test-upper-layer-check` | `scripts/test-upper-layer-check.sh` | 上の検査の回帰テスト（合成の入力、一時 workspace の実物の cargo metadata、実物のリポジトリの合格） |
 | `deny` | `make upper-source-check` | `scripts/upper-source-check.sh` | 上の層（`crates/upper`）のソースの字句の走査（`make deny` の後のステップ。数えた件数が `record:` の行としてログに残り、違反があれば失敗） |
 | `deny` | `make test-upper-source-check` | `scripts/test-upper-source-check.sh` | 上のソースの走査の回帰テスト（実物の `crates/upper` を写した変異体・陰性の対照・誤用の入力・実物のリポジトリの合格） |
-| `deny` | `make publish-config-check` | `scripts/publish-config-check.sh` | 公開しない crate の設定と、公開する crate の依存の向き・名前の検査（公開はしない。crates.io の索引を読む） |
+| `deny` | `make publish-config-check` | `scripts/publish-config-check.sh` | 公開しない crate の設定と、公開する crate の依存の向き・取得元・名前の検査（公開はしない。crates.io の索引を読む） |
 | `deny` | `make test-publish-config-check` | `scripts/test-publish-config-check.sh` | 上の検査の回帰テスト（合成の入力と偽のコマンド。ネットワーク不要） |
 | `deny` | `make test-dep-graph-wgpu-check` | `scripts/test-dep-graph-wgpu-check.sh` | 依存グラフの wgpu 系 crate の検査（`make deny` の中で流れる）の回帰テスト（合成 JSON・合成 tree と一時 workspace の実物の cargo metadata / cargo tree） |
 | `deny` | `make test-public-api-diff` | `scripts/test-public-api-diff.sh` | 公開 API の差分の道具 `scripts/public-api-diff.sh` の回帰テスト（合成 JSON だけ） |

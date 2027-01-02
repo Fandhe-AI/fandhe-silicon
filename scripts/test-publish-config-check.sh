@@ -110,8 +110,8 @@ def pkg(name):
     return next(p for p in md["packages"] if p["name"] == name)
 
 
-def dep(name, path=None, source=None, kind=None):
-    return {"name": name, "path": path, "source": source, "kind": kind, "registry": None}
+def dep(name, path=None, source=None, kind=None, registry=None):
+    return {"name": name, "path": path, "source": source, "kind": kind, "registry": registry}
 
 
 def add(name, where):
@@ -223,6 +223,35 @@ violates dep_path_elsewhere \
 new_case dep_git
 edit_md product 'pkg("fandhe-silicon-core")["dependencies"].append(dep("x", source="git+https://example.invalid/x"))'
 violates dep_git "dep-source package=fandhe-silicon-core kind=normal dependency=x"
+
+# 許可した向きの名前でも、取得元が違えば落ちる（向きの違反は出ない）。
+alt="sparse+https://example.invalid/index/"
+for kind in normal build; do
+  [ "${kind}" = normal ] && py_kind=None || py_kind='"build"'
+  for form in git registry path_registry; do
+    case "${form}" in
+      git) args='source="git+https://example.invalid/core"' ;;
+      registry) args="source=\"${alt}\", registry=\"${alt}\"" ;;
+      path_registry) args="path=\"/synthetic/crates/core\", registry=\"${alt}\"" ;;
+    esac
+    new_case "dep_source_${form}_${kind}"
+    edit_md product "pkg(\"fandhe-silicon-exec\")[\"dependencies\"] = [dep(\"fandhe-silicon-core\", ${args}, kind=${py_kind})]"
+    violates "dep_source_${form}_${kind}" "dep-source package=fandhe-silicon-exec kind=${kind} dependency=fandhe-silicon-core"
+  done
+done
+
+# 許可した名前を crates.io から取るのは通る。
+new_case dep_listed_from_crates_io
+edit_md product 'pkg("fandhe-silicon-exec")["dependencies"] = [dep("fandhe-silicon-core", source="registry+https://github.com/rust-lang/crates.io-index")]'
+run dep_listed_from_crates_io 0 "o:ok: " "!violation"
+
+# 向きと取得元の両方に外れたら、両方を出す。
+new_case dep_direction_and_source
+edit_md product 'pkg("fandhe-silicon-core")["dependencies"].append(dep("fandhe-silicon-exec", source="git+https://example.invalid/exec"))'
+run dep_direction_and_source 1 \
+  "e:violation: check=dep-source package=fandhe-silicon-core kind=normal dependency=fandhe-silicon-exec" \
+  "e:violation: check=dep-direction package=fandhe-silicon-core kind=normal dependency=fandhe-silicon-exec" \
+  "e:FAILED: publish config check: 2 violation(s)" "!ok: "
 
 # ---- 合成の節: 公開の試行がほかの結果になる ----
 new_case dry_other_reason

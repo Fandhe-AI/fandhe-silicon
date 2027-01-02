@@ -551,7 +551,7 @@ jobs:
         run: make upper-layer-check
 
       - name: make publish-config-check
-        # 公開しない crate の設定と、公開する crate の依存の向き・名前を照らす。公開はせず、crates.io の索引を読むだけ
+        # 公開しない crate の設定と、公開する crate の依存の向き・取得元・名前を照らす。公開はせず、crates.io の索引を読むだけ
         run: make publish-config-check
 
       - name: make test-publish-config-check
