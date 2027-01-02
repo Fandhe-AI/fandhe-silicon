@@ -1,7 +1,8 @@
 //! 表示先の作成元と表示先の型（TASK-654）。
 //!
 //! 作成元はハンドルを取り出す trait を実装した値を持ち、下位の API を呼ぶ前にハンドルを照らす。
-//! 表示先を作る操作はこの module に無く、`instance::BundledInstance::create_surface` が呼ぶ。型の関係は `docs/surface-handles.md`。
+//! 表示先を作る操作はこの module に無く、`instance::BundledInstance::create_surface` が呼ぶ。表示先の能力の問合せ・設定・取得・手放しは
+//! `operations` が持つ。型の関係と操作は `docs/surface-handles.md`。
 
 #![forbid(unsafe_code)]
 
@@ -9,10 +10,16 @@ use std::fmt;
 use std::sync::Arc;
 
 use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::graphics::{
+    CurrentSurfaceTexture, SurfaceCapabilities, SurfaceConfiguration,
+};
 use fandhe_silicon_core::instance::BackendError;
 
 use crate::surface_handles::{DisplayHandle, RawDisplay, RawWindow, WindowHandle};
+
+mod operations;
 
 /// ウィンドウのハンドルを貸す型。
 pub trait HasWindowHandle {
@@ -220,10 +227,64 @@ fn check_handles(
     }
 }
 
-/// 背後実装が表示先に持たせる下位の表示先。
+/// 背後実装が表示先に持たせる下位の表示先。下位の API の呼び出しと資源だけを持つ。
+///
+/// 照らしの順と状態の移り変わりは [`Surface`] が持つ。device は `Surface` が包みを 1 段外して渡す。
+///
+/// 実装する側の約束:
+/// - `accept_device` は、自分の型でない device と、別の instance の device を `InvalidArgument` で断る。受けるときは、
+///   その device の識別子（取得したテクスチャの `__backend_device_id` になる値）を返す。
+/// - 取得した画像は、`acquire` が受けた取得の番号で自分の表に持つ。表示・読み戻しなど、取得したテクスチャを使う操作は、
+///   値の印を信じず、表示先の枠の識別子と取得の番号を自分の表と照らす。
+/// - `discard` は、表に無い番号（表示した後など）と、ロストの後は何もしない。
+/// - 失敗の文に機材の識別子を載せない。
+///
+/// 既定の本体を持つ操作を実装しない背後実装では、`Surface` の操作は `UnsupportedExtensionDefault` を返す。
 #[doc(hidden)]
 #[allow(non_camel_case_types)]
-pub trait __BackendSurface: Send + Sync {}
+pub trait __BackendSurface: Send + Sync {
+    /// `device` をこの表示先で使えるかを照らし、device の識別子を返す。
+    fn accept_device(&self, _device: &dyn Device) -> Result<u64, ContractError> {
+        Err(not_implemented("accept_surface_device"))
+    }
+
+    /// 設定した device をロストと分かっていれば、その世代を返す。下位の API を呼ばない。
+    fn lost_generation(&self) -> Option<u64> {
+        None
+    }
+
+    /// 下位が報告した能力。表示モードと合成の方式は具体の値を返せばよい（`Auto` の値は `Surface` が足す）。
+    fn capabilities(&self, _device: &dyn Device) -> Result<SurfaceCapabilities, ContractError> {
+        Err(not_implemented("surface_capabilities"))
+    }
+
+    /// 遅延の回数の下限と上限。
+    fn frame_latency_range(&self, _device: &dyn Device) -> Result<(u32, u32), ContractError> {
+        Err(not_implemented("surface_frame_latency_range"))
+    }
+
+    /// 照らし終えた設定（`Auto` の値は含まない）を当てる。
+    fn configure(
+        &mut self,
+        _device: &dyn Device,
+        _config: &SurfaceConfiguration,
+    ) -> Result<(), ContractError> {
+        Err(not_implemented("configure_surface"))
+    }
+
+    /// 次の画像を取得する。`Success`・`Suboptimal` のときだけ画像を持つ。`Err` はロストした device の世代。
+    fn acquire(&mut self, _acquisition: u64) -> Result<CurrentSurfaceTexture<()>, u64> {
+        Ok(CurrentSurfaceTexture::Validation)
+    }
+
+    /// 取得した画像を手放す。
+    fn discard(&mut self, _acquisition: u64) {}
+}
+
+/// 下位の表示先が操作を持たないときの値。
+fn not_implemented(op: &'static str) -> ContractError {
+    ContractError::UnsupportedExtensionDefault { op }
+}
 
 /// 表示先。下位の表示先、作成元、instance を持つ所有の値で、複製できない。
 ///
@@ -281,10 +342,12 @@ pub trait __BackendSurface: Send + Sync {}
 pub struct Surface<'w> {
     // 欄の並びが落ちる順になるので、並べ替えない。
     /// 背後実装ごとの下位の表示先。束ねた順。
-    _backends: Vec<(BackendKind, Box<dyn __BackendSurface>)>,
+    backends: Vec<(BackendKind, Box<dyn __BackendSurface>)>,
     _source: SurfaceSource<'w>,
     _instance: Arc<dyn Send + Sync>,
     errors: Vec<BackendError>,
+    /// 設定と取得の状態。
+    state: operations::State,
 }
 
 impl<'w> Surface<'w> {
@@ -297,10 +360,11 @@ impl<'w> Surface<'w> {
         instance: Arc<dyn Send + Sync>,
     ) -> Self {
         Self {
-            _backends: backends,
+            backends,
             _source: source,
             _instance: instance,
             errors,
+            state: operations::State::new(),
         }
     }
 

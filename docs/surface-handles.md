@@ -6,12 +6,13 @@ private spec 側の記録に従う（ポインタのみ。TASK-654）。
 
 ## 所在
 
-どちらも `fandhe-silicon-contract` の feature `graphics` の裏で、`#![forbid(unsafe_code)]` を持つ。
+どれも `fandhe-silicon-contract` の feature `graphics` の裏で、`#![forbid(unsafe_code)]` を持つ。
 
 | module | 持つもの |
 | ------ | -------- |
 | `crates/contract/src/surface_handles.rs` | `RawWindow`・`RawDisplay`・`WindowHandle<'a>`・`DisplayHandle<'a>` |
 | `crates/contract/src/surface.rs` | `HasWindowHandle`・`HasDisplayHandle`・`SurfaceSource<'w>`・`Surface<'w>` |
+| `crates/contract/src/surface/operations.rs` | `Surface` の能力の問合せ・設定・取得・手放し |
 
 表示先を作る操作は `crates/contract/src/instance.rs` の `BundledInstance::create_surface`（`contract-core` と `graphics` の裏）。下位の表示先を作る部品の口は `instance/part.rs` の `SurfacePart`。
 
@@ -52,6 +53,52 @@ private spec 側の記録に従う（ポインタのみ。TASK-654）。
 
 この crate の背後実装の部品は、どれも表示先を作る口を持たない。`new` で作った instance の `create_surface` は `Unsupported` を返す。
 
+## 表示先の操作
+
+照らしの順と状態の移り変わりは `Surface` が持ち、下位の呼び出しと資源は背後実装ごとの下位の表示先が持つ（文書に出さない `__BackendSurface`）。この crate の背後実装は下位の表示先を持たないので、以下は模擬の下位の表示先で確かめる。下位の表示先が操作を持たないときは `UnsupportedExtensionDefault` を返す。
+
+| 操作 | 返し | 動き |
+| ---- | ---- | ---- |
+| `get_capabilities(device)` | `Result<SurfaceCapabilities, _>` | 表示モードと合成の方式の一覧は、下位が報告した具体の値に解決できる `Auto` の値を足したもの |
+| `get_default_config(device, width, height)` | `Result<SurfaceConfiguration, _>` | 能力から作る。大きさは照らさない |
+| `configure(device, config)` | `Result<(), _>` | 能力と照らし、`Auto` の値を解決し、遅延の回数を下位の範囲に丸めてから下位を設定する |
+| `get_configuration()` | `Option<SurfaceConfiguration>` | 解決した値。未設定は `None`。下位を呼ばない |
+| `get_current_texture()` | `Result<CurrentSurfaceTexture<SurfaceTexture>, _>` | 下の「取得と手放し」 |
+| `discard_texture(texture)` | なし | この表示先の今の取得の値だけを手放す |
+
+### device の失敗の値
+
+`get_capabilities`・`get_default_config`・`configure` は、上の行から順に照らす。
+
+| device | 返し |
+| ------ | ---- |
+| 下位の表示先が無い背後実装のもの | `Unsupported` |
+| ロストしている | `DeviceLost` |
+| 別の instance のもの（下位の表示先が判定する） | `InvalidArgument` |
+
+### 設定の失敗の値
+
+下位の設定を呼ばず、前の設定を残すもの（上の行から順に照らす。能力に無い値どうしの順は約束しない）。
+
+| 原因 | 返し |
+| ---- | ---- |
+| device の失敗（上の表） | 上の表の値 |
+| 下位の設定を前に呼んだ device と違う device | `Unsupported` |
+| 取得したテクスチャの値が残っている | `InvalidArgument` |
+| 幅か高さが 0、または device の `max_texture_size` を超える（ちょうどは通す） | `InvalidArgument` |
+| 形式・色空間・用途・`view_formats`・表示モード・合成の方式が能力に無い | `InvalidArgument` |
+
+下位の失敗の後は未設定になる。能力の読み取りと下位の設定の失敗は値のまま返し、遅延の回数の範囲が空（下限が上限を超える）なら `BackendFailure` を返す。
+
+### 取得と手放し
+
+- `get_current_texture` の `Err` は、未設定の `InvalidArgument` と、設定した device の `DeviceLost` だけ。7 つの状態は `Ok` で返し、テクスチャを持つのは `Success` と `Suboptimal` だけ。テクスチャを持たない結果は設定を変えない
+- 取得したテクスチャの値が残っている間の取得は `Ok(Validation)`、設定は `InvalidArgument` で、どちらも下位を呼ばない
+- 値を落とすと、次の取得か設定の中で手放す。断られる設定は手放さない
+- `std::mem::forget` した値は落ちないので取得中のまま残り、その表示先の取得は `Validation`、設定は `InvalidArgument` を返し続ける
+- `discard_texture` は、表示先の枠・取得の番号・世代・device の識別子と、値が持つ印そのものを自分の表と照らす。別の表示先の値、同じ番号で組み立てた別の値、手放し済みの値は下位を呼ばない
+- 印を外から立てても、手放すのは 1 回だけ。背後実装は、テクスチャを使う操作で印を信じず、枠の識別子と取得の番号を自分の表と照らす
+
 ## 誤りの値
 
 作成元の照らしは、背後実装向けの口（文書に出さない `__resolve`）が行う。取り出しの口を 1 回ずつだけ呼び、instance の側のディスプレイも受けて照らし、照らした生の値を返す。誤りはすべて `ContractError::InvalidArgument` で、上の行から順に照らす。
@@ -82,6 +129,7 @@ AppKit のウィンドウは、ディスプレイが無くてよい。
 | ハンドルを組み立てられないこと（`E0451`） | `surface_handles.rs` の doctest |
 | 表示先を作る操作の順・失敗の値・部品の共有所有・落ちる順 | `instance/tests.rs` の `mod surfaces` |
 | 取り出しが `Ok` の作成元での取り出しの回数、部品が受ける生の値、照らしで拒むときに部品を呼ばないこと | `surface_handles.rs` の `mod tests` の `mod create_surface` |
+| 表示先の操作の順・失敗の値・下位の呼び出し・状態の移り変わり | `surface/operations/tests.rs` |
 | 借りたウィンドウを先に手放せないこと（`E0505`）、受ける値の制限（`E0277`）、複製できないこと（`E0599`） | `surface.rs` の doctest |
 
 ## 確かめ方
