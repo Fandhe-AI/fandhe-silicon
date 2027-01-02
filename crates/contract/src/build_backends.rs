@@ -15,7 +15,7 @@ use fandhe_silicon_core::error::ContractError;
 /// - GL: feature `backend-gl` かつ wasm32 でも Windows でもない。Apple の target では数えるが、ライブラリを開かずに、
 ///   部品の作成が理由を返す
 ///
-/// DX12 の compute は背後実装の module が無いので数えない。
+/// DX12 の compute は device を渡す provider が無いので数えない。
 /// Windows の GL（WGL）は、module はあるが数えない（TASK-2602 のポインタ）。
 pub const fn enabled_backends() -> BackendSet {
     let mut set = BackendSet::empty();

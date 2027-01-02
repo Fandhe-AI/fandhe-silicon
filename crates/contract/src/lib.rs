@@ -104,6 +104,14 @@ pub mod build_backends;
 #[cfg(feature = "contract-core")]
 pub mod instance;
 
+// 表示先の作成元を取り出す trait・作成元・表示先の型（TASK-654 のポインタ）。
+#[cfg(feature = "graphics")]
+pub mod surface;
+
+// 表示先の作成元が受ける生の値と、借りたハンドルの型（TASK-654 のポインタ）。
+#[cfg(feature = "graphics")]
+pub mod surface_handles;
+
 // 背後実装のモジュール。
 // Metal は feature のみでゲートする（spec BUILD-22）。
 #[cfg(feature = "backend-metal")]
@@ -265,6 +273,10 @@ mod transient_region;
 #[cfg(all(feature = "backend-gl", not(target_arch = "wasm32")))]
 #[allow(unsafe_code)]
 pub mod backend_gl;
+
+// DX12 の compute は Windows の target でだけモジュールを持つ（TASK-234 のポインタ）。
+#[cfg(all(feature = "backend-dx12-compute", target_os = "windows"))]
+pub mod backend_dx12_compute;
 
 // `Shared` の要求に同じ device を返すための部品（TASK-172・TASK-171 のポインタ）。
 #[cfg(all(

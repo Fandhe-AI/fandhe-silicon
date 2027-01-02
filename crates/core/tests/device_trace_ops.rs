@@ -12,7 +12,7 @@ use fandhe_silicon_core::binding::{
 };
 use fandhe_silicon_core::capture::CaptureDestination;
 use fandhe_silicon_core::complex::{ComplexBuffer, ComplexOp, ComplexPrecision};
-use fandhe_silicon_core::device::{Device, as_custom};
+use fandhe_silicon_core::device::{Device, TraceStatus, as_custom};
 use fandhe_silicon_core::device_descriptor::Trace;
 use fandhe_silicon_core::device_trace::__backend_begin_trace;
 use fandhe_silicon_core::error::ContractError;
@@ -873,4 +873,22 @@ fn a_recorded_wrapper_can_be_taken_off() {
     let (inner, _, _) = Counted::new(None);
     let (device, _recording) = Recording::wrap(inner);
     assert!(as_custom::<Counted>(__backend_unscoped(&*device)).is_some());
+}
+
+/// TASK-1423 のポインタ。
+#[test]
+fn the_trace_status_of_a_recorded_wrapper_is_read_without_writing_a_line() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    assert_eq!(device.trace_status(), TraceStatus::Recording);
+    assert_eq!(recording.take(), Vec::<String>::new());
+    device
+        .memory()
+        .allocate(8, BufferUsage::STORAGE)
+        .expect("allocate");
+    assert_eq!(recording.take().len(), 1);
+    assert_eq!(device.trace_status(), TraceStatus::Recording);
+    assert_eq!(recording.take(), Vec::<String>::new());
+    let again = __backend_scoped(device);
+    assert_eq!(again.trace_status(), TraceStatus::Recording);
 }

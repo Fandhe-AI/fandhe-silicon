@@ -31,7 +31,7 @@ use fandhe_silicon_core::cuda_tile::TileEntry;
 ))]
 use fandhe_silicon_core::device::DeviceRequest;
 use fandhe_silicon_core::device::{
-    Device, DeviceDiagnostics, DeviceOwnership, Profile, RegistryEntryId,
+    Device, DeviceDiagnostics, DeviceOwnership, Profile, RegistryEntryId, TraceStatus,
 };
 use fandhe_silicon_core::device_fingerprint::DeviceFingerprint;
 use fandhe_silicon_core::error::CompletionStateEx;
@@ -315,6 +315,10 @@ impl<D: Device> Device for SharedDevice<D> {
         self.inner.artifact_hooks()
     }
 
+    fn trace_status(&self) -> TraceStatus {
+        self.inner.trace_status()
+    }
+
     fn poll_device(&self) -> CompletionStateEx {
         self.inner.poll_device()
     }
@@ -515,6 +519,9 @@ mod tests {
         fn dropped_logs(&self) -> Option<&dyn DroppedLogReport> {
             Some(&self.dropped_logs)
         }
+        fn trace_status(&self) -> TraceStatus {
+            TraceStatus::Stopped(std::io::ErrorKind::WriteZero)
+        }
         fn destroy(self: Box<Self>) {
             self.destroyed.set(self.destroyed.get() + 1);
         }
@@ -590,6 +597,18 @@ mod tests {
                 Ok(RegistryEntryId::from_u64(41))
             );
             assert_eq!(device.fingerprint(), Ok(DeviceFingerprint::from_u64(43)));
+        }
+    }
+
+    // TASK-1423 のポインタ
+    #[test]
+    fn the_trace_status_comes_from_the_inner_device() {
+        let (devices, _, _) = three();
+        for device in &devices {
+            assert_eq!(
+                device.trace_status(),
+                TraceStatus::Stopped(std::io::ErrorKind::WriteZero)
+            );
         }
     }
 
