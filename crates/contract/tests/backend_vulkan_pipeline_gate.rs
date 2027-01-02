@@ -172,7 +172,10 @@ fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
     assert_eq!(
         body_of(COMPUTE, "fn admitted_rows("),
         r"fn admitted_rows() -> impl Iterator<Item = &'static AdmittedKernel> {
-    ADMITTED_KERNELS.iter()
+    let rows = ADMITTED_KERNELS.iter();
+    #[cfg(test)]
+    let rows = rows.chain(&super::test_kernels::TEST_KERNELS);
+    rows
 }",
         "only the fixed tables may be admitted"
     );

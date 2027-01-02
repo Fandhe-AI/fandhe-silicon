@@ -74,7 +74,7 @@ pub(super) fn check_pipeline_origins<K: Copy>(
     Ok(())
 }
 
-/// 門が通す 3 つの語の列の 1 つ。`Shader` だけを宣言し、storage buffer も push constant も使わず、何もしない compute の入口を持つ。
+/// `ADMITTED_KERNELS` の 3 つの語の列の 1 つ。`Shader` だけを宣言し、storage buffer も push constant も使わず、何もしない compute の入口を持つ。
 const ADMITTED_WORDS: [u32; 34] = [
     0x0723_0203, // magic
     0x0001_0000, // version 1.0
@@ -256,7 +256,7 @@ fn kernel_fits(kernel: &AdmittedKernel, limits: &KernelLimits) -> bool {
             .is_some_and(|total| total <= limits.workgroup.invocations)
 }
 
-/// 門が通すカーネルの表。
+/// 門が通すカーネルの表。単体試験のビルドの門は `test_kernels` の行も見る（`admitted_rows`）。
 static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
     AdmittedKernel {
         words: &ADMITTED_WORDS,
@@ -301,7 +301,10 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
 
 /// 門が通してよい行の全部。
 fn admitted_rows() -> impl Iterator<Item = &'static AdmittedKernel> {
-    ADMITTED_KERNELS.iter()
+    let rows = ADMITTED_KERNELS.iter();
+    #[cfg(test)]
+    let rows = rows.chain(&super::test_kernels::TEST_KERNELS);
+    rows
 }
 
 /// 語の列と入口名が完全に一致する表の行。
@@ -655,9 +658,10 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
     fn create_shader_module(&self, words: &[u32]) -> Result<vk::ShaderModule, vk::Result> {
         let info = vk::ShaderModuleCreateInfo::default().code(words);
         // SAFETY: `device` は開いている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。
-        // 語の列は製品側の定数だけで、`ADMITTED_KERNELS` の行（`create_pipeline` が `gate_admits` で照らす）か、描画の
-        // `ADMITTED_RENDER_PIPELINES` の行（`make_render_pipeline` が同じ形の門で照らす）のどれか。SPIR-V の版は、前者が
-        // 1.0、後者が 1.6。1.6 は Vulkan 1.3 が受ける版で、描画の口は実効の版が 1.3 以上のときだけここへ進む。
+        // 語の列はこの crate の定数だけで、`admitted_rows` の行（`admit_pipeline` が `gate_admits` で照らす）か、描画の
+        // `ADMITTED_RENDER_PIPELINES` の行（`make_render_pipeline` が同じ形の門で照らす）のどれか。SPIR-V の版は、表の行が
+        // 1.0 か 1.6、描画が 1.6。1.6 は Vulkan 1.3 が受ける版で、1.6 の表の行は `kernel_fits` が、描画は描画の口が、
+        // 実効の版が 1.3 以上のときだけここへ進める。
         unsafe { self.device.create_shader_module(&info, None) }
     }
 
@@ -727,9 +731,10 @@ impl PipelineCalls for VulkanPipelineCalls<'_> {
             .stage(stage)
             .layout(layout)];
         // SAFETY: `device` は開いている device で、`module` と `layout` は同じ device が作った生きている値。`infos` と
-        // 入口名は呼び出しの間だけ生きる値で、`pNext` は無い。`module` の語の列と入口名は `ADMITTED_KERNELS` の同じ
+        // 入口名は呼び出しの間だけ生きる値で、`pNext` は無い。`module` の語の列と入口名は `admitted_rows` の同じ
         // 1 行と一致し、入口の storage buffer の番号は全部 `slots` にあって layout が持つ（`gate_admits` と
-        // `set_layout_bindings`）。push constant は layout の offset 0 からの 128 バイトに収まる。
+        // `set_layout_bindings`）。`LocalSize` は device の上限に収まる（`kernel_fits`）。push constant は layout の
+        // offset 0 からの 128 バイトに収まる。
         let created = unsafe {
             self.device
                 .create_compute_pipelines(vk::PipelineCache::null(), &infos, None)
@@ -2077,8 +2082,11 @@ pub(super) mod tests {
 
     #[test]
     fn gate_returns_the_matching_row_when_slots_cover_it() {
-        for row in &ADMITTED_KERNELS {
-            for slots in [&[0, 1][..], &[1, 0], &[3, 1, 2, 0]] {
+        for row in admitted_rows() {
+            let exact = row.facts.storage_slots.to_vec();
+            let reversed: Vec<u32> = exact.iter().rev().copied().collect();
+            let extra: Vec<u32> = reversed.iter().copied().chain([3, 4]).collect();
+            for slots in [&exact, &reversed, &extra] {
                 let admitted = gate_admits(true, row.words, row.entry_point, slots, &roomy());
                 assert!(admitted.is_some_and(|kernel| std::ptr::eq(kernel, row)));
             }
@@ -2087,11 +2095,12 @@ pub(super) mod tests {
 
     #[test]
     fn gate_rejects_any_difference_from_every_row() {
-        let slots = [0, 1];
-        for row in &ADMITTED_KERNELS {
+        for row in admitted_rows() {
+            let slots = row.facts.storage_slots;
             let admits = |enabled, words: &[u32], entry_point: &CStr| {
-                gate_admits(enabled, words, entry_point, &slots, &roomy()).is_some()
+                gate_admits(enabled, words, entry_point, slots, &roomy()).is_some()
             };
+            assert!(admits(true, row.words, row.entry_point));
             assert!(!admits(false, row.words, row.entry_point));
             let mut longer = row.words.to_vec();
             longer.push(0);
@@ -2107,7 +2116,7 @@ pub(super) mod tests {
                 assert!(!admits(true, &words, row.entry_point), "{index}");
             }
             assert!(!admits(true, row.words, c""));
-            for other in &ADMITTED_KERNELS {
+            for other in admitted_rows() {
                 if other.entry_point != row.entry_point {
                     assert!(!admits(true, row.words, other.entry_point));
                 }
@@ -2117,7 +2126,7 @@ pub(super) mod tests {
 
     #[test]
     fn gate_requires_every_slot_the_kernel_uses() {
-        for row in &ADMITTED_KERNELS {
+        for row in admitted_rows() {
             for slots in [&[][..], &[0], &[1], &[2, 3]] {
                 let admitted = gate_admits(true, row.words, row.entry_point, slots, &roomy());
                 assert_eq!(admitted.is_some(), row.facts.storage_slots.is_empty());
@@ -2127,7 +2136,7 @@ pub(super) mod tests {
 
     #[test]
     fn admitted_constants_fit_the_push_constant_range() {
-        for row in &ADMITTED_KERNELS {
+        for row in admitted_rows() {
             let bytes = row.facts.constant_bytes;
             assert!(u32::try_from(bytes).is_ok_and(|n| n <= PUSH_CONSTANT_CAPACITY));
             assert_eq!(bytes % 4, 0);
@@ -2253,6 +2262,11 @@ pub(super) mod tests {
             self.events
                 .borrow_mut()
                 .push(Event::Destroy(kind, handle.as_raw()));
+        }
+
+        /// 下位を呼んだ回数。
+        pub(in super::super) fn call_count(&self) -> usize {
+            self.events.borrow().len()
         }
 
         fn take(&self) -> Vec<Event> {
