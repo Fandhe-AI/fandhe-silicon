@@ -5,12 +5,13 @@
 # 行列積の性能の run の計画・参照・回の流れ・見積もり・記録・集計の道具（crates/gemm-perf。TASK-1065 のポインタ）も本 workspace に置く。
 # シェーダーの検証の有無の測定を記録にして比べる道具（crates/validation-cost。TASK-1571 のポインタ）も本 workspace に置く。
 # CUDA の機械語の記録を作る道具（crates/cuda-code。TASK-2972 のポインタ）も本 workspace に置く。
+# Metal の device の buffer を下-2 の入口に渡す試験（crates/exec-metal-buffers。TASK-260 のポインタ）も本 workspace に置く。
 # 製品の crate（crates/ 配下）は本 workspace に依存しない。向きは測定 → 製品の一方向だけにする。
 # 依存の追加はユーザー承認制・=x.y.z 完全固定（.claude/rules/dependency-policy.md）。
 # 検査の入口は `make measure-verify`（scripts/measure-verify.sh）。
 [workspace]
 resolver = "3"
-members = ["crates/clock-resolution", "crates/cpu-ops-arm", "crates/cuda-code", "crates/detect", "crates/gemm-perf", "crates/kernel-accept", "crates/metal-gemm-arm", "crates/perf", "crates/upper-dispatch", "crates/validation-cost"]
+members = ["crates/clock-resolution", "crates/cpu-ops-arm", "crates/cuda-code", "crates/detect", "crates/exec-metal-buffers", "crates/gemm-perf", "crates/kernel-accept", "crates/metal-gemm-arm", "crates/perf", "crates/upper-dispatch", "crates/validation-cost"]
 
 [workspace.package]
 edition = "2024"
