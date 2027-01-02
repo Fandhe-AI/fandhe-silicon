@@ -23,8 +23,9 @@ use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExt
 use fandhe_silicon_core::error::CompletionStateEx;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
-    BindingLayout, ComputeOps, PipelineHandle, PipelineInput, ThreadgroupMemory,
+    BindingLayout, CacheKey, ComputeOps, PipelineHandle, PipelineInput, ThreadgroupMemory,
 };
+use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 
 use super::dispatch::{BindingWrite, DispatchTarget, KernelFacts};
@@ -354,6 +355,39 @@ pub(super) fn classify_pipeline_input<'a>(
         reason: format!(
             "pipeline input {variant:?}{note} is not accepted by the Vulkan backend; {tail}"
         ),
+    })
+}
+
+/// `pipeline_cache_key` のキーを組み立てる（TASK-519 のポインタ）。device にも Vulkan の API にも触らない。
+///
+/// `SpirV` で `Some` を返し、ほかの入力は `None`。語の列は渡されたまま使い、SPIR-V として正しいかは見ない。
+/// キーが返ることは、その入力が作成で受け付けられることを意味しない。
+///
+/// `source_hash` は各語の `to_le_bytes` を語の順につないだ列の `sha256_u64`、`compiler_id` は
+/// `"vulkan-driver"`、`target` は `"spirv"`、`options_hash` は `options` を渡した順に改行でつないだ文字列の
+/// `sha256_u64`、`bounds_checked` は引数の値、`specialization_hash` は `entry=<入口名>` の `sha256_u64`。
+/// `compiler_version` と `driver_version`（`Some`）は、`driver_version` を `0x` と 8 桁の 16 進にした文字列の
+/// `sha256_u64` で、同じ値。
+fn vulkan_cache_key(
+    input: &PipelineInput<'_>,
+    bounds_checked: bool,
+    driver_version: u32,
+    options: &[&str],
+) -> Option<CacheKey> {
+    let PipelineInput::SpirV { words, entry_point } = input else {
+        return None;
+    };
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let driver = sha256_u64(format!("0x{driver_version:08x}").as_bytes());
+    Some(CacheKey {
+        source_hash: sha256_u64(&bytes),
+        compiler_id: "vulkan-driver",
+        compiler_version: driver,
+        target: "spirv",
+        options_hash: sha256_u64(options.join("\n").as_bytes()),
+        bounds_checked,
+        specialization_hash: sha256_u64(format!("entry={entry_point}").as_bytes()),
+        driver_version: Some(driver),
     })
 }
 
@@ -1259,6 +1293,19 @@ impl VulkanDevice {
 }
 
 impl ComputeOps for VulkanDevice {
+    /// `SpirV` の入力でキーを返し、ほかの入力は `None`（欄は `vulkan_cache_key`）。driver の版は device の作成で
+    /// 読んで保持した値を使う。`vulkan_cache_key` へ渡すオプションの列は空。
+    ///
+    /// パイプラインを作らず、生成の門もロストも照らさず、下位の API を呼ばない。キーが返ることは、その入力が
+    /// `create_pipeline` で受け付けられることを意味しない。
+    fn pipeline_cache_key(
+        &self,
+        input: &PipelineInput<'_>,
+        bounds_checked: bool,
+    ) -> Option<CacheKey> {
+        vulkan_cache_key(input, bounds_checked, self.driver_version, &[])
+    }
+
     /// 入れ物のある指定は、作らずに `Unsupported`。無ければ `create_pipeline` と同じ（TASK-506）。
     fn create_pipeline_reported(
         &self,
@@ -1459,6 +1506,7 @@ pub(super) mod tests {
     use fandhe_silicon_core::execution::{
         CudaCOptions, FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
     };
+    use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 
     use super::*;
 
@@ -1597,6 +1645,130 @@ pub(super) mod tests {
                 Some("CudaCWithOptions"),
             ),
         ]
+    }
+
+    /// 期待の値は、製品の組み立てを呼ばずに、材料のバイト列を試験の中に直に書いて求める。
+    #[test]
+    fn cache_key_fields_for_a_spirv_input() {
+        let words = [0x0403_0201_u32, 0x0807_0605];
+        let input = PipelineInput::SpirV {
+            words: &words,
+            entry_point: "main",
+        };
+        let driver = sha256_u64(b"0x00001a2b");
+        for bounds_checked in [false, true] {
+            assert_eq!(
+                vulkan_cache_key(&input, bounds_checked, 0x1a2b, &[]),
+                Some(CacheKey {
+                    source_hash: sha256_u64(&[1, 2, 3, 4, 5, 6, 7, 8]),
+                    compiler_id: "vulkan-driver",
+                    compiler_version: driver,
+                    target: "spirv",
+                    options_hash: sha256_u64(b""),
+                    bounds_checked,
+                    specialization_hash: sha256_u64(b"entry=main"),
+                    driver_version: Some(driver),
+                })
+            );
+        }
+        let joined = vulkan_cache_key(&input, false, 0x1a2b, &["a", "b"]).expect("a key");
+        assert_eq!(joined.options_hash, sha256_u64(b"a\nb"));
+    }
+
+    #[test]
+    fn changing_one_cache_key_material_changes_only_its_field() {
+        const OTHER_WORDS: [u32; 2] = [0x0723_0203, 0xDEAD_BEF0];
+        let key = |input: &PipelineInput<'_>, bounds_checked, version, options: &[&str]| {
+            vulkan_cache_key(input, bounds_checked, version, options).expect("a key")
+        };
+        let base = key(&spirv("main"), false, 1, &[]);
+
+        let words = PipelineInput::SpirV {
+            words: &OTHER_WORDS,
+            entry_point: "main",
+        };
+        let changed = key(&words, false, 1, &[]);
+        assert_ne!(changed.source_hash, base.source_hash);
+        assert_eq!(
+            changed,
+            CacheKey {
+                source_hash: changed.source_hash,
+                ..base
+            }
+        );
+
+        let changed = key(&spirv("main"), false, 2, &[]);
+        assert_ne!(changed.compiler_version, base.compiler_version);
+        assert_ne!(changed.driver_version, base.driver_version);
+        assert_eq!(
+            changed,
+            CacheKey {
+                compiler_version: changed.compiler_version,
+                driver_version: changed.driver_version,
+                ..base
+            }
+        );
+
+        let changed = key(&spirv("main"), false, 1, &["-x"]);
+        assert_ne!(changed.options_hash, base.options_hash);
+        assert_eq!(
+            changed,
+            CacheKey {
+                options_hash: changed.options_hash,
+                ..base
+            }
+        );
+
+        let changed = key(&spirv("main"), true, 1, &[]);
+        assert_eq!(
+            changed,
+            CacheKey {
+                bounds_checked: true,
+                ..base
+            }
+        );
+
+        let changed = key(&spirv("other"), false, 1, &[]);
+        assert_ne!(changed.specialization_hash, base.specialization_hash);
+        assert_eq!(
+            changed,
+            CacheKey {
+                specialization_hash: changed.specialization_hash,
+                ..base
+            }
+        );
+    }
+
+    #[test]
+    fn the_same_input_gives_the_same_cache_key() {
+        let first = vulkan_cache_key(&spirv("main"), true, 7, &[]);
+        assert!(first.is_some());
+        assert_eq!(first, vulkan_cache_key(&spirv("main"), true, 7, &[]));
+    }
+
+    #[test]
+    fn inputs_other_than_spirv_have_no_cache_key() {
+        let constants = [FunctionConstant {
+            index: 0,
+            value: FunctionConstantValue::U32(4),
+        }];
+        let bytes = [0x44_u8];
+        let with_options = PipelineInput::WgslWithOptions {
+            source: MARK,
+            entry_point: MARK,
+            options: WgslOptions::new(),
+        };
+        let others = non_spirv_inputs(&constants, &bytes).map(|(input, _)| input);
+        for input in others.into_iter().chain([with_options]) {
+            for bounds_checked in [false, true] {
+                assert_eq!(
+                    vulkan_cache_key(&input, bounds_checked, 1, &[]),
+                    None,
+                    "{:?}",
+                    input.kind()
+                );
+            }
+        }
     }
 
     #[test]
@@ -3042,6 +3214,28 @@ pub(super) mod pipeline_device_tests {
 
         let d = open();
         assert!(create(&d, &[0]).is_ok());
+    }
+
+    // TASK-519 のポインタ。
+    /// キーの版の欄は、診断の名前に載る driver の版と同じ値で、キーを読んでも表は変わらない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn pipeline_cache_key_uses_the_held_driver_version() {
+        let d = open();
+        let name = d.diagnostics().adapter_name;
+        let (_, tail) = name
+            .split_once("driver_version=")
+            .expect("the adapter name carries the driver version");
+        let version = tail
+            .strip_suffix(')')
+            .expect("the adapter name ends with )");
+        let expected = sha256_u64(version.as_bytes());
+
+        let key = d.pipeline_cache_key(&admitted(), false).expect("a key");
+        assert_eq!(key.compiler_version, expected);
+        assert_eq!(key.driver_version, Some(expected));
+        assert_eq!(d.pipeline_cache_key(&admitted(), false), Some(key));
+        assert_eq!(table_state(&d), (0, 0));
     }
 
     // TASK-2070 のポインタ。
