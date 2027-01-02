@@ -188,3 +188,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 `METAL_FEATURE_TABLE` は 18 行になった（上の 17 行に、`FEATURE_SHADER_BARYCENTRICS` の 1 行を足した。TASK-1166）。`FEATURE_QUERY_KEYS` の鍵のうち、この行で値が変わったのは `FEATURE_SHADER_BARYCENTRICS` だけで、`Unsupported`・`UnknownFeature` から、捕捉した値で決まる値に変わった。`feature:SURFACE` の値と、表を引く順は変わらない（行数は `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs`、値は `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::shader_misc_feature_tests` で確かめた）。
 
 `METAL_FEATURE_TABLE` は 19 行になった（上の 18 行に、`FEATURE_SHADER_PER_VERTEX` の 1 行を足した。TASK-1166）。`FEATURE_QUERY_KEYS` の鍵のうち、この行で値が変わったのは `FEATURE_SHADER_PER_VERTEX` だけで、`Unsupported`・`UnknownFeature` から、捕捉した値で決まる値に変わった。`feature:SURFACE` の値と、表を引く順は変わらない（行数は `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs`、値は `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::shader_misc_feature_tests` で確かめた）。
+
+## 今の値の補い（TASK-2061）
+
+Vulkan の compute の拡張の鍵は、能力の表・表示先の表とは別の表 `VULKAN_COMPUTE_EXTENSION_TABLE` で答える（TASK-2061。[vulkan-compute-extension-capability](vulkan-compute-extension-capability.md)）。`FEATURE_QUERY_KEYS` の鍵の値は変わらない。
