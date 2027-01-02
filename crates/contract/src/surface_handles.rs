@@ -70,6 +70,20 @@ impl fmt::Debug for RawDisplay {
 /// let raw = RawWindow::AppKit { ns_view: core::ptr::null_mut() };
 /// let handle = WindowHandle { raw, lifetime: PhantomData };
 /// ```
+///
+/// ```compile_fail,E0277
+/// use fandhe_silicon_contract::surface_handles::WindowHandle;
+///
+/// fn requires_send<T: Send>() {}
+/// requires_send::<WindowHandle<'static>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use fandhe_silicon_contract::surface_handles::WindowHandle;
+///
+/// fn requires_sync<T: Sync>() {}
+/// requires_sync::<WindowHandle<'static>>();
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct WindowHandle<'a> {
     raw: RawWindow,
@@ -92,6 +106,20 @@ impl WindowHandle<'_> {
 /// use fandhe_silicon_contract::surface_handles::{DisplayHandle, RawDisplay};
 ///
 /// let handle = DisplayHandle { raw: RawDisplay::AppKit, lifetime: PhantomData };
+/// ```
+///
+/// ```compile_fail,E0277
+/// use fandhe_silicon_contract::surface_handles::DisplayHandle;
+///
+/// fn requires_send<T: Send>() {}
+/// requires_send::<DisplayHandle<'static>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use fandhe_silicon_contract::surface_handles::DisplayHandle;
+///
+/// fn requires_sync<T: Sync>() {}
+/// requires_sync::<DisplayHandle<'static>>();
 /// ```
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayHandle<'a> {

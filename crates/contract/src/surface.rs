@@ -521,6 +521,7 @@ mod tests {
     fn surface_drops_backend_then_source_then_instance() {
         let log = Log::default();
         let source = SurfaceSource::from_window_without_display(Recorder(log.clone(), "window"));
+        assert_eq!(format!("{source:?}"), "SurfaceSource { .. }");
         let surface = Surface::__backend_new(
             Box::new(Recorder(log.clone(), "backend")),
             source,
