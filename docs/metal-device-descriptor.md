@@ -90,7 +90,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `create_pipeline_with_requirements` | `check_experimental_use` の後、`accept_compute_request` の中の `check_requirements`（どちらも Metal の API を呼ぶ前） |
 | `new_render_pipeline_requiring` | `check_experimental_use` の後、`check_requirements`（どちらも `new_render_pipeline` を呼ぶ前） |
 
-- 承諾の無い device（`request` で作った device を含む）は、`feature:EXPERIMENTAL_` の鍵の要求を宣言した作成を、能力を照らす前に `InvalidArgument` で返す。宣言しない作成は承諾を見ない
+- 承諾の無い device（`request` で作った device を含む）は、上の表の 2 つの口で `feature:EXPERIMENTAL_` の鍵の要求を宣言した作成を、能力を照らす前に `InvalidArgument` で返す。宣言しない作成は承諾を見ない
 - 承諾は能力の照らしを緩めない。`FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX` の行は、Apple の family が 7 以上なら満たす側になる（`METAL_FEATURE_TABLE`）
 - `PAGEABLE_DEVICE_MEMORY` の問合せは、捕捉の値に依らず `Unsupported`（理由 `NoApi`。`metal_residency_query`）なので、`pageable_device_memory` を指定した作成は `CapabilityInsufficient`
 

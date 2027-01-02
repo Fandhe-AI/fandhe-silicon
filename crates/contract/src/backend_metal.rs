@@ -26040,7 +26040,7 @@ mod imp {
         /// 順は、要求の組、記述子の値（`InvalidArgument`）、ヒント（`Performance` 以外は `Unsupported`）、
         /// device の作成、機能・上限・ページ可能の申告（`CapabilityInsufficient`・`LimitInsufficient`）、
         /// 記録の開始（`DeviceUnavailable`）。申告か記録で断るときは、device を返さず手放す。
-        /// 承諾の無い device は、実験機能を要求に宣言したパイプラインの作成を `InvalidArgument` で断る。
+        /// 承諾の無い device は、`create_pipeline_with_requirements` と描画の要求つきの作成で、実験機能の宣言を `InvalidArgument` で断る。
         /// 承諾がある `Shared` の要求は新しい device を作り、ほかの `Shared` の要求とバッファも `errors()` も共有しない。
         fn request_with_descriptor(
             req: DeviceRequest,
