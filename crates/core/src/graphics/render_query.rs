@@ -83,6 +83,7 @@ pub fn occlusion_offset(index: u32, max_offset: u64) -> Result<u64, ContractErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::execution::PipelineStatisticsFlags;
 
     fn rejected<T: std::fmt::Debug>(r: Result<T, ContractError>) -> bool {
         matches!(r, Err(ContractError::InvalidArgument(s)) if !s.is_empty())
@@ -115,7 +116,7 @@ mod tests {
         let set = QuerySetHandle::__backend_new(1, 1, 1, QueryType::Timestamp, 4);
         assert!(rejected(check_query_use(
             &set,
-            QueryType::PipelineStatistics,
+            QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
             0
         )));
         assert!(rejected(check_query_use(&set, QueryType::Occlusion, 0)));
