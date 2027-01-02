@@ -23,7 +23,7 @@
 | 本番の組の渡し方 | contract だけ `--no-default-features --features` に `CONTRACT_PRODUCTION` を渡す（列は本書に列挙しない） | `grep -n -A3 'CONTRACT_PRODUCTION =' scripts/public-api-check.sh` |
 | 本番の組から除く feature | `backend-dx12-compute`・`test-support`・`fault-injection`・`artifact-inspection`。`CONTRACT_PRODUCTION` の名前はすべて `[features]` にある | 上の grep と `sed -n '/\[features\]/,/^$/p' crates/contract/Cargo.toml` を見比べる |
 | 全 feature の組 | `--all-features` | `grep -n 'all-features' scripts/public-api-check.sh` |
-| backend のモジュールの条件 | feature で切り替わる。Metal に target の条件は無く、Vulkan・CUDA は wasm32 を外すだけ。Linux の CI でも本番の組で backend のモジュールが公開 API に入る | `grep -n cfg crates/contract/src/lib.rs` |
+| backend のモジュールの条件 | feature で切り替わる。Metal に target の条件は無い。Vulkan・CUDA は wasm32 を外し、Vulkan は Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)）。Linux の CI でも本番の組で backend のモジュールが公開 API に入る | `grep -n cfg crates/contract/src/lib.rs` |
 | 走る場所 | CI の `deny` ジョブ（ubuntu）が `make public-api-check` を呼ぶ | `grep -n 'public-api-check' .github/workflows/ci.yml` |
 | 本書の前の言及 | 本書の前に、公開側に TASK-253 への言及は無かった | `git grep -n TASK-253 -- . ':!docs/spec'` |
 

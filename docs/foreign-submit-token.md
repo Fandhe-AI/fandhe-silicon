@@ -16,7 +16,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | cfg | `target_os = "macos"`。macOS 以外では 0 件 | 下の「確かめ方」 |
 | 試験のファイル（Vulkan） | `crates/contract/tests/backend_vulkan_foreign_token.rs` | 同左 |
 | `[[test]]` の feature（Vulkan） | `backend-vulkan`・`native-blocking-wait` | `crates/contract/Cargo.toml` |
-| cfg（Vulkan） | `not(target_arch = "wasm32")` | 同左 |
+| cfg（Vulkan） | `not(target_arch = "wasm32")`。Apple の target では `backend-vulkan-portability` も要る（[vulkan-apple-build](vulkan-apple-build.md)） | 同左 |
 | 試験のファイル（CUDA） | `crates/contract/tests/backend_cuda_foreign_token.rs` | 同左 |
 | `[[test]]` の feature（CUDA） | `backend-cuda`・`native-blocking-wait` | `crates/contract/Cargo.toml` |
 | cfg（CUDA） | `not(target_arch = "wasm32")` | 同左 |
