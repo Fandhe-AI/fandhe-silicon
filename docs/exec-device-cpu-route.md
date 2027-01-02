@@ -25,6 +25,7 @@ host の列の CPU の経路は [exec-cpu-route.md](exec-cpu-route.md)、層を�
 | `Route::Native`・`Route::GpuEmulated` | `Err(ContractError::Unsupported { op: "f16_fma", .. })` | 呼ばない |
 
 `report` は `Exec::query_route` の報告と等しい。`queue()` と buffer の確保・解放は、どの経路でも呼ばない。
+能力の段階が `S2`〜`S6` の device では、`allow_cpu` を付けた呼び出しも `Route::Native` に決まり、`f16_fma`・`subgroup_sum_u32` は入口の名前の `Err(ContractError::Unsupported { .. })` を返す。CPU では計算せず、出力は変わらない。
 `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` の device の形は 4/4 の節。
 
 ### 計算の順
