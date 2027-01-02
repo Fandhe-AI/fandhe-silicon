@@ -11,9 +11,10 @@ use fandhe_silicon_core::execution::{
     OperandSpec, PipelineHandle, PipelineInput, validate_declared_operands,
 };
 
+use super::context::Taken;
 use super::pipeline_table::{PipelineTable, UnloadCalls};
 use super::{
-    BACKEND, C2_OP_REPLACE_CHECKED, CudaDevice, CudaEvent, DriverError, PipelineEntry,
+    BACKEND, C2_OP_REPLACE_CHECKED, CudaDevice, CudaEvent, DriverFailure, PipelineEntry,
     PipelineOrigin, SubmissionSpan, Submissions, backend_failure, discard_panic,
     guard_memory_panic, sticky_lost_reason,
 };
@@ -32,38 +33,45 @@ fn check_replaceable(current: PipelineOrigin) -> Result<(), ContractError> {
 }
 
 /// 取り出した前の記録のうち、context に戻す物。sticky error は戻さない。取り出した側が device をロストへ移している。
-fn record_to_keep(taken: Result<(), DriverError>) -> Option<DriverError> {
-    taken.err().filter(|e| sticky_lost_reason(e.0).is_none())
+fn record_to_keep(taken: Taken) -> Option<Taken> {
+    let keep = |failure: DriverFailure| sticky_lost_reason(failure).is_none();
+    let kept = Taken {
+        own: taken.own.filter(|failure| keep(*failure)),
+        given: taken
+            .given
+            .filter(|error| keep(DriverFailure::from(*error))),
+    };
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// 失敗は `ErrorRouter` の報告の列に積む。列は積むだけで、利用者の関数を呼ばない。provider が返す device が、操作から戻る前に配る。
 impl UnloadCalls for CudaDevice {
-    type Record = DriverError;
+    type Record = Taken;
     type Failure = ContractError;
 
     fn is_lost(&self) -> bool {
         Self::is_lost(self)
     }
 
-    fn take_earlier(&self) -> Option<DriverError> {
-        record_to_keep(self.take_record(UNLOAD))
+    fn take_earlier(&self) -> Option<Taken> {
+        record_to_keep(self.take_records(UNLOAD))
     }
 
-    fn put_back(&self, earlier: DriverError) {
-        self.stream.context().record_err::<()>(Err(earlier));
+    fn put_back(&self, earlier: Taken) {
+        self.context.put_back(earlier);
     }
 
     fn bind(&self) -> Result<(), ContractError> {
         const OP: &str = "bind_to_thread";
         guard_memory_panic(OP, || {
-            self.driver_result(OP, self.stream.context().bind_to_thread(), |e| {
+            self.driver_result(OP, self.context.bind_current_thread(), |e| {
                 backend_failure(OP, e)
             })
         })
     }
 
     fn take_failure(&self) -> Option<ContractError> {
-        self.driver_result(UNLOAD, self.stream.context().check_err(), |e| {
+        self.driver_result(UNLOAD, self.context.take_given(), |e| {
             backend_failure(UNLOAD, e)
         })
         .err()
@@ -192,19 +200,29 @@ mod tests {
     /// sticky error でない記録だけを戻す。
     #[test]
     fn only_a_record_that_does_not_lose_the_device_is_kept() {
+        use cudarc::driver::DriverError;
         use cudarc::driver::sys::CUresult as R;
 
         // `DriverError` の `Debug` は driver を呼ぶので、値だけを比べる。
-        let kept_code = |taken| record_to_keep(taken).map(|e| e.0);
-        assert_eq!(kept_code(Ok(())), None);
         for (code, kept) in [
             (R::CUDA_ERROR_INVALID_VALUE, true),
             (R::CUDA_ERROR_INVALID_HANDLE, true),
             (R::CUDA_ERROR_ILLEGAL_ADDRESS, false),
             (R::CUDA_ERROR_LAUNCH_FAILED, false),
         ] {
-            assert_eq!(kept_code(Err(DriverError(code))), kept.then_some(code));
+            let failure = DriverFailure::from(code);
+            let own = record_to_keep(Taken {
+                own: Some(failure),
+                given: None,
+            });
+            assert!(own.map(|taken| taken.own) == kept.then_some(Some(failure)));
+            let given = record_to_keep(Taken {
+                own: None,
+                given: Some(DriverError(code)),
+            });
+            assert!(given.map(|taken| taken.given) == kept.then_some(Some(DriverError(code))));
         }
+        assert!(record_to_keep(Taken::default()).is_none());
     }
 
     /// 払い出していない番号は `Unknown`、表に残る番号は `Pending`、失敗として回収した番号は `Lost`。

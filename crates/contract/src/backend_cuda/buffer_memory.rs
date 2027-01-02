@@ -7,12 +7,14 @@ use std::ops::Range;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use cudarc::driver::{
-    CudaSlice, CudaStream, CudaView, CudaViewMut, DevicePtr, DevicePtrMut, DeviceSlice,
-    DriverError, SyncOnDrop, UnifiedView, UnifiedViewMut, sys::CUdeviceptr,
+    CudaSlice, CudaStream, CudaView, CudaViewMut, DevicePtr, DevicePtrMut, DeviceSlice, SyncOnDrop,
+    UnifiedView, UnifiedViewMut, sys::CUdeviceptr,
 };
 
+use super::context::DeviceContext;
 use super::host_memory::{HostMemory, HostView, HostViewMut};
 use super::managed_memory::ManagedSlice;
+use super::status::DriverFailure;
 use crate::transient_region::TransientRange;
 
 /// 一時資源の領域 1 つの下位の確保。領域の一覧と、その中に置いた一時資源が持つ。
@@ -242,14 +244,17 @@ impl BufferMemory {
         dst: &mut Self,
         to: Range<usize>,
         stream: &Arc<CudaStream>,
-    ) -> Option<Result<(), DriverError>> {
+        context: &DeviceContext,
+    ) -> Option<Result<(), DriverFailure>> {
         if let (Self::Placed(src), Self::Placed(dst)) = (self, &*dst)
             && Arc::ptr_eq(&src.region, &dst.region)
         {
-            return copy_in_region(src, from, dst, to, stream);
+            return copy_in_region(src, from, dst, to, stream, context);
         }
         self.read(from, |src| {
-            dst.write(to, |target| stream.memcpy_dtod(src, target))
+            dst.write(to, |target| {
+                context.after_record(|| stream.memcpy_dtod(src, target))
+            })
         })?
     }
 
@@ -269,7 +274,8 @@ fn copy_in_region(
     dst: &PlacedMemory,
     to: Range<usize>,
     stream: &Arc<CudaStream>,
-) -> Option<Result<(), DriverError>> {
+    context: &DeviceContext,
+) -> Option<Result<(), DriverFailure>> {
     let (from, to) = (src.within(from)?, dst.within(to)?);
     let mid = split_point(&from, &to)?;
     let mut region = dst.lock_for_write();
@@ -278,11 +284,11 @@ fn copy_in_region(
     if to.start == mid {
         let view = low.try_slice(from)?;
         let mut target = high.try_slice_mut(after(to))?;
-        Some(stream.memcpy_dtod(&view, &mut target))
+        Some(context.after_record(|| stream.memcpy_dtod(&view, &mut target)))
     } else {
         let view = high.try_slice(after(from))?;
         let mut target = low.try_slice_mut(to)?;
-        Some(stream.memcpy_dtod(&view, &mut target))
+        Some(context.after_record(|| stream.memcpy_dtod(&view, &mut target)))
     }
 }
 

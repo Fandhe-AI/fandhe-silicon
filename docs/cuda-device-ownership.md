@@ -34,9 +34,24 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 共有 | しない。同じ context を渡しても `request` のたびに別の device になり、互いのバッファは `DeviceMismatch` |
 | 落とすとき | 積んだ仕事の終わりを確かめてから device が作った物を片づけ、context への参照を手放す |
 
-### cudarc が context ごとに覚える失敗
+### 値を返せない所で起きた失敗
 
-cudarc は、値を返せない所（`Drop` など）で起きた失敗を context ごとに 1 つ覚え、その context の次の呼び出しが取り出して返す（`CudaContext::record_err`・`check_err`）。覚えた失敗は、渡した側と device のどちらのものかを区別しない。
+値を返せない所（`Drop` など）で起きた失敗は 1 件ずつ覚え、後の呼び出しが 1 回だけ返す。記録は 2 つある（TASK-2974）。
+
+| 記録 | 入る失敗 |
+| ---- | -------- |
+| device の記録（`crates/contract/src/backend_cuda/context.rs`） | 背後実装のコードが残す失敗。渡された context の記録には入れない |
+| `cudarc` の context の記録（`CudaContext::record_err`・`check_err`） | `cudarc` の型の中で起きた失敗（stream・event・確保・モジュールの破棄など）と、`Imported` で渡した側の失敗。どちらのものかは区別しない |
+
+device の呼び出しは、失敗を 1 件ずつ返す。device の記録にあればそれを返して `cudarc` の記録には触らず、次の呼び出しが `cudarc` の記録の失敗を返す。ただし、両方の記録に失敗がある `upload`・読み戻しでは、同じ呼び出しの待ち直しが `cudarc` の記録の失敗を取り出して捨てる。
+
+`cudarc` の中で context の記録を先に見る呼び出し（確保・転送・0 埋め・同期・印の記録・モジュールの読み込み・関数の属性など）の前には、device の側で 2 つの記録を見て、残っていれば呼ばずに返す。次の所はこの確かめを通さず、device の記録は後の呼び出しが返すまで残る。
+
+- device を開く間（device の記録はまだ空）
+- 完了の問い合わせ（`cudarc` の問合せも記録を見ない）
+- 終わりの確かめと解放（転送の終わりの確かめ・テクスチャの破棄・ホストの確保の破棄・device を落とす道）。`cudarc` の記録だけを取り出してから確かめる（device を落とすときは両方を取り出して捨てる）
+- 解放を待つ印（`release_unpooled_block`）と、解放したバッファの 0 埋め（`enqueue_zeroing`）。記録を先に取り出さずに積む。`cudarc` の記録に失敗があれば `cudarc` の呼び出しがそれを返して積まず、印の側はその場の同期に移り、0 埋めの側はそのバッファを再利用しない
+- ホストの確保の順序の印の待ち（`backend_cuda/host_memory.rs`）と、`cudarc` の型の中の待ち。失敗は記録に残り、次の呼び出しが返す
 
 | 渡した側の失敗が残っているとき | 動き |
 | ------------------------------ | ---- |
@@ -52,6 +67,10 @@ device に触らないもの:
 | ---- | ------------ |
 | `an_imported_payload_of_another_type_is_an_invalid_combination`（`crates/contract/tests/backend_cuda_request.rs`） | `u8`・`Arc<u8>`・`Option<Arc<CudaContext>>`・`Weak<CudaContext>` が `InvalidCombination` で、文言が受ける型を名指す |
 | `the_request_checks_come_before_an_injected_failure`（`crates/contract/tests/backend_cuda_fault.rs`、feature `fault-injection`） | 型の違う中身は、差し込みの入口でも本物と同じ値 |
+| `a_failure_in_a_drop_is_returned_by_the_next_call`（`backend_cuda/context.rs`。下の 2 つも同じ） | device の記録の失敗は、次の取り出しが 1 回だけ返す |
+| `two_failures_are_returned_one_by_one_the_own_first` | 両方にあるときは device の記録を先に返し、渡された側は次の呼び出しが返す |
+| `taking_all_holds_both_records` | 控える口は両方の記録を取り出す |
+| `a_newer_failure_replaces_the_recorded_one_and_success_keeps_it` | 記録は新しい失敗が置き換え、成功では変わらない |
 | `a_payload_of_the_asked_type_is_adopted_as_given`（`backend_cuda.rs` の `imported_payload_tests`。下の 3 つも同じ） | 合う中身は、渡された参照がそのまま使われる |
 | `a_payload_of_another_type_is_refused_without_asking_it` | 型が違えば、event の記録の有無を聞かずに拒む |
 | `a_payload_that_stopped_event_tracking_is_refused` | 記録を止めたものは拒み、参照を残さない |
