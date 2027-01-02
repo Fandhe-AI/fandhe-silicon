@@ -16,7 +16,7 @@
 //! `Exec::subgroup_sum_u32`・`Exec::subgroup_sum_f32` も CPU の経路で host の列に計算する（同 TASK-931）。
 //! `Exec::atomic_add` も CPU の経路で host の列に計算する（同 TASK-932）。
 //! feature `native-blocking-wait` の下では、4 つの入口は CPU の経路で device の buffer の列も読み出して計算し書き戻す（同 TASK-260）。
-//! 同じ feature の下で、経路が `Native`・`GpuEmulated` の host の列は、device の `native_kernels()` で走らせる（同 TASK-933）。
+//! 同じ feature の下で、経路が `Native`・`GpuEmulated` の host の列と device の列は、device の `native_kernels()` で走らせる（同 TASK-933）。
 //! feature `fault-injection` の下では、指定した操作で `Native` を候補に入れない `Exec::force_unsupported` と
 //! 理由の値 `UnavailableReason::ForcedUnsupported` を持つ（同 TASK-921）。
 //! 同じ feature の下で、`Exec::inject_denormal` と判定の値 `DenormalInjection`、

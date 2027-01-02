@@ -6,6 +6,7 @@
 //!
 //! - `native_kernels()` を持たない device には、入口の名前の `Unsupported` を返し、`memory()` を呼ばない。
 //! - 下-1 の `Err` はそのまま返し、ほかの経路でやり直さない。
+//! - device の形は、渡された buffer をそのまま `run` に渡し、印の buffer だけを確保する。持ち主・用途・長さ・重なりは下-1 が照らす。
 //! - 確保した buffer は、成功でも失敗でも全部 `free` する。使用中の buffer の守りは下-1 が持つ。
 //! - カーネルが印の buffer に経路の値を書いていなければ、結果を返さず `BackendFailure` にする。
 
@@ -86,6 +87,64 @@ pub(crate) fn atomic_add_host(
     )
 }
 
+/// device の buffer の形の f16 の融合積和。`n` が奇数でも、そのまま `run` に渡す。
+///
+/// 入口は 4 つの buffer の排他の借用を、この関数が戻るまで持つ。
+pub(crate) fn f16_fma_device(
+    device: &dyn Device,
+    route: Route,
+    n: u64,
+    [a, b, c]: [&BufferHandle; 3],
+    out: &BufferHandle,
+) -> Result<(), ContractError> {
+    Kernel::new(device, route, NativeKernelOp::F16Fma, n, None)?.run_device(&[a, b, c], out)
+}
+
+/// device の buffer の形の u32 の subgroup の総和。
+///
+/// 入口は 2 つの buffer の排他の借用を、この関数が戻るまで持つ。
+pub(crate) fn subgroup_sum_u32_device(
+    device: &dyn Device,
+    route: Route,
+    n: u64,
+    x: &BufferHandle,
+    out: &BufferHandle,
+) -> Result<(), ContractError> {
+    Kernel::new(device, route, NativeKernelOp::SubgroupSumU32, n, None)?.run_device(&[x], out)
+}
+
+/// device の buffer の形の f32 の subgroup の総和。非正規化数の判定は入口が済ませている。
+///
+/// 入口は 2 つの buffer の排他の借用を、この関数が戻るまで持つ。
+pub(crate) fn subgroup_sum_f32_device(
+    device: &dyn Device,
+    route: Route,
+    n: u64,
+    x: &BufferHandle,
+    out: &BufferHandle,
+) -> Result<(), ContractError> {
+    Kernel::new(device, route, NativeKernelOp::SubgroupSumF32, n, None)?.run_device(&[x], out)
+}
+
+/// device の buffer の形の atomic の f32 の加算。非正規化数の判定は入口が済ませている。
+///
+/// 入口は 2 つの buffer の排他の借用を、この関数が戻るまで持つ。
+pub(crate) fn atomic_add_device(
+    device: &dyn Device,
+    route: Route,
+    n: u64,
+    m: u64,
+    x: &BufferHandle,
+    out: &BufferHandle,
+) -> Result<(), ContractError> {
+    Kernel::new(device, route, NativeKernelOp::AtomicAdd, n, Some(m))?.run_device(&[x], out)
+}
+
+/// 確保する buffer の用途。host の形の列と印に使う。
+fn usage() -> BufferUsage {
+    BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+}
+
 /// 1 回の呼び出しで使う下-1 の口と要求の値。
 struct Kernel<'d> {
     device: &'d dyn Device,
@@ -144,6 +203,32 @@ impl<'d> Kernel<'d> {
         Ok(())
     }
 
+    /// 渡された buffer のまま走らせ、印を照らす。確保するのは印の buffer だけで、成否によらず解放する。
+    ///
+    /// `run` が始まった後の `Err` では、`output` の中身は決まらない。
+    fn run_device(
+        &self,
+        inputs: &[&BufferHandle],
+        output: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        let marker = self.memory.allocate(MARKER_BYTES, usage())?;
+        let result = self.run_checked(inputs, output, &marker);
+        self.memory.free(marker);
+        result
+    }
+
+    /// 印の buffer を 0 で埋め、`run` を 1 回呼び、印を照らす。
+    fn run_checked(
+        &self,
+        inputs: &[&BufferHandle],
+        output: &BufferHandle,
+        marker: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.memory.upload(marker, 0, &zeroed(MARKER_BYTES)?)?;
+        self.ops.run(&self.request, inputs, output, marker)?;
+        self.check_marker(marker)
+    }
+
     /// 確保・書き込み・実行・印の照らし・読み戻しを行い、出力のバイト列（余りを含む）を返す。
     ///
     /// 確保した buffer は成否によらず `buffers` に残る。並びは入力・出力・印。
@@ -154,14 +239,13 @@ impl<'d> Kernel<'d> {
         encode: fn(T) -> [u8; N],
         buffers: &mut Vec<BufferHandle>,
     ) -> Result<Vec<u8>, ContractError> {
-        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
         let in_bytes = transfer_len(self.request.n, N)?;
         let out_bytes = transfer_len(out_len as u64, N)?;
         for _ in inputs {
-            buffers.push(self.memory.allocate(in_bytes, usage)?);
+            buffers.push(self.memory.allocate(in_bytes, usage())?);
         }
-        buffers.push(self.memory.allocate(out_bytes, usage)?);
-        buffers.push(self.memory.allocate(MARKER_BYTES, usage)?);
+        buffers.push(self.memory.allocate(out_bytes, usage())?);
+        buffers.push(self.memory.allocate(MARKER_BYTES, usage())?);
         let [input_bufs @ .., output, marker] = buffers.as_slice() else {
             return Err(ContractError::InvalidArgument(
                 "buffers are not allocated".to_string(),
@@ -176,10 +260,8 @@ impl<'d> Kernel<'d> {
             self.memory.upload(buffer, 0, &bytes)?;
         }
         self.memory.upload(output, 0, &zeroed(out_bytes)?)?;
-        self.memory.upload(marker, 0, &zeroed(MARKER_BYTES)?)?;
         let input_refs: Vec<&BufferHandle> = input_bufs.iter().collect();
-        self.ops.run(&self.request, &input_refs, output, marker)?;
-        self.check_marker(marker)?;
+        self.run_checked(&input_refs, output, marker)?;
         self.download(output, out_bytes)
     }
 

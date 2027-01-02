@@ -8,7 +8,7 @@
 //! `Ok(Outcome::Unavailable { .. })` を返す。経路が `Route::Cpu` なら host で計算して出力の列に書き、
 //! `Ok(Outcome::Ran { .. })` を返す。device の形（feature `native-blocking-wait`）の列は、
 //! buffer を読み出して計算し、書き戻す（`device_cpu` の関数。TASK-260）。
-//! 経路が `Route::Native`・`Route::GpuEmulated` の host の形は、feature `native-blocking-wait` で device が
+//! 経路が `Route::Native`・`Route::GpuEmulated` の列は、feature `native-blocking-wait` で device が
 //! `native_kernels()` を持てば、device のカーネルで計算する（`device_gpu` の関数。TASK-933）。
 //! それ以外で経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
 //! `external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing` の 3 つの入口は、能力を問い合わせず
@@ -26,7 +26,7 @@
 //! それ以外では下-1 の投入と buffer の確保・解放を呼ばない。どちらも feature `native-blocking-wait` で
 //! device が `native_kernels()` を持つときに限る。f32 の 2 操作の `Route::Native`・`Route::GpuEmulated` の判定が
 //! core の `run_f32_probe` を通して確保・投入・読み出し・解放を行う（TASK-1347）。
-//! 4 つの入口の host の形の同じ 2 経路が、確保・書き込み・投入・読み出し・解放を行う（TASK-933）。
+//! 4 つの入口の同じ 2 経路が、確保・書き込み・投入・読み出し・解放を行う（TASK-933。device の形が確保するのは印だけ）。
 
 use crate::denormal::HeldJudgments;
 use crate::length::{check_host_len, check_lengths, check_matmul_lengths};
@@ -431,8 +431,18 @@ impl<'d> Exec<'d> {
     /// （投入を断る門のある背後実装では `Unsupported { op: "submit", .. }`）。
     /// 印に経路の値が無ければ `Err(ContractError::BackendFailure { op: "f16_fma", .. })`、読み戻しの長さが違えば
     /// `op` が `"download_blocking"` の `BackendFailure` を返す。
-    /// それ以外の経路が決まった呼び出し（`native_kernels()` を持たない device、feature の無いビルド、device の形）は
+    /// それ以外の経路が決まった呼び出し（`native_kernels()` を持たない device、feature の無いビルド）は
     /// `Err(ContractError::Unsupported { op: "f16_fma", .. })` を返す。
+    ///
+    /// device の形（feature `native-blocking-wait`）で経路が `Route::Native`・`Route::GpuEmulated` のときは、device が
+    /// `native_kernels()` を持てば、印の buffer だけを確保し、渡された buffer をそのまま `run` に渡して 1 回走らせる。
+    /// 入力と出力は host へ写さない。buffer の持ち主・用途・長さ・重なりは下-1 が照らし、その `Err` をそのまま返す。
+    /// 下-1 のほかの `Err` もそのまま返し、ほかの経路でやり直さない
+    /// （投入を断る門のある背後実装では `Unsupported { op: "submit", .. }`）。
+    /// 印に経路の値が無ければ `op` が `"f16_fma"` の `BackendFailure` を返す。印の buffer は成否によらず解放する。
+    /// `run` が始まった後の失敗では、`out` の中身を約束しない。投入の前に断られたときは変わらない。
+    /// 転送をしないので `n` が奇数でもそのまま `run` に渡る。経路が `Route::Cpu` の device の形は、転送の長さを
+    /// 4 の倍数に限る device では、同じ奇数の `n` が最初の読み出しで断られる。
     ///
     /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`a`・`b`・`c` の先頭 `n` × 2 バイトを
     /// device の `download_blocking` で読み、host で計算し、`out` の先頭 `n` × 2 バイトへ `upload` で 1 回書いてから戻る。
@@ -474,6 +484,12 @@ impl<'d> Exec<'d> {
                 crate::device_gpu::f16_fma_host(self.device, route, n, [a, b, c], out)?;
                 Ok(Outcome::Ran { report })
             }
+            #[cfg(feature = "native-blocking-wait")]
+            (Some(route), F16FmaOperands::Device { a, b, c, out }) => {
+                crate::device_gpu::f16_fma_device(self.device, route, n, [a, b, c], out)?;
+                Ok(Outcome::Ran { report })
+            }
+            #[cfg(not(feature = "native-blocking-wait"))]
             (Some(_), _) => Err(self.unsupported("f16_fma")),
         }
     }
@@ -486,8 +502,8 @@ impl<'d> Exec<'d> {
     /// （u32 は 2^32 を法として）を `out` に書き、`Ok(Outcome::Ran { report })` を返す。host の形では `memory()`・`queue()` を呼ばない。
     /// 経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、列の中身は読まず出力に書かない。
     ///
-    /// host の形で経路が `Route::Native`・`Route::GpuEmulated` のときの動きと失敗の返し方は [`Exec::f16_fma`] と同じ
-    /// （`op` はこの入口の名前 `"subgroup_sum_u32"`）。それ以外の経路が決まった呼び出しは
+    /// 経路が `Route::Native`・`Route::GpuEmulated` のときの host の形と device の形の動きと失敗の返し方は
+    /// [`Exec::f16_fma`] と同じ（`op` はこの入口の名前 `"subgroup_sum_u32"`）。それ以外の経路が決まった呼び出しは
     /// `Err(ContractError::Unsupported { op: "subgroup_sum_u32", .. })` を返す。
     ///
     /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`x` の先頭 `n` × 4 バイトを
@@ -535,6 +551,12 @@ impl<'d> Exec<'d> {
                 crate::device_gpu::subgroup_sum_u32_host(self.device, route, n, x, out)?;
                 Ok(Outcome::Ran { report })
             }
+            #[cfg(feature = "native-blocking-wait")]
+            (Some(route), SubgroupSumU32Operands::Device { x, out }) => {
+                crate::device_gpu::subgroup_sum_u32_device(self.device, route, n, x, out)?;
+                Ok(Outcome::Ran { report })
+            }
+            #[cfg(not(feature = "native-blocking-wait"))]
             (Some(_), _) => Err(self.unsupported("subgroup_sum_u32")),
         }
     }
@@ -552,7 +574,7 @@ impl<'d> Exec<'d> {
     /// feature `native-blocking-wait` で device が `native_kernels()` を持つときは、判定のために `run_f32_probe` を 1 回呼ぶ。
     /// その `Err`（`DeviceLost` など）はそのまま返り、保持せず出力に書かない。
     /// 判定が `Unknown` になれば次候補の `Route::Cpu` へ進むか `Outcome::Unavailable` になる。
-    /// 判定で `Route::Native`・`Route::GpuEmulated` に決まったときの host の形の本体の動きと失敗の返し方は
+    /// 判定で `Route::Native`・`Route::GpuEmulated` に決まったときの host の形と device の形の本体の動きと失敗の返し方は
     /// [`Exec::f16_fma`] と同じ（`op` はこの入口の名前 `"subgroup_sum_f32"`）。それ以外の経路が決まった呼び出しは
     /// `Err(ContractError::Unsupported { op: "subgroup_sum_f32", .. })` を返す。
     /// `Route::Cpu` は判定を CPU で計算して本体に届く。
@@ -602,6 +624,12 @@ impl<'d> Exec<'d> {
                 crate::device_gpu::subgroup_sum_f32_host(self.device, route, n, x, out)?;
                 Ok(Outcome::Ran { report })
             }
+            #[cfg(feature = "native-blocking-wait")]
+            (Some(route), SubgroupSumF32Operands::Device { x, out }) => {
+                crate::device_gpu::subgroup_sum_f32_device(self.device, route, n, x, out)?;
+                Ok(Outcome::Ran { report })
+            }
+            #[cfg(not(feature = "native-blocking-wait"))]
             (Some(_), _) => Err(self.unsupported("subgroup_sum_f32")),
         }
     }
@@ -620,7 +648,7 @@ impl<'d> Exec<'d> {
     /// feature `native-blocking-wait` で device が `native_kernels()` を持つときは、判定のために `run_f32_probe` を 1 回呼ぶ。
     /// その `Err`（`DeviceLost` など）はそのまま返り、保持せず出力に書かない。
     /// 判定が `Unknown` になれば次候補の `Route::Cpu` へ進むか `Outcome::Unavailable` になる。
-    /// 判定で `Route::Native`・`Route::GpuEmulated` に決まったときの host の形の本体の動きと失敗の返し方は
+    /// 判定で `Route::Native`・`Route::GpuEmulated` に決まったときの host の形と device の形の本体の動きと失敗の返し方は
     /// [`Exec::f16_fma`] と同じ（`op` はこの入口の名前 `"atomic_add"`）。それ以外の経路が決まった呼び出しは
     /// `Err(ContractError::Unsupported { op: "atomic_add", .. })` を返す。
     /// `Route::Cpu` は判定を CPU で計算して本体に届く。
@@ -670,6 +698,12 @@ impl<'d> Exec<'d> {
                 crate::device_gpu::atomic_add_host(self.device, route, n, m, x, out)?;
                 Ok(Outcome::Ran { report })
             }
+            #[cfg(feature = "native-blocking-wait")]
+            (Some(route), AtomicAddOperands::Device { x, out }) => {
+                crate::device_gpu::atomic_add_device(self.device, route, n, m, x, out)?;
+                Ok(Outcome::Ran { report })
+            }
+            #[cfg(not(feature = "native-blocking-wait"))]
             (Some(_), _) => Err(self.unsupported("atomic_add")),
         }
     }

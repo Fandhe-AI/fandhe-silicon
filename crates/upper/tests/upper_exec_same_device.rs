@@ -119,7 +119,7 @@ fn exec_failure_does_not_change_upper_submit() {
 
     let queue = upper.queue();
     let enc = queue.create_command_encoder();
-    // `Route::GpuEmulated` に決まる印。下-2 の本体が無く `Unsupported` が返る。
+    // `Route::GpuEmulated` に決まる印。`Recorder` は `native_kernels()` を持たないので `Unsupported` が返る。
     let over = Some(OptIn {
         allow_gpu_emulated: true,
         allow_cpu: false,

@@ -92,9 +92,10 @@ make profile-test-count-check    profile-test-count-check: all profiles passed
 
 1/2 の表の 4 つの入口の `n` と `override_call_returns_contract_error_type` の行、試験の件数は、それぞれの時点の値で、書き換えていない。今は次のとおり。下-2 の動きは [exec-device-cpu-route.md](exec-device-cpu-route.md)。
 
-`n` は、`f16_fma` が 8、ほかの 3 つの入口が 4 で、どれも 16 バイトの buffer にちょうど収まる。試験は 5 本。
+`n` は、`f16_fma` が 8、ほかの 3 つの入口が 4 で、どれも 16 バイトの buffer にちょうど収まる。試験は 6 本。
 
 | 試験 | 今の入力 | 今の期待 |
 | ---- | -------- | -------- |
-| `override_call_returns_contract_error_type` | 上書き `Some(OptIn { allow_gpu_emulated: true, allow_cpu: false })` で 4 つの入口を呼ぶ | 4 つとも入口の名前の `Err(ContractError::Unsupported { .. })`。10 個の buffer は大きさ 16・用途 `STORAGE` で、中身は埋めた値のまま |
+| `override_call_returns_contract_error_type` | 上書き `Some(OptIn { allow_gpu_emulated: true, allow_cpu: false })` で 4 つの入口を呼ぶ | 4 つとも本体が口に届き（要求は f32 の 2 操作が判定と本体の 2 件）、印が書かれないので入口の名前の `Err(ContractError::BackendFailure { .. })`。10 個の buffer は大きさ 16・用途 `STORAGE` で、中身は埋めた値のまま |
+| `override_call_without_native_kernels_stays_unsupported` | `native_kernels()` を持たない `CpuOnly` の device で、同じ上書き | 4 つとも入口の名前の `Err(ContractError::Unsupported { .. })`。要求は届かず、10 個の buffer は同じく変わらない |
 | `cpu_route_writes_results_into_upper_buffers` | 上書き `Some(OptIn { allow_gpu_emulated: false, allow_cpu: true })` で 4 つの入口を呼ぶ | 4 つとも `Ok(Outcome::Ran { report })` で経路は `Route::Cpu`、`report` は `query_route` の報告と等しい。中身が変わるのは 4 つの出力の buffer だけで、`f16_fma` は 16 バイト、ほかの 3 つは先頭の 4 バイト |
