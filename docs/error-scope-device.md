@@ -50,7 +50,7 @@ cargo test -p fandhe-silicon-core --test scoped_device_strict --all-features
 - 口: 上の 8 つの口（`compute`・`textures`・`bindings`・`query_sets`・`pipeline_caches`・`external_interop`・`native_kernels`・`complex`）は、中の口が `Some` のときだけ包みを返し、`None` のときは `None` を返す。`STRICT_WEBGPU_COMPLIANCE` を持たせた包みの `external_interop` は、中の口によらず `None` を返す
 - 転送: 各操作は、中の device の口から同じ名前の method を引き、1 回だけ呼ぶ。既定の本体を持つ method も包みが転送する。`STRICT_WEBGPU_COMPLIANCE` を持たせた包みが拒む呼び出しは、中の method を呼ばない
 - `Result` を返す操作が `Err` を返すと、値を変えずに返し、同じ値の複製を範囲へ入れる。種類は `ErrorFilter::of` で引く
-- 口を取った後に中の口が `None` になったとき: `Result` を返す操作は `Unsupported { op: <method の名前>, backend }` を返し、複製は範囲へ入る。`Result` を返さない操作は panic せず、`compute_extension_values` は `ComputeExtensionValues::new()`、`pipeline_cache_key` は `None` を返し、`destroy_texture`・`destroy_view`・`QuerySetOps::destroy` は何もしない
+- 口を取った後に中の口が `None` になったとき: `Result` を返す操作は `Unsupported { op: <method の名前>, backend }` を返し、複製は範囲へ入る。`Result` を返さない操作は panic せず、`compute_extension_values` は `ComputeExtensionValues::new()`、`pipeline_cache_key` は `None` を返し、`destroy_texture`・`destroy_view`・`destroy_external_texture`・`QuerySetOps::destroy` は何もしない
 
 ### 確かめ方
 
