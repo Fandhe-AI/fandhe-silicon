@@ -6116,6 +6116,7 @@ fn texture_format_min_family(format: TextureFormat) -> u8 {
 }
 
 /// 捕捉した世代の device で、形式が用途 `usage` を受けるかをテクスチャの作成と同じ表で返す。
+/// `STORAGE_ATOMIC` を含むときは `storage_atomic_min_family` の下限も照らす。MSL の版は照らさない。
 /// 世代を捕捉していないとき、表に無い形式は偽。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -6125,11 +6126,15 @@ fn texture_format_accepts(
     apple_family: Option<u8>,
 ) -> bool {
     texture_format_floor(format).is_some_and(|(allowed, _, _)| allowed.contains(usage))
-        && apple_family.is_some_and(|family| family >= texture_format_min_family(format))
+        && apple_family.is_some_and(|family| {
+            family >= texture_format_min_family(format)
+                && (!usage.contains(TextureUsage::STORAGE_ATOMIC)
+                    || family >= storage_atomic_min_family(format))
+        })
 }
 
 /// 形式ごとに、`STORAGE_ATOMIC` を含むテクスチャを作る最も低い Apple GPU family の世代を返す。
-/// `STORAGE_ATOMIC` を受けない形式は、どの世代も届かない値を返す。`texture_plan` が使う。
+/// `STORAGE_ATOMIC` を受けない形式は、どの世代も届かない値を返す。`texture_plan` と `texture_format_accepts` が使う。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn storage_atomic_min_family(format: TextureFormat) -> u8 {
@@ -9053,6 +9058,7 @@ mod texture_view_plan_tests {
             for usage in [
                 TextureUsage::RENDER_ATTACHMENT,
                 TextureUsage::STORAGE_BINDING,
+                TextureUsage::STORAGE_ATOMIC,
             ] {
                 for family in [None, Some(1), Some(2), Some(6), Some(9)] {
                     let texture = source(TextureDimension::D2, width, height, 1, format, usage);
