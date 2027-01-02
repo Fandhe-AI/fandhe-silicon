@@ -57,6 +57,7 @@ make verify
 ## 出力の形の試験（4/5）
 
 `crates/contract/src/metal_native_kernel_device_tests.rs` は、値を比べず出力の形だけを確かめる。単体試験のビルドにだけ置く。
+同じファイルには、読み戻した値を経路の突き合わせの道具で照らす試験もある（[route-evidence.md](route-evidence.md)）。
 
 - 純粋な試験（どの OS でも流れる）:
     - 長さの表（13 通り）と m の表（3 通り）。

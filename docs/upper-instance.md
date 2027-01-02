@@ -50,7 +50,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | doctest | `destroy` の rustdoc の例 |
 
 - `UpperDevice` は device を借りるだけで、落としても device は破棄されない。
-- 値を消費するので、呼べるのは 1 回だけ。`UpperDevice` か `Queue` が生きている間に呼ぶコードはコンパイルできない。
+- 値を消費するので、呼べるのは 1 回だけ。`UpperDevice` か `Queue` をその後で使うコードはコンパイルできない（最後に使った後なら、変数が残っていても呼べる）。
 - 背後実装ごとの動きは、下の層の `Device::destroy` を参照。
 
 | 試験 | 確かめる事 |

@@ -29,7 +29,9 @@ use crate::execution::{
 };
 #[cfg(feature = "ext-interop")]
 use crate::execution::{ImportedSemaphoreHandle, SubmitToken};
-use crate::feature_key::{FEATURE_PIPELINE_CACHE, FEATURE_TIMESTAMP_QUERY_INSIDE_ENCODERS};
+use crate::feature_key::{
+    FEATURE_EXTERNAL_TEXTURE, FEATURE_PIPELINE_CACHE, FEATURE_TIMESTAMP_QUERY_INSIDE_ENCODERS,
+};
 #[cfg(feature = "ext-interop")]
 use crate::interop::{
     DrmFormatModifier, DrmNode, ExternalImageDescriptor, ExternalImageHandle, ExternalInterop,
@@ -56,7 +58,8 @@ use crate::pipeline_replace_key::PIPELINE_REPLACE;
 use crate::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
 use crate::texture::{
-    TextureDescriptor, TextureHandle, TextureOps, TextureView, TextureViewDescriptor,
+    ExternalTexture, ExternalTextureDescriptor, TextureDescriptor, TextureHandle, TextureOps,
+    TextureView, TextureViewDescriptor,
 };
 #[cfg(feature = "ext-interop")]
 use crate::texture_format::TextureFormat;
@@ -743,6 +746,40 @@ impl TextureOps for ScopedDevice {
             },
             |v| vec![("id", v.__backend_id())],
         )
+    }
+
+    fn create_external_texture<'v>(
+        &self,
+        desc: &ExternalTextureDescriptor<'_>,
+        planes: &[&'v TextureView<'v>],
+    ) -> Result<ExternalTexture<'v>, ContractError> {
+        let fields = self.fields(|| {
+            vec![
+                ("planes", planes.len() as u64),
+                ("width", u64::from(desc.width)),
+                ("height", u64::from(desc.height)),
+            ]
+        });
+        self.run(
+            "textures.create_external_texture",
+            fields,
+            |d| {
+                self.gate("create_external_texture", FEATURE_EXTERNAL_TEXTURE)?;
+                match d.textures() {
+                    Some(ops) => ops.create_external_texture(desc, planes),
+                    None => Err(self.unsupported("create_external_texture")),
+                }
+            },
+            |v| vec![("id", v.__backend_id())],
+        )
+    }
+
+    fn destroy_external_texture(&self, texture: ExternalTexture<'_>) {
+        if let Some(ops) = self.inner.textures() {
+            let fields = self.fields(|| vec![("external_texture", texture.__backend_id())]);
+            ops.destroy_external_texture(texture);
+            self.record("textures.destroy_external_texture", Ok(()), fields);
+        }
     }
 }
 

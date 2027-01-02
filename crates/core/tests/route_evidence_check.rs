@@ -219,7 +219,7 @@ fn input_errors_are_not_counted() {
 }
 
 #[test]
-fn gpu_emulated_or_cpu_count_decrease_is_rejected() {
+fn each_run_count_decrease_is_rejected() {
     let d = digests();
     let out = output_for(Some(ReportedRoute::Native));
     let ev = matching(Some(ReportedRoute::Native), &out);
@@ -228,21 +228,29 @@ fn gpu_emulated_or_cpu_count_decrease_is_rejected() {
         .unwrap();
     let before = t.clone();
 
-    let mut gpu = ev;
-    gpu.before.gpu_emulated = 1;
-    assert_eq!(
-        t.record_call(Some(ReportedRoute::Native), &gpu, Some(&d)),
-        Err(EvidenceError::CountsDecreased)
-    );
-    assert_eq!(t, before);
-
-    let mut cpu = ev;
-    cpu.before.cpu = 1;
-    assert_eq!(
-        t.record_call(Some(ReportedRoute::Native), &cpu, Some(&d)),
-        Err(EvidenceError::CountsDecreased)
-    );
-    assert_eq!(t, before);
+    let decrease: [fn(&mut RunCounts); 4] = [
+        |c| c.native += 1,
+        |c| c.gpu_emulated += 1,
+        |c| c.cpu += 1,
+        |c| c.probe += 1,
+    ];
+    for (field, raise_before) in decrease.into_iter().enumerate() {
+        // 前の回数を後の回数より 1 大きくする。
+        let mut decreased = ev;
+        decreased.before = decreased.after;
+        raise_before(&mut decreased.before);
+        assert_eq!(
+            check_call(Some(ReportedRoute::Native), &decreased, Some(&d)),
+            Err(EvidenceError::CountsDecreased),
+            "field {field}"
+        );
+        assert_eq!(
+            t.record_call(Some(ReportedRoute::Native), &decreased, Some(&d)),
+            Err(EvidenceError::CountsDecreased),
+            "field {field}"
+        );
+        assert_eq!(t, before);
+    }
 }
 
 #[test]

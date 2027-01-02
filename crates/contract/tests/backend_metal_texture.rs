@@ -23,9 +23,9 @@ use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::feature_key::FEATURE_TEXTURE_ATOMIC;
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::texture::{
-    TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
-    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
-    TextureViewDescriptor,
+    ExternalTextureDescriptor, ExternalTextureFormat, TEXTURE_MULTISAMPLE,
+    TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT, TextureDescriptor, TextureDimension,
+    TextureExtent, TextureHandle, TextureOps, TextureUsage, TextureView, TextureViewDescriptor,
 };
 use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel, TextureFormat};
 use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily};
@@ -254,6 +254,15 @@ fn queries_return_the_creation_values_for_every_kind() {
                 .err(),
             Some(ContractError::Unsupported {
                 op: "create_view",
+                backend: BackendKind::Metal,
+            })
+        );
+        let plane = TextureView::__backend_new(&handle, 1, 1, 1);
+        let external = ExternalTextureDescriptor::new(ExternalTextureFormat::Rgba);
+        assert_eq!(
+            ops.create_external_texture(&external, &[&plane]).err(),
+            Some(ContractError::Unsupported {
+                op: "create_external_texture",
                 backend: BackendKind::Metal,
             })
         );
