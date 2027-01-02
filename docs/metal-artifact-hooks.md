@@ -176,7 +176,7 @@ crates/core/Cargo.toml:267:required-features = ["artifact-inspection"]
 `create_pipeline_from_archive_path` と同じく archive からパイプラインを作り、表には `declared` の slot の並びの layout を置く。
 束縛を渡す `dispatch_ex` が、宣言した slot なら受け付けられる。
 
-- 照らす順: ロスト（呼んだ時点の世代の `DeviceLost`）→ slot の重複 → 宣言の次元数 → パス → archive の読み込みとパイプラインの作成。先の 4 つは device とファイルに触る前に行い、失敗しても表は変わらない。
+- 照らす順: ロスト（呼んだ時点の世代の `DeviceLost`）→ slot の重複 → 宣言の次元数 → パス → MSL のコンパイルと関数の取り出し（compute の関数でない入口は `ArtifactRejected { kind: "msl" }`）→ archive の読み込みとパイプラインの作成。先の 4 つは device とファイルに触る前に行い、失敗しても表は変わらない。
 - 失敗の種類: 先の検査は `InvalidArgument`、archive の読み込みは `ArtifactRejected { kind: "binary-archive" }`、パイプラインの作成は `ArtifactRejected { kind: "compute-pipeline" }`。
 - `create_pipeline_from_archive_path` は、空の layout で同じ private の共通の関数を通る（振る舞いは変わらない）。
 - unsafe と依存の増減はない。

@@ -119,6 +119,8 @@ use std::sync::{Mutex, MutexGuard};
 use crate::object_label::{check_label, label_for_native};
 use crate::transient_region::{TransientRange, TransientRegions};
 use fandhe_silicon_core::capability::Capabilities;
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::capability::LimitsTable;
 use fandhe_silicon_core::capability::{
     API_ADAPTER_AS_CUSTOM, API_ADAPTER_FROM_CUSTOM, API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM,
     API_INSTANCE_AS_CUSTOM, API_INSTANCE_FROM_CORE, API_INSTANCE_FROM_CUSTOM,
@@ -192,15 +194,18 @@ use fandhe_silicon_core::shader_runtime_checks::{__backend_check_wgsl_options, W
 use fandhe_silicon_core::surface_extension_key::{
     SURFACE_EXTENSION_KEYS, SurfaceExtensionState, surface_extension_query,
 };
+#[cfg(all(target_os = "macos", feature = "graphics"))]
+use fandhe_silicon_core::texture::TextureOrigin;
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture::{
     ResolvedTextureView, TextureAspect, TextureDescriptor, TextureDimension, TextureExtent,
-    TextureUsage, TextureViewDimension, validate_texture_descriptor,
+    TextureHandle, TextureUsage, TextureViewDescriptor, TextureViewDimension, resolve_texture_view,
+    validate_texture_descriptor,
 };
-#[cfg(all(target_os = "macos", feature = "graphics"))]
-use fandhe_silicon_core::texture::{TextureHandle, TextureOrigin};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture_format::TextureFormat;
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
 use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_ASTC_B4X4_HDR, TEXFORMAT_ASTC_B4X4_UNORM, TEXFORMAT_ASTC_B4X4_UNORM_SRGB,
     TEXFORMAT_ASTC_B5X4_HDR, TEXFORMAT_ASTC_B5X4_UNORM, TEXFORMAT_ASTC_B5X4_UNORM_SRGB,
@@ -2343,10 +2348,21 @@ fn missing_required_reason(missing: &[usize]) -> String {
     format!("required function constant at index {list} was not provided")
 }
 
+/// compute の関数でない入口 `entry_point` の拒否の値。`kind` は成果物の種類。Metal にも device にも触らない。
+///
+/// 呼び手は `check_kernel_function`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn not_a_kernel(kind: &'static str, entry_point: &str) -> ContractError {
+    ContractError::ArtifactRejected {
+        kind,
+        reason: format!("entry point `{entry_point}` is not a kernel function"),
+    }
+}
+
 /// 宣言の（番号, 必須か）の並びと渡した番号から、足りない必須の定数があれば
 /// `ArtifactRejected { kind, reason }` を返す。Metal にも device にも触らない。
 ///
-/// 呼び手は `compile_function`（kind は `"msl"`）と `create_pipeline_checked_from_metallib`（kind は `"metallib"`）。
+/// 呼び手は `compile_function_of`（kind は `"msl"`）と `create_pipeline_checked_from_metallib`（kind は `"metallib"`）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_required_function_constants(
     kind: &'static str,
@@ -5845,7 +5861,7 @@ impl RenderStage {
         }
     }
 
-    /// compute と分け合う部品（入力の分類・定数の検査・`compile_function`）のエラーを、描画の入口のエラーに写す。
+    /// compute と分け合う部品（入力の分類・定数の検査・`compile_function_of`）のエラーを、描画の入口のエラーに写す。
     ///
     /// 部品は `op` に `create_pipeline` を載せるので、`Unsupported`・`BackendFailure` の `op` を呼ばれた操作の名前に替える。
     /// `ArtifactRejected` の理由・`BackendFailure` の詳細・`InvalidArgument` の文は、頭に段の名前を付ける（`kind` は変えない）。ほかの値はそのまま返す。
@@ -6318,7 +6334,7 @@ struct TextureViewPlan {
 /// （一時の添え物の元、形式が変わる面、形式が受けない用途、種類の無い次元）は `Unsupported`、
 /// `usize` に収まらない範囲は `InvalidArgument`。BC の性質（`bc_creatable`）は呼び手が照らす。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_view_plan(
     source: &TextureDescriptor<'_>,
     view: &ResolvedTextureView,
@@ -6359,6 +6375,156 @@ fn texture_view_plan(
         base_array_layer: to_usize(view.base_array_layer())?,
         array_layer_count: to_usize(view.array_layer_count())?,
     })
+}
+
+/// テクスチャを作ったときの値（TASK-386）。view の照らしは、handle ではなくこの値を使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone)]
+struct CreatedTexture {
+    generation: u64,
+    /// 作成の記述子の写し。`label` は `None`、`view_formats` は空。
+    desc: TextureDescriptor<'static>,
+    view_formats: Vec<TextureFormat>,
+}
+
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl CreatedTexture {
+    /// 作成の記述子を返す。`view_formats` は記録した列を借りる。
+    fn descriptor(&self) -> TextureDescriptor<'_> {
+        let mut desc: TextureDescriptor<'_> = self.desc.clone();
+        desc.view_formats = &self.view_formats;
+        desc
+    }
+}
+
+/// テクスチャの表の項目。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct TextureEntry<T> {
+    /// ネイティブのテクスチャ。項目を落とすと参照も落ちる。
+    #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+    texture: T,
+    created: CreatedTexture,
+}
+
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl<T> TextureEntry<T> {
+    /// 作成と取り込みが表へ入れる項目を組む。`desc` は作成の検査を通った記述子。
+    fn new(texture: T, generation: u64, desc: &TextureDescriptor<'_>) -> Self {
+        let mut kept = TextureDescriptor::new(desc.dimension, desc.size, desc.format, desc.usage);
+        kept.mip_level_count = desc.mip_level_count;
+        kept.sample_count = desc.sample_count;
+        Self {
+            texture,
+            created: CreatedTexture {
+                generation,
+                desc: kept,
+                view_formats: desc.view_formats.to_vec(),
+            },
+        }
+    }
+}
+
+/// view の検査にだけ渡す能力の口（TASK-386）。描画先と storage の用途の要素を作成と同じ表で答え、
+/// `query`・`query_ex`・`limits` は `device` に渡す。ほかの口は trait の既定のまま。
+/// `check_texture_view_request` の中だけで使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct TextureViewCapabilities<'a, C: Capabilities + ?Sized> {
+    device: &'a C,
+    apple_family: Option<u8>,
+}
+
+#[cfg(feature = "graphics")]
+impl<C: Capabilities + ?Sized> Capabilities for TextureViewCapabilities<'_, C> {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.device.query(feature)
+    }
+
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        self.device.query_ex(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.device.limits()
+    }
+
+    fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+        let supported = CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: None,
+        };
+        let answer = |usage: TextureUsage| {
+            if texture_format_accepts(format, usage, self.apple_family) {
+                supported
+            } else {
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NotSupported),
+                    evidence: None,
+                }
+            }
+        };
+        let features = [
+            (
+                TextureFormatFeature::UsageRenderAttachment,
+                answer(TextureUsage::RENDER_ATTACHMENT),
+            ),
+            (
+                TextureFormatFeature::UsageStorageBinding,
+                answer(TextureUsage::STORAGE_BINDING),
+            ),
+        ];
+        TextureFormatFeatures::new(supported, &features)
+            .unwrap_or_else(|_| TextureFormatFeatures::capture_failed())
+    }
+}
+
+/// `create_view` の引数を、Metal を呼ぶ前に順に照らして view の計画にする（TASK-386）。device に触らない。
+///
+/// 順は、`check_lost` のエラー、handle の device（`DeviceMismatch`）、`lookup` の値の有無と世代
+/// （`InvalidArgument`）、`resolve_texture_view` の検査（エラーはそのまま）、BC の性質と `texture_view_plan`。
+/// handle から読むのは device の識別子・識別子・世代だけで、記述子の値は `lookup` が返した値を使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_texture_view_request<C: Capabilities + ?Sized>(
+    check_lost: impl FnOnce() -> Result<(), ContractError>,
+    own_device_id: u64,
+    texture: &TextureHandle,
+    lookup: impl FnOnce(u64) -> Option<CreatedTexture>,
+    desc: &TextureViewDescriptor,
+    device: &C,
+    snapshot: Option<&MetalCapabilitySnapshot>,
+) -> Result<TextureViewPlan, ContractError> {
+    check_lost()?;
+    if texture.__backend_device_id() != own_device_id {
+        return Err(ContractError::DeviceMismatch);
+    }
+    let created = lookup(texture.__backend_id())
+        .filter(|created| created.generation == texture.__backend_generation())
+        .ok_or_else(|| {
+            ContractError::InvalidArgument(
+                "create_view: texture is not in this device's table".to_owned(),
+            )
+        })?;
+    let source = created.descriptor();
+    let apple_family = snapshot.and_then(|s| s.apple_family);
+    let capabilities = TextureViewCapabilities {
+        device,
+        apple_family,
+    };
+    let view = resolve_texture_view(&source, desc, &capabilities)?;
+    if !bc_creatable(view.format(), snapshot) {
+        return Err(ContractError::Unsupported {
+            op: "create_view",
+            backend: BackendKind::Metal,
+        });
+    }
+    texture_view_plan(&source, &view, apple_family)
 }
 
 /// コピーの指定を Metal の値へ写した結果（TASK-388）。`texture_copy_location` が作る。
@@ -8827,24 +8993,6 @@ mod texture_view_plan_tests {
         }
     }
 
-    /// 描画先と storage の要素を、作成の表で答える口。
-    struct FromTable(Option<u8>);
-
-    impl Capabilities for FromTable {
-        fn query(&self, _: FeatureId) -> CapabilityLevel {
-            CapabilityLevel::S2
-        }
-        fn limits(&self) -> &LimitsTable {
-            &LIMITS
-        }
-        fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
-            features(
-                texture_format_accepts(format, TextureUsage::RENDER_ATTACHMENT, self.0),
-                texture_format_accepts(format, TextureUsage::STORAGE_BINDING, self.0),
-            )
-        }
-    }
-
     fn source(
         dimension: TextureDimension,
         width: u32,
@@ -9109,8 +9257,12 @@ mod texture_view_plan_tests {
         let mut desc = TextureViewDescriptor::new();
         desc.format = Some(TextureFormat::Rgba8UnormSrgb);
 
+        let from_table = TextureViewCapabilities {
+            device: &Permissive,
+            apple_family: APPLE9,
+        };
         assert!(matches!(
-            resolve_texture_view(&texture, &desc, &FromTable(APPLE9)),
+            resolve_texture_view(&texture, &desc, &from_table),
             Err(ContractError::CapabilityInsufficient {
                 required: CapabilityLevel::S2,
                 actual: CapabilityLevel::Unsupported,
@@ -9144,6 +9296,432 @@ mod texture_view_plan_tests {
             ),
             Ok(expected(TextureViewKind::D2Array, (0, max), (0, max)))
         );
+    }
+}
+
+/// `create_view` の引数の照らし（`check_texture_view_request`）の単体試験。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod texture_view_request_tests {
+    use std::cell::Cell;
+
+    use super::*;
+    use fandhe_silicon_core::capability::{
+        Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    };
+    use fandhe_silicon_core::texture::{TextureExtent, TextureViewDescriptor};
+    use fandhe_silicon_core::texture_format::TextureFormat;
+    use fandhe_silicon_core::texture_format_features::TextureFormatFeature;
+
+    const OWN: u64 = 7;
+    const ID: u64 = 3;
+    const GENERATION: u64 = 2;
+    const SRGB: &[TextureFormat] = &[TextureFormat::Rgba8UnormSrgb];
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 11,
+        max_dispatch_dims: [1, 2, 3],
+        max_texture_size: 13,
+    };
+
+    /// どの鍵も `S1` を返す口。
+    struct Inner;
+
+    impl Capabilities for Inner {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S1
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+    }
+
+    fn snapshot(bc: bool) -> MetalCapabilitySnapshot {
+        MetalCapabilitySnapshot {
+            apple_family: Some(9),
+            bc_texture_compression: bc,
+            msl_version: None,
+        }
+    }
+
+    fn desc(
+        dimension: TextureDimension,
+        (width, height, layers): (u32, u32, u32),
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> TextureDescriptor<'static> {
+        TextureDescriptor::new(
+            dimension,
+            TextureExtent {
+                width,
+                height,
+                depth_or_array_layers: layers,
+            },
+            format,
+            usage,
+        )
+    }
+
+    fn plain() -> TextureDescriptor<'static> {
+        desc(
+            TextureDimension::D2,
+            (8, 8, 1),
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING,
+        )
+    }
+
+    fn handle(desc: &TextureDescriptor<'_>) -> TextureHandle {
+        TextureHandle::__backend_new(GENERATION, ID, OWN, desc)
+    }
+
+    fn recorded(desc: &TextureDescriptor<'_>) -> CreatedTexture {
+        TextureEntry::new((), GENERATION, desc).created
+    }
+
+    /// 表に `created` を持つ、ロストしていない device の照らし。
+    fn check(
+        texture: &TextureHandle,
+        created: &TextureDescriptor<'_>,
+        view: &TextureViewDescriptor,
+    ) -> Result<TextureViewPlan, ContractError> {
+        check_texture_view_request(
+            || Ok(()),
+            OWN,
+            texture,
+            |id| (id == ID).then(|| recorded(created)),
+            view,
+            &Inner,
+            Some(&snapshot(true)),
+        )
+    }
+
+    fn invalid(result: Result<TextureViewPlan, ContractError>) -> String {
+        match result {
+            Err(ContractError::InvalidArgument(message)) => message,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    fn unsupported() -> ContractError {
+        ContractError::Unsupported {
+            op: "create_view",
+            backend: BackendKind::Metal,
+        }
+    }
+
+    fn out_of_range() -> TextureViewDescriptor {
+        let mut view = TextureViewDescriptor::new();
+        view.base_mip_level = 1;
+        view
+    }
+
+    #[test]
+    fn the_first_failing_check_decides_the_error() {
+        let lost = ContractError::DeviceLost { generation: 9 };
+        let texture = plain();
+        let lookups = Cell::new(0u32);
+        let run =
+            |check_lost, handle: &TextureHandle, found: bool, view: &TextureViewDescriptor| {
+                check_texture_view_request(
+                    || check_lost,
+                    OWN,
+                    handle,
+                    |_| {
+                        lookups.set(lookups.get() + 1);
+                        found.then(|| recorded(&texture))
+                    },
+                    view,
+                    &Inner,
+                    Some(&snapshot(true)),
+                )
+            };
+        let foreign = TextureHandle::__backend_new(GENERATION, ID, OWN + 1, &texture);
+        let whole = TextureViewDescriptor::new();
+
+        assert_eq!(
+            run(Err(lost.clone()), &foreign, false, &whole),
+            Err(lost.clone())
+        );
+        assert_eq!(
+            run(Ok(()), &foreign, false, &whole),
+            Err(ContractError::DeviceMismatch)
+        );
+        assert_eq!(lookups.get(), 0);
+        let message = invalid(run(Ok(()), &handle(&texture), false, &out_of_range()));
+        assert!(message.starts_with("create_view:"), "{message}");
+        let message = invalid(run(Ok(()), &handle(&texture), true, &out_of_range()));
+        assert!(
+            message.starts_with("texture view [mip_range]:"),
+            "{message}"
+        );
+        assert_eq!(lookups.get(), 2);
+
+        // 記述子の検査は、写せない組の `Unsupported` より先。
+        let transient = desc(
+            TextureDimension::D2,
+            (8, 8, 1),
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT,
+        );
+        invalid(check(&handle(&transient), &transient, &out_of_range()));
+    }
+
+    #[test]
+    fn unknown_identifier_and_other_generation_are_not_in_the_table() {
+        let texture = plain();
+        let whole = TextureViewDescriptor::new();
+        for other in [
+            TextureHandle::__backend_new(GENERATION, ID + 1, OWN, &texture),
+            TextureHandle::__backend_new(GENERATION + 1, ID, OWN, &texture),
+        ] {
+            let message = invalid(check(&other, &texture, &whole));
+            assert!(message.starts_with("create_view:"), "{message}");
+        }
+    }
+
+    #[test]
+    fn the_recorded_values_decide_not_the_handle_values() {
+        let mut large = desc(
+            TextureDimension::D2,
+            (64, 64, 12),
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING | TextureUsage::RENDER_ATTACHMENT,
+        );
+        large.mip_level_count = 6;
+        let small = plain();
+
+        // 表の値を超える指定は、handle が大きく偽っていても断る。
+        let forged = handle(&large);
+        let mut layers = TextureViewDescriptor::new();
+        layers.base_array_layer = 1;
+        let mut format = TextureViewDescriptor::new();
+        format.format = Some(TextureFormat::Bgra8Unorm);
+        let mut usage = TextureViewDescriptor::new();
+        usage.usage = Some(TextureUsage::RENDER_ATTACHMENT);
+        for view in [out_of_range(), layers, format, usage] {
+            invalid(check(&forged, &small, &view));
+        }
+
+        // 表の範囲の中の指定は、handle が小さく偽っていても通る。
+        let mut inside = TextureViewDescriptor::new();
+        inside.base_mip_level = 5;
+        inside.base_array_layer = 11;
+        inside.dimension = Some(TextureViewDimension::D2);
+        inside.usage = Some(TextureUsage::RENDER_ATTACHMENT);
+        let plan = check(&handle(&small), &large, &inside).expect("inside the recorded ranges");
+        assert_eq!((plan.base_mip_level, plan.base_array_layer), (5, 11));
+    }
+
+    #[test]
+    fn only_the_recorded_view_formats_are_accepted() {
+        let mut texture = plain();
+        texture.view_formats = SRGB;
+        let mut view = TextureViewDescriptor::new();
+        view.format = Some(TextureFormat::Rgba8UnormSrgb);
+        assert!(check(&handle(&texture), &texture, &view).is_ok());
+        view.format = Some(TextureFormat::Bgra8Unorm);
+        invalid(check(&handle(&texture), &texture, &view));
+    }
+
+    #[cfg(feature = "native-handles")]
+    #[test]
+    fn an_imported_entry_records_the_same_values() {
+        let mut texture = plain();
+        texture.view_formats = SRGB;
+        texture.mip_level_count = 4;
+        let planned = texture_plan(&texture, 16384, Some(9)).expect("plan");
+        let facts = NativeTextureFacts {
+            same_device: true,
+            kind: Some(planned.kind),
+            width: planned.width,
+            height: planned.height,
+            depth: planned.depth,
+            array_length: planned.array_length,
+            mip_level_count: planned.mip_level_count,
+            sample_count: planned.sample_count,
+            format_matches: true,
+            shader_read: planned.usage.shader_read,
+            shader_write: planned.usage.shader_write,
+            render_target: planned.usage.render_target,
+            pixel_format_view: planned.usage.pixel_format_view,
+            shader_atomic: planned.usage.shader_atomic,
+            memoryless: planned.usage.memoryless,
+        };
+        let mut table = TargetTable::<TextureEntry<u8>>::new();
+        let id = register_native_texture(&planned, &facts, 1u8, |t| {
+            table.insert(TextureEntry::new(t, GENERATION, &texture))
+        })
+        .expect("registered");
+        let entry = table.map.get(&id).expect("entry");
+        assert_eq!(entry.created.generation, GENERATION);
+        assert_eq!(entry.created.descriptor(), texture);
+
+        let mut view = TextureViewDescriptor::new();
+        view.format = Some(TextureFormat::Rgba8UnormSrgb);
+        let imported = check_texture_view_request(
+            || Ok(()),
+            OWN,
+            &TextureHandle::__backend_new(GENERATION, id, OWN, &texture),
+            |found| table.map.get(&found).map(|e| e.created.clone()),
+            &view,
+            &Inner,
+            Some(&snapshot(true)),
+        );
+        assert_eq!(imported, check(&handle(&texture), &texture, &view));
+        assert!(imported.is_ok());
+    }
+
+    #[test]
+    fn the_wrapper_answers_two_usages_and_passes_queries_and_limits_through() {
+        let wrapper = TextureViewCapabilities {
+            device: &Inner,
+            apple_family: Some(9),
+        };
+        assert_eq!(wrapper.query(FEATURE_TEXTURE_ATOMIC), CapabilityLevel::S1);
+        assert_eq!(
+            wrapper.query_ex(FEATURE_TEXTURE_ATOMIC),
+            Inner.query_ex(FEATURE_TEXTURE_ATOMIC)
+        );
+        assert_eq!(wrapper.limits().max_texture_size, 13);
+        let srgb = wrapper.texture_format_features(TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(
+            srgb.feature(TextureFormatFeature::UsageRenderAttachment)
+                .level,
+            CapabilityLevel::S2
+        );
+        assert_eq!(
+            srgb.feature(TextureFormatFeature::UsageStorageBinding),
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NotSupported),
+                evidence: None,
+            }
+        );
+
+        let attachment = desc(
+            TextureDimension::D2,
+            (8, 8, 1),
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::RENDER_ATTACHMENT,
+        );
+        let whole = TextureViewDescriptor::new();
+        assert!(check(&handle(&attachment), &attachment, &whole).is_ok());
+
+        let mut storage = desc(
+            TextureDimension::D2,
+            (8, 8, 1),
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::STORAGE_BINDING,
+        );
+        storage.view_formats = SRGB;
+        let mut view = TextureViewDescriptor::new();
+        view.format = Some(TextureFormat::Rgba8UnormSrgb);
+        assert!(matches!(
+            check(&handle(&storage), &storage, &view),
+            Err(ContractError::CapabilityInsufficient { .. })
+        ));
+    }
+
+    /// device の試験 `queries_return_the_creation_values_for_every_kind` と同じ 8 つの記述子。
+    #[test]
+    fn whole_views_of_the_device_test_descriptors_pass_the_argument_checks() {
+        use TextureDimension as D;
+        use TextureFormat as F;
+        use TextureUsage as U;
+        let make = |dimension, size, mips, samples, format, usage| {
+            let mut d = desc(dimension, size, format, usage);
+            d.mip_level_count = mips;
+            d.sample_count = samples;
+            d
+        };
+        let mut viewed = make(D::D2, (32, 32, 1), 1, 1, F::Rgba8Unorm, U::TEXTURE_BINDING);
+        viewed.view_formats = SRGB;
+        let cases = [
+            make(
+                D::D1,
+                (256, 1, 1),
+                1,
+                1,
+                F::Rgba8Unorm,
+                U::TEXTURE_BINDING | U::COPY_DST,
+            ),
+            make(
+                D::D2,
+                (64, 32, 1),
+                7,
+                1,
+                F::Bgra8Unorm,
+                U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            ),
+            make(
+                D::D2,
+                (16, 16, 6),
+                1,
+                1,
+                F::R32Float,
+                U::STORAGE_BINDING | U::COPY_SRC,
+            ),
+            make(
+                D::D2,
+                (64, 64, 1),
+                1,
+                4,
+                F::Rgba8Unorm,
+                U::RENDER_ATTACHMENT,
+            ),
+            make(D::D3, (16, 8, 4), 3, 1, F::Rgba16Float, U::TEXTURE_BINDING),
+            make(
+                D::D2,
+                (128, 128, 1),
+                1,
+                1,
+                F::Depth24PlusStencil8,
+                U::RENDER_ATTACHMENT,
+            ),
+            make(
+                D::D2,
+                (128, 128, 1),
+                1,
+                1,
+                F::Rgba8Unorm,
+                U::RENDER_ATTACHMENT | U::TRANSIENT_ATTACHMENT,
+            ),
+            viewed,
+        ];
+        for texture in &cases {
+            let got = check(&handle(texture), texture, &TextureViewDescriptor::new());
+            if texture.usage.contains(U::TRANSIENT_ATTACHMENT) {
+                assert_eq!(got, Err(unsupported()), "{texture:?}");
+            } else {
+                assert!(got.is_ok(), "{texture:?}: {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bc_view_needs_the_captured_property() {
+        let texture = desc(
+            TextureDimension::D2,
+            (8, 8, 1),
+            TextureFormat::Bc1RgbaUnorm,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        for (bc, accepted) in [(true, true), (false, false)] {
+            let got = check_texture_view_request(
+                || Ok(()),
+                OWN,
+                &handle(&texture),
+                |_| Some(recorded(&texture)),
+                &TextureViewDescriptor::new(),
+                &Inner,
+                Some(&snapshot(bc)),
+            );
+            if accepted {
+                assert!(got.is_ok(), "{got:?}");
+            } else {
+                assert_eq!(got, Err(unsupported()));
+            }
+        }
     }
 }
 
@@ -24462,6 +25040,8 @@ mod imp {
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs, render_descriptor::render_descriptor_plan};
     #[cfg(feature = "graphics")]
+    use super::{TextureEntry, check_texture_view_request};
+    #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, storage_atomic_creatable, texture_plan};
     use super::{WaitedState, validation_report::ValidationWatch};
     use super::{WgslDispatch, check_wgsl_dispatch};
@@ -24563,6 +25143,7 @@ mod imp {
     // Core Graphics がリンクされている必要がある。参照を置いてリンクを確実にする（シンボルは使わない）。
     use objc2_core_graphics as _;
     use objc2_foundation::{NSArray, NSProcessInfo, NSRange, NSString, NSURL};
+    use objc2_metal::MTLFunctionType;
     #[cfg(feature = "graphics")]
     use objc2_metal::MTLRenderCommandEncoder;
     use objc2_metal::{
@@ -24587,11 +25168,11 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
     #[cfg(feature = "graphics")]
-    use objc2_metal::{MTLFunctionType, MTLRenderPipelineDescriptor, MTLRenderPipelineState};
-    #[cfg(feature = "graphics")]
     use objc2_metal::{
         MTLPixelFormat, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
     };
+    #[cfg(feature = "graphics")]
+    use objc2_metal::{MTLRenderPipelineDescriptor, MTLRenderPipelineState};
 
     /// Metal のバッファの参照。
     type NativeBuffer = Retained<ProtocolObject<dyn MTLBuffer>>;
@@ -25140,7 +25721,9 @@ mod imp {
                 })?;
         let facts = metal.native_texture_facts(&retained, pixel_format);
         let id = super::register_native_texture(&plan, &facts, retained, |t| {
-            metal.lock_textures().insert(t)
+            metal
+                .lock_textures()
+                .insert(TextureEntry::new(t, generation, desc))
         })?;
         Ok(TextureHandle::__backend_new(generation, id, metal.id, desc))
     }
@@ -26985,6 +27568,10 @@ mod imp {
     /// ゼロ化に使う 0 の並び。`free` の中で大きな領域を確保しないよう、固定長を繰り返し書く。
     const ZEROS: [u8; 4096] = [0; 4096];
 
+    /// `textures` の表。テクスチャと、作ったときの値を持つ。
+    #[cfg(feature = "graphics")]
+    type TextureTable = TargetTable<TextureEntry<Retained<ProtocolObject<dyn MTLTexture>>>>;
+
     /// Metal の device 1 つ。`DeviceProvider::request` が作る。
     ///
     /// device・コマンドキュー・バッファは、この値が持つ（Drop で解放される）。
@@ -27080,9 +27667,9 @@ mod imp {
         /// 捨てられた描画の記録先の識別子の一覧。描画の記録先の破棄の hook として記録先からも参照される。
         #[cfg(feature = "graphics")]
         discarded_renders: Arc<DiscardedRenderEncoders>,
-        /// `create_texture` が作ったテクスチャの表。テクスチャを作る間は錠を握らない。
+        /// `create_texture` が作ったか取り込んだテクスチャと、作ったときの値の表。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
-        textures: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
+        textures: Mutex<TextureTable>,
         /// 試験専用。`Some` の間は `commit_records` が確定を遅らせ、ここに溜める（`None` なら従来どおり即確定）。
         /// 確定していないコマンドバッファは完了しないので、登録の時点で未完了の状態を決定的に作れる。
         /// 製品のビルドには存在しない。
@@ -32414,6 +33001,21 @@ mod imp {
         error.localizedDescription().to_string()
     }
 
+    /// `function` が compute の関数でなければ、`kind` の `ArtifactRejected` で断る。
+    ///
+    /// 種類の合わない関数をパイプライン状態の作成に渡さないために、その前に呼ぶ。
+    fn check_kernel_function(
+        kind: &'static str,
+        entry_point: &str,
+        function: &ProtocolObject<dyn MTLFunction>,
+    ) -> Result<(), ContractError> {
+        if function.functionType() == MTLFunctionType::Kernel {
+            Ok(())
+        } else {
+            Err(super::not_a_kernel(kind, entry_point))
+        }
+    }
+
     /// 関数が宣言する function constant を（番号, 必須か）の並びにする。読み取りだけ。
     fn declared_function_constants(
         function: &ProtocolObject<dyn MTLFunction>,
@@ -32441,11 +33043,27 @@ mod imp {
             }
         }
 
-        /// `create_pipeline` と同じ入力の分類・検査・コンパイル・特殊化で関数を作る。
+        /// `create_pipeline` と同じ入力の分類・検査・コンパイル・特殊化で、compute の関数を作る。
+        ///
+        /// compute の関数でない入口は、取り出した直後、必須の定数の照らしと特殊化の前に `ArtifactRejected` で断る。
         fn compile_function(
             &self,
             input: &PipelineInput<'_>,
             layout: &BindingLayout,
+        ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
+            self.compile_function_of(input, layout, |entry_point, function| {
+                check_kernel_function("msl", entry_point, function)
+            })
+        }
+
+        /// `compile_function` の、関数の種類の照らし方を受ける形。描画の段（`render_function`）と分け合う。
+        ///
+        /// `accept` は、MSL のソースから取り出した関数で 1 回だけ、必須の定数の照らしの前に呼ぶ。
+        fn compile_function_of(
+            &self,
+            input: &PipelineInput<'_>,
+            layout: &BindingLayout,
+            accept: impl FnOnce(&str, &ProtocolObject<dyn MTLFunction>) -> Result<(), ContractError>,
         ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
             let (source, entry_point, constants, specialized) = classify_pipeline_input(input)?;
             let plan = CompilePlan {
@@ -32483,6 +33101,7 @@ mod imp {
                     reason: format!("entry point `{entry_point}` was not found in the MSL source"),
                 }
             })?;
+            accept(entry_point, &base)?;
             let provided: Vec<u32> = prepared.iter().map(|(index, _, _)| *index).collect();
             let declared_constants = declared_function_constants(&base);
             check_required_function_constants("msl", &declared_constants, &provided)?;
@@ -33602,8 +34221,8 @@ mod imp {
     impl MetalDevice {
         /// 1 つの段の関数を作り、関数の種類が段と合うことを照らす。`new_render_pipeline` が使う。
         ///
-        /// コンパイル・必須の定数の確かめ・特殊化は `compile_function`（compute と同じ手順）。入力は `check_render_inputs` で
-        /// 照らし済みで、`compile_function` の中の入力の検査は同じ結果をやり直すだけ。種類の合わない関数は記述子に渡す前に拒む。
+        /// コンパイル・必須の定数の確かめ・特殊化は `compile_function_of`（compute と同じ手順。compute の関数かどうかは照らさない）。入力は `check_render_inputs` で
+        /// 照らし済みで、`compile_function_of` の中の入力の検査は同じ結果をやり直すだけ。種類の合わない関数は記述子に渡す前に拒む。
         fn render_function(
             &self,
             op: &'static str,
@@ -33612,7 +34231,7 @@ mod imp {
             layout: &BindingLayout,
         ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
             let function = self
-                .compile_function(input, layout)
+                .compile_function_of(input, layout, |_, _| Ok(()))
                 .map_err(|e| stage.map_error(op, e))?;
             let expected = match stage {
                 RenderStage::Vertex => MTLFunctionType::Vertex,
@@ -34644,9 +35263,7 @@ mod imp {
     #[cfg(feature = "graphics")]
     impl MetalDevice {
         /// テクスチャの表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
-        fn lock_textures(
-            &self,
-        ) -> MutexGuard<'_, TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>> {
+        fn lock_textures(&self) -> MutexGuard<'_, TextureTable> {
             self.textures.lock().unwrap_or_else(|e| e.into_inner())
         }
 
@@ -35412,7 +36029,7 @@ mod imp {
         }
     }
 
-    /// テクスチャを作る操作。作成とテクスチャの破棄の口を持ち、view の破棄は何もしない。view とサンプラーは作らない。
+    /// テクスチャを作る操作。作成とテクスチャの破棄の口を持つ。view は引数を照らすだけで作らず、view の破棄は何もしない。サンプラーは作らない。
     #[cfg(feature = "graphics")]
     impl TextureOps for MetalDevice {
         /// ロストの照らし、作成の計画（`texture_plan`）、BC の性質の照らし、形式の写しの順に Metal を呼ぶ前に照らし、テクスチャを 1 つ作る。
@@ -35448,7 +36065,8 @@ mod imp {
                 requested_bytes: plan.requested_bytes,
             };
             let texture = self.new_texture(&plan, pixel_format).ok_or_else(failed)?;
-            let id = self.lock_textures().insert(texture).ok_or_else(failed)?;
+            let entry = TextureEntry::new(texture, generation, desc);
+            let id = self.lock_textures().insert(entry).ok_or_else(failed)?;
             Ok(TextureHandle::__backend_new(generation, id, self.id, desc))
         }
 
@@ -35461,11 +36079,26 @@ mod imp {
             drop(removed);
         }
 
+        /// `check_texture_view_request` の順に照らし、最初に当たった 1 件を返す。全部通った引数にも
+        /// `Unsupported` を返し、Metal は呼ばない（TASK-386）。
         fn create_view<'t>(
             &self,
-            _texture: &'t TextureHandle,
-            _desc: &TextureViewDescriptor,
+            texture: &'t TextureHandle,
+            desc: &TextureViewDescriptor,
         ) -> Result<TextureView<'t>, ContractError> {
+            // 表の錠は値を写す間だけ取る。ロストと能力の照らしは錠の外。
+            check_texture_view_request(
+                || self.check_not_lost(),
+                self.id,
+                texture,
+                |id| {
+                    let textures = self.lock_textures();
+                    textures.map.get(&id).map(|entry| entry.created.clone())
+                },
+                desc,
+                self,
+                self.capabilities.as_ref(),
+            )?;
             Err(ContractError::Unsupported {
                 op: "create_view",
                 backend: BackendKind::Metal,
@@ -39377,6 +40010,133 @@ mod imp {
                         ..
                     })
                 ));
+                assert_eq!(device.lock_pipelines().map.len(), before);
+            }
+        }
+
+        /// compute の関数でない MSL の入口を、差し替えと binary archive の口も断ることの確認（TASK-773 のポインタ）。
+        #[cfg(any(feature = "hot-reload", feature = "artifact-inspection"))]
+        mod function_kind {
+            use super::*;
+
+            const SOURCE: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                kernel void one(device uint* out [[buffer(0)]]) { out[0] = 1u; }\n\
+                fragment float4 shade() { return float4(1.0f); }\n";
+
+            /// 必須の定数を使う頂点の関数。種類の照らしが先なら、定数が足りないことは理由に出ない。
+            const CORNER: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                constant uint N [[function_constant(0)]];\n\
+                vertex float4 corner(uint id [[vertex_id]]) { return float4(float(id + N)); }\n";
+
+            /// compute の関数でない入口と、それを持つソース。
+            const OTHER_KINDS: [(&str, &str); 2] = [("corner", CORNER), ("shade", SOURCE)];
+
+            /// `OTHER_KINDS` の入口の拒否の値。
+            fn refused(entry_point: &str) -> ContractError {
+                ContractError::ArtifactRejected {
+                    kind: "msl",
+                    reason: format!("entry point `{entry_point}` is not a kernel function"),
+                }
+            }
+
+            /// 2 つの差し替えの口は断り、表のパイプライン状態は差し替えの前と同じ物のまま。
+            #[cfg(feature = "hot-reload")]
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_replacement_with_another_kind_of_function_keeps_the_contents() {
+                let device = new_device();
+                let layout = BindingLayout::new(vec![0]);
+                let input = |entry_point, source| PipelineInput::Msl {
+                    source,
+                    entry_point,
+                };
+                let mut pipeline = device
+                    .create_pipeline(input("one", SOURCE), &layout)
+                    .expect("create");
+                let state = |pipeline: &PipelineHandle| {
+                    let pipelines = device.lock_pipelines();
+                    Retained::as_ptr(&pipelines.map[&pipeline.__backend_id()].0)
+                };
+                let before = state(&pipeline);
+                let declared = [OperandSpec {
+                    slot: 0,
+                    dtype: fandhe_silicon_core::execution::DType::U32,
+                    shape: &[1],
+                    stride: &[1],
+                    alignment: 4,
+                }];
+                for (entry_point, source) in OTHER_KINDS {
+                    assert_eq!(
+                        device.replace_pipeline(&mut pipeline, input(entry_point, source)),
+                        Err(refused(entry_point))
+                    );
+                    assert_eq!(
+                        device.replace_pipeline_checked(
+                            &mut pipeline,
+                            input(entry_point, source),
+                            &declared
+                        ),
+                        Err(refused(entry_point))
+                    );
+                    assert!(std::ptr::eq(state(&pipeline), before), "{entry_point}");
+                }
+                device
+                    .replace_pipeline(&mut pipeline, input("one", SOURCE))
+                    .expect("replace");
+            }
+
+            /// binary archive を書く口と読む 2 つの口は、ファイルに触る前に断る。
+            #[cfg(feature = "artifact-inspection")]
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn the_archive_entries_reject_another_kind_of_function() {
+                let device = new_device();
+                let hooks = device.artifact_hooks().expect("artifact hooks");
+                let dir = super::dispatch::metallib::ScratchDir::new("function-kind");
+                let path = dir.path().join("unwritten.bin");
+                let before = device.lock_pipelines().map.len();
+                for (entry_point, source) in OTHER_KINDS {
+                    let refused = refused(entry_point);
+                    assert_eq!(
+                        hooks.compile_and_write_binary_archive(
+                            source,
+                            entry_point,
+                            MslMathMode::Safe,
+                            &path
+                        ),
+                        Err(refused.clone())
+                    );
+                    assert!(!path.exists());
+                    for miss in [true, false] {
+                        assert_eq!(
+                            hooks
+                                .create_pipeline_from_archive_path(
+                                    source,
+                                    entry_point,
+                                    MslMathMode::Safe,
+                                    &path,
+                                    miss
+                                )
+                                .map(drop),
+                            Err(refused.clone())
+                        );
+                        assert_eq!(
+                            hooks
+                                .create_pipeline_checked_from_archive_path(
+                                    source,
+                                    entry_point,
+                                    MslMathMode::Safe,
+                                    &path,
+                                    miss,
+                                    &[]
+                                )
+                                .map(drop),
+                            Err(refused.clone())
+                        );
+                    }
+                }
                 assert_eq!(device.lock_pipelines().map.len(), before);
             }
         }
@@ -49766,7 +50526,12 @@ mod imp {
             id: u64,
         ) -> Retained<ProtocolObject<dyn MTLTexture>> {
             let textures = device.lock_textures();
-            textures.map.get(&id).expect("texture entry").clone()
+            textures
+                .map
+                .get(&id)
+                .expect("texture entry")
+                .texture
+                .clone()
         }
 
         // TEX-19
@@ -51629,10 +52394,11 @@ mod imp {
         /// 表の Metal のテクスチャの (幅, 奥行き, 配列の長さ, mip の段数)。
         fn metal_shape(device: &MetalDevice, h: &TextureHandle) -> (usize, usize, usize, usize) {
             let textures = device.lock_textures();
-            let t = textures
+            let t = &textures
                 .map
                 .get(&h.__backend_id())
-                .expect("texture in the table");
+                .expect("texture in the table")
+                .texture;
             (t.width(), t.depth(), t.arrayLength(), t.mipmapLevelCount())
         }
 
@@ -68752,6 +69518,35 @@ mod added_queue_order_tests {
         let emptied = at(&text, ".artifacts.release_all(all_finished);");
         assert!(waited < judged && judged < emptied);
         assert!(text[emptied..].contains("drop(artifacts);"));
+    }
+
+    /// compute の関数の種類は、取り出した直後に照らす。描画の段だけが、照らさない形を呼ぶ。
+    #[test]
+    fn the_kernel_check_comes_before_the_constants_and_only_rendering_skips_it() {
+        assert_eq!(
+            super::not_a_kernel("msl", "v"),
+            ContractError::ArtifactRejected {
+                kind: "msl",
+                reason: "entry point `v` is not a kernel function".into(),
+            }
+        );
+        let whole = include_str!("backend_metal.rs");
+        // 最初の 1 つ。この試験の文にも同じ字句がある。
+        let body = |name: &str| {
+            let text = &whole[whole.find(name).expect(name)..];
+            &text[..text.find("\n        }\n").expect("the end")]
+        };
+        assert!(
+            body("fn compile_function(")
+                .contains("check_kernel_function(\"msl\", entry_point, function)")
+        );
+        let shared = body("fn compile_function_of(");
+        let accepted = at(shared, "accept(entry_point, &base)?;");
+        assert!(at(shared, "library.newFunctionWithName(&name)") < accepted);
+        assert!(accepted < at(shared, "check_required_function_constants("));
+        assert!(body("fn render_function(").contains(".compile_function_of("));
+        let calls = concat!(".compile_", "function_of(");
+        assert_eq!(whole.matches(calls).count(), 3);
     }
 
     /// `imp/pipeline_replace.rs` の 3 つの関数の字句。錠の区間、照らしと作成の順、表に書く順を照らす。

@@ -223,7 +223,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/compute-extension-capability.md` | compute の拡張の能力の鍵・語彙の型・device の値の型・パイプラインに依る値と組の問合せ・鍵と行の返りの試験・値と組の問合せの試験・必須のメソッドの形の試験・完了の条件の確かめの出力（TASK-2041）の所在と、本リポの現状の事実 |
 | `docs/launch-attributes.md` | 起動に付ける属性の組・属性を付けた記録・共有メモリの上限を宣言する作成（TASK-2066）の所在と、本リポの現状の事実・断りの値と順・背後実装の返し・確かめ方 |
 | `docs/texture-extension-capability.md` | テクスチャまわりの拡張の能力の鍵（TASK-1950）の所在と、本リポの現状の事実 |
-| `docs/entry-gate.md` | 操作の入口の有無の照らしと、確かめの結果の問合せの値への写しと次元と範囲の形の検査と検査の順を 1 つにした入口の関数・非対応の入口の試験・取得の失敗の試験・形の不一致の試験・完了の条件の確かめ（TASK-2740）の所在と、本リポの現状の事実 |
+| `docs/entry-gate.md` | 操作の入口の有無の照らしと、確かめの結果の問合せの値への写しと次元と範囲の形の検査と検査の順を 1 つにした入口の関数・非対応の入口の試験・取得の失敗の試験・形の不一致の試験・完了の条件の確かめ（TASK-2740・TASK-2741）の所在と、本リポの現状の事実 |
 | `docs/launch-failure-mark.md` | 失敗した起動の印の表（TASK-1576）の所在と、本リポの現状の事実 |
 | `docs/diagnostic-message.md` | 診断メッセージの型と重大度と種類の写し・診断の口と既定の保持と配送の部品・破棄の件数の報告・公開のパスからの試験・完了の条件の確かめの出力（TASK-1562）の所在と、本リポの現状の事実 |
 | `docs/shader-log-request.md` | シェーダーのログの受け取りの指定（TASK-1567）の所在・記述子の欄・device の要求・試験・確かめ方 |
@@ -252,6 +252,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/storage-texture-access.md` | storage texture のアクセスの型と束縛の検査の所在・アクセスの型（1/4）・束縛の用途とシェーダーとの照合（2/4）・項目ごとの受理と拒否の入力の試験（3/4）・完了の条件の確かめ（4/4）・アクセスと形式の能力の照らし（5/6）・dispatch の中の範囲の重なりの検査（6/6）（TASK-1944） |
 | `docs/texture-view-destroy-copy.md` | テクスチャのコピーの指定の型・view の型・描画先の破棄の操作・テクスチャと view の破棄の操作の所在・コピーの転送元・転送先の指定の型（1/5）・view の型と元のテクスチャの問い合わせ（2/5）・描画先の破棄の操作と試験用の device の描画先の表（3/5）・項目ごとの共通の試験（4/5）・完了の条件の確かめ（5/5）・テクスチャと view の破棄の操作・今の値の補い（base 6b35dd9）・view を作る操作（TASK-372） |
 | `docs/texture-view-descriptor.md` | view の記述子・次元・aspect の型の所在・型（2/6）・解決と検査（3/6）・既定の解決と引数の拒否の試験（4/6）・能力の不足と順の試験（5/6）・完了の条件の確かめ（6/6）（TASK-1943） |
+| `docs/metal-texture-view.md` | Metal の背後実装のテクスチャの view を作る操作の、引数を照らす順と返す値（TASK-386） |
 | `docs/external-texture-descriptor.md` | 外部テクスチャの記述子の型と検査の所在・型と検査（2/4）（TASK-1946） |
 | `docs/sampler-types.md` | サンプラーの記述子の型の所在・値の型（1/4）・記述子と handle（2/4）・外の crate からの試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 6b35dd9）・比較関数の型と記述子の比較関数の欄（5/7）・比較関数の外の crate からの試験（6/7）・完了の条件の確かめ（7/7）（TASK-373）・今の値の補い（base 70ab958） |
 | `docs/sampler-descriptor-check.md` | サンプラーの記述子の検査と検査を通った値の型の所在（TASK-1945） |
@@ -316,7 +317,9 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/ci-device-free-jobs.md` | 機材の要らないジョブの枠の所在と、本リポの現状の事実・枠の対象・分類（どのジョブに足すか）・実行場所・失敗したときの扱い・`ci-frame-check`・規則とテストの対応・検査を足すときの手順・確かめ方（TASK-112） |
 | `docs/ci-device-free-jobs-make-targets.md` | `ci.yml` が呼ぶ検査と make ターゲットの対応 |
 | `docs/ci-device-free-jobs-notes.md` | 枠の頁と対応の頁の今の値の補いと、`verify-macos` に足した検査 |
-| `docs/wasm32-node-foundation.md` | wasm32 のビルドと Node での照合の土台の所在と、本リポの現状の事実・別 workspace `wasm/` の所在と検査の入口・glue 込みの量の測定・量の測定の記録（TASK-247 の 3/4）・完了の条件の確かめ（TASK-247 の 4/4）・Node での照合の土台・arm64 のジョブ・完了の条件の確かめ（6/6）・本リポでの反映の方針・今の値の補い（base 801a89d）・今の値の補い（base 5ea11ff）・今の値の補い（base 42731d8）・今の値の補い（base e416527）・今の値の補い（base 0f8b01c）・今の値の補い（base 2f35b9e）・今の値の補い（base 3e32680）・`make wasm-size` の export の確かめ（TASK-247 の 5/6）・量の測り直しの記録と完了の条件の確かめ（TASK-247 の 6/6）（TASK-22）・今の値の補い（base 3c5c6d1） |
+| `docs/wasm32-node-foundation.md` | wasm32 のビルドと Node での照合の土台の所在と、本リポの現状の事実・別 workspace `wasm/` の所在と検査の入口・Node での照合の土台・arm64 のジョブ・完了の条件の確かめ（6/6）・本リポでの反映の方針（TASK-22） |
+| `docs/wasm32-node-foundation-size.md` | wasm32 の glue 込みの量の測定（`scripts/wasm-size.sh`）と、その記録・完了の条件の確かめ・export の確かめ・測り直し（TASK-247） |
+| `docs/wasm32-node-foundation-supplements.md` | wasm32 のビルドと Node での照合の土台の、記録した節の後の今の値の補い（TASK-22） |
 | `docs/wasm32-web-load-check.md` | web の出力を Node で読み込む検査の所在と、本リポの現状の事実・読み込みの枠と判定（1/4）・ビルドの経路（2/4）・make ターゲットと CI（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 801a89d）（TASK-248）・計算の 10 項目の呼び出しと戻りの判定（5/7）・`wasm-macos` ジョブでの本体の実行（6/7）・完了の条件の確かめ（7/7）・段（5/7〜7/7） |
 | `docs/wasm32-bundler-load-check.md` | bundler の出力を実際の bundler で読み込む検査の所在と、本リポの現状の事実・記録の所在・道具の導入（TASK-249）・`bundler` の出力の読み込みの検査（2/4）・`wasm-arm64` ジョブでの本体の実行（3/4）・完了の条件の確かめ（4/4）・段（1/4〜4/4） |
 | `docs/wasm32-glue-exports.md` | wasm32 の glue の export の所在と、本リポの現状の事実・行列積と ISA のビット（1/4）・要素ごとの演算（2/4）・部分 Top-k（3/4）・完了の条件の確かめ（4/4）（TASK-2957） |
@@ -454,7 +457,8 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-poll-lost.md` | Metal の背後実装の模擬のロストの後の `poll`・`poll_ex` の試験（TASK-593）の所在と、本リポの現状の事実・模擬のロストの後の `poll`・`poll_ex` の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/metal-capability-insufficient.md` | Metal の背後実装の能力不足の模擬と能力の要求の照らし（TASK-176）の所在と、本リポの現状の事実・能力不足の模擬の device の要る試験（1/6）・compute のパイプラインの生成（2/6）・dispatch の当て直し（3/6）・描画のパイプラインの生成（4/6）・公開の口からの実の不足（5/6）・完了の条件の確かめ（6/6） |
 | `docs/metal-error-values.md` | Metal の背後実装の能力の取得の失敗と確認済みの非対応の区別・診断・能力不足の照らす順（TASK-556）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2） |
-| `docs/foreign-submit-token.md` | 別 device の `SubmitToken` の試験（TASK-353）の所在と本リポの現状・Metal の試験（1/6）・Vulkan の試験（2/6）・CUDA の試験（4/6）・完了の条件の確かめ（5/6）・CMD-26 に当たる Metal の結果と戻り値の型（TASK-2937）・CMD-26 に当たる Vulkan の結果と戻り値の型（TASK-2938）・CMD-26 に当たる CUDA の結果と戻り値の型（TASK-2939） |
+| `docs/foreign-submit-token.md` | 別 device の `SubmitToken` の試験（TASK-353）の所在と本リポの現状・Metal の試験（1/6）・Vulkan の試験（2/6）・CUDA の試験（4/6）・完了の条件の確かめ（5/6） |
+| `docs/foreign-submit-token-results.md` | 別 device の `SubmitToken` の Metal・Vulkan・CUDA の結果と戻り値の型、その完了の条件の確かめ（TASK-2937・TASK-2938・TASK-2939） |
 | `docs/metal-device-drop.md` | Metal の背後実装の device の破棄（TASK-189）の所在と、本リポの現状の事実・`Drop` の待ちと記録先の破棄（1/4）・明示の破棄（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 075fb6da）・今の値の補い（TASK-189 の追加） |
 | `docs/metal-allocate-sizes.md` | Metal の背後実装の確保と往復の大きさの試験（TASK-314）の所在と、本リポの現状の事実・確保と往復の大きさの試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/metal-allocate-limit.md` | Metal の背後実装の確保の上限と模擬の OOM の後の継続の試験（TASK-315）の所在と、本リポの現状の事実・上限の確保の device の要る試験（1/3）・模擬の OOM の後の継続の device の要る試験（2/3）・完了の条件の確かめ（3/3） |
@@ -611,6 +615,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-offscreen-lost.md` | Vulkan の背後実装の模擬のロストの後の描画先の作成（TASK-398）の所在と、本リポの現状の事実・所在・ロストの後の作成の返す値（1/2）・確かめ方・段・完了の条件の確かめ（2/2） |
 | `docs/vulkan-sampler-create.md` | Vulkan の背後実装のサンプラーの作成（TASK-404）の所在と、本リポの現状の事実・作成で照らす順と返す値（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 0970f0ec） |
 | `docs/vulkan-create-pipeline.md` | Vulkan の背後実装の compute の口と compute パイプラインの生成の門（TASK-790）の所在と、照らす順と返す値・問合せの値・試験 |
+| `docs/vulkan-pipeline-cache-key.md` | Vulkan の背後実装のパイプラインのキャッシュキー（TASK-519）の所在と、本リポの現状の事実・キーの欄・device に触らない試験・device の要る試験 |
 | `docs/vulkan-create-pipeline-checked.md` | Vulkan の `create_pipeline_checked` の引数の宣言の照らし（TASK-447）の所在と動き・試験・完了の条件の確かめ（4/4） |
 | `docs/vulkan-render-pipeline.md` | Vulkan の背後実装の描画パイプラインの生成の照らし（TASK-871）の所在と、照らす順と返す値・門の表の語の列・作る物と状態・下位の失敗・試験・完了の条件の確かめ（5/6） |
 | `docs/vulkan-dispatch-record.md` | Vulkan の背後実装の dispatch の記録の照らし・投入の計画・記述子セットの管理（TASK-791）の所在と、照らす順と返す値・試験・パイプラインの出どころの印（TASK-2969 の 1/9）・開いた記録先どうしで 1 つのパイプラインを使う試験（TASK-444） |
@@ -625,6 +630,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-texture-format-query-wide-planar.md` | `R64Uint` の行と機能の有効化（TASK-1325 の 2/6）・`NV12`・`P010` の行と機能の有効化（TASK-1325 の 3/6）・`R64Uint`・`NV12`・`P010` の値の試験（TASK-1325 の 4/6）・完了の条件の確かめ（TASK-1325 の 6/6） |
 | `docs/vulkan-texture-format-query-depth-stencil.md` | 深度・ステンシル 5 形式の行と形式の選び（TASK-1328 の 2/6）・選んだ形式でのテクスチャの作成（TASK-1328 の 3/6）・深度・ステンシルの問合せと作成の試験（TASK-1328 の 4/6）・完了の条件の確かめ（TASK-1328 の 6/6） |
 | `docs/vulkan-texture-create.md` | Vulkan の背後実装のテクスチャの作成（TASK-400）の所在と、本リポの現状の事実・テクスチャの作成と作成の鍵（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・描画先の用途とマルチサンプルの 3 つの鍵 |
+| `docs/vulkan-texture-view.md` | Vulkan の背後実装の view を作る操作（TASK-401）の所在と、引数を照らす順と返す値・写さない組 |
 | `docs/vulkan-texture-copy-spec.md` | Vulkan の背後実装のコピーの指定の写し（TASK-403）の所在と、本リポの現状の事実・写しの関数と試験（1/4）・device の表を引く照らし（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/vulkan-texture-destroy.md` | Vulkan の背後実装のテクスチャの破棄（TASK-402）の所在と、本リポの現状の事実・テクスチャの破棄と device の要る試験（1/4）・受け付けない handle の破棄と識別子の再利用の device の要る試験（2/4）・描画先の破棄のロストの後の device の要る試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/vulkan-shader-arith.md` | Vulkan の背後実装の f16・16bit storage・float の atomic の加算の有効化（TASK-942）の所在と、本リポの現状の事実・feature と有効にする機能の選び方（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |

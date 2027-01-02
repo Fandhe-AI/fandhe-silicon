@@ -35,18 +35,18 @@ fn a_placed_allocation_passes_the_budget_flag_on() {
 }
 
 #[test]
-fn a_managed_allocation_checks_the_budget_before_the_reclaim() {
+fn an_unpooled_allocation_checks_the_budget_before_the_reclaim() {
     let body = SOURCE
-        .split_once("fn allocate_managed_memory(")
-        .and_then(|(_, rest)| rest.split_once("fn new_managed_block("))
+        .split_once("fn allocate_unpooled_memory(")
+        .and_then(|(_, rest)| rest.split_once("fn new_unpooled_block("))
         .map(|(body, _)| body)
-        .expect("allocate_managed_memory");
+        .expect("allocate_unpooled_memory");
     let steps = [
         ".blocks.reserve(",
         "if within_budget {",
         "self.check_allocation_budget(",
         "self.release_finished();",
-        "self.new_managed_block(",
+        "self.new_unpooled_block(",
     ];
     let positions: Vec<usize> = steps
         .iter()

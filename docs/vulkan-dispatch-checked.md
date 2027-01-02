@@ -14,7 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 既定の本体 | `crates/core/src/execution/submit.rs` の `CommandQueue::dispatch_checked`。宣言を照らし、通ったときだけ `dispatch_ex` を 1 回呼ぶ（[dispatch-checked-default](dispatch-checked-default.md)） | 同左 |
 | 照らしの文言 | `crates/core/src/execution/dispatch_check.rs`（先頭は `C4:`〜`C8:`） | [dispatch-operand-check](dispatch-operand-check.md) |
 | Vulkan の上限 | `crates/contract/src/backend_vulkan.rs` の `max_buffer_bytes`（`self.limits.max_buffer_bytes`）。`dispatch_checked` は上書きしない | 下の `the_vulkan_backend_does_not_override_dispatch_checked` |
-| 試験 | `crates/contract/src/vulkan_dispatch_checked_device_tests.rs`（契約の crate の単体試験のビルドの中の module）。feature `backend-vulkan`・`native-blocking-wait` の組で有効になる | 下の「試験」 |
+| 試験 | `crates/contract/src/vulkan_dispatch_checked_device_tests.rs`（契約の crate の単体試験のビルドの中の module）。feature `backend-vulkan`・`native-blocking-wait` の組で有効になる（wasm32 を除く。Apple の target では `backend-vulkan-portability` も要る。[vulkan-apple-build](vulkan-apple-build.md)） | 下の「試験」 |
 | ignore の理由 | device の要る試験は `requires a Vulkan device` | 同左 |
 
 ## 試験
