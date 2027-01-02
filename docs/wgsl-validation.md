@@ -66,7 +66,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ## `RayIntersection` を置ける空間
 
-`RayIntersection` は `bool` のメンバーを持つので、ホストと共有できない。`uniform`・`storage`・`immediate` の `var` に置くと、そのまま・配列の要素・構造体のメンバーのどれでも `type is not allowed in this address space` で拒否する（`validate_types.rs` の `ray_intersection_is_not_host_shareable`）。`RayDesc` は置ける。ただし `immediate` の `var` は、入口点から届くと大きさを求められないので、compute の検証が断る（`immediates.rs` の `rejects_type_without_layout`）。
+`RayIntersection` は `bool` のメンバーを持つので、ホストと共有できない。`uniform`・`storage`・`immediate` の `var` に置くと、そのまま・配列の要素・構造体のメンバーのどれでも `type is not allowed in this address space` で拒否する（`validate_types.rs` の `ray_intersection_is_not_host_shareable`）。`RayDesc` は置ける。ただし `RayDesc`（持つ構造体を含む）を置いた `immediate` の `var` は、入口点から届くと大きさを求められないので、compute の検証が断る（`immediates.rs` の `rejects_type_without_layout`）。
 
 ## `binding_array` の型
 
