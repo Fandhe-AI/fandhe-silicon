@@ -11,6 +11,7 @@ use cudarc::driver::{
     DriverError, SyncOnDrop, UnifiedView, UnifiedViewMut, sys::CUdeviceptr,
 };
 
+use super::host_memory::{HostMemory, HostView, HostViewMut};
 use super::managed_memory::ManagedSlice;
 use crate::transient_region::TransientRange;
 
@@ -24,12 +25,14 @@ pub(super) type Region = Arc<RwLock<CudaSlice<u8>>>;
 pub(super) enum View<'a> {
     Device(CudaView<'a, u8>),
     Managed(UnifiedView<'a, u8>),
+    Host(HostView<'a>),
 }
 
 /// 書く view。
 pub(super) enum ViewMut<'a> {
     Device(CudaViewMut<'a, u8>),
     Managed(UnifiedViewMut<'a, u8>),
+    Host(HostViewMut<'a>),
 }
 
 impl DeviceSlice<u8> for View<'_> {
@@ -37,6 +40,7 @@ impl DeviceSlice<u8> for View<'_> {
         match self {
             Self::Device(view) => view.len(),
             Self::Managed(view) => view.len(),
+            Self::Host(view) => view.len(),
         }
     }
 
@@ -44,6 +48,7 @@ impl DeviceSlice<u8> for View<'_> {
         match self {
             Self::Device(view) => view.stream(),
             Self::Managed(view) => view.stream(),
+            Self::Host(view) => view.stream(),
         }
     }
 }
@@ -53,6 +58,7 @@ impl DevicePtr<u8> for View<'_> {
         match self {
             Self::Device(view) => view.device_ptr(stream),
             Self::Managed(view) => view.device_ptr(stream),
+            Self::Host(view) => view.device_ptr(stream),
         }
     }
 }
@@ -62,6 +68,7 @@ impl DeviceSlice<u8> for ViewMut<'_> {
         match self {
             Self::Device(view) => view.len(),
             Self::Managed(view) => view.len(),
+            Self::Host(view) => view.len(),
         }
     }
 
@@ -69,6 +76,7 @@ impl DeviceSlice<u8> for ViewMut<'_> {
         match self {
             Self::Device(view) => view.stream(),
             Self::Managed(view) => view.stream(),
+            Self::Host(view) => view.stream(),
         }
     }
 }
@@ -78,6 +86,7 @@ impl DevicePtrMut<u8> for ViewMut<'_> {
         match self {
             Self::Device(view) => view.device_ptr_mut(stream),
             Self::Managed(view) => view.device_ptr_mut(stream),
+            Self::Host(view) => view.device_ptr_mut(stream),
         }
     }
 }
@@ -92,6 +101,8 @@ pub(super) enum BufferMemory {
     ///
     /// 解放は stream の順に積まれないので、落とすのは stream に積んだ印の完了か同期を確かめた後。
     Managed(ManagedSlice),
+    /// ページロックしたホストの確保 1 つの全体（`CpuVisible` の置き場）。落とすと解放する。落としてよい時は `Managed` と同じ。
+    Host(HostMemory),
 }
 
 /// 領域の中の、一時資源 1 つの場所。
@@ -175,6 +186,7 @@ impl BufferMemory {
             Self::Own(slice) => slice.len(),
             Self::Placed(place) => place.len,
             Self::Managed(slice) => slice.len(),
+            Self::Host(memory) => memory.len(),
         }
     }
 
@@ -193,6 +205,7 @@ impl BufferMemory {
                 region.try_slice(range).map(|view| f(&View::Device(view)))
             }
             Self::Managed(slice) => slice.try_slice(range).map(|view| f(&View::Managed(view))),
+            Self::Host(memory) => memory.try_slice(range).map(|view| f(&View::Host(view))),
         }
     }
 
@@ -216,6 +229,9 @@ impl BufferMemory {
             Self::Managed(slice) => slice
                 .try_slice_mut(range)
                 .map(|view| f(&mut ViewMut::Managed(view))),
+            Self::Host(memory) => memory
+                .try_slice_mut(range)
+                .map(|view| f(&mut ViewMut::Host(view))),
         }
     }
 
