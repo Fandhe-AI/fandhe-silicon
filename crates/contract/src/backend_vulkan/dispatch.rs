@@ -89,16 +89,31 @@ pub(super) struct DispatchBufferArg {
     pub(super) buffer_len: u64,
 }
 
-/// カーネルが使う番号・定数のバイト数・`LocalSize`・共有メモリのバイト数と、書き込む場所の決まり方。
+/// 書き込む場所を決める番号の軸。`Unchecked` のほかは、記録の時点の照らし（`check_write_axes`）を求める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteAxes {
+    Unchecked,
+    /// 呼び出しの x の番号だけで決まる。
+    X,
+    /// 呼び出しの x と y の番号で決まる。
+    #[cfg(test)]
+    XAndY,
+}
+
+/// 束縛の番号・定数の列・`dispatch_dims` から、カーネルがその束縛に要るバイト数を返す。求められなければ `None`。
+pub(super) type RequiredBytes = fn(slot: u32, constants: &[u8], dims: [u32; 3]) -> Option<u64>;
+
+/// カーネルが使う番号・定数のバイト数・`LocalSize`・共有メモリのバイト数と、書き込む場所と束縛の長さの照らし方。
 #[derive(Debug, Clone, Copy)]
 pub(super) struct KernelFacts {
     pub(super) storage_slots: &'static [u32],
     pub(super) constant_bytes: usize,
     pub(super) local_size: [u32; 3],
     pub(super) threadgroup_memory_bytes: u32,
-    /// 真なら、dispatch の y・z が 1 で、x と `LocalSize` の x の積が `u32` に収まり、`storage_slots` のバッファが
-    /// 互いに別であることを記録の時点で求める。
-    pub(super) writes_by_x_only: bool,
+    pub(super) write_axes: WriteAxes,
+    /// `None` は、カーネルが束縛の長さを自分で照らすか、束縛を使わないこと。自分で照らさないカーネルは必ず
+    /// `Some` にする（`cmd_dispatch` の `// SAFETY:` が依る）。
+    pub(super) required_bytes: Option<RequiredBytes>,
 }
 
 fn invalid(message: impl std::fmt::Display) -> ContractError {
@@ -232,12 +247,13 @@ pub(super) fn check_binding_offsets(
 
 /// 記録と実行の形がカーネルの事実に合うことを照らす。
 ///
-/// 番号の束縛、定数のバイト数（事実以上）、`LocalSize`、共有メモリの合計（事実と等しい）の順に `InvalidArgument`。
-/// `writes_by_x_only` のカーネルは、続けて `dims` の y・z が 1 であること、`dims` の x と `LocalSize` の x の積が
-/// `u32` に収まること、カーネルの番号に同じバッファが 2 回渡されていないことを照らす。下位の dispatch でのデータ競合を防ぐ前提。
+/// 番号の束縛、定数のバイト数（事実以上）、`LocalSize`、共有メモリの合計（事実と等しい）、書き込む場所の軸
+/// （`check_write_axes`）、束縛の長さ（`check_required_bytes`）の順に `InvalidArgument`。
+/// 下位の dispatch でのデータ競合と範囲の外の読み書きを防ぐ前提。`bindings` は `record` を作った引数。
 pub(super) fn check_kernel_facts(
     facts: &KernelFacts,
     record: &DispatchRecord,
+    bindings: &[DispatchBufferArg],
     threads_per_threadgroup: [u32; 3],
     threadgroup_memory: &[u32],
 ) -> Result<(), ContractError> {
@@ -271,25 +287,37 @@ pub(super) fn check_kernel_facts(
             facts.threadgroup_memory_bytes
         )));
     }
-    if facts.writes_by_x_only {
-        check_x_only_writes(facts, record)?;
+    check_write_axes(facts, record)?;
+    if let Some(required) = facts.required_bytes {
+        check_required_bytes(required, facts.storage_slots, record, bindings)?;
     }
     Ok(())
 }
 
-/// `dims` の y・z が 1 で、x と `LocalSize` の x の積が `u32` に収まり、カーネルの番号のバッファが互いに別である
-/// ことを照らす。積が `u32` を超えると `GlobalInvocationId.x` が折り返し、同じ要素への書き込みが競合する。
+/// 書き込む場所を決める軸のほかの `dims` が 1 で、軸ごとの `dims` と `LocalSize` の積が `u32` に収まり、
+/// カーネルの番号のバッファが互いに別であることを照らす。積が `u32` を超えると `GlobalInvocationId` が折り返し、
+/// 同じ要素への書き込みが競合する。
 ///
 /// `offset` を比べないのは、`binding_writes` がどの束縛にもバッファの末尾までを書くため。
-fn check_x_only_writes(facts: &KernelFacts, record: &DispatchRecord) -> Result<(), ContractError> {
-    let [_, y, z] = record.dims;
-    if y != 1 || z != 1 {
-        return Err(invalid("dispatch_dims y and z must be 1 for this kernel"));
+fn check_write_axes(facts: &KernelFacts, record: &DispatchRecord) -> Result<(), ContractError> {
+    let (axes, rest) = match facts.write_axes {
+        WriteAxes::Unchecked => return Ok(()),
+        WriteAxes::X => (1, "y and z"),
+        #[cfg(test)]
+        WriteAxes::XAndY => (2, "z"),
+    };
+    if record.dims.iter().skip(axes).any(|&dim| dim != 1) {
+        return Err(invalid(format_args!(
+            "dispatch_dims {rest} must be 1 for this kernel"
+        )));
     }
-    if record.dims[0].checked_mul(facts.local_size[0]).is_none() {
-        return Err(invalid(
-            "dispatch_dims x times the kernel local size x must fit in u32 for this kernel",
-        ));
+    let sizes = record.dims.iter().zip(facts.local_size).zip(["x", "y"]);
+    for ((dim, size), axis) in sizes.take(axes) {
+        if dim.checked_mul(size).is_none() {
+            return Err(invalid(format_args!(
+                "dispatch_dims {axis} times the kernel local size {axis} must fit in u32 for this kernel"
+            )));
+        }
     }
     // `record.buffers` は slot の昇順なので、組は小さい番号から当たる。
     let mut used = record
@@ -300,6 +328,36 @@ fn check_x_only_writes(facts: &KernelFacts, record: &DispatchRecord) -> Result<(
         if let Some((other, _, _)) = used.clone().find(|(_, other, _)| other == buffer) {
             return Err(invalid(format_args!(
                 "kernel storage buffer slots {slot} and {other} share a buffer"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `storage_slots` の順に、束縛の `offset` より後ろの長さがカーネルの要るバイト数以上であることを照らす。
+/// 要るバイト数を求められない、長さを引けない、束縛が無い場合も `InvalidArgument`。
+fn check_required_bytes(
+    required: RequiredBytes,
+    storage_slots: &[u32],
+    record: &DispatchRecord,
+    bindings: &[DispatchBufferArg],
+) -> Result<(), ContractError> {
+    let constants = record.constants.bytes.get(..record.constants.len);
+    for &slot in storage_slots {
+        let needed = constants
+            .and_then(|constants| required(slot, constants, record.dims))
+            .ok_or_else(|| {
+                invalid(format_args!(
+                    "required length of binding slot {slot} cannot be computed"
+                ))
+            })?;
+        let rest = bindings
+            .iter()
+            .find(|b| b.slot == slot)
+            .and_then(|b| b.buffer_len.checked_sub(b.offset));
+        if !rest.is_some_and(|rest| rest >= needed) {
+            return Err(invalid(format_args!(
+                "binding slot {slot} is shorter than the {needed} bytes the kernel uses"
             )));
         }
     }
@@ -546,7 +604,8 @@ mod tests {
             constant_bytes: 8,
             local_size: [4, 2, 3],
             threadgroup_memory_bytes: 64,
-            writes_by_x_only: false,
+            write_axes: WriteAxes::Unchecked,
+            required_bytes: None,
         };
         let record = |layout: &[u32], bindings: &[DispatchBufferArg], constant_len: usize| {
             let bytes = [1_u8; 12];
@@ -555,28 +614,34 @@ mod tests {
         let both = [arg(0, A, 0, 16), arg(1, B, 0, 16)];
         for len in [8, 12] {
             let r = record(&[0, 1, 2], &both, len);
-            assert_eq!(check_kernel_facts(&FACTS, &r, [4, 2, 3], &[64]), Ok(()));
-            assert_eq!(check_kernel_facts(&FACTS, &r, [4, 2, 3], &[48, 16]), Ok(()));
+            assert_eq!(
+                check_kernel_facts(&FACTS, &r, &both, [4, 2, 3], &[64]),
+                Ok(())
+            );
+            assert_eq!(
+                check_kernel_facts(&FACTS, &r, &both, [4, 2, 3], &[48, 16]),
+                Ok(())
+            );
         }
 
         let r = record(&[0, 2], &both[..1], 8);
         let unbound =
             rejected("dispatch_ex: kernel storage buffer slot 1 is not bound to a buffer");
         assert_eq!(
-            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[64]),
+            check_kernel_facts(&FACTS, &r, &both, [4, 2, 3], &[64]),
             Err(unbound.clone())
         );
         // 番号が定数の側に渡された場合。
         let c: &[u8] = &[0; 4];
         let r = record_of(&[0, 1], &both[..1], &[(1, c)]).unwrap();
         assert_eq!(
-            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[64]),
+            check_kernel_facts(&FACTS, &r, &both, [4, 2, 3], &[64]),
             Err(unbound)
         );
 
         let r = record(&[0, 1, 2], &both, 4);
         assert_eq!(
-            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[64]),
+            check_kernel_facts(&FACTS, &r, &both, [4, 2, 3], &[64]),
             Err(rejected(
                 "dispatch_ex: constants total 4 bytes is less than the 8 bytes the kernel uses"
             ))
@@ -585,20 +650,20 @@ mod tests {
         let r = record(&[0, 1, 2], &both, 8);
         for threads in [[1, 2, 3], [4, 1, 3], [4, 2, 1]] {
             assert_eq!(
-                check_kernel_facts(&FACTS, &r, threads, &[64]),
+                check_kernel_facts(&FACTS, &r, &both, threads, &[64]),
                 Err(rejected(
                     "dispatch_ex: threads_per_threadgroup does not match the kernel local size"
                 ))
             );
         }
         assert_eq!(
-            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[48]),
+            check_kernel_facts(&FACTS, &r, &both, [4, 2, 3], &[48]),
             Err(rejected(
                 "dispatch_ex: threadgroup memory total 48 bytes does not match the 64 bytes the kernel uses"
             ))
         );
         assert_eq!(
-            check_kernel_facts(&FACTS, &r, [4, 2, 3], &[u32::MAX, 1]),
+            check_kernel_facts(&FACTS, &r, &both, [4, 2, 3], &[u32::MAX, 1]),
             Err(rejected("dispatch_ex: threadgroup memory total overflows"))
         );
     }
@@ -608,7 +673,8 @@ mod tests {
         constant_bytes: 4,
         local_size: [4, 1, 1],
         threadgroup_memory_bytes: 0,
-        writes_by_x_only: true,
+        write_axes: WriteAxes::X,
+        required_bytes: None,
     };
 
     fn x_only_record(bindings: &[DispatchBufferArg], dims: [u32; 3]) -> DispatchRecord {
@@ -617,7 +683,7 @@ mod tests {
     }
 
     fn check_x_only(facts: &KernelFacts, record: &DispatchRecord) -> Result<(), ContractError> {
-        check_kernel_facts(facts, record, [4, 1, 1], &[])
+        check_kernel_facts(facts, record, &[], [4, 1, 1], &[])
     }
 
     #[test]
@@ -625,7 +691,7 @@ mod tests {
         let both = [arg(0, A, 0, 16), arg(1, B, 0, 16)];
         let over = rejected("dispatch_ex: dispatch_dims y and z must be 1 for this kernel");
         let other = KernelFacts {
-            writes_by_x_only: false,
+            write_axes: WriteAxes::Unchecked,
             ..X_ONLY
         };
         assert_eq!(
@@ -646,7 +712,7 @@ mod tests {
             "dispatch_ex: dispatch_dims x times the kernel local size x must fit in u32 for this kernel",
         );
         let other = KernelFacts {
-            writes_by_x_only: false,
+            write_axes: WriteAxes::Unchecked,
             ..X_ONLY
         };
         let largest = u32::MAX / X_ONLY.local_size[0];
@@ -692,13 +758,13 @@ mod tests {
     fn earlier_kernel_facts_are_reported_before_the_x_only_checks() {
         let r = x_only_record(&[arg(0, A, 0, 16), arg(1, A, 0, 16)], [1, 2, 1]);
         assert_eq!(
-            check_kernel_facts(&X_ONLY, &r, [1, 1, 1], &[]),
+            check_kernel_facts(&X_ONLY, &r, &[], [1, 1, 1], &[]),
             Err(rejected(
                 "dispatch_ex: threads_per_threadgroup does not match the kernel local size"
             ))
         );
         assert_eq!(
-            check_kernel_facts(&X_ONLY, &r, [4, 1, 1], &[4]),
+            check_kernel_facts(&X_ONLY, &r, &[], [4, 1, 1], &[4]),
             Err(rejected(
                 "dispatch_ex: threadgroup memory total 4 bytes does not match the 0 bytes the kernel uses"
             ))
@@ -725,6 +791,130 @@ mod tests {
             check_x_only(&X_ONLY, &r),
             Err(rejected(
                 "dispatch_ex: dispatch_dims y and z must be 1 for this kernel"
+            ))
+        );
+    }
+
+    /// slot 0 は定数の先頭のバイト数、slot 1 は `dims` の x。slot 0 の定数が無ければ求められない。
+    fn needed(slot: u32, constants: &[u8], dims: [u32; 3]) -> Option<u64> {
+        match slot {
+            0 => constants.first().map(|&bytes| u64::from(bytes)),
+            1 => Some(u64::from(dims[0])),
+            _ => None,
+        }
+    }
+
+    const SIZED: KernelFacts = KernelFacts {
+        constant_bytes: 0,
+        required_bytes: Some(needed),
+        ..X_ONLY
+    };
+
+    fn check_sized(
+        facts: &KernelFacts,
+        bindings: &[DispatchBufferArg],
+        consts: &[(u32, &[u8])],
+        x: u32,
+    ) -> Result<(), ContractError> {
+        let layout: Vec<u32> = bindings
+            .iter()
+            .map(|b| b.slot)
+            .chain(consts.iter().map(|(slot, _)| *slot))
+            .collect();
+        let record =
+            check_dispatch_record(key(), &layout, bindings, consts, [x, 1, 1]).expect("record");
+        check_kernel_facts(facts, &record, bindings, [4, 1, 1], &[])
+    }
+
+    fn short(slot: u32, needed: u64) -> ContractError {
+        ContractError::InvalidArgument(format!(
+            "dispatch_ex: binding slot {slot} is shorter than the {needed} bytes the kernel uses"
+        ))
+    }
+
+    #[test]
+    fn required_bytes_are_compared_with_the_length_after_the_offset() {
+        let c: &[(u32, &[u8])] = &[(9, &[32, 0, 0, 0])];
+        let check =
+            |a_len, b: DispatchBufferArg| check_sized(&SIZED, &[arg(0, A, 0, a_len), b], c, 16);
+        assert_eq!(check(32, arg(1, B, 0, 16)), Ok(()));
+        assert_eq!(check(31, arg(1, B, 0, 16)), Err(short(0, 32)));
+        assert_eq!(check(32, arg(1, B, 0, 15)), Err(short(1, 16)));
+        assert_eq!(check(32, arg(1, B, 8, 24)), Ok(()));
+        assert_eq!(check(32, arg(1, B, 8, 23)), Err(short(1, 16)));
+        assert_eq!(check(32, arg(1, B, 24, 16)), Err(short(1, 16)));
+    }
+
+    #[test]
+    fn a_required_length_that_cannot_be_computed_is_rejected() {
+        let both = [arg(0, A, 0, 64), arg(1, B, 0, 64)];
+        assert_eq!(
+            check_sized(&SIZED, &both, &[], 1),
+            Err(rejected(
+                "dispatch_ex: required length of binding slot 0 cannot be computed"
+            ))
+        );
+        let unchecked = KernelFacts {
+            required_bytes: None,
+            ..SIZED
+        };
+        assert_eq!(check_sized(&unchecked, &both, &[], 1), Ok(()));
+        let short_buffers = [arg(0, A, 0, 1), arg(1, B, 0, 1)];
+        assert_eq!(check_sized(&unchecked, &short_buffers, &[], 64), Ok(()));
+    }
+
+    #[test]
+    fn other_kernel_facts_are_reported_before_the_required_bytes() {
+        let c: &[(u32, &[u8])] = &[(9, &[32, 0, 0, 0])];
+        assert_eq!(
+            check_sized(&SIZED, &[arg(0, A, 0, 1), arg(1, A, 0, 1)], c, 16),
+            Err(rejected(
+                "dispatch_ex: kernel storage buffer slots 0 and 1 share a buffer"
+            ))
+        );
+    }
+
+    const X_AND_Y: KernelFacts = KernelFacts {
+        local_size: [8, 4, 1],
+        write_axes: WriteAxes::XAndY,
+        ..X_ONLY
+    };
+
+    #[test]
+    fn two_axis_kernels_require_z_of_one_both_products_and_distinct_buffers() {
+        let check = |bindings: &[DispatchBufferArg], dims| {
+            check_kernel_facts(
+                &X_AND_Y,
+                &x_only_record(bindings, dims),
+                &[],
+                [8, 4, 1],
+                &[],
+            )
+        };
+        let both = [arg(0, A, 0, 16), arg(1, B, 0, 16)];
+        assert_eq!(check(&both, [u32::MAX / 8, u32::MAX / 4, 1]), Ok(()));
+        assert_eq!(check(&both, [1, 2, 1]), Ok(()));
+        assert_eq!(
+            check(&both, [1, 1, 2]),
+            Err(rejected(
+                "dispatch_ex: dispatch_dims z must be 1 for this kernel"
+            ))
+        );
+        for (axis, dims) in [
+            ("x", [u32::MAX / 8 + 1, 1, 1]),
+            ("y", [1, u32::MAX / 4 + 1, 1]),
+        ] {
+            assert_eq!(
+                check(&both, dims),
+                Err(ContractError::InvalidArgument(format!(
+                    "dispatch_ex: dispatch_dims {axis} times the kernel local size {axis} must fit in u32 for this kernel"
+                )))
+            );
+        }
+        assert_eq!(
+            check(&[arg(0, A, 0, 16), arg(1, A, 0, 16)], [1, 1, 1]),
+            Err(rejected(
+                "dispatch_ex: kernel storage buffer slots 0 and 1 share a buffer"
             ))
         );
     }

@@ -274,6 +274,10 @@ mod transient_region;
 #[allow(unsafe_code)]
 pub mod backend_gl;
 
+// DX12 の compute は Windows の target でだけモジュールを持つ（TASK-234 のポインタ）。
+#[cfg(all(feature = "backend-dx12-compute", target_os = "windows"))]
+pub mod backend_dx12_compute;
+
 // `Shared` の要求に同じ device を返すための部品（TASK-172・TASK-171 のポインタ）。
 #[cfg(all(
     any(

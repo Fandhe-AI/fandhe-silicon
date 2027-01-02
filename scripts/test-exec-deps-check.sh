@@ -2,12 +2,12 @@
 # exec-deps-check.sh の回帰テスト（spec TASK-259・BUILD-55 のポインタ。親 Issue #474 の 2/4）。
 # 節の構成:
 #   1. 合成の節: 一時ディレクトリに合成の crate と metadata の JSON・tree の文章を作り、--metadata-json /
-#      --tree-text で渡す。(a) 依存の宣言・(b) 依存グラフ・(c) ソースの crate 名の合格・違反と、誤用の終了コード 2 を確かめる。
+#      --tree-text で渡す。(a) 依存の宣言・(b) 依存グラフ・(c) ソースの crate 名・(d) feature の転送・(e) unsafe の禁止の合格・違反と、誤用の終了コード 2 を確かめる。
 #      cargo・git を呼ばない。
 #   2. ツールが無いとき: PATH を絞った環境で python3・cargo・git の未導入が終了コード 2 になることを確かめる。
 #   3. 偽のコマンド: PATH の先頭に置いた偽の cargo / git で、引数なしの経路（cargo を流す経路）を通す。
 #   4. 一時 workspace の実物: 実行時に作る空の path crate の一時 workspace に検査を写し、実物の cargo metadata /
-#      cargo tree で通す。向きの違う依存を 1 つずつ足して落ちること（陽性対照）を確かめる。依存は path だけで、
+#      cargo tree で通す。向きの違う依存・転送でない feature・宣言の欠けを 1 つずつ足して落ちること（陽性対照）を確かめる。依存は path だけで、
 #      ネットワークは使わない。
 #   5. 実物のリポジトリ: crates/exec に当てた合格を 1 件。件数の値は固定しない。
 # リポジトリのファイルを変更しない（5 は git の読み取りと cargo metadata / cargo tree --locked --offline だけ）。
@@ -98,13 +98,18 @@ TREE_RAW=""
 MD_RAW=""
 DUP_EXEC=0
 EXEC_REL="exec"
+# 合成の metadata の対象 package に足す features の欄（先頭の `,` を含む。空なら欄なし）。
+OK_FEATURES=',"features":{"native-blocking-wait":["fandhe-silicon-core/native-blocking-wait"],"fault-injection":["fandhe-silicon-core/fault-injection"]}'
+FEATURES="${OK_FEATURES}"
+# 合成の crate root の既定。unsafe の禁止の宣言を持つ。
+OK_LIB='#![forbid(unsafe_code)]'
 
 # mkcase <名前>: ${work}/<名前> に crates/exec（Cargo.toml と src/lib.rs）と crates/core を作る。
 mkcase() {
     local d="${work}/$1"
     mkdir -p "${d}/crates/exec/src" "${d}/crates/core"
     printf '[package]\nname = "e"\nversion = "0.1.0"\n' >"${d}/crates/exec/Cargo.toml"
-    printf '%s\n' '// fixture' >"${d}/crates/exec/src/lib.rs"
+    printf '%s\n' "${OK_LIB}" >"${d}/crates/exec/src/lib.rs"
 }
 
 # runsyn <名前> <期待コード> [語...]: mkcase 済みのケースの metadata と tree を作って --metadata-json / --tree-text で流し、judge する。
@@ -119,7 +124,7 @@ runsyn() {
     members="${members}]"
     deps="${DEPS//@D@/${d}}"
     pkgs="{\"id\":\"c\",\"name\":\"fandhe-silicon-core\",\"manifest_path\":\"${d}/crates/core/Cargo.toml\",\"dependencies\":[]}"
-    pkgs="${pkgs},{\"id\":\"e\",\"name\":\"fandhe-silicon-exec\",\"manifest_path\":\"${d}/crates/${EXEC_REL}/Cargo.toml\",\"dependencies\":[${deps}]}"
+    pkgs="${pkgs},{\"id\":\"e\",\"name\":\"fandhe-silicon-exec\",\"manifest_path\":\"${d}/crates/${EXEC_REL}/Cargo.toml\",\"dependencies\":[${deps}]${FEATURES}}"
     pkgs="${pkgs},{\"id\":\"k\",\"name\":\"fandhe-silicon-contract\",\"manifest_path\":\"${d}/crates/contract/Cargo.toml\",\"dependencies\":[]}"
     pkgs="${pkgs},{\"id\":\"u\",\"name\":\"fandhe-silicon-upper\",\"manifest_path\":\"${d}/crates/upper/Cargo.toml\",\"dependencies\":[]}"
     pkgs="${pkgs},{\"id\":\"w\",\"name\":\"fandhe-silicon-wasm-abi\",\"manifest_path\":\"${d}/crates/wasm-abi/Cargo.toml\",\"dependencies\":[]}${dup}"
@@ -148,6 +153,7 @@ runsyn() {
     MD_RAW=""
     DUP_EXEC=0
     EXEC_REL="exec"
+    FEATURES="${OK_FEATURES}"
     judge "${n}" "${want}" "!${work}" "$@"
 }
 
@@ -270,6 +276,61 @@ DEPS="${OK_DEP},{\"name\":\"fandhe-silicon-core\",\"kind\":\"unknown\",\"path\":
 syn decl_kind_unknown 2 "e:unknown dependency kind" "!ok: " "!record: "
 DEPS="${OK_DEP},{\"name\":\"fandhe-silicon-core\",\"kind\":1,\"path\":null}"
 syn decl_kind_number 2 "e:unknown dependency kind" "!ok: " "!record: "
+
+# (d) feature の転送
+FEATURES=',"features":{}'
+syn feature_none_ok 0 "o:ok: " "o:features=0 features_bad=0 " "!violation"
+FEATURES=',"features":{"default":["fandhe-silicon-core/default"]}'
+syn feature_default_forward_ok 0 "o:ok: " "!violation"
+# feature_bad <名前> <違反する feature 名> <features の中身>
+feature_bad() {
+    FEATURES=",\"features\":{$3}"
+    syn "$1" 1 "e:violation: check=feature-forward name=$2" "o:features_bad=1 " "e:FAILED: 1 violation(s)" "!ok: "
+}
+feature_bad feature_empty x '"x":[]'
+feature_bad feature_other_name x '"x":["fandhe-silicon-core/y"]'
+feature_bad feature_extra_value x '"x":["fandhe-silicon-core/x","fandhe-silicon-core/y"]'
+feature_bad feature_extra_own x '"x":["fandhe-silicon-core/x","y"],"y":["fandhe-silicon-core/y"]'
+feature_bad feature_dep x '"x":["dep:fandhe-silicon-core"]'
+feature_bad feature_other_crate x '"x":["ash/x"]'
+feature_bad feature_default_list default '"default":["x"],"x":["fandhe-silicon-core/x"]'
+FEATURES=''
+syn feature_missing 2 "e:missing or malformed 'features'" "!ok: " "!record: "
+FEATURES=',"features":{"x":"fandhe-silicon-core/x"}'
+syn feature_malformed 2 "e:malformed feature" "!ok: " "!record: "
+
+# (e) unsafe の禁止
+# lib_case <名前> <期待コード> <crate root の行> [語...]
+lib_case() {
+    local n="$1" want="$2" body="$3"
+    shift 3
+    mkcase "${n}"
+    printf '%s\n' "${body}" >"${work}/${n}/crates/exec/src/lib.rs"
+    runsyn "${n}" "${want}" "$@"
+}
+# forbid_bad <名前> <crate root の行>
+forbid_bad() {
+    lib_case "$1" 1 "$2" "e:violation: check=forbid-unsafe file=src/lib.rs" "o:forbid=no" "e:FAILED: 1 violation(s)" "!ok: "
+}
+lib_case forbid_list_ok 0 '#![forbid(missing_docs, unsafe_code)]' "o:ok: " "o:forbid=yes" "!violation"
+forbid_bad forbid_none '// fixture'
+forbid_bad forbid_deny_only '#![deny(unsafe_code)]'
+forbid_bad forbid_other_lint '#![forbid(missing_docs)]'
+forbid_bad forbid_outer '#[forbid(unsafe_code)] mod a {}'
+forbid_bad forbid_in_comment '// #![forbid(unsafe_code)]'
+forbid_bad forbid_in_string 'const A: &str = "#![forbid(unsafe_code)]";'
+forbid_bad forbid_in_mod 'mod a { #![forbid(unsafe_code)] }'
+forbid_bad forbid_in_macro 'm![#![forbid(unsafe_code)]];'
+forbid_bad forbid_cfg_attr '#![cfg_attr(test, forbid(unsafe_code))]'
+mkcase forbid_other_file
+printf '%s\n' '// fixture' >"${work}/forbid_other_file/crates/exec/src/lib.rs"
+printf '%s\n' '#![forbid(unsafe_code)]' >"${work}/forbid_other_file/crates/exec/src/x.rs"
+runsyn forbid_other_file 1 "e:violation: check=forbid-unsafe file=src/lib.rs" "!ok: "
+mkcase forbid_no_root
+rm -f "${work}/forbid_no_root/crates/exec/src/lib.rs"
+printf '%s\n' "${OK_LIB}" >"${work}/forbid_no_root/crates/exec/src/x.rs"
+runsyn forbid_no_root 2 "e:the crate root is not found" "!ok: " "!record: "
+lib_case forbid_unbalanced 2 '#![forbid(unsafe_code)] }' "e:unbalanced brackets in the crate root" "!ok: " "!record: "
 
 # 誤用
 raw args_metadata_only 2 --metadata-json "${work}/ok/md.json"
@@ -476,7 +537,7 @@ real_commit() {
 }
 # real_state <exec の Cargo.toml の追記> [core の Cargo.toml の追記]: exec と core の Cargo.toml と exec のソースを
 # 既定から組み直してコミットする。追記は `[dependencies.<名前>]` のような表の見出しから書く。
-RS_LIB='// fixture'
+RS_LIB='#![forbid(unsafe_code)]'
 RS_SRC_X=""
 real_state() {
     rm -f "${rw}/ws/crates/exec/src/x.rs"
@@ -494,7 +555,7 @@ real_state() {
     if [ -n "${RS_SRC_X}" ]; then
         printf '%s\n' "${RS_SRC_X}" >"${rw}/ws/crates/exec/src/x.rs"
     fi
-    RS_LIB='// fixture'
+    RS_LIB='#![forbid(unsafe_code)]'
     RS_SRC_X=""
     real_commit
 }
@@ -582,12 +643,32 @@ path = "../../../ext/ash"'; then
     fi
 
     # 宣言を変えずにソースだけで落ちる
-    RS_LIB='use fandhe_silicon_contract;'
+    RS_LIB='#![forbid(unsafe_code)] use fandhe_silicon_contract;'
     if real_state ""; then
         real_case real_source_only 1 "e:violation: check=source-name file=src/lib.rs line=1 name=fandhe-silicon-contract" \
             "!check=dep-allow" "!check=tree-" "!ok: " "!error:"
     else
         report_fail real_source_only_setup "cannot prepare"
+    fi
+
+    # 実物の features の欄: 同名の転送は通り、依存を有効にしない空の feature は落ちる
+    if real_state '[features]
+x = ["fandhe-silicon-core/x"]' '[features]
+x = []'; then
+        real_case real_feature_forward_ok 0 "o:ok: " "o:features=1 features_bad=0 " "!violation"
+    else
+        report_fail real_feature_forward_ok_setup "cannot prepare"
+    fi
+    real_bad real_feature_empty '[features]
+x = []' "e:violation: check=feature-forward name=x" "!check=dep-allow" "!check=forbid-unsafe"
+
+    # 宣言を欠いた crate root は落ちる
+    RS_LIB='// fixture'
+    if real_state ""; then
+        real_case real_forbid_missing 1 "e:violation: check=forbid-unsafe file=src/lib.rs" \
+            "!check=dep-allow" "!check=feature-forward" "!ok: " "!error:"
+    else
+        report_fail real_forbid_missing_setup "cannot prepare"
     fi
 
     # 実物の cargo metadata / cargo tree の出力をファイルに落として渡しても同じ判定になる（commit は `-`）。

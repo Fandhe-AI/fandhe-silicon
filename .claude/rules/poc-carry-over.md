@@ -25,6 +25,7 @@ private spec の TASK-6（`docs/spec/05-tasks.md`。関連: AP-4・AC-2）を前
 ## PoC の記録を写さない・書き換えない
 
 - PoC の記録（コード・記録用の bin・JSON などの生成物を含む）を本リポへ複製しない
+    - 例外は、TASK-507 の決定の記録に従う（ポインタのみ）
 - `docs/spec` 配下を書き換えない（[contract-shaping-escalation](./contract-shaping-escalation.md) の共通原則に従う）
 - 持ち込むコードは、本リポの規約に沿って書き直す
     - unsafe・`// SAFETY:`・依存の承認と `=x.y.z` 固定（[coding-rust](./coding-rust.md)・[dependency-policy](./dependency-policy.md)）
@@ -46,4 +47,4 @@ private spec の TASK-6（`docs/spec/05-tasks.md`。関連: AP-4・AC-2）を前
 
 ## 関連規約
 
-- [spec-confidentiality](./spec-confidentiality.md)・[contract-shaping-escalation](./contract-shaping-escalation.md)・[dependency-policy](./dependency-policy.md)・[coding-rust](./coding-rust.md)・[out-of-scope-tracking](./out-of-scope-tracking.md)
+- [spec-confidentiality](./spec-confidentiality.md)・[out-of-scope-tracking](./out-of-scope-tracking.md)

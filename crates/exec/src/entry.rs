@@ -15,6 +15,7 @@
 //! 不正なら能力を問い合わせず `Err(ContractError::InvalidArgument(..))` を返す。
 //! 4 つの入口は host の形の列の長さも照らす。
 //! `Exec::query_route` は 4 つの入口と同じ選び方で、入口を呼ぶ前に経路の報告を返す。
+//! 2 つの問い合わせは、`Device::lost_generation` が `Some` の device には `DeviceLost` を返す。入口はこの照らしを持たない。
 //! 小さな行列積の 2 つの入口 `small_matmul_f32`・`small_matmul_f16` は、m・k・n と host の列の長さを検査する（TASK-2171）。
 //! 経路が `Route::Cpu` で host の形なら計算して `Ok(Outcome::Ran { .. })` を返し、
 //! それ以外で経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す（TASK-2174）。
@@ -282,9 +283,21 @@ impl<'d> Exec<'d> {
         Ok(with_documented(report, self.device.backend()))
     }
 
+    /// `op` が経路を持つ操作で、device がロストへ移った後なら、その世代の `DeviceLost` を返す。2 つの問い合わせが呼ぶ。
+    ///
+    /// `Device::lost_generation` だけを読む。入口は呼ばない。
+    fn check_query_device(&self, op: OpId) -> Result<(), ContractError> {
+        if feature_of(op).is_ok()
+            && let Some(generation) = self.device.lost_generation()
+        {
+            return Err(ContractError::DeviceLost { generation });
+        }
+        Ok(())
+    }
+
     /// 入口を呼ぶ前に、同じ選び方で経路の報告を返す。FB-24。
     ///
-    /// 同じ device の値・同じ操作・同じ `opt_in` で入口を呼んだときと同じ報告を返す
+    /// `Device::lost_generation` が `None` の間は、同じ device の値・同じ操作・同じ `opt_in` で入口を呼んだときと同じ報告を返す
     /// （入口が `Ok(Outcome::Unavailable { report })` か `Ok(Outcome::Ran { report })` を返す呼び出しでは `report` と等しい）。
     /// 経路が `None` の報告も、経路がある報告も `Ok`。
     /// `OpId::IntegerDotProduct`・`OpId::AtomicOutsideAdd` と `SEMANTICS_NOT_PRESERVABLE` の 3 つの値は `query_ex` を呼ばず、`opt_in` によらない同じ報告を `Ok` で返す。
@@ -297,6 +310,11 @@ impl<'d> Exec<'d> {
     /// `behavior: Preserve`・`basis: Observed` の報告を返す。
     /// `query_ex` を 1 回だけ呼ぶ。上の `run_f32_probe` による試しの実行を除き、下-1 の投入・確保・読み出しを呼ばない。
     /// `OpId::SmallMatmulF32`・`OpId::SmallMatmulF16` は `query_ex` を呼ばず `Err(ContractError::InvalidArgument(..))` を返す。
+    ///
+    /// `Device::lost_generation` が `Some(generation)` なら、経路を持つ操作には `query_ex` も試しの実行も呼ばず
+    /// `Err(ContractError::DeviceLost { generation })` を返す。覚えた判定があっても同じ。経路を持たない 5 つの操作は
+    /// 上のとおり `Ok`。`None` はロストと分かっていないことを表すだけで、device がまだ見つけていないロストは分からない。
+    /// 入口はこの照らしを持たないので、ロストの device では入口が `Ok` を返し、問い合わせと答えが違うことがある。
     pub fn query_route(
         &self,
         op: OpId,
@@ -307,13 +325,16 @@ impl<'d> Exec<'d> {
                 "small matrix multiply needs matrix dimensions".to_string(),
             ));
         }
+        self.check_query_device(op)?;
         self.route_report(op, opt_in, "query_route")
     }
 
     /// 小さな行列積の入口を呼ぶ前に、同じ選び方で経路の報告を返す。
     ///
-    /// 同じ値の `Exec`・同じ操作・同じ `opt_in`・同じ m・k・n で `small_matmul_f32`・`small_matmul_f16` が
-    /// `Ok(Outcome::Unavailable { report })` を返すときの `report` と等しい。
+    /// `Device::lost_generation` が `None` の間は、同じ値の `Exec`・同じ操作・同じ `opt_in`・同じ m・k・n で
+    /// `small_matmul_f32`・`small_matmul_f16` が `Ok(Outcome::Unavailable { report })` を返すときの `report` と等しい。
+    /// `Some(generation)` なら、下の引数の検査の後で、`query_ex` も判定の計算もせず
+    /// `Err(ContractError::DeviceLost { generation })` を返す。入口はこの照らしを持たない。
     /// `op` が `OpId::SmallMatmulF32`・`OpId::SmallMatmulF16` 以外のとき、または m・k・n が入口と同じ検査
     /// （0・要素数とバイト数のあふれ・`max_buffer_bytes` の超過）に当たるときは、`query_ex` を呼ばず
     /// `Err(ContractError::InvalidArgument(..))` を返す。host の列の長さは受けないので照らさない。
@@ -331,6 +352,7 @@ impl<'d> Exec<'d> {
         n: u64,
     ) -> Result<RouteReport, ContractError> {
         check_matmul_lengths(op, m, k, n, self.device.limits().max_buffer_bytes)?;
+        self.check_query_device(op)?;
         self.route_report(op, opt_in, "query_route_small_matmul")
     }
 

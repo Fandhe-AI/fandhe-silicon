@@ -179,8 +179,16 @@ mod buffer_map_device_tests;
 mod buffer_map_ops;
 mod buffer_memory;
 mod complex_ops;
+// 複素数の演算を CUDA の device で照らす試験（TASK-2803 のポインタ）。
+#[cfg(all(test, feature = "test-support"))]
+mod complex_ops_device_tests;
 mod compute_extension;
 mod host_memory;
+mod library_call;
+// cuBLAS のライブラリが要る試験（TASK-2882 のポインタ）。
+#[cfg(test)]
+mod library_call_device_tests;
+mod library_status;
 mod managed_memory;
 mod nvrtc_diagnostics;
 // 共有メモリの上限の宣言を確かめる device の要る試験（TASK-2066 のポインタ）。
@@ -9868,6 +9876,12 @@ impl Device for CudaDevice {
     }
     fn generation(&self) -> u64 {
         self.current_generation()
+    }
+
+    /// 記録済みのロストの状態だけを読む。印を先に読み、世代を後に読む（移す側は世代を先に書く）。
+    /// 未通知のロストの通知は、この呼び出しでは配らない。
+    fn lost_generation(&self) -> Option<u64> {
+        self.lost.is_lost().then(|| self.current_generation())
     }
     fn memory(&self) -> &dyn MemoryOps {
         self
@@ -31106,6 +31120,28 @@ mod device_wide_device_tests {
             assert_eq!(handle.join().expect("waiting thread"), Ok(()));
             assert_eq!(d.wait_blocking(later, None), Ok(()));
             assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+        });
+    }
+
+    /// ロストの世代の口は、待ちの失敗の印があっても `None` で、ロストへ移した後だけ値を返す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_lost_generation_is_given_only_after_the_device_moved_to_lost() {
+        within(|| {
+            let d = open();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = submit_empty(&d);
+            d.injection.arm(
+                "event_synchronize",
+                cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE,
+            );
+            assert!(d.wait_blocking(token, None).is_err());
+            assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+            assert_eq!(d.lost_generation(), None);
+            let before = d.generation();
+            assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
+            assert!(d.generation() > before);
+            assert_eq!(d.lost_generation(), Some(d.generation()));
         });
     }
 }

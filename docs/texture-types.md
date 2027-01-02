@@ -268,3 +268,41 @@ make wasm-verify
 関連: テクスチャの作成の記述子の検査は [texture-descriptor-check.md](texture-descriptor-check.md)。
 
 関連: storage texture のアクセスの型と、束縛の用途・シェーダーとの照合の検査は [storage-texture-access.md](storage-texture-access.md)（TASK-1944）。
+
+## 理論上の大きさ（TASK-1949）
+
+所在は `crates/core/src/texture/theoretical_size.rs`。公開のパスは `fandhe_silicon_core::texture::…` で、feature の条件は無い。
+
+```rust
+pub fn theoretical_texture_size(
+    dimension: TextureDimension,
+    size: TextureExtent,
+    format: TextureFormat,
+    mip_level_count: u32,
+    sample_count: u32,
+) -> Result<TheoreticalTextureSize, ContractError>
+```
+
+戻り値は `bytes()` で読む。メモリの確保量を決める値ではないので、確保の引数に渡さない。
+
+試験が照らしている例（名前は `crates/core/tests/texture_theoretical_size.rs` のもの）。
+
+- `sums_all_mip_levels`: `Rgba8Unorm` の 100x60 を 7 段で 31,924 バイト
+- `depth_shrinks_only_in_3d`: 8x8x4 の 4 段は、`D3` が 1,172、`D2` が 1,360
+- `compressed_extents_round_up_to_blocks`: ブロックに満たない端は 1 ブロックに数える
+- `multiplies_sample_count`: 4 サンプルは 1 サンプルの 4 倍
+- `huge_mip_counts_use_one_texel_levels`: 段数 `u32::MAX` でも値が返る
+- `zero_counts_yield_zero_before_any_multiplication`: 数が 0 の組は、他の値が大きくても 0
+- `zero_extent_counts_as_one`: 辺の 0 は 1 と同じ結果
+- `overflow_is_rejected_at_each_step`: `u64` を超える組は `InvalidArgument`
+- `every_format_has_a_size`: `TextureFormat::all()` の全形式で値が返る。`block_copy_size(TextureAspect::All)` が `None` の `Depth24Plus`・`Depth24PlusStencil8`・`Depth32FloatStencil8`・`NV12`・`P010` は、順に 4・4・8・3・6 バイトを 1 テクセルに当てる
+
+この関数は記述子の検査を兼ねない。値が返っても、その組でテクスチャを作れるとは限らない。
+
+試験は `crates/core/tests/texture_theoretical_size.rs`（公開のパスだけを使う）と、同じファイル内の単体試験。
+
+```text
+cargo test -p fandhe-silicon-core --test texture_theoretical_size
+cargo test -p fandhe-silicon-core --lib texture::theoretical_size
+cargo test -p fandhe-silicon-core --doc theoretical
+```

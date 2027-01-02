@@ -259,3 +259,11 @@ feature の一覧は `[features]` を正とし、本書に全部を列挙し直�
 | `OFF_BY_DEFAULT` の件数 | 10 件 → 11 件（`backend-vulkan-portability` が加わる） | `grep -n 'OFF_BY_DEFAULT: ' crates/contract/tests/feature_default_scope.rs` |
 | 判定 | 加わる判定は、中身が `["backend-vulkan"]` と完全に一致すること、`default` と本番の組の含意の閉包に入らないこと、足した組がテスト・診断専用に届かないこと。`build-profiles.sh` の `NATIVE_SETS` と `WASM_SETS` に組が 1 行ずつあることは別の試験が見る | `grep -n 'portability' crates/contract/tests/feature_default_scope.rs` |
 | 試験の件数 | 23 件 → 30 件 | `cargo test -p fandhe-silicon-contract --test feature_default_scope` |
+
+## 今の値の補い（`backend-dx12-compute` の組を足した後）
+
+記録時点の表と既存の節は書き換えない。`NATIVE_SETS` の最後に `contract-core,cpu-isa,cpu-ops,backend-dx12-compute` の組が加わった。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| `NATIVE_SETS` の組の数と `cargo test -p fandhe-silicon-contract` の回数 | 31 組・33 回 → 32 組（`"contract-core,cpu-isa,cpu-ops,backend-dx12-compute"` の 1 行が加わる）・34 回（既定の組 1 回、`NATIVE_SETS` の 32 組、`--all-features` 1 回） | `awk '/^NATIVE_SETS=\(/{f=1;next} f&&/^\)/{exit} f&&/^  "/{c++} END{print c}' scripts/build-profiles.sh`（32） |

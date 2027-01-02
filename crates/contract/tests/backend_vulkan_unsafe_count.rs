@@ -126,6 +126,11 @@ const EXPECTED: &[ExpectedFile] = &[
         source: include_str!("../src/backend_vulkan/spirv_operands.rs"),
         expected: UnsafeCounts::ZERO,
     },
+    ExpectedFile {
+        path: "src/backend_vulkan/test_kernels.rs",
+        source: include_str!("../src/backend_vulkan/test_kernels.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
 ];
 
 #[test]

@@ -166,7 +166,7 @@ core-deps-check: ## 共通の crate（crates/core）が宣言する外部の cra
 test-core-deps-check: ## core-deps-check の回帰テスト（合成 metadata・偽のコマンドと、実行時に作る一時 workspace の実物の cargo metadata。bash + python3 + cargo + git・ネットワーク不要・リポジトリのファイルは変更しない・CI の deny ジョブも実行する）。直接: scripts/test-core-deps-check.sh
 	@scripts/test-core-deps-check.sh
 
-exec-deps-check: ## 下-2 の crate（crates/exec）の依存の向きを、依存の宣言（cargo metadata）・依存グラフ（cargo tree）・ソースの crate 名の 3 つで検査する（bash + python3 + cargo + git・ソースは変更しない・ネットワーク不要・CI の deny ジョブも実行する）。直接: scripts/exec-deps-check.sh [--metadata-json <path> --tree-text <path>]
+exec-deps-check: ## 下-2 の crate（crates/exec）の依存の向きを依存の宣言（cargo metadata）・依存グラフ（cargo tree）・ソースの crate 名で、あわせて feature の転送と lib の unsafe の禁止の宣言を検査する（bash + python3 + cargo + git・ソースは変更しない・ネットワーク不要・CI の deny ジョブも実行する）。直接: scripts/exec-deps-check.sh [--metadata-json <path> --tree-text <path>]
 	@scripts/exec-deps-check.sh
 
 test-exec-deps-check: ## exec-deps-check の回帰テスト（合成の metadata・tree、偽のコマンドと、実行時に作る一時 workspace の実物の cargo metadata / cargo tree。bash + python3 + cargo + git・製品の依存が取得済みであること以外ネットワーク不要・リポジトリのファイルは変更しない・CI の deny ジョブも実行する）。直接: scripts/test-exec-deps-check.sh
@@ -184,7 +184,7 @@ dep-graph-wgpu-check: ## 製品の workspace の依存グラフの wgpu 系 crat
 test-dep-graph-wgpu-check: ## dep-graph-wgpu-check の回帰テスト（合成 JSON・合成 tree と、実行時に作る一時 workspace の実物の cargo metadata / cargo tree。bash + python3 + cargo + git・製品の依存が取得済みであること以外ネットワーク不要・リポジトリのファイルは変更しない・CI の deny ジョブも実行する）。直接: scripts/test-dep-graph-wgpu-check.sh
 	@scripts/test-dep-graph-wgpu-check.sh
 
-profile-dep-graph-check: ## 契約の crate のプロファイルごとの依存グラフ（CpuOnly・ComputeOnly の Metal・Graphics の Vulkan の組・Graphics と相互運用の組。ComputeOnly の Metal の組は objc2-metal の per-header feature も数え、Graphics の Vulkan の組は ash・libloading だけを許し、Graphics と相互運用の組は ash・cudarc・libloading だけを許し、ComputeOnly の Metal の組は objc2-metal だけを許す。比較基準の単一ビルド（--all-features）は判定せず baseline: / baseline-count: / diff: の行で記録する）で判定に使う crate 名を数えて検査し、件数を record: / count: の行に出す（bash + python3 + cargo + git。ソースは変更しない・ネットワーク不要。make deny も呼ぶ）。直接: scripts/profile-dep-graph-check.sh
+profile-dep-graph-check: ## 契約の crate のプロファイルごとの依存グラフ（CpuOnly・ComputeOnly の Metal・Graphics の Vulkan の組・Graphics と相互運用の組・Windows の target で数える DX12 の compute の組とそれに Vulkan の描画を足した組。D3D12・DXC の crate 名は全部の組で、wgpu 系は DX12 の 2 組で判定する。ComputeOnly の Metal の組は objc2-metal の per-header feature も数え、Graphics の Vulkan の組は ash・libloading だけを許し、Graphics と相互運用の組は ash・cudarc・libloading だけを許し、ComputeOnly の Metal の組は objc2-metal だけを許す。比較基準の単一ビルド（--all-features）は判定せず baseline: / baseline-count: / diff: の行で記録する）で判定に使う crate 名を数えて検査し、件数を record: / count: の行に出す（bash + python3 + cargo + git。ソースは変更しない・ネットワーク不要。make deny も呼ぶ）。直接: scripts/profile-dep-graph-check.sh
 	@scripts/profile-dep-graph-check.sh
 
 test-profile-dep-graph-check: ## profile-dep-graph-check の回帰テスト（合成 tree・偽の cargo / git と、実行時に作る一時 workspace の実物の cargo tree。bash + python3 + cargo + git・ネットワーク不要・リポジトリのファイルは変更しない）。直接: scripts/test-profile-dep-graph-check.sh
@@ -199,13 +199,13 @@ test-profile-dep-graph-positive-control: ## profile-dep-graph-positive-control �
 darwin-clippy: ## macOS 向け（aarch64-apple-darwin）の clippy（-D warnings）を Linux でも流す型検査（cargo + rustup の target。ソースは変更しない。target 未導入は失敗。CI の verify ジョブも実行する）。直接: scripts/darwin-clippy.sh
 	@scripts/darwin-clippy.sh
 
-gl-target-check: ## GL の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに record: で出す（bash + cargo + rustup の target の x86_64-unknown-linux-gnu と x86_64-pc-windows-msvc。型検査だけ・依存が取得済みならネットワーク不要・ソースは変更しない。target 未導入は失敗〔終了コード 2〕。CI の verify ジョブも実行する）。直接: scripts/gl-target-check.sh
+gl-target-check: ## GL と DX12 の compute の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに record: で出す（bash + cargo + rustup の target の x86_64-unknown-linux-gnu と x86_64-pc-windows-msvc。型検査だけ・依存が取得済みならネットワーク不要・ソースは変更しない。target 未導入は失敗〔終了コード 2〕。CI の verify ジョブも実行する）。直接: scripts/gl-target-check.sh
 	@scripts/gl-target-check.sh
 
 test-gl-target-check: ## gl-target-check 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・cfg を外す陽性対照。bash + cargo + rustup の target の x86_64-unknown-linux-gnu と x86_64-pc-windows-msvc。target 未導入は失敗・依存が取得済みならネットワーク不要・リポジトリのファイルは変更しない。CI の verify ジョブも実行する）。直接: scripts/test-gl-target-check.sh
 	@scripts/test-gl-target-check.sh
 
-gl-windows-clippy: ## Windows 向け（x86_64-pc-windows-msvc）の clippy（-D warnings）を、契約の crate の backend-gl だけの組と共通の crate の ext-interop だけの組で Linux でも流す型検査（cargo + rustup の target。リンクしない・ソースは変更しない。target 未導入は失敗〔終了コード 2〕。CI の verify ジョブも実行する）。直接: scripts/gl-windows-clippy.sh
+gl-windows-clippy: ## Windows 向け（x86_64-pc-windows-msvc）の clippy（-D warnings）を、契約の crate の backend-gl だけの組・共通の crate の ext-interop だけの組・契約の crate の backend-dx12-compute を含む組で Linux でも流す型検査（cargo + rustup の target。リンクしない・ソースは変更しない。target 未導入は失敗〔終了コード 2〕。CI の verify ジョブも実行する）。直接: scripts/gl-windows-clippy.sh
 	@scripts/gl-windows-clippy.sh
 
 test-gl-windows-clippy: ## gl-windows-clippy 自体の回帰テスト（偽の cargo・rustup と、一時 workspace の実物の cargo・違反を足す陽性対照。bash + cargo + rustup の target の x86_64-pc-windows-msvc。target 未導入は失敗・ネットワーク不要・リポジトリのファイルは変更しない。CI の verify ジョブも実行する）。直接: scripts/test-gl-windows-clippy.sh

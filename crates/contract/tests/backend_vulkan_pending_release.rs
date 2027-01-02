@@ -9,7 +9,7 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::{CompletionState, ContractError};
+use fandhe_silicon_core::error::CompletionState;
 use fandhe_silicon_core::execution::SubmitToken;
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
@@ -161,7 +161,7 @@ fn a_freed_copy_source_is_counted_until_the_gated_copy_completes() {
     });
 }
 
-/// `pending_release_count` を呼ぶだけでは回収しない。コピーの先の `download_blocking` が通った後も、回収の点を通るまで数は変わらない。
+/// `pending_release_count` を呼ぶだけでは回収しない。コピーの先の `download_blocking` が返った後も、回収の点を通るまで数は変わらない。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn reading_the_count_does_not_release_held_buffers() {
@@ -176,20 +176,10 @@ fn reading_the_count_does_not_release_held_buffers() {
         let token = submit_gated_copy(d, &src, &dst);
         memory.free(src);
         assert_eq!(hooks(d).open_gate(), Ok(()));
-        // 先の `download_blocking` は、投入が終わるまで使用中の `InvalidArgument` を返し、終われば内容を返す。回収の点ではない。
-        let in_use =
-            ContractError::InvalidArgument("buffer is in use by an unfinished submission".into());
-        let start = Instant::now();
-        let read = loop {
-            match memory.download_blocking(&dst, 0, LEN) {
-                Ok(read) => break read,
-                Err(e) => assert_eq!(e, in_use),
-            }
-            assert!(
-                start.elapsed() < WAIT_LIMIT,
-                "submission did not complete in time"
-            );
-            std::thread::sleep(Duration::from_millis(1));
+        // 先の `download_blocking` は、投入の完了を待って内容を返す。回収の点ではない。
+        let read = match memory.download_blocking(&dst, 0, LEN) {
+            Ok(read) => read,
+            Err(e) => panic!("download_blocking failed: {e:?}"),
         };
         assert_eq!(read, bytes);
         assert_eq!(memory.pending_release_count(), Some(1));
