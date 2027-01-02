@@ -10,7 +10,7 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
+use fandhe_silicon_core::error::{CompletionState, CompletionStateEx};
 use fandhe_silicon_core::execution::SubmitToken;
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
@@ -141,21 +141,10 @@ fn submit_copy(device: &dyn Device, src: &BufferHandle, dst: &BufferHandle) -> S
     }
 }
 
-/// `dst` の `download_blocking` を、使用中の `InvalidArgument` の間は 1 ms 間隔で繰り返す。10 秒で失敗とする。
+/// `dst` の `download_blocking` を呼ぶ。読みは `dst` を使う投入の完了を待つ。
 fn download_when_finished(memory: &dyn MemoryOps, dst: &BufferHandle) {
-    let in_use =
-        ContractError::InvalidArgument("buffer is in use by an unfinished submission".into());
-    let start = Instant::now();
-    loop {
-        match memory.download_blocking(dst, 0, LEN) {
-            Ok(_) => return,
-            Err(e) => assert_eq!(e, in_use),
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "submission did not complete in time"
-        );
-        std::thread::sleep(Duration::from_millis(1));
+    if let Err(e) = memory.download_blocking(dst, 0, LEN) {
+        panic!("download_blocking failed: {e:?}");
     }
 }
 
@@ -225,7 +214,7 @@ fn held_buffers_are_released_by_each_of_the_five_calls() {
             memory.free(src);
             assert_eq!(held(memory), 1, "{call}: before opening the gate");
             assert_eq!(hooks(d).open_gate(), Ok(()));
-            // コピーの先の `download_blocking` は、投入が終わるまで使用中の `InvalidArgument` を返す。回収の点ではない。
+            // コピーの先の `download_blocking` は、投入の完了を待って返る。回収の点ではない。
             download_when_finished(memory, &dst);
             std::thread::sleep(Duration::from_millis(50));
             assert_eq!(held(memory), 1, "{call}: after the submission finished");
