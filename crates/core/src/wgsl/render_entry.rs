@@ -5,8 +5,9 @@
 
 use super::ast::Declaration;
 use super::check::CheckedModule;
-use super::entry::{REJECTION_KIND, artifact_rejected};
+use super::entry::REJECTION_KIND;
 use super::resolve::SemanticError;
+use super::validate::ValidationFailure;
 use crate::error::ContractError;
 
 const NOT_FOUND: &str = "entry point not found";
@@ -183,10 +184,23 @@ pub fn resolve_render_entry(
     stage: RenderStage,
     entry_point: Option<&str>,
 ) -> Result<RenderEntry, ContractError> {
+    resolve_render_entry_located(module, stage, entry_point)
+        .map_err(|failure| failure.to_contract_error())
+}
+
+/// [`resolve_render_entry`] の本体。段の合わない入口点の拒否は診断に関数の名前の位置を持つ。
+///
+/// 描画の検証（`validate_render_stage`）が、位置を落とさずに運ぶために呼ぶ。
+pub(super) fn resolve_render_entry_located(
+    module: &CheckedModule,
+    stage: RenderStage,
+    entry_point: Option<&str>,
+) -> Result<RenderEntry, ValidationFailure> {
+    let unlocated_failure = |error: ContractError| ValidationFailure::rejection(error, None);
     if let Some(name) = entry_point {
-        super::entry_point::check_entry_point_name(name)?;
+        super::entry_point::check_entry_point_name(name).map_err(unlocated_failure)?;
     }
-    super::workgroup_size::check_constant_workgroup_sizes(module)?;
+    super::workgroup_size::check_constant_workgroup_sizes(module).map_err(unlocated_failure)?;
     let (unit, source, _) = module.parts();
     let functions = unit
         .declarations
@@ -202,11 +216,14 @@ pub fn resolve_render_entry(
             .find_map(|a| a.name.text(source).and_then(declared_of))
     };
     let make = |index: usize, f: &super::ast::FunctionDecl| {
-        let name = f.name.text(source).ok_or_else(not_found)?;
+        let name = f
+            .name
+            .text(source)
+            .ok_or_else(|| unlocated_failure(not_found()))?;
         Ok(RenderEntry {
             name: name.to_string(),
             stage,
-            declaration: u32::try_from(index).map_err(|_| not_found())?,
+            declaration: u32::try_from(index).map_err(|_| unlocated_failure(not_found()))?,
             module_id: module.id(),
         })
     };
@@ -219,12 +236,10 @@ pub fn resolve_render_entry(
             }
         }
         let Some((index, function)) = found else {
-            return Err(not_found());
+            return Err(unlocated_failure(not_found()));
         };
         let located = |message: &'static str| {
-            artifact_rejected(
-                &SemanticError::new(message, function.name.span).to_diagnostic(source),
-            )
+            ValidationFailure::semantic(SemanticError::new(message, function.name.span), source)
         };
         let Some(d) = declared(function) else {
             return Err(located(NOT_AN_ENTRY));
@@ -246,13 +261,13 @@ pub fn resolve_render_entry(
             continue;
         }
         if selected.is_some() {
-            return Err(unlocated(many));
+            return Err(unlocated_failure(unlocated(many)));
         }
         selected = Some((index, function));
     }
     match selected {
         Some((index, function)) => make(index, function),
-        None => Err(unlocated(none)),
+        None => Err(unlocated_failure(unlocated(none))),
     }
 }
 

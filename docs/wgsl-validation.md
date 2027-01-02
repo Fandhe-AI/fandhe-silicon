@@ -21,6 +21,8 @@ private spec 側の記録に従う（ポインタのみ）。
 | 失敗 | 名前に NUL があれば `InvalidArgument`。描画の段は、渡した背後実装が描画の段を扱わないときだけ `Unsupported`。`validate_compute_for_slots` は受けない束縛も `Unsupported`（機能の足りない `binding_array` は下の「束縛と上限」のとおり `ArtifactRejected`）。ほかは `ArtifactRejected`（`kind` は `wgsl`）。最初の 1 件で止める |
 | 作り方 | `ValidatedCompute` は外から構造体式では作れない（`compile_fail` の doctest）。`Debug` は名前を出さない |
 
+照らす順の共通の部分（`validate_compute.rs`）は、描画の入口点の検証も使う（[wgsl-validated-render-stage.md](./wgsl-validated-render-stage.md)、TASK-2975）。
+
 ## 検証の土台
 
 - 入口は検査を通したモジュール（`CheckedModule`）を受ける

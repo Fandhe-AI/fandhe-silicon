@@ -11,14 +11,14 @@ use super::acceptance::{AddressSpace, EnabledExtensions};
 use super::ast::{Declaration, Expression, FunctionDecl, VariableDecl};
 use super::check::{CheckedModule, check_source};
 use super::const_eval::ConstEvaluator;
-use super::entry_point::{ComputeEntry, check_entry_point_name, resolve_compute_entry_located};
+use super::entry_point::{check_entry_point_name, resolve_compute_entry_located};
 use super::extensions::{
     binding_array_variables, check_element_features, check_language_extensions_located,
 };
 use super::immediates::required_immediate_size;
 use super::implicit_types::check_implicit_types_located;
 use super::override_expressions::{OverrideEvaluation, resolve_override_expressions};
-use super::program::ComputeProgram;
+use super::program::EntryProgram;
 use super::resolve::SemanticError;
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
@@ -114,12 +114,12 @@ pub struct ValidatedCompute {
     storage_buffer_bindings: Vec<WgslBinding>,
     storage_buffers: Vec<WgslStorageBuffer>,
     immediate_size: u32,
-    program: ComputeProgram,
+    program: EntryProgram,
 }
 
 impl ValidatedCompute {
     /// CUDA C への変換の材料。
-    pub(super) fn program(&self) -> &ComputeProgram {
+    pub(super) fn program(&self) -> &EntryProgram {
         &self.program
     }
 
@@ -251,9 +251,9 @@ fn carried(error: ContractError) -> ValidationFailure {
     ValidationFailure::rejection(error, None)
 }
 
-fn entry_function<'m>(module: &'m CheckedModule, entry: &ComputeEntry) -> Option<&'m FunctionDecl> {
+fn entry_function(module: &CheckedModule, declaration: u32) -> Option<&FunctionDecl> {
     let (unit, _, _) = module.parts();
-    let slot = usize::try_from(entry.declaration()).ok()?;
+    let slot = usize::try_from(declaration).ok()?;
     match unit.declarations.get(slot) {
         Some(Declaration::Function(f)) => Some(f),
         _ => None,
@@ -405,7 +405,7 @@ pub fn validate_compute_for_slots<C: Capabilities + ?Sized>(
 
 /// 束縛の段で照らす規則。
 #[derive(Clone, Copy)]
-enum BindingRule<'a> {
+pub(super) enum BindingRule<'a> {
     /// 組の集合に入っていること。
     Set(&'a [WgslBinding]),
     /// `@group(0)` の storage のバッファだけを受け、番号が列に入っていること。
@@ -441,7 +441,7 @@ fn variable_kind(checker: &Checker<'_>, declaration: u32) -> VariableKind {
     }
 }
 
-/// 束縛の段を `rule` で照らし、全部の段の順を実行する。
+/// 束縛の段を `rule` で照らし、compute の入口点を検証する。
 fn validate_with_bindings<C: Capabilities + ?Sized>(
     source: &str,
     entry_point: &str,
@@ -450,7 +450,49 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
     capabilities: &C,
     backend: BackendKind,
 ) -> Result<ValidatedCompute, ValidationFailure> {
-    check_entry_point_name(entry_point).map_err(carried)?;
+    let select = |module: &CheckedModule| {
+        let entry = resolve_compute_entry_located(module, entry_point, backend)?;
+        let evaluation =
+            resolve_override_expressions(module, &entry, constants).map_err(carried)?;
+        let declaration = entry.declaration();
+        Ok((entry, declaration, evaluation))
+    };
+    let (entry, checked) =
+        validate_selected_entry(source, Some(entry_point), select, rule, capabilities)?;
+    Ok(ValidatedCompute {
+        entry_point: entry.name().to_string(),
+        workgroup_size: checked.program.evaluation.workgroup_size(),
+        storage_buffer_bindings: checked.storage_buffers.iter().map(|b| b.binding).collect(),
+        storage_buffers: checked.storage_buffers,
+        immediate_size: checked.immediate_size,
+        program: checked.program,
+    })
+}
+
+/// 全部の段を通った入口点 1 つ分の、段に依らない結果。
+pub(super) struct CheckedEntry {
+    /// 届く storage のバッファ。組の昇順・重複なし。
+    pub(super) storage_buffers: Vec<WgslStorageBuffer>,
+    /// 届く `var<immediate>` の大きさ（バイト）。
+    pub(super) immediate_size: u32,
+    /// 変換へ渡す材料。
+    pub(super) program: EntryProgram,
+}
+
+/// 入口点 1 つ分の検証の順を実行する。compute と描画が共有する。
+///
+/// `select` は入口点の解決と `override` の評価を行い、呼び出し側の値・入口点の宣言の添字・評価の結果を返す。
+/// `entry_point` はソースを読む前に NUL を照らす名前。`@workgroup_size` の上限は compute の段だけで照らす。
+pub(super) fn validate_selected_entry<C: Capabilities + ?Sized, E>(
+    source: &str,
+    entry_point: Option<&str>,
+    select: impl FnOnce(&CheckedModule) -> Result<(E, u32, OverrideEvaluation), ValidationFailure>,
+    rule: BindingRule<'_>,
+    capabilities: &C,
+) -> Result<(E, CheckedEntry), ValidationFailure> {
+    if let Some(name) = entry_point {
+        check_entry_point_name(name).map_err(carried)?;
+    }
     let module = check_source(source).map_err(|f| {
         ValidationFailure::rejection(
             f.to_contract_error(),
@@ -458,16 +500,15 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
         )
     })?;
     let validated = validate(&module)?;
-    let entry = resolve_compute_entry_located(&module, entry_point, backend)?;
-    let evaluation = resolve_override_expressions(&module, &entry, constants).map_err(carried)?;
+    let (selected, declaration, evaluation) = select(&module)?;
     let (unit, source, resolution) = module.parts();
     let failed = |e: SemanticError| ValidationFailure::semantic(e, source);
-    let function = entry_function(&module, &entry)
+    let function = entry_function(&module, declaration)
         .ok_or_else(|| failed(SemanticError::new(ENTRY_UNAVAILABLE, Span::new(0, 0))))?;
     let reached = validated
         .entries()
         .iter()
-        .find(|e| e.declaration == entry.declaration())
+        .find(|e| e.declaration == declaration)
         .ok_or_else(|| failed(SemanticError::new(ENTRY_UNAVAILABLE, function.name.span)))?;
     let budget = Budget::with_limit(MAX_STEPS);
 
@@ -488,13 +529,14 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
     )?;
     let counts = |d: u32| evaluation.array_count(d);
     let storage_buffers = storage_buffer_layouts(&checker, source, &storage, &structs, &counts)?;
-    let storage_buffer_bindings = storage_buffers.iter().map(|b| b.binding).collect();
-    let size_span = function
-        .attributes
-        .iter()
-        .find(|a| a.name.text(source) == Some("workgroup_size"))
-        .map_or(function.name.span, |a| a.span);
-    check_limits(evaluation.workgroup_size(), capabilities, size_span, source)?;
+    if reached.stage == ShaderStageSet::COMPUTE {
+        let size_span = function
+            .attributes
+            .iter()
+            .find(|a| a.name.text(source) == Some("workgroup_size"))
+            .map_or(function.name.span, |a| a.span);
+        check_limits(evaluation.workgroup_size(), capabilities, size_span, source)?;
+    }
     check_acceptance(
         &module,
         &checker,
@@ -515,20 +557,21 @@ fn validate_with_bindings<C: Capabilities + ?Sized>(
     )
     .map_err(|e| located(e, source))?;
     let (functions, variables) = (reached.functions.clone(), reached.variables.clone());
-    Ok(ValidatedCompute {
-        entry_point: entry.name().to_string(),
-        workgroup_size: evaluation.workgroup_size(),
-        storage_buffer_bindings,
-        storage_buffers,
-        immediate_size,
-        program: ComputeProgram {
-            entry: entry.declaration(),
-            functions,
-            variables,
-            evaluation,
-            module,
+    let program = EntryProgram {
+        entry: declaration,
+        functions,
+        variables,
+        evaluation,
+        module,
+    };
+    Ok((
+        selected,
+        CheckedEntry {
+            storage_buffers,
+            immediate_size,
+            program,
         },
-    })
+    ))
 }
 
 /// 宣言ごとの段の和。

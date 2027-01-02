@@ -845,6 +845,10 @@ name = "wgsl_stage_interface"
 required-features = ["wgsl"]
 
 [[test]]
+name = "wgsl_validated_render_stage"
+required-features = ["wgsl"]
+
+[[test]]
 name = "complex_ops_stub"
 required-features = ["test-support"]
 
