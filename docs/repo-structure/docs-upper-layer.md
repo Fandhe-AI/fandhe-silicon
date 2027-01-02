@@ -15,4 +15,5 @@
 ├── docs/upper-capability.md  # 上の層の能力・上限・情報の問合せの所在・関数ごとの動き・試験・名前での分岐の走査・確かめ方（TASK-2390）
 ├── docs/upper-buffer.md  # 上の層のバッファの操作の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2391）
 ├── docs/upper-recording-ports.md  # 上の層の追加の記録の口の名前と試験の名前（TASK-2394）
+├── docs/upper-util.md  # 上の層の util（値の切り上げと格納形式の型）の所在・動き・確かめ方（TASK-2401）
 ```
