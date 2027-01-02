@@ -76,6 +76,8 @@
 //! 領域に置いた一時資源は pool へ回さず、全バイトを 0 にしてから領域の空きへ戻す。
 //! pool に入ったバッファは、`release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
 //! 一時資源の空の領域は 1 つだけ残し、これも `release_cached_memory` で手放す。
+//! ヒントが `MemoryUsage` の device は、`let_go` で `ReleaseTo::Pool` を `Native` と読み替え（pool へ回さない）、
+//! `finish_transient` で空の領域を全部手放す。どちらも、使った投入が終わった後の手放しで通る。
 //! 保留の一覧のバッファは、device の Drop ではゼロ化せずに落とす。
 //!
 //! `MemoryOps::pending_release_count` は、解放の保留の一覧にあるバッファの数を `Some` で返す。1 つの投入が参照する
@@ -118,6 +120,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::object_label::{check_label, label_for_native};
 use crate::transient_region::{TransientRange, TransientRegions};
+use device_request::ReleasedMemory;
 use fandhe_silicon_core::capability::Capabilities;
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::capability::LimitsTable;
@@ -4271,6 +4274,22 @@ fn take_cached<G, H>(
         buffers,
         heaps,
     }
+}
+
+/// 0 で埋め終えた一時資源の場所を空きへ戻し、手放す領域を番号と一緒に返す（呼び出し側が錠の外で手放す）。
+///
+/// `Keep` は余った空の領域だけ、`Return` は空の領域を全部返す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn finish_region<H>(
+    regions: &mut TransientRegions<H>,
+    range: TransientRange,
+    released: ReleasedMemory,
+) -> Vec<(u64, H)> {
+    let mut gone: Vec<(u64, H)> = regions.finish(range).into_iter().collect();
+    if released == ReleasedMemory::Return {
+        gone.extend(std::iter::from_fn(|| regions.take_empty()));
+    }
+    gone
 }
 
 /// バッファ 1 本を使っている投入の通し番号の組。使ったことが無ければ空。
@@ -24540,7 +24559,7 @@ enum BufferOrigin {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseTo {
-    /// 0 埋めして再利用の一覧へ回す（`free`。`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）。一時資源と明示のヒープに置いたバッファは、0 埋めして場所を空きへ戻す。
+    /// 0 埋めして再利用の一覧へ回す（`free`。`GpuOnly` のバッファと `MemoryUsage` の device を除き、そちらはネイティブの資源を手放す）。一時資源と明示のヒープに置いたバッファは、0 埋めして場所を空きへ戻す。
     Pool,
     /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。一時資源と明示のヒープに置いたバッファは、`Pool` と同じく場所を空きへ戻す。
     Native,
@@ -24578,6 +24597,17 @@ fn retire_disposition(
         (BufferOrigin::Transient(_) | BufferOrigin::Placed(_), _) => {
             RetireDisposition::ZeroAndReturnPlace
         }
+    }
+}
+
+/// 手放し方を device の動きに合わせる。`Return` の device は `Pool` を `Native` として扱う。
+///
+/// 呼ぶのは、使った投入の完了を確かめた後だけ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn release_to_for(released: ReleasedMemory, to: ReleaseTo) -> ReleaseTo {
+    match (released, to) {
+        (ReleasedMemory::Return, ReleaseTo::Pool) => ReleaseTo::Native,
+        _ => to,
     }
 }
 
@@ -25004,6 +25034,7 @@ mod imp {
     use super::IdMap;
     use super::PendingReads;
     use super::ReadOutcome;
+    use super::ReleasedMemory;
     use super::accept_compute_request;
     use super::check_requirements;
     use super::compile_diagnostics_parts::{
@@ -25365,7 +25396,8 @@ mod imp {
         )
     }
 
-    /// `request_with` の本体。`use_table` が真で、閾値の指定も実験機能の承諾も無いときだけ、`Shared` で共有の表を読み書きする。
+    /// `request_with` の本体。`use_table` が真で、閾値の指定も実験機能の承諾も無く、ヒントが `Performance` のときだけ、
+    /// `Shared` で共有の表を読み書きする。
     fn request_inner(
         req: DeviceRequest,
         faults: Faults,
@@ -25470,7 +25502,7 @@ mod imp {
         };
 
         descriptor.check_values()?;
-        super::device_request::check_memory_hints(descriptor.memory_hints)?;
+        let released_memory = super::device_request::check_memory_hints(descriptor.memory_hints)?;
 
         let shared = matches!(req.ownership, DeviceOwnership::Shared);
         let log_buffer = log_buffer_of(&logs, shared)?;
@@ -25479,6 +25511,8 @@ mod imp {
         let use_table = use_table && thresholds == MemoryBudgetThresholds::default();
         // 承諾は device ごとなので、承諾のある要求も表を読み書きしない。
         let use_table = use_table && !descriptor.experimental_features.is_enabled();
+        // 解放の動きも device ごとなので、返す指定の要求も表を読み書きしない。
+        let use_table = use_table && released_memory == ReleasedMemory::Keep;
         if shared && use_table {
             // 借用は弱い参照の複製だけの間で、upgrade と破棄は借用の外で行う。
             let weak = slot.and_then(|i| SHARED_DEVICES.with(|t| t.borrow()[i].clone()));
@@ -25555,6 +25589,7 @@ mod imp {
         created.ownership = req.ownership;
         created.thresholds = thresholds;
         created.experimental = descriptor.experimental_features;
+        created.released_memory = released_memory;
         created.workgroup_size = Some(workgroup_size);
         created.shader_log = shader_log;
         if let Some(ceiling) = faults.apple_family_no_above {
@@ -26054,11 +26089,13 @@ mod imp {
 
         /// 要求と記述子から device を作る（TASK-1423 のポインタ）。
         ///
-        /// 順は、要求の組、記述子の値（`InvalidArgument`）、ヒント（`Performance` 以外は `Unsupported`）、
+        /// 順は、要求の組、記述子の値（`InvalidArgument`）、ヒント（`Manual` は `Unsupported`）、
         /// device の作成、機能・上限・ページ可能の申告（`CapabilityInsufficient`・`LimitInsufficient`）、
         /// 記録の開始（`DeviceUnavailable`）。申告か記録で断るときは、device を返さず手放す。
         /// 承諾の無い device は、`create_pipeline_with_requirements` と描画の要求つきの作成で、実験機能の宣言を `InvalidArgument` で断る。
-        /// 承諾がある `Shared` の要求は新しい device を作り、ほかの `Shared` の要求とバッファも `errors()` も共有しない。
+        /// ヒントが `MemoryUsage` の device は、`free` したバッファを再利用の一覧へ回さず、空になった一時資源の領域も持ち続けない。
+        /// 手放すのは、そのバッファを使った投入が終わった後。
+        /// 承諾か `MemoryUsage` がある `Shared` の要求は新しい device を作り、ほかの `Shared` の要求とバッファも `errors()` も共有しない。
         fn request_with_descriptor(
             req: DeviceRequest,
             descriptor: &DeviceDescriptor,
@@ -26129,7 +26166,10 @@ mod imp {
             let e = refused(&descriptor);
             assert!(matches!(e, ContractError::InvalidArgument(_)), "{e:?}");
             let mut descriptor = DeviceDescriptor::default();
-            descriptor.memory_hints = MemoryHints::MemoryUsage;
+            descriptor.memory_hints = MemoryHints::Manual {
+                min_block_bytes: 1,
+                max_block_bytes: 2,
+            };
             assert!(matches!(
                 refused(&descriptor),
                 ContractError::Unsupported {
@@ -26152,7 +26192,9 @@ mod imp {
             trace.trace = Trace::Directory(PathBuf::from("unused"));
             let mut pageable = DeviceDescriptor::default();
             pageable.pageable_device_memory = true;
-            for descriptor in [claim, consent, trace, pageable] {
+            let mut memory_usage = DeviceDescriptor::default();
+            memory_usage.memory_hints = MemoryHints::MemoryUsage;
+            for descriptor in [claim, consent, trace, pageable, memory_usage] {
                 let e = refused(&descriptor);
                 assert!(injected(&e), "{descriptor:?}: {e:?}");
             }
@@ -27600,7 +27642,7 @@ mod imp {
         /// 解放されたバッファの再利用の一覧。入っているのは全バイトが 0 のバッファだけ。
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
         /// 表から外したが、使った投入が終わっていないバッファの一覧。手放し方（`ReleaseTo`）と組で持ち、ゼロ化も再利用の一覧への回しもまだしていない。
-        /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`Native` ならゼロ化せずネイティブの資源を手放す。
+        /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファと `MemoryUsage` の device を除き、そちらはネイティブの資源を手放す）、`Native` ならゼロ化せずネイティブの資源を手放す。
         /// 一時資源と明示のヒープに置いたバッファは、どちらでもゼロ化して場所を空きへ戻す。device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<(BufferEntry, ReleaseTo)>,
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
@@ -27787,6 +27829,8 @@ mod imp {
         thresholds: MemoryBudgetThresholds,
         /// 作るときに指定された実験機能の承諾。既定は承諾なし。
         experimental: ExperimentalFeatures,
+        /// 作るときのヒントから決まる、使い終えたメモリを再利用に残すか。既定は残す。
+        released_memory: ReleasedMemory,
         /// 試験専用。閾値の照らしに使う予算を差し替える。製品のビルドには存在しない。
         #[cfg(test)]
         budget_override: Option<u64>,
@@ -30442,6 +30486,7 @@ mod imp {
                 ownership: DeviceOwnership::ProductIndependent,
                 thresholds: MemoryBudgetThresholds::default(),
                 experimental: ExperimentalFeatures::disabled(),
+                released_memory: ReleasedMemory::Keep,
                 #[cfg(test)]
                 budget_override: None,
                 adapter_name,
@@ -30928,7 +30973,10 @@ mod imp {
         }
 
         /// 表から外したバッファを、出どころと手放し方のとおりに手放す。どの錠も持たない所から呼ぶ。
+        ///
+        /// 呼ぶのは、使った投入の完了とビューの返却を確かめた後だけ。手放し方は `release_to_for` で device の動きに合わせる。
         fn let_go(&self, entry: BufferEntry, to: ReleaseTo) {
+            let to = super::release_to_for(self.released_memory, to);
             match super::retire_disposition(&entry.origin, entry.class, to) {
                 super::RetireDisposition::DropReference => drop(entry),
                 super::RetireDisposition::ZeroAndPool => self.retire_entry(entry),
@@ -30995,7 +31043,7 @@ mod imp {
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
         /// ビューを貸しているバッファは、使った投入が終わっていても残し、ビューが戻った後の回収で外す。
-        /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
+        /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファと `MemoryUsage` の device を除き、そちらはネイティブの資源を手放す）、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
         /// feature `hot-reload` のビルドでは、最後に `release_artifacts` を呼ぶ。
         ///
@@ -37197,8 +37245,9 @@ mod imp {
         /// この device のハンドルなら、表から外す。使った投入が全部終わっていれば（使った投入が無い場合を含む）、
         /// 全バイトを 0 にしてから再利用の一覧へ回す。終わっていなければ、解放の保留の一覧に置き、ゼロ化も一覧への回しもしない。
         /// `GpuOnly` のバッファは、ゼロ化せず一覧へも回さず、ネイティブの資源を手放す。
+        /// ヒントが `MemoryUsage` の device は、`allocate` の系で確保したほかのバッファもゼロ化せず一覧へも回さず、投入が終わった後に手放す。
         ///
-        /// 保留のバッファは、投入が終わった後の回収で、同じ流れ（ゼロ化してから一覧へ回す）に乗る。
+        /// 保留のバッファは、投入が終わった後の回収で、上と同じ行き先になる（一覧へ回す物は、ゼロ化してから回す）。
         /// 一覧が上限（件数・大きさの合計）に達していれば、ゼロ化せずに解放する。ゼロ化に失敗したバッファも
         /// 一覧に入れず解放する（以前の内容を次の `allocate` の利用者に見せない側に倒す）。
         /// 一覧に入ったバッファは `release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
@@ -59397,6 +59446,169 @@ pub use imp::{buffer_from_native, native_device_objects};
 
 #[cfg(all(target_os = "macos", feature = "fault-injection"))]
 pub use imp::{MetalCommandQueueNoneProvider, MetalDefaultDeviceNoneProvider, request_call_count};
+
+#[cfg(test)]
+mod released_memory_tests {
+    use super::{
+        BufferClass, BufferOrigin, InFlightUses, PendingReleases, ReleaseTo, ReleasedMemory,
+        RetireDisposition, finish_region, heap_places, release_to_for, retire_disposition,
+    };
+    use crate::transient_region::{TransientRange, TransientRegions};
+    use fandhe_silicon_core::memory::{BufferUsage, MemoryPlacement};
+
+    const MEMORY: [ReleasedMemory; 2] = [ReleasedMemory::Keep, ReleasedMemory::Return];
+
+    fn disposition(
+        released: ReleasedMemory,
+        origin: &BufferOrigin,
+        class: BufferClass,
+        to: ReleaseTo,
+    ) -> RetireDisposition {
+        retire_disposition(origin, class, release_to_for(released, to))
+    }
+
+    /// 出どころ・置き場・write-combined・手放し方・device の動きの全部の組の行き先。
+    #[test]
+    fn every_combination_has_the_expected_disposition() {
+        use {BufferOrigin as O, ReleaseTo as To, RetireDisposition as D};
+        let mut regions = TransientRegions::new(64);
+        regions.add(1, ()).expect("add");
+        let (range, ()) = regions.place(64, 1).expect("valid").expect("free");
+        let mut heaps = heap_places::HeapList::new();
+        heaps.add(1, (), 64, 1, BufferUsage::STORAGE).expect("add");
+        let (place, ()) = heaps.take_at(1, 1, 0, 64, 1).expect("free");
+        let origins = [
+            O::Allocated,
+            O::Imported,
+            O::Transient(range),
+            O::Placed(place),
+        ];
+        for origin in &origins {
+            for placement in [
+                None,
+                Some(MemoryPlacement::CpuVisible),
+                Some(MemoryPlacement::GpuOnly),
+                Some(MemoryPlacement::Unified),
+            ] {
+                for write_combined in [false, true] {
+                    let class = BufferClass {
+                        placement,
+                        write_combined,
+                    };
+                    let gpu_only = placement == Some(MemoryPlacement::GpuOnly);
+                    for to in [To::Pool, To::Native] {
+                        for released in MEMORY {
+                            let pooled =
+                                to == To::Pool && released == ReleasedMemory::Keep && !gpu_only;
+                            let expected = match origin {
+                                O::Imported => D::DropReference,
+                                O::Transient(_) | O::Placed(_) => D::ZeroAndReturnPlace,
+                                O::Allocated if pooled => D::ZeroAndPool,
+                                O::Allocated => D::DropNative,
+                            };
+                            let actual = disposition(released, origin, class, to);
+                            assert_eq!(
+                                actual, expected,
+                                "{origin:?} {class:?} {to:?} {released:?}"
+                            );
+                            match released {
+                                ReleasedMemory::Keep => {
+                                    assert_eq!(actual, retire_disposition(origin, class, to));
+                                }
+                                ReleasedMemory::Return => assert_ne!(actual, D::ZeroAndPool),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 返す指定でも、使った投入が終わるまで保留から出ない。
+    #[test]
+    fn a_release_waits_for_its_submission_before_it_is_rerouted() {
+        for (released, expected) in [
+            (ReleasedMemory::Keep, RetireDisposition::ZeroAndPool),
+            (ReleasedMemory::Return, RetireDisposition::DropNative),
+        ] {
+            let mut uses = InFlightUses::default();
+            uses.add(1, |_| false);
+            let mut pending = PendingReleases::new();
+            pending.push(uses, ReleaseTo::Pool);
+            assert!(pending.take_finished(|_| false).is_empty());
+            assert_eq!(pending.len(), 1);
+            let routed: Vec<RetireDisposition> = pending
+                .take_finished(|_| true)
+                .into_iter()
+                .map(|to| {
+                    disposition(
+                        released,
+                        &BufferOrigin::Allocated,
+                        BufferClass::default(),
+                        to,
+                    )
+                })
+                .collect();
+            assert_eq!(routed, [expected], "{released:?}");
+        }
+    }
+
+    fn zeroing(regions: &mut TransientRegions<u64>) -> TransientRange {
+        let (range, _) = regions.place(64, 1).expect("valid").expect("free");
+        let released = regions.release(range);
+        regions.begin_zeroing(released)
+    }
+
+    /// 全長ぶんの場所が 1 つずつ入る領域を `count` 個。
+    fn regions(count: u64) -> TransientRegions<u64> {
+        let mut regions = TransientRegions::new(64);
+        for number in 0..count {
+            regions.add(number, number * 100).expect("add");
+        }
+        regions
+    }
+
+    #[test]
+    fn only_a_returning_device_gives_back_every_empty_region() {
+        let mut kept = regions(1);
+        let range = zeroing(&mut kept);
+        assert!(finish_region(&mut kept, range, ReleasedMemory::Keep).is_empty());
+        assert_eq!((kept.len(), kept.empty_bytes()), (1, 64));
+
+        let mut returned = regions(1);
+        let range = zeroing(&mut returned);
+        let gone = finish_region(&mut returned, range, ReleasedMemory::Return);
+        assert_eq!(gone, [(0, 0)]);
+        assert_eq!((returned.len(), returned.empty_bytes()), (0, 0));
+
+        // すでに空の領域があるとき、`Keep` は余りの 1 つだけ、`Return` は全部を返す。
+        for (released, left) in [(ReleasedMemory::Keep, 1), (ReleasedMemory::Return, 0)] {
+            let mut two = regions(2);
+            let range = zeroing(&mut two);
+            let gone = finish_region(&mut two, range, released);
+            assert_eq!(gone.len(), 2 - left, "{released:?}");
+            assert_eq!(two.len(), left, "{released:?}");
+        }
+    }
+
+    /// 生きている場所・解放待ちの場所・空きに戻さず落とした場所のある領域は返さない。
+    #[test]
+    fn a_region_with_a_held_place_is_not_given_back() {
+        for released in MEMORY {
+            let mut regions = regions(4);
+            let (_live, _) = regions.place(64, 1).expect("valid").expect("free");
+            let (waiting, _) = regions.place(64, 1).expect("valid").expect("free");
+            let _waiting = regions.release(waiting);
+            // 場所を受け取ってすぐ捨て、空きに戻らない場所を残す。
+            let _ = zeroing(&mut regions);
+            let range = zeroing(&mut regions);
+            let gone = finish_region(&mut regions, range, released);
+            let returned = usize::from(released == ReleasedMemory::Return);
+            assert_eq!(gone.len(), returned, "{released:?}");
+            assert_eq!(regions.len(), 4 - returned, "{released:?}");
+        }
+    }
+}
 
 #[cfg(test)]
 mod pending_release_tests {

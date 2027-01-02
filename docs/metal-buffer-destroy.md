@@ -13,8 +13,8 @@ spec の本文は転記しない。
 | ---- | ---- | -------- |
 | 口 | `crates/core/src/memory/ops.rs` の `MemoryOps::destroy(&self, buffer: BufferHandle)`。値で受け、戻り値は無く、既定の本体も無い。`compile_fail` の例を rustdoc に持つ | `git grep -n "fn destroy(&self, buffer" -- crates/core/src/memory/ops.rs` |
 | 行き先 | 列挙 `ReleaseTo`（`Pool`・`Native`）。私有の `release_buffer(buffer, to)` を `free`（`Pool`）と `destroy`（`Native`）が呼ぶ | `git grep -n "enum ReleaseTo\|fn release_buffer" -- crates/contract/src/backend_metal.rs` |
-| `free` との違い | `free` は 0 埋めして再利用の一覧へ回す（`GpuOnly` のバッファを除く。こちらは `free` でもネイティブの資源を手放す。[memory-placement](memory-placement.md)）。`destroy` は 0 埋めも再利用の一覧への回しもせず、ネイティブの資源を手放す。一時資源は、どちらでも 0 で埋めて領域の空きへ戻す（[transient-buffer](transient-buffer.md)） | `git grep -n "fn destroy(&self, buffer" -- crates/contract/src/backend_metal.rs` |
-| 使用中のとき | 手放しを遅らせる列 `pending` に `(BufferEntry, ReleaseTo)` を積む。`release_finished` が、終わった投入の項目を `let_go` で手放す。`Pool` は再利用の一覧へ（`GpuOnly` のバッファは `drop`）、`Native` は `drop` | `git grep -n "fn release_finished" -- crates/contract/src/backend_metal.rs` |
+| `free` との違い | `free` は 0 埋めして再利用の一覧へ回す（`GpuOnly` のバッファを除く。こちらは `free` でもネイティブの資源を手放す。[memory-placement](memory-placement.md)。ヒントが `MemoryUsage` の device は、`allocate` の系で確保したバッファの `free` でも、一覧へ回さずネイティブの資源を手放す。[metal-device-descriptor](metal-device-descriptor.md)）。`destroy` は 0 埋めも再利用の一覧への回しもせず、ネイティブの資源を手放す。一時資源は、どちらでも 0 で埋めて領域の空きへ戻す（[transient-buffer](transient-buffer.md)） | `git grep -n "fn destroy(&self, buffer" -- crates/contract/src/backend_metal.rs` |
+| 使用中のとき | 手放しを遅らせる列 `pending` に `(BufferEntry, ReleaseTo)` を積む。`release_finished` が、終わった投入の項目を `let_go` で手放す。`Pool` は再利用の一覧へ（`allocate` の系で確保したバッファのうち、`GpuOnly` の物と、ヒントが `MemoryUsage` の device の物は `drop`）、`Native` は `drop` | `git grep -n "fn release_finished" -- crates/contract/src/backend_metal.rs` |
 | 件数 | `pending_release_count` は `free` と `destroy` が遅らせた分の合計 | `git grep -n "fn pending_release_count" -- crates/contract/src/backend_metal.rs` |
 
 ## 試験（device に触らない）

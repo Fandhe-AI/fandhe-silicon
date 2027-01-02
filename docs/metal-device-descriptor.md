@@ -35,12 +35,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 3 | `profile` を見る（`Graphics` は contract の feature `graphics` が要る。`CpuOnly` と未知の値は拒む） | `InvalidCombination` |
 | 4 | 所有形態を見る（`Imported` は中身の型を照らす） | `InvalidCombination` |
 | 5 | 記述子の値を照らす（`check_values`） | `InvalidArgument` |
-| 6 | ヒントを照らす（`check_memory_hints`。扱うのは `Performance` だけ） | `Unsupported { op: "request(memory hints)" }` |
+| 6 | ヒントを照らして device の動き（`ReleasedMemory`）に写す（`check_memory_hints`。扱うのは `Performance` と `MemoryUsage`） | `Unsupported { op: "request(memory hints)" }` |
 | 7 | ログの指定を照らす（`log_buffer_of`。`request_described` は既定の指定を渡す） | 同関数が返す値 |
 | 8 | `Shared` なら共有の表を見る。共有できる device があれば、それを返す | なし |
 | 9 | device を得る（`Imported` は渡された device、ほかは `MTLCreateSystemDefaultDevice`） | `DeviceUnavailable` |
 | 10 | 閾値の値が読めるかを照らし（`check_thresholds_readable`）、ログを受ける指定があれば用意し、コマンドキューを作る | 各関数が返す値。キューが得られなければ `DeviceUnavailable` |
-| 11 | 識別子と世代を払い出し、上限の表を作り、`MetalDevice::new` で device を作って閾値と承諾を持たせる | 通し番号が尽きたら `DeviceUnavailable`。`maxThreadsPerThreadgroup` の値の変換（`workgroup_size_of`）の失敗は同関数が返す値 |
+| 11 | 識別子と世代を払い出し、上限の表を作り、`MetalDevice::new` で device を作って閾値・承諾・ヒントから決まる動きを持たせる | 通し番号が尽きたら `DeviceUnavailable`。`maxThreadsPerThreadgroup` の値の変換（`workgroup_size_of`）の失敗は同関数が返す値 |
 | 12 | `Shared` なら共有の表に弱い参照を置く | なし |
 
 `finish_request` は、新しい device と共有の表から受け取った device の両方に、次の順で当たる。失敗したら device を手放してから返す（共有の device は参照を 1 つ手放すだけ）。
@@ -56,23 +56,26 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 表は thread local の `SHARED_DEVICES` で、`profile`（`ComputeOnly`・`Graphics`）ごとに弱い参照を 1 つ持つ（番号は `shared_slot`）
 - `upgrade_unless_lost` は、持ち主が全部落ちた参照とロスト済みの device を返さない。その場合は新しく作る
 - 共有した device は `SharedMetalDevice` で包んで返し、その外側を `__backend_scoped_with_trace` が包む
-- `use_table` は、閾値が既定でないか、記述子に実験機能の承諾があると偽になる。偽の要求は共有の表を読み書きせず、新しい device を作る
+- `use_table` は、閾値が既定でないか、記述子に実験機能の承諾があるか、ヒントが `MemoryUsage` だと偽になる。偽の要求は共有の表を読み書きせず、新しい device を作る
 - 機能・上限・ページ可能の申告と `trace` は `use_table` に関わらず、`finish_request` が要求ごとに受けた記述子で当たる
 
 ## 再利用の一覧
 
-`MetalDevice` は、解放したバッファを再利用の一覧（`SizePool`）に置く。作成の要求の側に、この動きを切り替える指定は無い（`Performance` 以外のヒントは作成を断る）。
+`MetalDevice` は、解放したバッファを再利用の一覧（`SizePool`）に置くかを、記述子の `memory_hints` で決める。
+`Performance`（既定）の device は一覧に置き、`MemoryUsage` の device は置かない。`Manual` は作成を断る。
 
 | 段 | 関数 | 動き |
 | -- | ---- | ---- |
 | 解放 | `free`・`destroy` → `release_buffer` | `free` は `ReleaseTo::Pool`、`destroy` は `ReleaseTo::Native`。使った投入が終わっていないか、ビューを貸している間は保留の一覧に置く |
 | 回収 | `release_finished` → `finish_release` | 保留のうち、使った投入が終わってビューも戻った物を外し、常駐の集合から外してから `let_go` に渡す |
-| 行き先 | `let_go` → `retire_disposition` | 出どころ・置き場の種類・`ReleaseTo` で、参照を手放す・0 で埋めて一覧へ・ネイティブの資源を手放す・0 で埋めて場所を戻す、のどれかに決まる |
+| 行き先 | `let_go` → `release_to_for` → `retire_disposition` | `MemoryUsage` の device は `ReleaseTo::Pool` を `ReleaseTo::Native` に読み替える。出どころ・置き場の種類・`ReleaseTo` で、参照を手放す・0 で埋めて一覧へ・ネイティブの資源を手放す・0 で埋めて場所を戻す、のどれかに決まる |
 | 一覧へ | `retire_entry` → `retire` | 一覧が受け入れる大きさだけ 0 で埋めて入れる。入らない物は手放す |
 | 取り出し | `issue_buffer` | 大きさと種類が同じ物が一覧にあれば使い、無ければ Metal のバッファを新しく作る |
+| 一時資源の領域 | `finish_transient` → `finish_region` | 0 で埋めた場所を空きへ戻す。`Performance` の device は空の領域を 1 つ残し、`MemoryUsage` の device は空の領域を全部手放す |
 | 手放し | `release_cached_memory` → `take_cached` | 一覧のバッファと、一時資源の空の領域を手放し、その長さの合計を返す |
 
-- `retire_disposition` が 0 で埋めて一覧へ回すのは、`allocate` の系で作った `GpuOnly` でないバッファを `ReleaseTo::Pool` で手放すときだけ
+- `retire_disposition` が 0 で埋めて一覧へ回すのは、`allocate` の系で作った `GpuOnly` でないバッファを `ReleaseTo::Pool` で手放すときだけ（`MemoryUsage` の device ではこの組にならない）
+- `MemoryUsage` の device でも、投入の完了かビューの返却を待って保留の一覧に置く動きは同じ。手放すのはその後の回収
 - 一覧の上限は、件数 16（`POOL_MAX_ENTRIES`）と大きさの合計 64 MiB（`POOL_MAX_BYTES`）
 
 ## 要求の照らし
@@ -103,13 +106,14 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 要求の組の拒否と照らす順 | `request_rejects_other_backends_as_invalid_combination`・`request_rejects_cpu_only_as_invalid_combination`・`request_rejects_graphics_without_the_graphics_feature`・`request_rejects_imported_with_a_mismatched_payload_as_invalid_combination`・`request_checks_backend_and_profile_before_the_imported_payload`・`request_checks_profile_before_ownership` | `crates/contract/tests/backend_metal_request.rs`（macOS） | 要らない |
 | ほかの背後実装の provider を呼ばない | `metal_request_failures_call_no_other_backend_provider` | `crates/contract/tests/backend_metal_request_no_other_provider.rs`（macOS） | 要らない |
 | 戻りが 1 か所で包まれる | `each_provider_wraps_the_device_it_returns` | `crates/contract/tests/scoped_provider_wiring.rs` | 要らない |
-| 値の誤り・扱わないヒントの拒否と、背後実装の違いが先に当たること | `a_descriptor_with_a_wrong_value_is_an_invalid_argument`・`hints_other_than_performance_are_unsupported`・`the_backend_mismatch_comes_before_the_descriptor_values` | `crates/contract/tests/backend_metal_request.rs`（macOS） | 要らない |
+| 値の誤り・扱わないヒントの拒否と、背後実装の違いが先に当たること | `a_descriptor_with_a_wrong_value_is_an_invalid_argument`・`manual_hints_are_unsupported`・`the_backend_mismatch_comes_before_the_descriptor_values` | `crates/contract/tests/backend_metal_request.rs`（macOS） | 要らない |
 | 値とヒントは device の取得の前、ほかの指定は取得まで進むこと | `values_and_hints_are_refused_before_the_device_is_taken`・`other_settings_reach_the_device` | `backend_metal.rs` の `described_request_tests`（macOS） | 要らない |
-| 申告の照らし・記録の開始・拒否で device が手放されること | `only_the_performance_hint_is_served`・`no_claim_wraps_without_a_recording`・`a_met_claim_changes_neither_the_query_nor_the_limits`・`claims_are_checked_before_the_recording_and_refusals_drop_the_device`・`a_recording_is_made_only_for_an_accepted_device_that_asks_for_it` | `backend_metal/device_request.rs`（試験用の device。feature `test-support`） | 要らない |
-| 照らす順（ソースの字句） | `values_and_hints_are_checked_before_the_shared_table_and_metal`・`claims_are_checked_after_the_device_and_before_the_recording`・`consent_is_checked_before_the_capabilities_and_the_compile` | `crates/contract/tests/backend_metal_descriptor_source.rs` | 要らない |
+| 申告の照らし・記録の開始・拒否で device が手放されること | `performance_keeps_memory_usage_returns_and_manual_is_refused`・`no_claim_wraps_without_a_recording`・`a_met_claim_changes_neither_the_query_nor_the_limits`・`claims_are_checked_before_the_recording_and_refusals_drop_the_device`・`a_recording_is_made_only_for_an_accepted_device_that_asks_for_it` | `backend_metal/device_request.rs`（試験用の device。feature `test-support`） | 要らない |
+| 照らす順（ソースの字句） | `values_and_hints_are_checked_before_the_shared_table_and_metal`・`the_memory_hint_reaches_the_device_and_keeps_returning_devices_off_the_shared_table`・`releases_are_rerouted_only_after_the_submissions_finish`・`claims_are_checked_after_the_device_and_before_the_recording`・`consent_is_checked_before_the_capabilities_and_the_compile` | `crates/contract/tests/backend_metal_descriptor_source.rs` | 要らない |
 | 共有の表の場所と、取り出しの条件 | `slots_differ_for_compute_and_graphics_only`・`empty_or_dropped_slots_give_none`・`live_slot_gives_the_same_value_unless_lost` | `backend_metal.rs` の `shared_table_tests` | 要らない |
 | `Shared` の共有と作り直し | `two_shared_requests_share_one_device_and_its_buffers`・`a_loss_on_one_shared_device_reaches_the_other_and_the_next_request_is_new`・`a_shared_request_on_another_thread_gets_a_different_device` | `crates/contract/tests/backend_metal_shared.rs`（macOS） | 要る |
 | 解放の行き先 | `retire_disposition_follows_the_origin_and_the_request`・`retire_disposition_keeps_gpu_only_buffers_out_of_the_pool` | `backend_metal.rs` | 要らない |
+| `MemoryUsage` の行き先と、空の領域の手放し | `every_combination_has_the_expected_disposition`・`a_release_waits_for_its_submission_before_it_is_rerouted`・`only_a_returning_device_gives_back_every_empty_region`・`a_region_with_a_held_place_is_not_given_back` | `backend_metal.rs` の `released_memory_tests` | 要らない |
 | 一覧の上限と、ゼロ化してから入れる順 | `pool_rejects_past_the_entry_limit_and_keeps_its_contents`・`pool_rejects_past_the_byte_limit_and_overflow`・`retire_zeroes_then_puts_when_the_pool_accepts`・`retire_does_not_zero_a_size_the_pool_will_not_accept`・`cached_memory_is_the_pool_and_the_empty_regions` | `backend_metal.rs` | 要らない |
 | 再利用と保留 | `reused_buffers_never_expose_previous_contents_over_1000_rounds`・`the_pool_is_bounded_and_matches_only_the_same_length`・`the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool`・`destroying_an_unused_buffer_skips_the_reuse_pool` | `backend_metal.rs` | 要る |
 | 一覧の手放し | `releasing_the_cache_returns_only_pooled_buffers` | `crates/contract/src/backend_metal/imp/resource_report_device_tests.rs` | 要る |
@@ -119,6 +123,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 記録の開始（core） | `off_begins_nothing`・`a_missing_directory_a_file_and_an_empty_path_are_refused_without_a_path` | `crates/core/tests/device_trace_file.rs` | 要らない |
 
 - `device_descriptor_values.rs` などの core の試験は core の型と関数を確かめる物で、Metal の口は通らない
+- `MemoryUsage` の device の保持の動きを、Metal の device で確かめる試験は無い（部品の試験とソースの字句の試験による）
 - Metal の device を作り終えた後の申告・記録・承諾の動きを、Metal の device で確かめる試験は無い（試験用の device とソースの字句の試験による）
 
 ## 確かめ方

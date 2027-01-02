@@ -340,3 +340,9 @@ test backend_metal::imp::teardown_device_tests::lost_notify::destroy_with_a_gate
 | 「門で止めた投入と完了の callback を残した明示の破棄（TASK-281）」の試験の名前 | `destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once` → `destroy_with_a_gated_submission_cancels_the_completion_and_notifies_once` |
 | 同じ行の callback が受けた列 | `[CompletionState::Lost]` → `[CompletionState::Cancelled]`。ほかの照らす値は同じ |
 | 同じ節の対応の表の `destroying_right_after_on_complete_calls_it_once` | callback は `Lost` で 1 回 → `Cancelled` で 1 回 |
+
+## 今の値の補い（TASK-1423 の追加）
+
+記録時点の表と既存の節は書き換えない。
+
+- 「ロストの後の解放の保留の回収（TASK-322）」の節の回収の行き先は、ヒントが `MemoryUsage` の device では、`allocate` の系で確保したバッファをゼロ化も再利用の一覧へ回すこともせず手放す（[metal-device-descriptor](metal-device-descriptor.md)）

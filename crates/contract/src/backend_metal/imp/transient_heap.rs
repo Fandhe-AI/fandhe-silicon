@@ -6,6 +6,7 @@
 
 use objc2_metal::{MTLHazardTrackingMode, MTLHeap, MTLHeapDescriptor, MTLHeapType};
 
+use crate::backend_metal::finish_region;
 use crate::backend_metal::heap_places::retire_place;
 use crate::transient_region::needs_own_allocation;
 
@@ -200,10 +201,14 @@ impl MetalDevice {
         }
     }
 
-    /// 場所を空きへ戻し、余った領域があれば錠の外で手放す。
+    /// 場所を空きへ戻し、手放す領域（`finish_region`）があれば錠の外で手放す。
     fn finish_transient(&self, range: TransientRange) {
-        let surplus = self.lock_buffers().regions.finish(range);
-        if let Some((number, heap)) = surplus {
+        let gone = finish_region(
+            &mut self.lock_buffers().regions,
+            range,
+            self.released_memory,
+        );
+        for (number, heap) in gone {
             drop(heap);
             self.lock_buffers()
                 .blocks
