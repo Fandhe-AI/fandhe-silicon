@@ -29,7 +29,9 @@ use fandhe_silicon_core::compute_extension::{
     MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
 };
 use fandhe_silicon_core::cuda_tile::TileEntry;
-use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId};
+use fandhe_silicon_core::device::{
+    Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId, TraceStatus,
+};
 use fandhe_silicon_core::device_fingerprint::DeviceFingerprint;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::error_scope::ErrorRouter;
@@ -97,6 +99,9 @@ pub const LIMITS: LimitsTable = LimitsTable {
     max_dispatch_dims: [64, 64, 64],
     max_texture_size: 2048,
 };
+
+/// `Counted::trace_status` が返す値（既定の `NotRecording` と違う値）。
+pub const TRACE_STATUS: TraceStatus = TraceStatus::Stopped(std::io::ErrorKind::WriteZero);
 
 /// `Counted::check_bindings` が返す組の、束縛ごとの容量。
 pub const CHECKED_CAPACITY: u64 = 1234;
@@ -2632,6 +2637,11 @@ impl Device for Counted {
     fn artifact_hooks(&self) -> Option<&dyn fandhe_silicon_core::artifact::ArtifactHooks> {
         self.get("artifact_hooks");
         self.hooks.then_some(self)
+    }
+
+    fn trace_status(&self) -> TraceStatus {
+        self.get("trace_status");
+        TRACE_STATUS
     }
 
     fn destroy(self: Box<Self>) {

@@ -17,7 +17,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## device の作成
 
-`DeviceProvider` が持つ作成の口は `request(DeviceRequest)` の 1 つ。`MetalDeviceProvider::request` は次のとおり動く。
+`DeviceProvider` が持つ作成の口は、`request(DeviceRequest)` と、記述子を受ける `request_with_descriptor`（[device-descriptor](device-descriptor.md)）の 2 つ。
+`MetalDeviceProvider` は後者を上書きしないので、値の誤りは `InvalidArgument`、既定の記述子は `request` と同じ結果、ほかは `Unsupported` になる。
+`MetalDeviceProvider::request` は次のとおり動く。
 
 1. `note_request_call` を呼ぶ（feature `fault-injection` のビルドだけで回数を数える）
 2. `request_inner` を、差し込みなし（`Faults::default()`）、共有の表を使う指定、既定の閾値（`MemoryBudgetThresholds::default()`）で呼ぶ
@@ -65,10 +67,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ### 作成のとき
 
 - `request` が照らすのは、上の表の `DeviceRequest` の組と、device を得るまでの失敗
-- `DeviceDescriptor`（必要な機能・上限の申告、実験機能の承諾、`MemoryHints`、`Trace`、`pageable_device_memory`）を受ける口は、`DeviceProvider` にも Metal の背後実装にも無い
-- したがって Metal の背後実装は、`DeviceDescriptor` の `check_values`・`check_requirements` を呼ばない
+- Metal の背後実装は `request_with_descriptor` を上書きしないので、既定でない `DeviceDescriptor`（必要な機能・上限の申告、実験機能の承諾、`MemoryHints`、`Trace`、`pageable_device_memory`）では device を作らない
+- Metal の背後実装のコードは `check_values`・`check_requirements` を呼ばない（`check_values` は core の既定の中身が呼ぶ）
 - `request` は `__backend_begin_trace` を呼ばず、記録なしの `__backend_scoped` で包むので、呼び出しの記録のファイルは作られない
-- core の記録つきの包み（`__backend_scoped_with_trace`）に渡した記録について、書き込みの失敗（`TraceRecording::write_error`）を `Device` から読む口は無い
+- 記録の書き込みの失敗は `Device::trace_status` で読める。Metal の device は記録を付けないので `NotRecording` を返す
 
 ### パイプラインを作るとき
 

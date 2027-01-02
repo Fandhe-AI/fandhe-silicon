@@ -973,6 +973,7 @@ fn vulkan_capability_of(
     }
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE
         || feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_SAMPLER
+        || feature == fandhe_silicon_core::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER
     {
         return texture::create_texture_query(
             snapshot.is_some_and(|s| api_version_at_least_1_3(s.api_version)),

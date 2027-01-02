@@ -29,14 +29,24 @@ use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable,
 };
-use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId};
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::capability_requirement::Requirement;
+use fandhe_silicon_core::device::{
+    Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId, TraceStatus,
+};
 #[cfg(feature = "sync-request")]
 use fandhe_silicon_core::device::{DeviceProvider, DeviceRequest, Profile};
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::device_descriptor::{
+    DeviceDescriptor, ExperimentalFeatures, MemoryHints, RequiredLimitValue, Trace,
+};
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
     CommandEncoder, CommandQueue, ImportedSemaphoreHandle, SubmitToken,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+#[cfg(feature = "sync-request")]
+use fandhe_silicon_core::value_key::ValueKey;
 
 const LIMITS: LimitsTable = LimitsTable {
     max_buffer_bytes: 1 << 20,
@@ -299,6 +309,121 @@ fn request(profile: Profile, ownership: DeviceOwnership) -> DeviceRequest {
 }
 
 #[cfg(feature = "sync-request")]
+thread_local! {
+    /// 試験のスレッドごとの、`CountingProvider::request` が呼ばれた数。
+    static REQUESTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `request` を数えて `DummyProvider` へ渡す provider。
+#[cfg(feature = "sync-request")]
+struct CountingProvider;
+
+#[cfg(feature = "sync-request")]
+impl DeviceProvider for CountingProvider {
+    fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
+        REQUESTS.set(REQUESTS.get() + 1);
+        DummyProvider::request(req)
+    }
+}
+
+// TASK-1423 のポインタ
+#[cfg(feature = "sync-request")]
+#[test]
+fn the_default_descriptor_gives_the_same_result_as_request() {
+    let summary = |result: Result<Box<dyn Device>, ContractError>| {
+        result.map(|d| (d.backend(), d.generation(), format!("{:?}", d.ownership())))
+    };
+    let cases: [fn() -> DeviceRequest; 3] = [
+        || request(Profile::ComputeOnly, DeviceOwnership::ProductIndependent),
+        || request(Profile::CpuOnly, DeviceOwnership::Shared),
+        || request(Profile::Graphics, DeviceOwnership::ProductIndependent),
+    ];
+    for make in cases {
+        REQUESTS.set(0);
+        let with = CountingProvider::request_with_descriptor(make(), &DeviceDescriptor::default());
+        assert_eq!(REQUESTS.get(), 1);
+        assert_eq!(summary(with), summary(DummyProvider::request(make())));
+    }
+}
+
+// TASK-1423 のポインタ
+#[cfg(feature = "sync-request")]
+#[test]
+fn a_non_default_descriptor_is_unsupported_by_default() {
+    let changes: [fn(&mut DeviceDescriptor); 6] = [
+        |d| {
+            d.required_features
+                .push(requirement("feature:example", CapabilityLevel::S1))
+        },
+        |d| {
+            let value = RequiredLimitValue::Integer(1);
+            d.required_limits.push((ValueKey("limit:example"), value));
+        },
+        |d| d.experimental_features = ExperimentalFeatures::enabled(),
+        |d| d.memory_hints = MemoryHints::MemoryUsage,
+        |d| d.trace = Trace::Directory("unused".into()),
+        |d| d.pageable_device_memory = true,
+    ];
+    for change in changes {
+        let mut descriptor = DeviceDescriptor::default();
+        change(&mut descriptor);
+        assert_ne!(descriptor, DeviceDescriptor::default());
+        REQUESTS.set(0);
+        let req = request(Profile::ComputeOnly, DeviceOwnership::ProductIndependent);
+        let result = CountingProvider::request_with_descriptor(req, &descriptor);
+        assert_eq!(
+            result.err(),
+            Some(ContractError::Unsupported {
+                op: "request(device descriptor)",
+                backend: BackendKind::Metal,
+            })
+        );
+        assert_eq!(REQUESTS.get(), 0);
+    }
+}
+
+// TASK-1423 のポインタ
+#[cfg(feature = "sync-request")]
+#[test]
+fn a_value_error_of_the_descriptor_is_returned_before_anything_else() {
+    let changes: [fn(&mut DeviceDescriptor); 3] = [
+        |d| {
+            let feature = "feature:EXPERIMENTAL_example";
+            d.required_features
+                .push(requirement(feature, CapabilityLevel::S1));
+        },
+        |d| {
+            let feature = "feature:example";
+            d.required_features
+                .push(requirement(feature, CapabilityLevel::S0));
+        },
+        |d| {
+            d.memory_hints = MemoryHints::Manual {
+                min_block_bytes: 2,
+                max_block_bytes: 1,
+            };
+        },
+    ];
+    for change in changes {
+        let mut descriptor = DeviceDescriptor::default();
+        change(&mut descriptor);
+        REQUESTS.set(0);
+        let req = request(Profile::ComputeOnly, DeviceOwnership::ProductIndependent);
+        let result = CountingProvider::request_with_descriptor(req, &descriptor);
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(REQUESTS.get(), 0);
+    }
+}
+
+#[cfg(feature = "sync-request")]
+fn requirement(feature: &'static str, required: CapabilityLevel) -> Requirement {
+    Requirement {
+        feature: FeatureId(feature),
+        required,
+    }
+}
+
+#[cfg(feature = "sync-request")]
 #[test]
 fn request_returns_boxed_dyn_device() {
     // 関数ポインタへの代入で、戻り値の型が `Result<Box<dyn Device>, ContractError>` であることを固定する。
@@ -404,6 +529,13 @@ fn default_graphics_is_none_through_dyn_device() {
 fn default_textures_is_none_through_dyn_device() {
     let device = dummy_device(DeviceOwnership::ProductIndependent);
     assert!(device.textures().is_none());
+}
+
+// TASK-1423 のポインタ
+#[test]
+fn default_trace_status_is_not_recording() {
+    let device = dummy_device(DeviceOwnership::ProductIndependent);
+    assert_eq!(device.trace_status(), TraceStatus::NotRecording);
 }
 
 // wasm32 ではスレッドを作れないので、native だけで流す。
