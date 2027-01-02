@@ -9,10 +9,10 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 項目 | 内容 |
 | ---- | ---- |
 | 型 | `Buffer`（`crates/upper/src/buffer.rs`）。持つのは契約の `BufferHandle` だけ |
-| `Buffer` の関数 | `destroy`・`read_async`・`read_blocking`・`map_write_async`・`unmap`（`buffer.rs`） |
-| device と queue の関数 | `UpperDevice::create_buffer`・`Queue::write_buffer`（`crates/upper/src/device.rs`） |
+| `Buffer` の関数 | `destroy`・`read_async`・`read_blocking`・`map_write_async`・`mapped_range_mut`・`unmap`（`buffer.rs`） |
+| device と queue の関数 | `UpperDevice::create_buffer`・`Queue::write_buffer`・`Queue::write_buffer_with`（`crates/upper/src/device.rs`） |
 | 公開のパス | `fandhe_silicon_upper::Buffer`・`fandhe_silicon_upper::UpperDevice`・`fandhe_silicon_upper::Queue` |
-| doctest | `Buffer` の型の rustdoc の例、`destroy`・`read_async`・`map_write_async`・`unmap` の rustdoc の例 |
+| doctest | `Buffer` の型の rustdoc の例、`destroy`・`read_async`・`map_write_async`・`mapped_range_mut`・`unmap`、`Queue::write_buffer_with` の rustdoc の例 |
 | 統合テスト | `crates/upper/tests/` の `upper_buffer.rs`・`upper_buffer_read.rs`・`upper_buffer_read_blocking.rs`・`upper_buffer_write.rs`。補助は `buffer_read/mod.rs` |
 
 包みの関数（`from_handle`・`handle`・`handle_mut`・`into_handle`）は [upper-compute-path](upper-compute-path.md) の「バッファの包み（3/5）」にある。
@@ -26,22 +26,19 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `Buffer::read_async(&self, device, offset, len, callback)` | `download_async` | 範囲とコールバックをそのまま渡して 1 回呼ぶ。結果は契約の値のまま |
 | `Buffer::read_blocking(&self, device, offset, len)` | `download_blocking` | 1 回呼び、結果を値のまま返す |
 | `Buffer::map_write_async(&self, device, offset, len, callback)` | `map_async`（`MapMode::Write`） | 範囲とコールバックをそのまま渡して 1 回呼ぶ。結果は契約の値のまま |
+| `Buffer::mapped_range_mut(&mut self, device, offset, len)` | `mapped_range_mut` | 1 回呼び、返った `MappedRangeMut` か失敗をそのまま返す。ビューはバッファと device の両方を借りる |
 | `Buffer::unmap(&mut self, device)` | `unmap` | 1 回呼び、結果を値のまま返す |
 | `Queue::write_buffer(&self, buffer, offset, data)` | `upload` | 1 回呼び、結果を値のまま返す。別の領域の確保も投入もしない |
+| `Queue::write_buffer_with(&self, buffer, offset, size)` | `write_buffer_with` | 1 回呼び、返った `StagingWrite` か失敗をそのまま返す。宛先へ書くのは `finish` だけ（[buffer-staging-write](buffer-staging-write.md)） |
 
 - `Buffer` の値を落としただけでは、確保した物は返らない。`destroy` を呼ぶと返る（`destroy_releases_the_buffer_and_drop_does_not`。`StubDevice` の数えで照らす）。
-- コンパイルで拒否される形は、2 回の `destroy`（E0382）、束縛の組が生きている間の `destroy`（E0505）と `unmap`（E0502）、wasm32 以外で `Send` でない値を捕まえたコールバック（E0277）。
+- コンパイルで拒否される形は、2 回の `destroy`（E0382）、束縛の組が生きている間の `destroy`（E0505）と `unmap`・`mapped_range_mut`（E0502）、wasm32 以外で `Send` でない値を捕まえたコールバック（E0277）。
+- 書き込み用のビューが生きている間は、同じバッファの `destroy` と device の破棄（E0505）、`unmap` と 2 つ目のビュー（E0499）がコンパイルできない。
+- `write_buffer_with` の値が生きている間は、宛先の `destroy` と device の破棄（E0505）がコンパイルできない。
+- 確保した device と違う device を `destroy` に渡しても、どちらの device の数えも変わらない（`destroy_with_another_device_changes_no_count`）。
 - `read_async`・`map_write_async` はコールバックを `FnOnce` で受ける。wasm32 の版の署名は `Send` を求めない（`make wasm-verify` の型検査だけで、実行はしない）。
 - `map_write_async`・`write_buffer` の範囲の超過（終端が `u64` であふれる場合を含む）は、契約の `InvalidArgument` がそのまま届く。読み戻しの 2 つは、終端が大きさを超える範囲で同じことを試験する。
 - 別の device のバッファの `unmap` は、契約の `DeviceMismatch` がそのまま届く。
-
-## 無い関数
-
-`crates/upper` には、`write_buffer_with` という関数は無い。次のコマンドは 0 を出す。
-
-```text
-git grep -n 'write_buffer_with' -- crates/upper | wc -l
-```
 
 ## feature
 
@@ -61,6 +58,7 @@ git grep -n 'write_buffer_with' -- crates/upper | wc -l
 | `create_buffer_returns_the_contract_error_as_is` | 失敗が `allocate` を直に呼んだ値と等しく、作成の数えは 0 |
 | `destroy_releases_the_buffer_and_drop_does_not` | `destroy` した分は返り、落としただけの分は返らない |
 | `destroy_calls_the_contract_destroy_and_not_free` | 記録に `memory.destroy` が 1 行あり、`memory.free` は無い |
+| `destroy_with_another_device_changes_no_count` | 別の device を渡した `destroy` は、どちらの device の作成と返却の数えも変えない |
 
 ### `crates/upper/tests/upper_buffer_read.rs`
 
@@ -87,6 +85,15 @@ git grep -n 'write_buffer_with' -- crates/upper | wc -l
 | `unmap_returns_the_contract_error_as_is` | 別の device のバッファの `DeviceMismatch` が、直に呼んだ値と等しい |
 | `write_buffer_passes_the_offset_and_bytes_through` | 開始位置とバイト列がそのまま届き、確保は作成の 1 回だけで、投入は無い |
 | `write_buffer_returns_the_contract_error_as_is` | 範囲の超過の `InvalidArgument` が直に呼んだ値と等しく、内容は変わらない |
+| `mapped_range_mut_returns_a_writable_view_of_the_given_range` | 長さが `len` のビューへ書ける。記録の `memory.mapped_range_mut` は 1 行で、位置と長さは渡した値 |
+| `mapped_range_mut_returns_the_contract_error_as_is` | 対応付けていない・対応付けた範囲の外・終端が `u64` であふれる範囲の失敗が、直に呼んだ値と等しい |
+| `mapped_range_mut_on_another_device_returns_the_contract_error_as_is` | 別の device の `DeviceMismatch` が、直に呼んだ値と等しい |
+| `unmap_is_rejected_after_a_view_is_forgotten` | ビューを `mem::forget` した後の `unmap` は、直に呼んだ値と同じ失敗になる |
+| `write_buffer_with_writes_only_through_finish` | `finish` の後の内容が合う。記録の device の操作は、確保・`write_buffer_with`・`finish_buffer_write` の 1 回ずつ |
+| `write_buffer_with_dropped_without_finish_changes_nothing` | `finish` を呼ばずに落とすと、内容は変わらない |
+| `write_buffer_with_returns_the_contract_error_as_is` | 範囲の外・`u64` のあふれ・4 の倍数でない位置と大きさ・用途が無いときの失敗が、直に呼んだ値と等しい |
+| `write_buffer_with_on_another_device_returns_the_contract_error_as_is` | 別の device の `DeviceMismatch` が、直に呼んだ値と等しい |
+| `finish_returns_the_contract_error_when_the_buffer_is_mapped_in_between` | 値を作った後に対応付けると、`finish` の失敗が直に得た値の失敗と等しく、内容は変わらない |
 
 ## 確かめ方
 
