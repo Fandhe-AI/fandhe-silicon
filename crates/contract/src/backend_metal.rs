@@ -19745,7 +19745,7 @@ mod sync_combination_tests {
     }
 }
 
-/// 問合せの組の使えるかの捕捉が下位に問う 4 つ。実物は `MetalQueryProbe`、試験は偽の値を使う。
+/// 問合せの組の使えるかの捕捉が下位に問う 3 つ。実物は `MetalQueryProbe`、試験は偽の値を使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 trait QuerySetProbe {
     /// timestamp の counter set の値。
@@ -19754,10 +19754,8 @@ trait QuerySetProbe {
     fn supports_stage_boundary_sampling(&self) -> bool;
     /// 名前が timestamp の counter set。無ければ `None`。
     fn timestamp_counter_set(&self) -> Option<Self::CounterSet>;
-    /// 周波数の口を持つ OS か。
-    fn responds_to_timestamp_frequency(&self) -> bool;
-    /// 周波数（刻み / 秒）。`responds_to_timestamp_frequency` が真のときだけ呼ぶ。
-    fn timestamp_frequency(&self) -> u64;
+    /// Apple の GPU（`supportsFamily` の `Apple1` 以上）か。
+    fn is_apple_gpu(&self) -> bool;
 }
 
 /// `MetalDevice::new` が 1 回だけ捕捉する、問合せの組の使えるかと刻みの周期。
@@ -19768,7 +19766,7 @@ struct QuerySetSupport {
     stage_boundary: bool,
     /// timestamp の counter set がある。
     timestamp_set: bool,
-    /// 刻み 1 つのナノ秒。周波数の口が無い・周波数が 0 なら `None`。
+    /// 刻み 1 つのナノ秒。Apple の GPU は 1.0（解決した値の単位がナノ秒）、ほかは `None`。
     period: Option<f64>,
 }
 
@@ -19780,21 +19778,11 @@ impl QuerySetSupport {
     }
 }
 
-/// 周波数（刻み / 秒）から刻み 1 つのナノ秒を求める。0 は `None`。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn period_from_frequency(frequency: u64) -> Option<f64> {
-    (frequency > 0).then_some(1e9 / frequency as f64)
-}
-
-/// 下位に問い、捕捉の値と timestamp の counter set を返す。周波数は、口がある OS でだけ読む。
+/// 下位に問い、捕捉の値と timestamp の counter set を返す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn capture_query_support<P: QuerySetProbe>(probe: &P) -> (QuerySetSupport, Option<P::CounterSet>) {
     let counter_set = probe.timestamp_counter_set();
-    let period = if probe.responds_to_timestamp_frequency() {
-        period_from_frequency(probe.timestamp_frequency())
-    } else {
-        None
-    };
+    let period = probe.is_apple_gpu().then_some(1.0);
     let support = QuerySetSupport {
         stage_boundary: probe.supports_stage_boundary_sampling(),
         timestamp_set: counter_set.is_some(),
@@ -20731,24 +20719,16 @@ mod query_set_tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    /// 呼ばれた回数を数える偽の下位。
+    /// 答えを固定した偽の下位。
     struct FakeProbe {
         stage: bool,
         set: bool,
-        responds: bool,
-        frequency: u64,
-        frequency_calls: Cell<u32>,
+        apple: bool,
     }
 
     impl FakeProbe {
-        fn new(stage: bool, set: bool, responds: bool, frequency: u64) -> Self {
-            Self {
-                stage,
-                set,
-                responds,
-                frequency,
-                frequency_calls: Cell::new(0),
-            }
+        fn new(stage: bool, set: bool, apple: bool) -> Self {
+            Self { stage, set, apple }
         }
     }
 
@@ -20760,17 +20740,13 @@ mod query_set_tests {
         fn timestamp_counter_set(&self) -> Option<()> {
             self.set.then_some(())
         }
-        fn responds_to_timestamp_frequency(&self) -> bool {
-            self.responds
-        }
-        fn timestamp_frequency(&self) -> u64 {
-            self.frequency_calls.set(self.frequency_calls.get() + 1);
-            self.frequency
+        fn is_apple_gpu(&self) -> bool {
+            self.apple
         }
     }
 
     fn usable() -> QuerySetSupport {
-        capture_query_support(&FakeProbe::new(true, true, true, 24_000_000)).0
+        capture_query_support(&FakeProbe::new(true, true, true)).0
     }
 
     fn desc(ty: QueryType, count: u32) -> QuerySetDescriptor<'static> {
@@ -20818,23 +20794,20 @@ mod query_set_tests {
 
     #[test]
     fn capture_covers_four_cases() {
-        let (s, set) = capture_query_support(&FakeProbe::new(false, true, true, 1));
+        let (s, set) = capture_query_support(&FakeProbe::new(false, true, true));
         assert!(!s.usable() && set.is_some());
-        let (s, set) = capture_query_support(&FakeProbe::new(true, false, true, 1));
+        let (s, set) = capture_query_support(&FakeProbe::new(true, false, true));
         assert!(!s.usable() && set.is_none());
-        let (s, _) = capture_query_support(&FakeProbe::new(true, true, true, 1));
+        let (s, _) = capture_query_support(&FakeProbe::new(true, true, true));
         assert!(s.usable());
-        let probe = FakeProbe::new(true, true, false, 1);
-        let (s, _) = capture_query_support(&probe);
+        let (s, _) = capture_query_support(&FakeProbe::new(true, true, false));
         assert!(s.usable());
-        assert_eq!(probe.frequency_calls.get(), 0);
-        assert_eq!(query_period(&s), Err(unsupported("timestamp_period")));
     }
 
     #[test]
     fn unusable_support_rejects_create_and_period() {
         for (stage, set) in [(false, true), (true, false)] {
-            let (s, _) = capture_query_support(&FakeProbe::new(stage, set, true, 24_000_000));
+            let (s, _) = capture_query_support(&FakeProbe::new(stage, set, true));
             let created = Cell::new(0);
             let mut table = QuerySetTable::new();
             let d = desc(QueryType::Timestamp, 4);
@@ -20848,14 +20821,11 @@ mod query_set_tests {
     }
 
     #[test]
-    fn period_is_the_inverse_of_the_frequency() {
-        let (s, _) = capture_query_support(&FakeProbe::new(true, true, true, 0));
+    fn period_is_one_only_on_an_apple_gpu() {
+        let (s, _) = capture_query_support(&FakeProbe::new(true, true, true));
+        assert_eq!(query_period(&s), Ok(1.0));
+        let (s, _) = capture_query_support(&FakeProbe::new(true, true, false));
         assert_eq!(query_period(&s), Err(unsupported("timestamp_period")));
-        assert_eq!(period_from_frequency(0), None);
-        let s = usable();
-        let first = query_period(&s).unwrap();
-        assert_eq!(first, 1e9 / 24_000_000_f64);
-        assert_eq!(query_period(&s).unwrap(), first);
     }
 
     #[test]
@@ -36150,13 +36120,8 @@ mod imp {
                 .find(|set| set.name().to_string() == "timestamp")
         }
 
-        fn responds_to_timestamp_frequency(&self) -> bool {
-            // 周波数の口は新しい OS にだけある。呼ぶ前に有無を確かめる。
-            self.0.respondsToSelector(sel!(queryTimestampFrequency))
-        }
-
-        fn timestamp_frequency(&self) -> u64 {
-            self.0.queryTimestampFrequency()
+        fn is_apple_gpu(&self) -> bool {
+            self.0.supportsFamily(MTLGPUFamily::Apple1)
         }
     }
 

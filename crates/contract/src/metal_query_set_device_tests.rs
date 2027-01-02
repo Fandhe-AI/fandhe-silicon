@@ -475,9 +475,15 @@ mod device {
             let timing = end_seconds - start_seconds;
             assert!(timing.is_finite() && timing > 0.0, "{timing}");
             println!("gpu_timing seconds: {timing}");
+            // aarch64 の macOS の GPU は Apple の GPU なので、周期が返らなければ失敗にする。
+            if cfg!(target_arch = "aarch64") {
+                assert_eq!(ops.timestamp_period(), Ok(1.0));
+            }
             if let Ok(period) = ops.timestamp_period() {
                 let seconds = (t[1] - t[0]) as f64 * period * 1e-9;
                 println!("resolved ticks seconds: {seconds}");
+                // 2 つの標本は投入の command buffer の中で取るので、その区間に収まる。
+                assert!(seconds <= timing, "{seconds} > {timing}: {t:?}");
             }
         });
     }

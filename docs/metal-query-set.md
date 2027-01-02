@@ -36,7 +36,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 識別子は 1 から払い出し、再利用しない。尽きたときは `AllocationFailed { requested_bytes }`（個数 × 8）を返し、作った入れ物は落とす。
 - handle の世代は呼び出しの時点の device の世代で、種類と個数は作ったときの値をそのまま持つ。
 - `destroy(query_set)` は、この device の識別子と世代が合う組だけを表から外す。別の device の handle・表に無い識別子・世代違いは何もしない。使った投入が終わっていない組は、手放しを遅らせ、回収の点（`release_finished`）で手放す。device の `Drop` は、表に残る組を欄の解放で落とす。
-- `timestamp_period()` は、ロストの後は `DeviceLost`。使えない device と、周波数の口を持たない OS と、周波数が 0 の device は `Unsupported { op: "timestamp_period", backend: Metal }`（0 は返さない）。それ以外は 1e9 / 周波数（ナノ秒 / 刻み）を `f64` で返す。値は捕捉のときに 1 回だけ決め、時刻の対による校正はしない。周波数の口は `respondsToSelector` で有無を確かめてから呼ぶ。
+- `timestamp_period()` は、ロストの後は `DeviceLost`。使えない device と、Apple の GPU でない device は `Unsupported { op: "timestamp_period", backend: Metal }`（0 は返さない）。Apple の GPU（`supportsFamily` の `Apple1` 以上）は 1.0（ナノ秒 / 刻み。解決した値の単位はナノ秒）を返す。値は捕捉のときに 1 回だけ決め、時刻の対による校正はしない。
 - `write_timestamp(encoder, set, index)` は、次の順に照らしてから記録先の列の末尾に積む:
     1. 記録先がこの device で開いていない（別の device・未知の識別子・0）は `InvalidArgument`。
     2. ロストの後は `DeviceLost`。
@@ -70,7 +70,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - `Occlusion`・`PipelineStatistics` の組。
 - compute の標本の取得。
-- 周波数の口が無い OS での既定の周期。
+- Apple の GPU でない device の周期。
 
 ## 確かめ方
 
@@ -115,7 +115,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 | 試験 | 照らす動き |
 | ---- | ---------- |
 | `query_sets_is_some_for_both_profiles` | 両プロファイルで `query_sets()` が `Some` |
-| `timestamp_period_is_positive_finite_and_stable` | 周期が正の有限値で 2 回とも同じ。口が無ければ 2 回とも `Unsupported` |
+| `timestamp_period_is_positive_finite_and_stable` | 周期が正の有限値で 2 回とも同じ。周期を返さない device では 2 回とも `Unsupported` |
 | `create_reports_type_and_count_and_rejects_others` | 種類・個数を返す。`Occlusion`・`PipelineStatistics` は `Unsupported`、個数 0・4097 は `InvalidArgument` |
 | `labels_are_accepted_and_a_nul_is_rejected` | 名前なし・空・複数バイトの文字の名前で作れ、途中に NUL のある名前は `InvalidArgument` |
 | `counter_sampling_support_is_reported` | 標本の取り先の境界ごとの対応を 1 行で出す診断（device を取れることだけを照らす） |
@@ -124,7 +124,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 | `device_wide_calls_leave_the_destination_unconfirmed` | `poll_device`・`wait_device` が完了を返しても解決先は拒まれ、その投入の印の `poll`・`poll_ex`・`wait_blocking` の後は通る |
 | `lost_device_rejects_create_and_write` | 模擬のロストの後の作成・書き込みが `DeviceLost`（`fault-injection`） |
 | `destroying_a_set_used_by_a_pending_submission_still_completes` | 未完了の投入が使う組を `destroy` しても投入が完了する（`fault-injection`） |
-| `resolved_ticks_and_gpu_timing_have_consistent_structure` | 解決した刻みと `gpu_timing` の構造だけ照らし、2 つの秒の値を標準出力に出す。許容の値は断言しない |
+| `resolved_ticks_and_gpu_timing_have_consistent_structure` | 解決した刻みと `gpu_timing` の構造を照らし、2 つの秒の値を標準出力に出す。周期が返るときは、刻みの差 × 周期が `gpu_timing` の区間を超えないことを照らす（下限は置かない）。aarch64 では周期が 1.0 であることも照らす |
 | `written_span_at_an_unaligned_position_goes_through_staging` | 書いた添字 1・2 の区間の解決先が 8（整列しない位置）でも、待った後にその区間だけ 0 でない昇順の値、書いていない添字は 0（名前は一時バッファを経由した時の名残） |
 | `staging_of_a_dropped_encoder_is_released` | 投入せずに捨てた記録先の解決が、何も残さない（名前は一時バッファの時の名残） |
 | `resolved_values_are_visible_to_a_later_submission` | 解決した値が、完了を確かめた後の投入（解決先から別のバッファへのコピー）から見える。コピーの先の添字 0・1 は 0 でない昇順、添字 2・3 は 0 |
