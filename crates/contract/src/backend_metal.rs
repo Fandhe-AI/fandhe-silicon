@@ -38053,6 +38053,10 @@ mod imp {
     #[cfg(test)]
     mod label_device_tests;
 
+    // device の記述子の申告・承諾・記録の、device の要る試験（TASK-1423 のポインタ）。
+    #[cfg(test)]
+    mod device_descriptor_device_tests;
+
     /// `compile_options` が計画をオプションに書くことの確認。device には触らない。
     #[cfg(test)]
     mod compile_options_tests {
