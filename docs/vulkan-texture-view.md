@@ -25,6 +25,7 @@ Vulkan の背後実装の `create_view` が引数を照らす順と返す値、�
 
 | 順 | 照らすこと | 返す値 | 試験 |
 | -- | ---------- | ------ | ---- |
+| 0 | 実効の版が 1.3 未満の device | `Unsupported`（以降は照らさない） | `a_device_below_1_3_is_unsupported_before_every_check` |
 | 1 | ロストの後 | `DeviceLost` | `a_lost_device_is_reported_before_the_handle_and_the_descriptor` |
 | 2 | 別の device の handle | `DeviceMismatch` | `a_foreign_handle_is_a_mismatch_before_the_descriptor` |
 | 3 | 表に無い識別子・世代違い・表から外した handle | `InvalidArgument`（`create_view:` で始まる） | `unknown_stale_and_destroyed_handles_are_rejected_before_the_descriptor` |
@@ -38,7 +39,9 @@ Vulkan の背後実装の `create_view` が引数を照らす順と返す値、�
 
 ### 写さない組
 
-5 で `Unsupported` になる組。
+5 で `Unsupported` になる組。ただし `VulkanDevice` では、`CubeArray` の view と 4 サンプルのテクスチャの `D2Array` の view は
+5 に届かず、4 で `CapabilityInsufficient` になる（`a_vulkan_device_stops_cube_array_and_multisample_array_at_the_capability_check`）。
+この 2 つが 5 の `Unsupported` になるのは、試験の能力の代わりが、要る段階を `S2` と答えるときだけ。
 
 | 組 | 試験 |
 | -- | ---- |

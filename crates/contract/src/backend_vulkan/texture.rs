@@ -498,9 +498,10 @@ fn plan_view(
     })
 }
 
-/// view の照らしで使う能力の答え。描画先と storage の用途の要素は、テクスチャの作成の用途に在る分を `S2` と答える
+/// view の照らしで使う能力の答え。機能の段階と上限は中の device の答え。形式の要素は、core の照らしが読む用途の
+/// 2 要素（描画先・storage）だけを持ち、テクスチャの作成の用途に在る分を `S2` と答える
 /// （作成の用途と形式の組は、作成のときに `check_texture_limits` を通っている）。
-/// ほかは中の device の答え。
+/// 並べていない要素は未掲載の値で、device の答えではない。
 struct RecordedUsage<'a, C: ?Sized> {
     device: &'a C,
     usage: TextureUsage,
@@ -539,6 +540,7 @@ impl<C: Capabilities + ?Sized> Capabilities for RecordedUsage<'_, C> {
         .filter(|(usage, _)| self.usage.contains(*usage))
         .map(|(_, feature)| (feature, supported))
         .collect();
+        // 単位も要素も `S2` で重複が無いので、この入力では `new` は失敗せず、代替には来ない。
         TextureFormatFeatures::new(supported, &entries)
             .unwrap_or_else(|_| self.device.texture_format_features(format))
     }
@@ -546,13 +548,18 @@ impl<C: Capabilities + ?Sized> Capabilities for RecordedUsage<'_, C> {
 
 /// view の作成の前の照らし。下位の API を呼ばず、表も変えない。
 ///
-/// 順は、`ensure_not_lost`、`issued_source`（device と表の照らし）、core の `resolve_texture_view`、`plan_view`。
+/// `version_supported` が偽（実効の版が 1.3 未満）なら、何も照らさず `Unsupported`。
+/// ほかの順は、`ensure_not_lost`、`issued_source`（device と表の照らし）、core の `resolve_texture_view`、`plan_view`。
 fn check_view_request<C: Capabilities + ?Sized>(
     caps: &C,
     desc: &TextureViewDescriptor,
+    version_supported: bool,
     ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
     issued_source: impl FnOnce() -> Result<(TextureDescriptor<'static>, vk::Format), ContractError>,
 ) -> Result<ViewSpec, ContractError> {
+    if !version_supported {
+        return Err(unsupported(VIEW_OP));
+    }
     ensure_not_lost()?;
     let (source, format) = issued_source()?;
     let recorded = RecordedUsage {
@@ -954,12 +961,10 @@ impl TextureOps for VulkanDevice {
         texture: &'t TextureHandle,
         desc: &TextureViewDescriptor,
     ) -> Result<TextureView<'t>, ContractError> {
-        if !self.texture.version_supported {
-            return Err(unsupported(VIEW_OP));
-        }
         check_view_request(
             self,
             desc,
+            self.texture.version_supported,
             || self.check_not_lost(),
             || self.lock().textures.issued_source(self.id, texture),
         )?;
@@ -3211,8 +3216,11 @@ mod texture_view_plan_tests {
 mod texture_view_request_tests {
     use std::cell::Cell;
 
+    use fandhe_silicon_core::downlevel_key::DOWNLEVEL_CUBE_ARRAY_TEXTURES;
+    use fandhe_silicon_core::feature_key::FEATURE_MULTISAMPLE_ARRAY;
     use fandhe_silicon_core::texture::TextureExtent;
 
+    use super::super::{CapabilitySnapshot, vulkan_capability_of};
     use super::tests::{Recorder, choices, d2, memory, request_with};
     use super::*;
 
@@ -3235,6 +3243,27 @@ mod texture_view_request_tests {
     const BARE: Bare = Bare {
         level: CapabilityLevel::S2,
     };
+
+    /// 実効の版 1.3 の `VulkanDevice` が返すのと同じ能力の答え。
+    struct Captured;
+    impl Capabilities for Captured {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            self.query_ex(feature).level
+        }
+        fn limits(&self) -> &LimitsTable {
+            unreachable!()
+        }
+        fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+            let snapshot = CapabilitySnapshot {
+                api_version: vk::API_VERSION_1_3,
+                subgroup: None,
+                formats: None,
+                compression: None,
+                out_of_bounds: None,
+            };
+            vulkan_capability_of(Some(&snapshot), feature)
+        }
+    }
 
     fn texture(
         dimension: TextureDimension,
@@ -3285,15 +3314,16 @@ mod texture_view_request_tests {
         TextureHandle::__backend_new(GENERATION, id, DEVICE, desc)
     }
 
-    fn check(
+    fn check<C: Capabilities>(
         buffers: &Buffers,
-        caps: &Bare,
+        caps: &C,
         handle: &TextureHandle,
         desc: &TextureViewDescriptor,
     ) -> Result<ViewSpec, ContractError> {
         check_view_request(
             caps,
             desc,
+            true,
             || Ok(()),
             || buffers.textures.issued_source(DEVICE, handle),
         )
@@ -3345,6 +3375,7 @@ mod texture_view_request_tests {
         let err = check_view_request(
             &BARE,
             &invalid_view(),
+            true,
             || Err(ContractError::DeviceLost { generation: 9 }),
             || {
                 looked_up.set(true);
@@ -3358,6 +3389,81 @@ mod texture_view_request_tests {
             "{err:?}"
         );
         assert!(!looked_up.get());
+    }
+
+    #[test]
+    fn a_device_below_1_3_is_unsupported_before_every_check() {
+        let buffers = Buffers::default();
+        let foreign = TextureHandle::__backend_new(GENERATION, 1, DEVICE + 1, &layered(1, 1));
+        let reached = Cell::new(false);
+        let err = check_view_request(
+            &BARE,
+            &invalid_view(),
+            false,
+            || {
+                reached.set(true);
+                Err(ContractError::DeviceLost { generation: 9 })
+            },
+            || {
+                reached.set(true);
+                buffers.textures.issued_source(DEVICE, &foreign)
+            },
+        )
+        .err()
+        .unwrap();
+        assert_view_unsupported(err);
+        assert!(!reached.get());
+    }
+
+    #[test]
+    fn a_vulkan_device_stops_cube_array_and_multisample_array_at_the_capability_check() {
+        let mut buffers = Buffers::default();
+        let cubes = register(&mut buffers, &layered(6, 1), None);
+        let multisample = texture(
+            TextureDimension::D2,
+            (8, 8, 1),
+            (1, 4),
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::RENDER_ATTACHMENT,
+        );
+        let samples = register(&mut buffers, &multisample, None);
+        for (handle, dimension, key) in [
+            (
+                &cubes,
+                TextureViewDimension::CubeArray,
+                DOWNLEVEL_CUBE_ARRAY_TEXTURES,
+            ),
+            (
+                &samples,
+                TextureViewDimension::D2Array,
+                FEATURE_MULTISAMPLE_ARRAY,
+            ),
+        ] {
+            let err = check(&buffers, &Captured, handle, &view_of(dimension))
+                .err()
+                .unwrap();
+            assert!(
+                matches!(
+                    err,
+                    ContractError::CapabilityInsufficient {
+                        feature,
+                        actual: CapabilityLevel::Unsupported,
+                        ..
+                    } if feature == key
+                ),
+                "{err:?}"
+            );
+        }
+        // `Cube` は能力の要素を持たず、写さない組で止まる。
+        let err = check(
+            &buffers,
+            &Captured,
+            &cubes,
+            &view_of(TextureViewDimension::Cube),
+        )
+        .err()
+        .unwrap();
+        assert_view_unsupported(err);
     }
 
     #[test]
