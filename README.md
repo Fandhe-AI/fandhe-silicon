@@ -121,7 +121,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/exec-small-matmul.md` | 下-2 の小さな行列積の列の型・2 つの入口・長さの拒否・経路の選び方の所在（TASK-2171）・試験用の口で Native を外す指定（TASK-2173） |
 | `docs/upper-exec-ops.md` | 上の層の下-2 の窓口の型の所在・作る関数・試験・確かめ方・完了の条件の確かめ（TASK-2398） |
 | `docs/upper-completion-errors.md` | 上の層の完了の受け渡しの口の所在・動き・確かめ方（TASK-2397） |
-| `docs/upper-instance.md` | 上の層の instance の窓口と操作の口の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2389） |
+| `docs/upper-instance.md` | 上の層の instance の窓口と操作の口・device の破棄の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2389） |
 | `docs/upper-capability.md` | 上の層の能力・上限・情報の問合せの所在・関数ごとの動き・試験・名前での分岐の走査・確かめ方（TASK-2390） |
 | `docs/upper-buffer.md` | 上の層のバッファの操作の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2391） |
 | `docs/upper-recording-ports.md` | 上の層の追加の記録の口の名前と試験の名前（TASK-2394） |
