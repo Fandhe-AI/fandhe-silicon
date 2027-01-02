@@ -51,7 +51,7 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 ## 読み込みの前の検査
 
 `crates/contract/src/metallib_check.rs` の `check_metallib`。Metal にも device にもファイルにも触らず、どの OS でも試験が流れる。
-`metallib` の形式に公式の文書は無く、非公式の解析と観察に基づく。読めない形と分からない値は全部断る（正しい `metallib` でも、ここで扱わない形なら断る）。
+`metallib` の形式に公式の文書は無く、非公式の解析と観察に基づく。下の表の形を断る（正しい `metallib` でも、ここで扱わない形なら断る）。表に無い欄は照らさない。
 通った中身が安全だとは保証しない。ファイルのパスを受ける口には掛からない。
 
 | 照らすもの | 断る形 |
@@ -59,12 +59,13 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 | 先頭 | 固定の部分（88 バイト）より短い、`MTLB` で始まらない |
 | ファイルの種類 | 実行のライブラリでない（動的ライブラリなど） |
 | 全体の大きさ | 欄の値がバイト列の長さと違う |
-| 4 つの区画 | 位置と大きさの和があふれる、ファイルからはみ出る、互いに重なる |
-| 関数の一覧 | 件数ぶんの群れが、それぞれ `ENDT` で終わって一覧をちょうど埋めない、群れの大きさの欄がその長さ（欄自身の 4 バイトを含む）と違う。一覧の後のタグの列が `ENDT` で終わらない |
-| 関数 | `NAME`・`TYPE`・`HASH`・`MDSZ`・`OFFT` が無い、同じタグが 2 つある。`TYPE` が通す値（vertex・fragment・kernel・visible・intersection）でない。`OFFT` の値や `MDSZ` が対応する区画の外を指す。public metadata のタグの列が `ENDT` で終わらない |
+| 4 つの区画 | 位置と大きさの和があふれる、ファイルからはみ出る。一覧・public metadata・private metadata・bitcode の順でない、重なる |
+| 関数の一覧 | 件数ぶんの群れが、それぞれ `ENDT` で終わって一覧をちょうど埋めない、群れの大きさの欄がその長さ（欄自身の 4 バイトを含む）と違う。一覧の後に、public metadata の手前で `ENDT` で終わるタグの列が無い |
+| 関数 | `NAME`・`TYPE`・`HASH`・`MDSZ`・`OFFT` が無い、同じタグが 2 つある。この 5 つと 8 バイトの `VERS` のほかのタグがある。`NAME` が空か、終端の NUL が無い。`TYPE` が通す値（vertex・fragment・kernel・visible・intersection）でない。`OFFT` の値や `MDSZ` が対応する区画の外を指す。public metadata のタグの列が `ENDT` で終わらない |
 | 関数の bitcode | `OFFT` の 3 つ目と `MDSZ` が指す範囲が、大きさ 0、区画の外、あふれる。範囲の SHA-256 が `HASH`（32 バイト）と違う。全部の関数が指す大きさの合計が区画を越える |
 
-- `HASH` の計算は、合わせて bitcode の区画を 1 回走査するぶんを越えない。入力の写しは作らない。費用は入力の大きさに比例する。
+- `HASH` の計算は、合わせて bitcode の区画を 1 回走査するぶんを越えない。public metadata のタグの列は、複数の関数が同じ所を指しても 1 回だけ読むので、読むタグの数は入力の大きさに比例する。入力の写しは作らない（public metadata の大きさぶんの印の表だけを持つ）。
+- 照らさないもの: public・private の塊の大きさの欄、private metadata の中身、`VERS` の値、`NAME` の文字、一覧の後と public metadata のタグの名前と中身、`OFFT` が指す private metadata の塊の形、bitcode の中身（`HASH` との一致だけを見る）。
 - mesh と object の関数を持つ `metallib` は断る。この 2 つの種類を使うパイプラインを作る口が無い。
 
 ## 一時ファイル
