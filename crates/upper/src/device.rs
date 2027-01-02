@@ -308,7 +308,7 @@ impl<'d> UpperDevice<'d> {
     /// }
     /// ```
     ///
-    /// `UpperDevice` が生きている間は呼べない。
+    /// `UpperDevice` をこの後で使うコードでは呼べない。
     ///
     /// ```compile_fail,E0505
     /// use fandhe_silicon_core::device::Device;
@@ -321,7 +321,7 @@ impl<'d> UpperDevice<'d> {
     /// }
     /// ```
     ///
-    /// `Queue` が生きている間も呼べない。
+    /// `Queue` をこの後で使うコードでも呼べない。
     ///
     /// ```compile_fail,E0505
     /// use fandhe_silicon_core::device::Device;
