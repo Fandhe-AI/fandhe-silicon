@@ -1,5 +1,5 @@
 //! Metal の device の buffer を下-2 の `f16_fma`・`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` に渡す
-//! （TASK-260）。device に触るので `#[ignore]`。macOS 以外では 0 件。投入はしない。
+//! （TASK-260）。device に触るので `#[ignore]`。macOS 以外では 0 件。カーネルは走らない（製品のビルドは投入を断る）。
 //! 置き場の説明は docs/exec-device-cpu-route.md。
 
 #![cfg(target_os = "macos")]
@@ -57,15 +57,6 @@ impl Entry {
             Entry::SumU32 => OpId::SubgroupSumU32,
             Entry::SumF32 => OpId::SubgroupSumF32,
             Entry::Atomic(_) => OpId::AtomicAdd,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Entry::F16Fma => "f16_fma",
-            Entry::SumU32 => "subgroup_sum_u32",
-            Entry::SumF32 => "subgroup_sum_f32",
-            Entry::Atomic(_) => "atomic_add",
         }
     }
 
@@ -316,7 +307,8 @@ fn output_of_the_cpu_route_matches_the_host_form() {
     }
 }
 
-/// `Native` を外さないと、CPU を許す印でも `Native` に決まり、device の形は `Unsupported` になる。
+/// `Native` を外さないと、CPU を許す印でも `Native` に決まる。製品のビルドはカーネルの投入を断るので、
+/// 投入の `Unsupported` が返り、どの buffer も変わらない。
 ///
 /// f32 の 2 つの入口は、`Native` の非正規化数の判定を差し込む。差し込まないと判定の試しの実行が
 /// 投入の経路に入るので、この試験ではその経路を通さない。
@@ -339,7 +331,7 @@ fn native_route_is_unsupported_and_leaves_every_buffer() {
         assert_eq!(
             r.err(),
             Some(ContractError::Unsupported {
-                op: entry.name(),
+                op: "submit",
                 backend: BackendKind::Metal,
             }),
             "{tag}"
