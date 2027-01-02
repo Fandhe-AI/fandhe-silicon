@@ -102,6 +102,8 @@ mod shader_arith;
 pub mod spirv_operands;
 #[cfg(feature = "graphics")]
 mod target_copy;
+#[cfg(test)]
+mod test_kernels;
 mod texture;
 
 use crate::placement_support::{ManagedMemory, unified_memory_query};
@@ -2483,7 +2485,9 @@ fn record_transfer_command(
             // SAFETY: `command_buffer` の状態と外部同期は上の束縛と同じで、パイプライン・セットは束縛した。グループの数は
             // 軸ごとに 1 以上で `maxComputeWorkGroupCount` 以下（記録の時点の照らし）。カーネルが使う番号の記述子と定数は
             // 全部書いてある（記録の時点の `check_kernel_facts`）。指すバッファは、この投入が終わるまで解放も使い回しも
-            // しない（投入の後に使った投入として登録する）。
+            // しない（投入の後に使った投入として登録する）。カーネルは束縛の外に触れない。自分で長さを照らす行か、
+            // `required_bytes` の行で、後者は記録の時点に `check_kernel_facts` が `offset` より後ろの長さを要る長さ以上と
+            // 照らし、記述子の `range` は同じ `buffer_id` の同じ長さから作る。書き込みの競合は `write_axes` の照らしが防ぐ。
             unsafe { device.cmd_dispatch(command_buffer, x, y, z) };
         }
         TransferCommand::TransferBarrier | TransferCommand::HostBarrier => {
@@ -6459,7 +6463,13 @@ impl CommandQueue for VulkanDevice {
             dispatch::check_dispatch_record(key, &slots, &buffer_args, &const_args, dispatch_dims)?;
         dispatch::check_binding_offsets(&buffer_args, self.min_storage_buffer_offset_alignment)?;
         let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
-        dispatch::check_kernel_facts(facts, &record, threads_per_threadgroup, &memory)?;
+        dispatch::check_kernel_facts(
+            facts,
+            &record,
+            &buffer_args,
+            threads_per_threadgroup,
+            &memory,
+        )?;
         // 上限の照らしと記録は、投入済みの表の同じ錠の中で行う。
         let recorded = {
             let mut state = self.lock_submit();
