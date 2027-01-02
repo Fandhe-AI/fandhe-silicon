@@ -151,7 +151,7 @@
 //! 呼んだ時点の世代を載せた `DeviceLost` を返し、NVRTC の呼び出し口とモジュールの読み込みに入らない。模擬のロストは、理由に
 //! `Unknown`・`Unrecoverable` のどちらを指定してもその理由で通知し、検証の報告の受け口に登録した関数を呼ばない（TASK-561）。
 //!
-//! device の操作の中で CUDA の呼び出しが sticky error（`sticky_error_description` が説明を返す 13 値）を返すと、
+//! device の操作の中で CUDA の呼び出しが sticky error（`STICKY_ERRORS` の 13 値）を返すと、
 //! 失敗を共通のエラー型へ写す 1 か所（`CudaDevice::enter_lost_if_sticky`）で device をロストへ移し、その呼び出しは
 //! 移した後の世代を載せた `DeviceLost`（`poll` は `Lost`）を返す。ロストの通知と世代の古い完了の callback は、
 //! 操作が device の錠を放してから呼ぶ（`LostDelivery`・`drive_callbacks`。TASK-194）。
@@ -183,6 +183,7 @@ mod complex_ops;
 #[cfg(all(test, feature = "test-support"))]
 mod complex_ops_device_tests;
 mod compute_extension;
+mod context;
 mod host_memory;
 mod library_call;
 // cuBLAS のライブラリが要る試験（TASK-2882 のポインタ）。
@@ -244,6 +245,9 @@ mod unnumbered_work_device_tests;
 use self::buffer_map::{BufferMaps, MapReads, cancelled_map};
 use self::buffer_map_ops::{MAP_ASYNC, cancelled_callback, is_mapping};
 use self::buffer_memory::{BufferMemory, Region};
+use self::context::DeviceContext;
+#[cfg(feature = "hot-reload")]
+use self::context::Taken;
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
 use self::managed_memory::ManagedSlice;
 #[cfg(test)]
@@ -722,12 +726,7 @@ const STICKY_ERRORS: [(u32, &str, &str); 13] = sticky_errors![
     ),
 ];
 
-/// driver の失敗が sticky error なら、通知の理由に載せる英語の説明を返す。当たらなければ `None`。driver を呼ばない。
-fn sticky_error_description(code: impl Into<DriverFailure>) -> Option<&'static str> {
-    sticky_error(code.into()).map(|(_, _, description)| *description)
-}
-
-/// `STICKY_ERRORS` の中の、失敗の値に当たる行。
+/// `STICKY_ERRORS` の中の、失敗の値に当たる行。当たらなければ `None`。driver を呼ばない。
 fn sticky_error(failure: DriverFailure) -> Option<&'static (u32, &'static str, &'static str)> {
     let status = failure.status()?;
     STICKY_ERRORS.iter().find(|(value, _, _)| *value == status)
@@ -735,9 +734,7 @@ fn sticky_error(failure: DriverFailure) -> Option<&'static (u32, &'static str, &
 
 /// sticky error を受けたときのロストの理由。名前と説明を `: ` でつなぐ。sticky error でなければ `None`。
 fn sticky_lost_reason(code: impl Into<DriverFailure>) -> Option<DeviceLostReason> {
-    let failure = code.into();
-    let description = sticky_error_description(failure)?;
-    let (_, name, _) = sticky_error(failure)?;
+    let (_, name, description) = sticky_error(code.into())?;
     Some(DeviceLostReason::Unrecoverable(format!(
         "{name}: {description}"
     )))
@@ -1202,13 +1199,13 @@ fn open_device_with(
                 ContractError::DeviceUnavailable(format!("CudaContext::new(0): {e:?}"))
             })?,
         };
-        // `cudarc` の失敗は `DriverFailure` に受けてから文字列にする。
+        let context = Arc::new(DeviceContext::new(Arc::clone(&ctx)));
         let attributes = read_attributes(
-            || ctx.name().map_err(DriverFailure::from),
-            || ctx.compute_capability().map_err(DriverFailure::from),
-            || ctx.total_mem().map_err(DriverFailure::from),
+            || context.device_name(),
+            || context.device_compute_capability(),
+            || context.device_total_mem(),
         )?;
-        let attribute = |attr| ctx.attribute(attr).map_err(DriverFailure::from);
+        let attribute = |attr| context.read_attribute(attr);
         use cudarc::driver::sys::CUdevice_attribute as Attr;
         let grid_dims = read_grid_dims(|axis| {
             attribute(match axis {
@@ -1237,9 +1234,7 @@ fn open_device_with(
         // 読み取りの失敗は device の作成を失敗させず、統合メモリの鍵の値だけを `S0` にする。
         let unified_memory = flag_of(attribute(Attr::CU_DEVICE_ATTRIBUTE_INTEGRATED).ok());
         // 統合メモリの区分と、プリフェッチの可否に使う。読めなければ、プリフェッチは `BackendFailure` にする。
-        let concurrent_access = ctx
-            .attribute(Attr::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS)
-            .ok();
+        let concurrent_access = attribute(Attr::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS).ok();
         let managed_paradigm = managed_paradigm_of(
             concurrent_access,
             attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS).ok(),
@@ -1249,8 +1244,7 @@ fn open_device_with(
         let managed_memory = flag_of(attribute(Attr::CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY).ok());
         let concurrent_managed_access = flag_of(concurrent_access);
         #[cfg(feature = "ext-interop")]
-        let physical_gpu_id =
-            read_physical_gpu_id(|| ctx.uuid().map(|u| u.bytes).map_err(DriverFailure::from))?;
+        let physical_gpu_id = read_physical_gpu_id(|| context.device_uuid())?;
         let stream = ctx.new_stream().map_err(|e| {
             let e = DriverFailure::from(e);
             ContractError::DeviceUnavailable(format!("CudaContext::new_stream: {e:?}"))
@@ -1306,6 +1300,7 @@ fn open_device_with(
             #[cfg(test)]
             probe_compile_calls: AtomicU64::new(0),
             stream,
+            context,
             buffers: Mutex::new(Buffers::default()),
             maps: Arc::new(BufferMaps::default()),
             readback: Mutex::new(ReadbackMarks::default()),
@@ -1945,7 +1940,8 @@ fn capture_cuda_probe(
 /// 同じ context を渡しても、`request` のたびに別の device になる。
 ///
 /// cudarc は、値を返せない所で起きた失敗を context ごとに 1 つ覚え、その context の次の呼び出しが取り出して返す。
-/// 覚えた失敗は、渡した側と device のどちらのものかを区別しない。渡した側の失敗が残っている `request` は `DeviceUnavailable` を
+/// `cudarc` の型の中で起きた失敗は、渡した側と device のどちらのものかを区別せずにここに残る。device が自分で残す失敗は
+/// device の側に持ち、渡した context の記録には入れない。渡した側の失敗が残っている `request` は `DeviceUnavailable` を
 /// 返し、device の操作も渡した側の失敗を自分の失敗として返すことがある。取り出された失敗は、もう渡した側には返らない。
 ///
 /// 返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
@@ -3194,7 +3190,7 @@ impl<T> Drop for SettledOnDrop<T> {
 /// 固定した host の領域へ積んだ転送の、終わりを待つ先。`transfer_ended` から呼ばれる。
 ///
 /// 領域の印（`PinnedHostSlice` が持つ event）を待つ口は置かない。印は cudarc が `memcpy_dtoh` の中で記録し、記録の失敗は
-/// 戻り値に出ず context に残るだけになる。記録されていない印の同期は待たずに `Ok` を返すので、転送の終わりの根拠にならない。
+/// 戻り値に出ず `cudarc` の context の記録に残るだけになる。記録されていない印の同期は待たずに `Ok` を返すので、転送の終わりの根拠にならない。
 trait TransferEnd {
     /// 記録の取り出しと同期の失敗。
     type Error;
@@ -3251,21 +3247,23 @@ struct PinnedRead {
     pinned: PinnedHostSlice<u8>,
     /// 転送を積んだ stream。転送の間は生かす。
     stream: Arc<CudaStream>,
+    /// `stream` を持つ device の context。
+    context: Arc<DeviceContext>,
 }
 
 impl TransferEnd for PinnedRead {
-    type Error = DriverError;
+    type Error = DriverFailure;
 
-    fn take_record(&self) -> Result<(), DriverError> {
-        self.stream.context().check_err()
+    fn take_record(&self) -> Result<(), DriverFailure> {
+        self.context.take_given().map_err(DriverFailure::from)
     }
 
-    fn wait_event(&self) -> Option<Result<(), DriverError>> {
+    fn wait_event(&self) -> Option<Result<(), DriverFailure>> {
         None
     }
 
-    fn wait_stream(&self) -> Result<(), DriverError> {
-        self.stream.synchronize()
+    fn wait_stream(&self) -> Result<(), DriverFailure> {
+        self.stream.synchronize().map_err(DriverFailure::from)
     }
 }
 
@@ -3284,7 +3282,7 @@ impl TransferEnd for DeviceTransferEnd<'_> {
     type Error = DriverFailure;
 
     fn take_record(&self) -> Result<(), DriverFailure> {
-        Ok(self.device.take_record("transfer_synchronize")?)
+        self.device.take_record("transfer_synchronize")
     }
 
     fn wait_event(&self) -> Option<Result<(), DriverFailure>> {
@@ -6142,7 +6140,7 @@ fn hold_or_release<B>(
 /// 入口の名前は `pipeline_compile_info` が返す。
 struct PipelineEntry {
     _function: CudaFunction,
-    _layout: BindingLayout,
+    layout: BindingLayout,
     _module: Arc<CudaModule>,
     entry_point: String,
     /// 中身の出どころ。投入の時の照らしが読む。
@@ -6215,6 +6213,8 @@ struct CudaDevice {
     #[cfg(test)]
     probe_compile_calls: AtomicU64,
     stream: Arc<CudaStream>,
+    /// `stream` の context。結び付けと属性の読み取り、値を返せない所の失敗の記録を持つ。
+    context: Arc<DeviceContext>,
     buffers: Mutex<Buffers>,
     /// バッファの対応付けと、CPU に貸す写し。錠は、バッファの表と投入済みの表の錠の後に取り、持ったまま別の錠を取らない。
     maps: Arc<BufferMaps<Arc<BufferMemory>>>,
@@ -6290,7 +6290,7 @@ struct CudaDevice {
     #[cfg(test)]
     release_as_without_pools: std::sync::atomic::AtomicBool,
     /// 値があれば、先の個数だけ転送を通した次の転送（`upload`・読み戻し）を積んだ後・最初の同期の前に、その失敗の記録を
-    /// context に残す。試験のビルドだけにある。
+    /// device の記録に残す。試験のビルドだけにある。
     #[cfg(test)]
     transfer_record: Mutex<Option<(usize, cudarc::driver::sys::CUresult)>>,
     /// `confirm_transfer` の結果（終わりを確かめられたか）を、呼んだ順に積む。試験のビルドだけで持つ。
@@ -6326,10 +6326,14 @@ impl Drop for CudaDevice {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = buffers;
             drained
         };
-        // 前の失敗の記録が残っていると cudarc の同期は待たずに失敗を返すので、先に取り出す。記録は context ごとに 1 つで、
-        // `Imported` の context では渡した側の失敗のこともある。
+        // `cudarc` の context の記録が残っていると cudarc の同期は待たずに失敗を返すので、先に取り出す。`Imported` の
+        // context では、この記録は渡した側の失敗のこともある。
         let synced = confirmed_after_record(
-            || self.stream.context().check_err(),
+            // 落とす device の記録を返す先は無いので、両方を取り出して捨てる。
+            || {
+                self.context.discard_all();
+                Ok::<(), DriverFailure>(())
+            },
             || self.stream.synchronize(),
         ) && drained;
         let generation = self.current_generation();
@@ -6391,7 +6395,7 @@ impl Drop for CudaDevice {
         // 同期を確かめられたときだけ、context を結び付けて配列を破棄する。そうでなければ破棄せずに手放す。
         let bound = synced
             && matches!(
-                catch_unwind(AssertUnwindSafe(|| self.stream.context().bind_to_thread())),
+                catch_unwind(AssertUnwindSafe(|| self.context.bind_for_release())),
                 Ok(Ok(()))
             );
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
@@ -6800,11 +6804,13 @@ impl CudaDevice {
         guard_pipeline_panic(|| {
             let ptx = compile_cuda_c(row.source, capability)?;
             let ctx = self.stream.context();
-            ctx.bind_to_thread()
-                .map_err(|e| backend_failure("bind_to_thread", DriverFailure::from(e)))?;
-            let module = ctx
-                .load_module(ptx)
-                .map_err(|e| backend_failure("cuModuleLoadData", DriverFailure::from(e)))?;
+            self.context
+                .bind_current_thread()
+                .map_err(|e| backend_failure("bind_to_thread", e))?;
+            let module = self
+                .context
+                .after_record(|| ctx.load_module(ptx))
+                .map_err(|e| backend_failure("cuModuleLoadData", e))?;
             module
                 .load_function(row.entry)
                 .map_err(|e| backend_failure("cuModuleGetFunction", DriverFailure::from(e)))?;
@@ -6990,6 +6996,7 @@ impl CudaDevice {
     fn classify_event<E: std::borrow::Borrow<CudaEvent>>(&self, event: &E) -> GroupState {
         let event: &CudaEvent = event.borrow();
         let queried = catch_unwind(AssertUnwindSafe(|| {
+            // `cudarc` の問合せは失敗の記録を見ないので、記録は取り出さない。残った失敗で投入を失敗にしないため。
             let result = event.try_is_complete().map_err(DriverFailure::from);
             #[cfg(test)]
             let result = self.injection.apply("cuEventQuery", result);
@@ -7193,7 +7200,8 @@ impl CudaDevice {
             None => {
                 if let Some(event) = event {
                     let synced = guard_memory_panic("event_synchronize", || {
-                        self.driver_result("event_synchronize", event.synchronize(), |e| {
+                        let waited = self.context.after_record(|| event.synchronize());
+                        self.driver_result("event_synchronize", waited, |e| {
                             backend_failure("event_synchronize", e)
                         })
                     });
@@ -7247,7 +7255,7 @@ impl CudaDevice {
         let elapsed = |event: &CudaEvent| {
             self.driver_result(
                 "event_elapsed",
-                query::event_elapsed(&self.base_event, event),
+                query::event_elapsed(&self.context, &self.base_event, event),
                 |e| backend_failure("event_elapsed", e),
             )
         };
@@ -7338,7 +7346,10 @@ impl CudaDevice {
             return WriteStep::Done;
         }
         let recorded = guard_memory_panic("record_event", || {
-            self.driver_result("record_event", inflight.stream.record_event(None), |e| {
+            let recorded = self
+                .context
+                .after_record(|| inflight.stream.record_event(None));
+            self.driver_result("record_event", recorded, |e| {
                 backend_failure("record_event", e)
             })
         });
@@ -7356,9 +7367,10 @@ impl CudaDevice {
     /// 解決の転送用の stream を作る。失敗と panic は `driver_result` を通し、sticky error ならロストへ移す。
     fn new_resolve_inflight(&self) -> Result<ResolveInflight, ContractError> {
         let stream = guard_memory_panic("new_stream", || {
-            self.driver_result("new_stream", self.stream.context().new_stream(), |e| {
-                backend_failure("new_stream", e)
-            })
+            let created = self
+                .context
+                .after_record(|| self.stream.context().new_stream());
+            self.driver_result("new_stream", created, |e| backend_failure("new_stream", e))
         })?;
         Ok(ResolveInflight {
             stream,
@@ -7385,7 +7397,7 @@ impl CudaDevice {
             let values = query::resolve_values(&resolve.events, |event| {
                 self.driver_result(
                     "event_elapsed",
-                    query::event_elapsed(&self.base_event, event),
+                    query::event_elapsed(&self.context, &self.base_event, event),
                     |e| backend_failure("event_elapsed", e),
                 )
             })?;
@@ -7567,8 +7579,10 @@ impl CudaDevice {
         guard_memory_panic("record_event", || {
             self.driver_result(
                 name,
-                self.stream
-                    .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT)),
+                self.context.after_record(|| {
+                    self.stream
+                        .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))
+                }),
                 |e| backend_failure("record_event", e),
             )
         })
@@ -7694,6 +7708,7 @@ impl CudaDevice {
                                 target,
                                 dst_range.0..dst_range.1,
                                 &self.stream,
+                                &self.context,
                             )
                             .ok_or_else(unknown)?;
                         self.driver_result("memcpy_dtod", copied, |e| {
@@ -7706,7 +7721,9 @@ impl CudaDevice {
                     let target = unshared_slice(&mut entry.slice, "submit")?;
                     guard_memory_panic("memset_zeros", || {
                         let cleared = target
-                            .write(range.0..range.1, |view| self.stream.memset_zeros(view))
+                            .write(range.0..range.1, |view| {
+                                self.context.after_record(|| self.stream.memset_zeros(view))
+                            })
                             .ok_or_else(unknown)?;
                         self.driver_result("memset_zeros", cleared, |e| {
                             backend_failure("memset_zeros", e)
@@ -7745,9 +7762,11 @@ impl CudaDevice {
                     let event = guard_memory_panic("record_event", || {
                         self.driver_result(
                             "record_event",
-                            self.stream.record_event(Some(
-                                cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT,
-                            )),
+                            self.context.after_record(|| {
+                                self.stream.record_event(Some(
+                                    cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT,
+                                ))
+                            }),
                             |e| backend_failure("record_event", e),
                         )
                     })?;
@@ -7807,11 +7826,9 @@ impl CudaDevice {
             return Ok(Vec::new().into_iter());
         }
         guard_memory_panic("bind_to_thread", || {
-            self.driver_result(
-                "bind_to_thread",
-                self.stream.context().bind_to_thread(),
-                |e| backend_failure("bind_to_thread", e),
-            )
+            self.driver_result("bind_to_thread", self.context.bind_current_thread(), |e| {
+                backend_failure("bind_to_thread", e)
+            })
         })?;
         let functions = {
             let pipelines = self.lock_pipelines();
@@ -7883,7 +7900,7 @@ impl CudaDevice {
                 attributes: dispatch.attributes,
             });
         }
-        self.driver_result("device_ptr", self.stream.context().check_err(), |e| {
+        self.driver_result("device_ptr", self.context.check_err(), |e| {
             backend_failure("device_ptr", e)
         })?;
         Ok(launches.into_iter())
@@ -8412,12 +8429,10 @@ impl CudaDevice {
         let mut memory = guard_memory_panic(op, || {
             let allocated = match kind {
                 UnpooledKind::Managed => {
-                    managed_memory::allocate_uninit(self.stream.context(), len)
-                        .map(BufferMemory::Managed)
-                        .map_err(DriverFailure::from)
+                    managed_memory::allocate_uninit(&self.context, len).map(BufferMemory::Managed)
                 }
                 UnpooledKind::Host { write_combined } => {
-                    host_memory::allocate_uninit(&self.stream, len, write_combined)
+                    host_memory::allocate_uninit(&self.context, &self.stream, len, write_combined)
                         .map(BufferMemory::Host)
                 }
             };
@@ -8426,13 +8441,16 @@ impl CudaDevice {
         // 中身が決まらないまま返さない。0 埋めの失敗と panic では、積んだ命令がまだ触りうるので解放の経路に通す。
         let zeroed = guard_memory_panic("memset_zeros", || {
             let zeroing = memory
-                .write(0..len, |all| self.stream.memset_zeros(all))
+                .write(0..len, |all| {
+                    self.context.after_record(|| self.stream.memset_zeros(all))
+                })
                 .ok_or_else(out_of_buffer)?;
             self.driver_result("memset_zeros", zeroing, |e| {
                 allocation_failure("memset_zeros", byte_len, e)
             })
             .and_then(|()| {
-                self.driver_result("synchronize", self.stream.synchronize(), |e| {
+                let synced = self.context.after_record(|| self.stream.synchronize());
+                self.driver_result("synchronize", synced, |e| {
                     allocation_failure("synchronize", byte_len, e)
                 })
             })
@@ -8562,13 +8580,17 @@ impl CudaDevice {
         #[cfg(test)]
         self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
         let slice = guard_memory_panic("alloc_zeros", || {
-            self.driver_result("alloc_zeros", self.stream.alloc_zeros::<u8>(len), |e| {
+            let allocated = self
+                .context
+                .after_record(|| self.stream.alloc_zeros::<u8>(len));
+            self.driver_result("alloc_zeros", allocated, |e| {
                 allocation_failure("alloc_zeros", byte_len, e)
             })
         })?;
         // 失敗と panic では、積んだ 0 埋めがまだ触りうる。
         let synced = guard_memory_panic("alloc_zeros", || {
-            self.driver_result("synchronize", self.stream.synchronize(), |e| {
+            let synced = self.context.after_record(|| self.stream.synchronize());
+            self.driver_result("synchronize", synced, |e| {
                 allocation_failure("synchronize", byte_len, e)
             })
         });
@@ -8720,7 +8742,8 @@ impl CudaDevice {
             || {
                 let copied = slice
                     .write(from..from + bytes.len(), |view| {
-                        self.stream.memcpy_htod(bytes, view)
+                        self.context
+                            .after_record(|| self.stream.memcpy_htod(bytes, view))
                     })
                     .ok_or_else(out_of_buffer)?;
                 self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
@@ -8728,9 +8751,8 @@ impl CudaDevice {
             || {
                 #[cfg(test)]
                 self.leave_transfer_record();
-                self.driver_result("memcpy_htod", self.stream.synchronize(), |e| {
-                    backend_failure("memcpy_htod", e)
-                })
+                let synced = self.context.after_record(|| self.stream.synchronize());
+                self.driver_result("memcpy_htod", synced, |e| backend_failure("memcpy_htod", e))
             },
             || self.confirm_transfer(),
         )
@@ -8749,14 +8771,15 @@ impl CudaDevice {
         guard_memory_panic("memcpy_htod", || {
             let copied = slice
                 .write(from..from + bytes.len(), |view| {
-                    transfer_stream.memcpy_htod(bytes, view)
+                    self.context
+                        .after_record(|| transfer_stream.memcpy_htod(bytes, view))
                 })
                 .ok_or_else(out_of_buffer)?;
             self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
         })
     }
 
-    /// `transfer_record` の個数が 0 なら、仕込みを外して失敗の記録を context に残す。0 でなければ個数を 1 つ減らす。
+    /// `transfer_record` の個数が 0 なら、仕込みを外して失敗を device の記録に残す。0 でなければ個数を 1 つ減らす。
     #[cfg(test)]
     fn leave_transfer_record(&self) {
         let mut armed = self
@@ -8766,20 +8789,33 @@ impl CudaDevice {
         match *armed {
             Some((0, code)) => {
                 *armed = None;
-                self.stream
-                    .context()
-                    .record_err::<()>(Err(DriverError(code)));
+                self.context
+                    .leave_failure::<(), _>(Err(DriverFailure::from(code)));
             }
             Some((skip, code)) => *armed = Some((skip - 1, code)),
             None => {}
         }
     }
 
-    /// context に残っている前の失敗の記録を取り出す。sticky error なら device をロストへ移す。
-    fn take_record(&self, op: &'static str) -> Result<(), DriverError> {
-        self.stream.context().check_err().inspect_err(|e| {
-            let _ = self.enter_lost_if_sticky(op, e.0);
-        })
+    /// `cudarc` の context に残っている前の失敗の記録を取り出す。sticky error なら device をロストへ移す。
+    /// 終わりの確かめの前に呼ぶ。device の記録は取り出さず、後の呼び出しが返す。
+    fn take_record(&self, op: &'static str) -> Result<(), DriverFailure> {
+        let taken = self.context.take_given().map_err(DriverFailure::from);
+        if let Err(failure) = taken {
+            let _ = self.enter_lost_if_sticky(op, failure);
+        }
+        taken
+    }
+
+    /// device の記録と `cudarc` の context の記録を控える。どちらかが sticky error なら device をロストへ移す。
+    #[cfg(feature = "hot-reload")]
+    fn take_records(&self, op: &'static str) -> Taken {
+        let taken = self.context.take_all();
+        let given = taken.given.map(DriverFailure::from);
+        for failure in [taken.own, given].into_iter().flatten() {
+            let _ = self.enter_lost_if_sticky(op, failure);
+        }
+        taken
     }
 
     /// device の stream を同期する。`synchronize_stream_observed` の `self.stream` 版。
@@ -8823,11 +8859,9 @@ impl CudaDevice {
     /// 門を待つ host の関数を stream に積む。門の参照を 1 つ `Arc::into_raw` で渡し、取り戻さない。
     #[cfg(feature = "fault-injection")]
     fn launch_gate(&self, latch: &Arc<GateLatch>) -> Result<(), ContractError> {
-        self.driver_result(
-            "bind_to_thread",
-            self.stream.context().bind_to_thread(),
-            |e| backend_failure("launch_host_function", e),
-        )?;
+        self.driver_result("bind_to_thread", self.context.bind_current_thread(), |e| {
+            backend_failure("launch_host_function", e)
+        })?;
         let arg = Arc::into_raw(Arc::clone(latch)).cast_mut().cast::<c_void>();
         // SAFETY: stream は `self` が `Arc<CudaStream>` で持ち、ここでは破棄しない。context は直前でこのスレッドに結んだ。
         // `gate_host_fn` の署名は `cuLaunchHostFunc` が受ける関数の型（`CUhostFn`）と同じで、CUDA の API を呼ばない。
@@ -9202,7 +9236,8 @@ impl CudaDevice {
             || {
                 let copied = slice
                     .read(start..end, |view| {
-                        stream.memcpy_dtoh(view, out.as_mut_slice())
+                        self.context
+                            .after_record(|| stream.memcpy_dtoh(view, out.as_mut_slice()))
                     })
                     .ok_or_else(out_of_buffer)?;
                 self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
@@ -9210,9 +9245,8 @@ impl CudaDevice {
             || {
                 #[cfg(test)]
                 self.leave_transfer_record();
-                self.driver_result("synchronize", stream.synchronize(), |e| {
-                    backend_failure("synchronize", e)
-                })
+                let synced = self.context.after_record(|| stream.synchronize());
+                self.driver_result("synchronize", synced, |e| backend_failure("synchronize", e))
             },
             || {
                 if on_device_stream {
@@ -9261,9 +9295,10 @@ impl CudaDevice {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         get_or_create(&mut slot, || {
-            self.driver_result("new_stream", self.stream.context().new_stream(), |e| {
-                backend_failure("new_stream", e)
-            })
+            let created = self
+                .context
+                .after_record(|| self.stream.context().new_stream());
+            self.driver_result("new_stream", created, |e| backend_failure("new_stream", e))
         })
     }
 
@@ -9287,9 +9322,8 @@ impl CudaDevice {
             let stream = self.readback_stream()?;
             // 続けられなければ、転送を積まずに失敗を返す。
             follow_unnumbered(&self.unnumbered_work, || {
-                self.driver_result("join_stream", stream.join(&self.stream), |e| {
-                    backend_failure("join_stream", e)
-                })
+                let joined = self.context.after_record(|| stream.join(&self.stream));
+                self.driver_result("join_stream", joined, |e| backend_failure("join_stream", e))
             })?;
             // SAFETY: `alloc_pinned_with_flags` の条件は「確保した領域が未初期化」だけ（flags は 0 で、型は `u8`）。
             // 未初期化のまま読む経路は無い。読む口は `collect_transfer` の `as_slice` だけで、呼ぶのは `classify_event` が、
@@ -9299,30 +9333,33 @@ impl CudaDevice {
             // `transfer_ended` が前の失敗の記録を取り出してから、完了の印か、印が無ければ転送を積んだ stream を同期し、確かめられた
             // ときだけホストの領域を解放し、確かめられないときは解放せずに手放す（cudarc の `Drop` は同期の失敗でも解放するので、
             // 直接は落とさない）。device を持たずに落ちる経路（panic）だけ、`SettledOnDrop` の `Drop` が同じ向きで守る。
-            let pinned = unsafe {
+            let pinned = self.context.after_record(|| unsafe {
                 self.stream
                     .context()
                     .alloc_pinned_with_flags::<u8>(end - start, 0)
-            };
+            });
             let pinned = self.driver_result("alloc_pinned", pinned, |e| {
                 backend_failure("alloc_pinned", e)
             })?;
             let region = PinnedRead {
                 pinned,
                 stream: Arc::clone(&stream),
+                context: Arc::clone(&self.context),
             };
             let mut region = SettledOnDrop::new(region, transfer_ended);
             settled.set(false);
             let step = slice
                 .read(start..end, |view| {
-                    stream.memcpy_dtoh(view, &mut region.get_mut().pinned)
+                    self.context
+                        .after_record(|| stream.memcpy_dtoh(view, &mut region.get_mut().pinned))
                 })
                 .ok_or_else(out_of_buffer)
                 .and_then(|copied| {
                     self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
                 })
                 .and_then(|()| {
-                    self.driver_result("record_event", stream.record_event(None), |e| {
+                    let recorded = self.context.after_record(|| stream.record_event(None));
+                    self.driver_result("record_event", recorded, |e| {
                         backend_failure("record_event", e)
                     })
                 });
@@ -9343,7 +9380,7 @@ impl CudaDevice {
         region: &SettledOnDrop<PinnedRead>,
         mut out: Vec<u8>,
     ) -> Result<Vec<u8>, ContractError> {
-        let copied = region.get().pinned.as_slice();
+        let copied = self.context.after_record(|| region.get().pinned.as_slice());
         let bytes =
             self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))?;
         out.copy_from_slice(bytes);
@@ -9420,7 +9457,9 @@ impl CudaDevice {
                 } else {
                     // 完了を待つ同期の失敗・panic は、この読み戻しの失敗として配達する。
                     let sync_failure = if block {
-                        match catch_unwind(AssertUnwindSafe(|| item.event.synchronize())) {
+                        match catch_unwind(AssertUnwindSafe(|| {
+                            self.context.after_record(|| item.event.synchronize())
+                        })) {
                             Ok(result) => self
                                 .driver_result("synchronize", result, |e| {
                                     backend_failure("synchronize", e)
@@ -10742,7 +10781,8 @@ impl MemoryOps for CudaDevice {
             return Ok(());
         }
         let sent = guard_memory_panic(OP, || {
-            managed_memory::prefetch(memory, range, to, &self.stream).ok_or_else(out_of_buffer)
+            managed_memory::prefetch(&self.context, memory, range, to, &self.stream)
+                .ok_or_else(out_of_buffer)
         })?;
         self.driver_result(OP, sent, |e| backend_failure(OP, e))
     }
@@ -10767,7 +10807,7 @@ impl MemoryOps for CudaDevice {
             return Ok(());
         }
         let advised = guard_memory_panic(OP, || {
-            managed_memory::advise(memory, range, advice, &self.stream).ok_or(
+            managed_memory::advise(&self.context, memory, range, advice, &self.stream).ok_or(
                 ContractError::Unsupported {
                     op: OP,
                     backend: BACKEND,
@@ -10989,6 +11029,19 @@ impl ComputeOps for CudaDevice {
     ) -> Result<u32, fandhe_silicon_core::error::ContractError> {
         self.check_not_lost()?;
         self.with_pipeline_entry("pipeline_max_threads", pipeline, |entry| entry.max_threads)
+    }
+
+    /// 作成の時に表へ置いた `BindingLayout` の写しを返す（TASK-778）。
+    ///
+    /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。driver は呼ばない。
+    fn pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        self.check_not_lost()?;
+        self.with_pipeline_entry("pipeline_binding_layout", pipeline, |entry| {
+            entry.layout.clone()
+        })
     }
 
     /// パイプラインのコンパイル結果の情報を、実行単位 1 つで返す（TASK-1690）。
@@ -11423,12 +11476,15 @@ impl CudaDevice {
                 guard_pipeline_panic(|| {
                     #[cfg(test)]
                     self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
-                    self.driver_result("bind_to_thread", ctx.bind_to_thread(), |e| {
-                        backend_failure("bind_to_thread", e)
-                    })?;
+                    self.driver_result(
+                        "bind_to_thread",
+                        self.context.bind_current_thread(),
+                        |e| backend_failure("bind_to_thread", e),
+                    )?;
                     #[cfg(test)]
                     self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
-                    self.driver_result("cuModuleLoadData", ctx.load_module(ptx), |e| {
+                    let loaded = self.context.after_record(|| ctx.load_module(ptx));
+                    self.driver_result("cuModuleLoadData", loaded, |e| {
                         artifact_failure(
                             "module",
                             "cuModuleLoadData",
@@ -11473,7 +11529,7 @@ impl CudaDevice {
         )?;
         Ok(PipelineEntry {
             _function: function,
-            _layout: layout.clone(),
+            layout: layout.clone(),
             _module: module,
             entry_point: wgsl.map_or(entry_point, |w| &w.entry_point).to_owned(),
             origin,
@@ -11561,11 +11617,9 @@ impl CudaDevice {
     fn kernel_params(&self, function: &CudaFunction) -> Result<Vec<KernelParam>, ContractError> {
         kernel_param_info_gate(self.driver_version)?;
         guard_memory_panic("bind_to_thread", || {
-            self.driver_result(
-                "bind_to_thread",
-                self.stream.context().bind_to_thread(),
-                |e| backend_failure("bind_to_thread", e),
-            )
+            self.driver_result("bind_to_thread", self.context.bind_current_thread(), |e| {
+                backend_failure("bind_to_thread", e)
+            })
         })?;
         let failure = |code| {
             self.enter_lost_if_sticky("cuFuncGetParamInfo", code)
@@ -11612,11 +11666,9 @@ impl CudaDevice {
     /// device の context を今のスレッドに結ぶ。コンパイル結果の情報と occupancy の操作が使う。
     fn bind_for_function_query(&self) -> Result<(), ContractError> {
         guard_memory_panic("bind_to_thread", || {
-            self.driver_result(
-                "bind_to_thread",
-                self.stream.context().bind_to_thread(),
-                |e| backend_failure("bind_to_thread", e),
-            )
+            self.driver_result("bind_to_thread", self.context.bind_current_thread(), |e| {
+                backend_failure("bind_to_thread", e)
+            })
         })
     }
 
@@ -11626,7 +11678,8 @@ impl CudaDevice {
         read: impl FnOnce() -> Result<i32, DriverError>,
     ) -> Result<i32, ContractError> {
         guard_memory_panic("cuFuncGetAttribute", || {
-            self.driver_result("cuFuncGetAttribute", read(), |e| {
+            let value = self.context.after_record(read);
+            self.driver_result("cuFuncGetAttribute", value, |e| {
                 backend_failure("cuFuncGetAttribute", e)
             })
         })
@@ -11675,7 +11728,7 @@ impl CudaDevice {
                     (
                         key,
                         entry.requirements.clone(),
-                        entry._layout.slots.clone(),
+                        entry.layout.slots.clone(),
                         entry.wgsl.clone(),
                         entry.dynamic_memory_limit,
                         entry.max_threads,
@@ -16332,7 +16385,7 @@ mod device_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (_, entry) = pipelines.current(h.__backend_id()).expect("entry");
-        assert_eq!(entry._layout, BindingLayout::new(vec![4, 5]));
+        assert_eq!(entry.layout, BindingLayout::new(vec![4, 5]));
     }
 
     /// 重複した `slots` は `InvalidArgument` で、表の件数は増えない。
@@ -19086,12 +19139,31 @@ mod teardown_device_tests {
         (d, token)
     }
 
+    // TASK-2974
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_recorded_failure_does_not_fail_a_pending_submission() {
+        let d = device();
+        // 門で投入の終了の event を止め、未完了のまま問い合わせる。`Pending` は問合せの答えから返る。
+        assert_eq!(d.arm_gate(), Ok(()));
+        let token = d.submit(d.create_encoder(), &[]).expect("submit");
+        let failure = DriverFailure::from(cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE);
+        d.context.leave_failure::<(), _>(Err(failure));
+        assert!(
+            matches!(d.poll(token), CompletionState::Pending),
+            "the query does not read the record"
+        );
+        assert_eq!(d.context.check_err(), Err(failure));
+        assert_eq!(d.open_gate(), Ok(()));
+    }
+
     // DEV-150
     #[test]
     #[ignore = "requires a CUDA device"]
     fn dropping_right_after_submit_records_no_driver_error() {
         let (d, _token) = prepared();
-        let ctx = Arc::clone(d.stream.context());
+        let ctx = Arc::clone(&d.context);
         drop(d);
         assert!(ctx.check_err().is_ok());
     }
@@ -19101,7 +19173,7 @@ mod teardown_device_tests {
     #[ignore = "requires a CUDA device"]
     fn dropping_right_after_on_complete_calls_it_once() {
         let (d, token) = prepared();
-        let ctx = Arc::clone(d.stream.context());
+        let ctx = Arc::clone(&d.context);
         let seen: Arc<Mutex<Vec<CompletionState>>> = Arc::default();
         let sink = Arc::clone(&seen);
         d.on_complete(token, Box::new(move |s| sink.lock().unwrap().push(s)));
@@ -19115,7 +19187,7 @@ mod teardown_device_tests {
     #[ignore = "requires a CUDA device"]
     fn destroying_right_after_submit_records_no_driver_error() {
         let (d, _token) = prepared();
-        let ctx = Arc::clone(d.stream.context());
+        let ctx = Arc::clone(&d.context);
         (Box::new(d) as Box<dyn Device>).destroy();
         assert!(ctx.check_err().is_ok());
     }
@@ -19125,7 +19197,7 @@ mod teardown_device_tests {
     #[ignore = "requires a CUDA device"]
     fn destroying_right_after_on_complete_calls_it_once() {
         let (d, token) = prepared();
-        let ctx = Arc::clone(d.stream.context());
+        let ctx = Arc::clone(&d.context);
         let seen: Arc<Mutex<Vec<CompletionState>>> = Arc::default();
         let sink = Arc::clone(&seen);
         d.on_complete(token, Box::new(move |s| sink.lock().unwrap().push(s)));
@@ -31615,28 +31687,39 @@ mod sticky_error_tests {
 
     /// 13 値は説明を返し、ほかの例の 16 値は `None`。説明は空でない英語の 1 行。
     #[test]
-    fn sticky_error_description_covers_the_thirteen_codes_and_not_the_others() {
+    fn sticky_error_covers_the_thirteen_codes_and_not_the_others() {
         for code in STICKY
             .map(|code| code as u32)
             .into_iter()
             .chain(STICKY_NUMBERS)
         {
-            let description = sticky_error_description(code);
+            let description = sticky_error(code.into()).map(|row| row.2);
             assert!(
                 description.is_some_and(|d| !d.is_empty() && d.is_ascii() && !d.contains('\n')),
                 "{code}"
             );
         }
         for code in NOT_STICKY {
-            assert_eq!(sticky_error_description(code), None, "{code:?}");
+            assert!(sticky_error(code.into()).is_none(), "{code:?}");
         }
+    }
+
+    // TASK-2974
+    #[test]
+    fn the_sticky_rows_do_not_repeat() {
+        let statuses: std::collections::BTreeSet<u32> =
+            STICKY_ERRORS.iter().map(|row| row.0).collect();
+        let names: std::collections::BTreeSet<&str> =
+            STICKY_ERRORS.iter().map(|row| row.1).collect();
+        assert_eq!(statuses.len(), STICKY_ERRORS.len());
+        assert_eq!(names.len(), STICKY_ERRORS.len());
     }
 
     /// 理由は `Unrecoverable` で、名前（`CUresult` の `Debug`）・`: `・説明の順。sticky error でなければ `None`。
     #[test]
     fn sticky_lost_reason_carries_the_name_and_the_description() {
         for code in STICKY {
-            let description = sticky_error_description(code).expect("sticky");
+            let description = sticky_error(code.into()).expect("sticky").2;
             assert_eq!(
                 sticky_lost_reason(code),
                 Some(DeviceLostReason::Unrecoverable(format!(

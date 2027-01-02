@@ -5,14 +5,12 @@
 //! 読み書きの口（`as_slice` ほか）は出さない。
 
 use std::ops::Range;
-use std::sync::Arc;
 
 use cudarc::driver::sys::{CUmem_advise, CUmemLocation, CUmemLocationType_enum as LocationType};
-use cudarc::driver::{
-    CudaContext, CudaStream, DevicePtr, DriverError, UnifiedSlice, UnifiedView, UnifiedViewMut,
-};
+use cudarc::driver::{CudaStream, DevicePtr, UnifiedSlice, UnifiedView, UnifiedViewMut};
 use fandhe_silicon_core::memory::{MemoryAdvice, MemoryLocation};
 
+use super::context::DeviceContext;
 use super::library_call;
 use super::status::DriverFailure;
 
@@ -40,14 +38,14 @@ impl ManagedSlice {
 ///
 /// 呼ぶ側は、返す前に全バイトを 0 にする。`len` は 0 でない。
 pub(super) fn allocate_uninit(
-    context: &Arc<CudaContext>,
+    context: &DeviceContext,
     len: usize,
-) -> Result<ManagedSlice, DriverError> {
+) -> Result<ManagedSlice, DriverFailure> {
     // cudarc の `alloc_unified` は、確保の前に context を結び付けない。
-    context.bind_to_thread()?;
+    context.bind_current_thread()?;
     // SAFETY: `u8` はどのビットの並びも有効な値なので、中身が決まらないことで不正な値はできない。要素の大きさは
     // 1 で、バイト数の掛け算はあふれない。返す型は、ホストの側の読み書きの口を出さない。
-    let slice = unsafe { context.alloc_unified::<u8>(len, true) }?;
+    let slice = unsafe { context.cudarc().alloc_unified::<u8>(len, true) }?;
     Ok(ManagedSlice(slice))
 }
 
@@ -83,15 +81,15 @@ fn advice_of(advice: MemoryAdvice, ordinal: i32) -> Option<(CUmem_advise, CUmemL
 
 /// `memory` の `range` を `to` の側へ移す命令を `stream` に積む。待たない。`range` が確保の外なら、何も積まずに `None`。
 pub(super) fn prefetch(
+    context: &DeviceContext,
     memory: &ManagedSlice,
     range: Range<usize>,
     to: MemoryLocation,
     stream: &CudaStream,
 ) -> Option<Result<(), DriverFailure>> {
     let view = memory.try_slice(range)?;
-    let context = stream.context();
-    if let Err(e) = context.bind_to_thread() {
-        return Some(Err(e.into()));
+    if let Err(e) = context.bind_current_thread() {
+        return Some(Err(e));
     }
     let location = location_of(to, i32::try_from(context.ordinal()).ok()?);
     let (address, _record) = view.device_ptr(stream);
@@ -108,15 +106,15 @@ pub(super) fn prefetch(
 
 /// `memory` の `range` の使われ方を助言する。中身は動かさない。`range` が確保の外か、知らない助言なら `None`。
 pub(super) fn advise(
+    context: &DeviceContext,
     memory: &ManagedSlice,
     range: Range<usize>,
     advice: MemoryAdvice,
     stream: &CudaStream,
 ) -> Option<Result<(), DriverFailure>> {
     let view = memory.try_slice(range)?;
-    let context = stream.context();
-    if let Err(e) = context.bind_to_thread() {
-        return Some(Err(e.into()));
+    if let Err(e) = context.bind_current_thread() {
+        return Some(Err(e));
     }
     let (advice, location) = advice_of(advice, i32::try_from(context.ordinal()).ok()?)?;
     let (address, _record) = view.device_ptr(stream);

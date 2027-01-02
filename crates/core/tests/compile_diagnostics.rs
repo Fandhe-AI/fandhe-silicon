@@ -38,6 +38,16 @@ impl ComputeOps for Counting {
         })
     }
 
+    fn pipeline_binding_layout(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<
+        fandhe_silicon_core::execution::BindingLayout,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        Err(fandhe_silicon_core::error::ContractError::DeviceMismatch)
+    }
+
     fn pipeline_max_threads(
         &self,
         _: &fandhe_silicon_core::execution::PipelineHandle,
@@ -84,6 +94,16 @@ impl ComputeOps for Overriding {
             op: "compute_pipeline_extension_values",
             backend: fandhe_silicon_core::capability::BackendKind::Vulkan,
         })
+    }
+
+    fn pipeline_binding_layout(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<
+        fandhe_silicon_core::execution::BindingLayout,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        Err(fandhe_silicon_core::error::ContractError::DeviceMismatch)
     }
 
     fn pipeline_max_threads(

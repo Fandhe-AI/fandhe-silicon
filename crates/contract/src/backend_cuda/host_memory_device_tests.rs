@@ -171,7 +171,8 @@ fn a_drop_after_an_earlier_failure_frees_the_memory_and_keeps_the_record() {
     use cudarc::driver::result::ctx::get_current;
     use cudarc::driver::sys::CUresult::CUDA_ERROR_NOT_FOUND;
     let d = open();
-    let memory = host_memory::allocate_uninit(&d.stream, 4096, false).expect("allocate");
+    let memory =
+        host_memory::allocate_uninit(&d.context, &d.stream, 4096, false).expect("allocate");
     let context = d.stream.context();
     let earlier = DriverError(CUDA_ERROR_NOT_FOUND);
     context.record_err::<()>(Err(earlier));

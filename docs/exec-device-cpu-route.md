@@ -184,11 +184,12 @@ crate ごとの件数（0 failed・0 ignored）。
 下-2 の crate は契約の crate に依存できないので、`measure/crates/exec-metal-buffers`（crate `measure-exec-metal-buffers`。依存は全部 macOS 向けの `[dev-dependencies]`）に置く。
 下-2 の feature `native-blocking-wait`・`fault-injection` を使い、契約の crate には `fault-injection` を付けない。
 device の要る試験は `tests/metal_buffers.rs`（macOS だけで組み込まれ、`#[ignore]`）。GPU への投入はしない。
+上の層のコピーを投入してから下-2 に渡す試験 `tests/upper_flow.rs` は [upper-exec-same-device](upper-exec-same-device.md) に書く。
 
 | 試験 | 入力 | 期待 |
 | ---- | ---- | ---- |
 | `output_of_the_cpu_route_matches_the_host_form` | core の入力の組（`f16_fma` は S と R、ほかは上の節と同じ組）の `FALLBACK_LENGTHS` の長さ。`force_unsupported` で `Native` を外し、CPU だけを許す印 | 出力のバイト列と報告が同じ `Exec` の host の形と同じで、経路は `Route::Cpu`。入力と、出力の書く範囲の外は不変 |
-| `native_route_is_unsupported_and_leaves_every_buffer` | `Native` を外さず、CPU を許す印。f32 の 2 つの入口は `inject_denormal` で `Native` の判定を差し込み、判定の試しの実行を流さない | 経路は `Route::Native` で、入口の名前の `Unsupported`。どの buffer も不変 |
+| `native_route_is_unsupported_and_leaves_every_buffer` | `Native` を外さず、CPU を許す印。f32 の 2 つの入口は `inject_denormal` で `Native` の判定を差し込み、判定の試しの実行を流さない | 経路は `Route::Native` で、製品のビルドが投入を断る `Unsupported`（`op` は `submit`）。どの buffer も不変 |
 | `buffer_of_another_device_is_a_device_mismatch` | buffer のどれか 1 つが別の Metal の device のもの | `DeviceMismatch` で、どの buffer も不変 |
 
 照らしの関数（`src/lib.rs`）は device に触らず、1 バイトの違いと範囲の外の書き換えで失敗することを、どの OS でも単体試験で確かめる（`make measure-verify`）。

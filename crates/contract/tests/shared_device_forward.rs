@@ -108,6 +108,17 @@ fn the_shared_metal_device_forwards_the_trace_status() {
     assert!(shared_metal_device_impl().contains("self.inner.trace_status()"));
 }
 
+/// 同じく、行列の操作の口の転送と、呼び出しを数える包みの転送（TASK-2754 のポインタ）。
+#[test]
+fn the_other_wrappers_forward_the_matrix_port() {
+    assert!(shared_metal_device_impl().contains("self.inner.matrices()"));
+    let probe = block(
+        include_str!("../src/dispatch_call_probe.rs"),
+        "impl Device for CallProbe {",
+    );
+    assert!(probe.contains("self.inner.matrices()"));
+}
+
 /// `impl Device for SharedMetalDevice` のブロックの字句。
 fn shared_metal_device_impl() -> &'static str {
     let source = include_str!("../src/backend_metal.rs");

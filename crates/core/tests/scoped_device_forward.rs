@@ -30,7 +30,7 @@ use scoped_device::{
 
 /// 全操作の件数。feature で増える method を足す。
 fn all_ops() -> usize {
-    113 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
+    114 + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
         + 3 * usize::from(cfg!(all(feature = "ext-interop", unix)))
         + 35 * usize::from(cfg!(feature = "graphics"))
@@ -40,7 +40,7 @@ fn all_ops() -> usize {
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    81 + 2 * usize::from(cfg!(feature = "shader-validation"))
+    82 + 2 * usize::from(cfg!(feature = "shader-validation"))
         + 2 * usize::from(cfg!(feature = "hot-reload"))
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
@@ -108,6 +108,7 @@ fn every_declared_method_is_forwarded() {
             include_str!("../src/pipeline_cache.rs"),
             ops_src,
         ),
+        ("MatrixOps", include_str!("../src/matrix/ops.rs"), ops_src),
         #[cfg(feature = "ext-interop")]
         (
             "ExternalInterop",
@@ -1022,6 +1023,12 @@ fn port_values(
     args.borrow_mut().clear();
     let asked = PipelineHandle::__backend_new(29, 1);
     assert_eq!(compute.pipeline_max_threads(&asked).unwrap(), 896);
+    assert_eq!(*args.borrow(), [29]);
+    args.borrow_mut().clear();
+    assert_eq!(
+        compute.pipeline_binding_layout(&asked).unwrap().slots,
+        [3, 1, 1]
+    );
     assert_eq!(*args.borrow(), [29]);
 
     let caches = device.pipeline_caches().unwrap();

@@ -1,10 +1,12 @@
 //! Metal を直接呼んで GEMM の 1 セルを投入する橋の module（TASK-1008・TASK-1065 のポインタ）。macOS 向けだけ。
 //!
+//! 描画の比較の入口（`run_draw_gate_row`。TASK-855 のポインタ）は、同じ橋の中で 1 行を 4 フレーム描く。呼び出し元は bin `draw-gate-metal`。
+//!
 //! 門の入口は 1 回投入し、性能の run の入口（`run_g5_perf`・`run_g7_perf`）は用意を 1 回だけして決めた回数だけ投入する。
 //!
 //! この crate で `unsafe` を書くのはこのファイルだけ（`src/lib.rs` の `mod metal;` の宣言にだけ lint の許可を付ける）。
 //! 呼び出し元は腕の試験（門の枠の `run_cell` と性能の run の枠に渡す腕）で、
-//! 外へ出すのは `unsafe fn` の `run_g5`・`run_g5_perf`（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な `run_g6`・`run_g7`・`run_g7_perf`・[`run_single_element_add_gpu_times`] だけ（`run_g5`・`run_g6`・`run_g7`・2 つの性能の入口と起動の表 `crate::launch` は feature `gemm-gate` の裏）。起動の表の値を Metal の呼び出しに写し、
+//! 外へ出すのは `unsafe fn` の `run_g5`・`run_g5_perf`（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な `run_g6`・`run_g7`・`run_g7_perf`・`run_draw_gate_row`・[`run_single_element_add_gpu_times`] だけ（`run_g5`・`run_g6`・`run_g7`・2 つの性能の入口・`run_draw_gate_row` と起動の表 `crate::launch` は feature `gemm-gate` の裏）。起動の表の値を Metal の呼び出しに写し、
 //! 完了を待ってからだけ出力を読む。`objc2-foundation` は使わず、`NSString` と 2 つの生成の呼び出しは
 //! `msg_send!` で扱う。エラーの中身は読まず、固定の [`ArmError`] にする。
 
@@ -16,6 +18,13 @@ use std::ptr::{self, NonNull};
 use std::time::Duration;
 use std::time::Instant;
 
+#[cfg(feature = "gemm-gate")]
+use fandhe_silicon_core::parity::cpu_reference::ReferenceError;
+#[cfg(feature = "gemm-gate")]
+use fandhe_silicon_core::parity::draw_gate_inputs::{
+    DRAW_GATE_CLEAR_COLOR, DRAW_GATE_FRAME_COUNT, DRAW_GATE_HEIGHT, DRAW_GATE_WIDTH, DrawGateRow,
+    draw_gate_vertex_bytes,
+};
 #[cfg(feature = "gemm-gate")]
 use fandhe_silicon_core::parity::gemm_gate::{GateInputs, GateOutput};
 #[cfg(feature = "gemm-gate")]
@@ -30,19 +39,29 @@ use objc2::{msg_send, sel};
 // コマンドラインのプログラムで `MTLCreateSystemDefaultDevice` が既定の device を返すには、
 // Core Graphics がリンクされている必要がある。参照を置いてリンクを確実にする（シンボルは使わない）。
 use objc2_core_graphics as _;
+#[cfg(feature = "gemm-gate")]
+use objc2_metal::{
+    MTLBlitCommandEncoder, MTLClearColor, MTLDataType, MTLFunctionConstantValues, MTLLoadAction,
+    MTLMathFloatingPointFunctions, MTLMathMode, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLRenderPipelineState, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureUsage,
+};
 use objc2_metal::{
     MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
     MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineState,
     MTLCreateSystemDefaultDevice, MTLDevice, MTLFunction, MTLLibrary, MTLResourceOptions, MTLSize,
 };
-#[cfg(feature = "gemm-gate")]
-use objc2_metal::{
-    MTLDataType, MTLFunctionConstantValues, MTLMathFloatingPointFunctions, MTLMathMode,
-};
 
 use crate::ArmError;
 #[cfg(feature = "gemm-gate")]
 use crate::coopmat::{CoopmatLaunch, coopmat_launch_for};
+#[cfg(feature = "gemm-gate")]
+use crate::draw_gate::{
+    DRAW_GATE_FRAGMENT_ENTRY, DRAW_GATE_INDIRECT_STRIDE, DRAW_GATE_MSL, DRAW_GATE_VERTEX_COUNT,
+    MetalDrawArm, PlannedDraw, check_indirect_range, check_readback_range, check_vertex_range,
+    constant_entries, indirect_argument_bytes, planned_draws,
+};
 #[cfg(feature = "gemm-gate")]
 use crate::external::{
     EXTERNAL_TILE, ExternalError, ExternalKernel, check_g5_request, check_g5_shape,
@@ -997,7 +1016,8 @@ fn write_buffer<T: Copy>(
     let destination = buffer.contents().cast::<T>();
     // SAFETY: `destination` は共有ストレージのバッファの先頭で、長さは直前の検査で `bytes` 以上と分かり、
     // バッファは CPU から書ける。`T` の整列は Metal のバッファの先頭の整列（16 バイト以上）に収まる。
-    // `data` は別の確保なので領域は重ならない。この時点でそのバッファを使う GPU の仕事は投入されていない。
+    // `data` は別の確保なので領域は重ならない。この時点でそのバッファを使う GPU の仕事は、未投入か、
+    // 完了を確かめ済み。
     unsafe {
         ptr::copy_nonoverlapping(data.as_ptr(), destination.as_ptr(), data.len());
     }
@@ -1030,7 +1050,7 @@ fn read_buffer<T: Copy>(
     // SAFETY: 呼び出し側は `waitUntilCompleted` と完了の状態の確認の後にだけ呼ぶので、GPU の書き込みは
     // 終わっていて、CPU との読み書きが重ならない。`source` はバッファの先頭で、長さは直前の検査で
     // `elems` 要素以上と分かる。バッファは 0 で埋めてから渡したので全要素が初期化済みで、
-    // `T` は `f32` か `u16` でどんなビット列も有効な値になる。
+    // `T` は `f32` か `u16` か `u8` でどんなビット列も有効な値になる。
     let slice = unsafe { std::slice::from_raw_parts(source.as_ptr(), elems) };
     Ok(slice.to_vec())
 }
@@ -1080,6 +1100,405 @@ fn set_threadgroup_memory(encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>
     // （16 の倍数で、device の上限より小さい固定値）。設定は呼び出しの間にエンコーダの状態へ書かれるだけ。
     unsafe {
         encoder.setThreadgroupMemoryLength_atIndex(length, 0);
+    }
+}
+
+/// 描画先の 1 行のバイト数（`Rgba8Unorm`）。
+#[cfg(feature = "gemm-gate")]
+const DRAW_ROW_BYTES: usize = DRAW_GATE_WIDTH as usize * 4;
+/// 描画先の全体のバイト数。読み戻しのバッファの長さ。
+#[cfg(feature = "gemm-gate")]
+const DRAW_IMAGE_BYTES: usize = DRAW_ROW_BYTES * DRAW_GATE_HEIGHT as usize;
+/// 頂点の段の buffer の番号。頂点。
+#[cfg(feature = "gemm-gate")]
+const DRAW_VERTEX_INDEX: usize = 0;
+/// 頂点の段の buffer の番号。描画ごとの `[i, dyn]`。
+#[cfg(feature = "gemm-gate")]
+const DRAW_DATA_INDEX: usize = 1;
+
+/// 描画の比較の 1 行を `arm` で描き、フレームの順に画像（行優先の `Rgba8Unorm`）を返す。
+///
+/// 同じ描画先に、フレームごとに消去してから描く。フレームの完了を待って状態を確かめてから画像を読み、
+/// その後で次のフレームのデータを書く。GPU が読み書きする範囲は投入の前に照らし、外れたら投入しない。
+/// 失敗が 1 件でもあれば全体が `Err`。正解との比べは呼び出し側が持つ。
+#[cfg(feature = "gemm-gate")]
+pub fn run_draw_gate_row(arm: MetalDrawArm, row: DrawGateRow) -> Result<Vec<Vec<u8>>, ArmError> {
+    autoreleasepool(|_| draw_row(arm, row))
+}
+
+/// 1 行の描画に要る、腕に依らない物。完了の待ちが終わるまで、`draw_row` が全部を保持する。
+#[cfg(feature = "gemm-gate")]
+struct DrawTargets {
+    pipelines: [Retained<ProtocolObject<dyn MTLRenderPipelineState>>; 2],
+    vertices: [Retained<ProtocolObject<dyn MTLBuffer>>; 2],
+    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    readback: Retained<ProtocolObject<dyn MTLBuffer>>,
+}
+
+/// 腕ごとの、描画ごとのデータの渡し方。
+#[cfg(feature = "gemm-gate")]
+enum DrawData {
+    /// CPU 側に持つデータの全体。描画ごとに 8 バイトを定数として写す。
+    Constants(Vec<u8>),
+    /// 全件のデータのバッファと、間接描画の引数のバッファ。
+    Indirect {
+        data: Retained<ProtocolObject<dyn MTLBuffer>>,
+        arguments: Retained<ProtocolObject<dyn MTLBuffer>>,
+    },
+}
+
+/// 1 フレームで積む描画の渡し方。
+#[cfg(feature = "gemm-gate")]
+enum DrawFrame<'a> {
+    /// 描画の順に並ぶ定数。
+    Constants(Vec<[u8; 8]>),
+    /// 全件のデータのバッファと、間接描画の引数のバッファ。
+    Indirect {
+        data: &'a ProtocolObject<dyn MTLBuffer>,
+        arguments: &'a ProtocolObject<dyn MTLBuffer>,
+    },
+}
+
+/// device・パイプライン・バッファ・描画先を作り、範囲を照らしてから全フレームを描く。
+#[cfg(feature = "gemm-gate")]
+fn draw_row(arm: MetalDrawArm, row: DrawGateRow) -> Result<Vec<Vec<u8>>, ArmError> {
+    let device = MTLCreateSystemDefaultDevice().ok_or(ArmError::NoDevice)?;
+    let targets = new_draw_targets(&device, arm)?;
+    let draws = planned_draws(row)?;
+    for vertex_buffer in &targets.vertices {
+        check_vertex_range(0, DRAW_GATE_VERTEX_COUNT, vertex_buffer.length())?;
+    }
+    check_readback_range(
+        DRAW_GATE_WIDTH as usize,
+        DRAW_GATE_HEIGHT as usize,
+        DRAW_ROW_BYTES,
+        targets.readback.length(),
+    )?;
+
+    let initial = row.initial_data_bytes().map_err(input_error)?;
+    let mut data = match arm {
+        MetalDrawArm::Plain => DrawData::Constants(initial),
+        MetalDrawArm::Indirect => {
+            let bytes = indirect_argument_bytes(&draws)?;
+            let data = new_shared_buffer(&device, initial.len(), 1)?;
+            write_buffer(&data, &initial)?;
+            let arguments = new_shared_buffer(&device, bytes.len(), 1)?;
+            write_buffer(&arguments, &bytes)?;
+            let vertex_len = targets.vertices[0]
+                .length()
+                .min(targets.vertices[1].length());
+            check_indirect_range(
+                &bytes,
+                arguments.length(),
+                row.draws(),
+                vertex_len,
+                data.length(),
+            )?;
+            DrawData::Indirect { data, arguments }
+        }
+    };
+
+    let queue = device.newCommandQueue().ok_or(ArmError::AllocationFailed)?;
+    let mut images = Vec::new();
+    for frame in 0..DRAW_GATE_FRAME_COUNT {
+        let head = row.frame_data_bytes(frame).map_err(input_error)?;
+        // 前のフレームは完了を確かめ終えているので、GPU が読むバッファを書き換えてよい。
+        let commands = match &mut data {
+            DrawData::Constants(bytes) => {
+                bytes
+                    .get_mut(..head.len())
+                    .ok_or(ArmError::LengthMismatch)?
+                    .copy_from_slice(&head);
+                DrawFrame::Constants(constant_entries(bytes, &draws)?)
+            }
+            DrawData::Indirect { data, arguments } => {
+                write_buffer(data, &head)?;
+                DrawFrame::Indirect { data, arguments }
+            }
+        };
+        let image = autoreleasepool(|_| draw_frame(&queue, &targets, &draws, &commands))?;
+        images
+            .try_reserve(1)
+            .map_err(|_| ArmError::AllocationFailed)?;
+        images.push(image);
+    }
+    Ok(images)
+}
+
+/// 共通の入力を作る関数の失敗を、腕の失敗に写す。
+#[cfg(feature = "gemm-gate")]
+fn input_error(error: ReferenceError) -> ArmError {
+    match error {
+        ReferenceError::AllocationFailed => ArmError::AllocationFailed,
+        ReferenceError::LengthMismatch { .. } => ArmError::LengthMismatch,
+        ReferenceError::SizeOverflow => ArmError::Overflow,
+    }
+}
+
+/// 固定の MSL からパイプラインを作り、頂点バッファ・描画先・0 で埋めた読み戻しのバッファを用意する。
+#[cfg(feature = "gemm-gate")]
+fn new_draw_targets(
+    device: &ProtocolObject<dyn MTLDevice>,
+    arm: MetalDrawArm,
+) -> Result<DrawTargets, ArmError> {
+    let source = make_nsstring(DRAW_GATE_MSL)?;
+    let library = new_library(device, &source, &MTLCompileOptions::new())?;
+    let fragment_name = make_nsstring(DRAW_GATE_FRAGMENT_ENTRY)?;
+    let fragment = new_function_by_name(&library, &fragment_name)?;
+    let pipeline = |entry: &str| {
+        let name = make_nsstring(entry)?;
+        let vertex = new_function_by_name(&library, &name)?;
+        new_draw_pipeline(device, &vertex, &fragment)
+    };
+    let [first, second] = arm.vertex_entries();
+    let pipelines = [pipeline(first)?, pipeline(second)?];
+
+    let vertex_buffer = |mark: u32| {
+        let bytes = draw_gate_vertex_bytes(mark);
+        let buffer = new_shared_buffer(device, bytes.len(), 1)?;
+        write_buffer(&buffer, &bytes)?;
+        Ok::<_, ArmError>(buffer)
+    };
+    let vertices = [vertex_buffer(0)?, vertex_buffer(1)?];
+
+    let texture = new_draw_texture(device)?;
+    let readback = new_shared_buffer(device, DRAW_IMAGE_BYTES, 1)?;
+    zero_buffer(&readback)?;
+    Ok(DrawTargets {
+        pipelines,
+        vertices,
+        texture,
+        readback,
+    })
+}
+
+/// 色の添付が 1 つ（`Rgba8Unorm`）の描画のパイプラインを作る。失敗の中身は読まない。
+#[cfg(feature = "gemm-gate")]
+fn new_draw_pipeline(
+    device: &ProtocolObject<dyn MTLDevice>,
+    vertex: &ProtocolObject<dyn MTLFunction>,
+    fragment: &ProtocolObject<dyn MTLFunction>,
+) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, ArmError> {
+    let descriptor = MTLRenderPipelineDescriptor::new();
+    descriptor.setVertexFunction(Some(vertex));
+    descriptor.setFragmentFunction(Some(fragment));
+    let attachments = descriptor.colorAttachments();
+    // SAFETY: 渡す添え字は定数 0 で、色の添付の上限（8）の内にある。`attachments` は直前に作って
+    // この関数が保持している記述子の物で、戻りは `Retained` が保持する。
+    let color = unsafe { attachments.objectAtIndexedSubscript(0) };
+    color.setPixelFormat(MTLPixelFormat::RGBA8Unorm);
+    device
+        .newRenderPipelineStateWithDescriptor_error(&descriptor)
+        .map_err(|_| ArmError::PipelineFailed)
+}
+
+/// 描画先のテクスチャ（`DRAW_GATE_WIDTH` × `DRAW_GATE_HEIGHT` の `Rgba8Unorm`、GPU だけが読み書きする）を作る。
+#[cfg(feature = "gemm-gate")]
+fn new_draw_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+) -> Result<Retained<ProtocolObject<dyn MTLTexture>>, ArmError> {
+    // SAFETY: 幅と高さは定数 `DRAW_GATE_WIDTH`・`DRAW_GATE_HEIGHT`（どちらも 512）で、0 ではなく
+    // 2 次元のテクスチャの大きさの上限の内にある。ミップは作らない。形式の `RGBA8Unorm` は描画先に使える。
+    let descriptor = unsafe {
+        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            MTLPixelFormat::RGBA8Unorm,
+            DRAW_GATE_WIDTH as usize,
+            DRAW_GATE_HEIGHT as usize,
+            false,
+        )
+    };
+    descriptor.setStorageMode(MTLStorageMode::Private);
+    descriptor.setUsage(MTLTextureUsage::RenderTarget);
+    device
+        .newTextureWithDescriptor(&descriptor)
+        .ok_or(ArmError::AllocationFailed)
+}
+
+/// 消去してから全部の描画を積み、画像を読み戻しのバッファへ写して投入し、完了を確かめてから読む。
+#[cfg(feature = "gemm-gate")]
+fn draw_frame(
+    queue: &ProtocolObject<dyn MTLCommandQueue>,
+    targets: &DrawTargets,
+    draws: &[PlannedDraw],
+    commands: &DrawFrame<'_>,
+) -> Result<Vec<u8>, ArmError> {
+    let pass = MTLRenderPassDescriptor::renderPassDescriptor();
+    let attachments = pass.colorAttachments();
+    // SAFETY: 渡す添え字は定数 0 で、色の添付の上限（8）の内にある。`attachments` はこの関数が
+    // 保持している記述子の物で、戻りは `Retained` が保持する。
+    let color = unsafe { attachments.objectAtIndexedSubscript(0) };
+    color.setTexture(Some(&targets.texture));
+    color.setLoadAction(MTLLoadAction::Clear);
+    color.setStoreAction(MTLStoreAction::Store);
+    let [red, green, blue, alpha] = DRAW_GATE_CLEAR_COLOR.map(f64::from);
+    color.setClearColor(MTLClearColor {
+        red,
+        green,
+        blue,
+        alpha,
+    });
+
+    let command_buffer = queue.commandBuffer().ok_or(ArmError::SubmitFailed)?;
+    let encoder = command_buffer
+        .renderCommandEncoderWithDescriptor(&pass)
+        .ok_or(ArmError::SubmitFailed)?;
+    // ここから `endEncoding` までは早く戻らない（閉じていないエンコーダを捨てない）。
+    encode_draws(&encoder, targets, draws, commands);
+    encoder.endEncoding();
+
+    let blit = command_buffer
+        .blitCommandEncoder()
+        .ok_or(ArmError::SubmitFailed)?;
+    copy_image(&blit, &targets.texture, &targets.readback);
+    blit.endEncoding();
+
+    command_buffer.commit();
+    command_buffer.waitUntilCompleted();
+    if command_buffer.status() != MTLCommandBufferStatus::Completed {
+        return Err(ArmError::SubmitFailed);
+    }
+    read_buffer::<u8>(&targets.readback, DRAW_IMAGE_BYTES)
+}
+
+/// 描画の順に全部の描画を積む。パイプラインと頂点バッファは、組が変わる描画の前でだけ設定する。
+///
+/// 呼び出し側（`draw_row`）が、頂点の範囲と、間接描画なら引数とデータの範囲を照らしてから呼ぶ。
+#[cfg(feature = "gemm-gate")]
+fn encode_draws(
+    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    targets: &DrawTargets,
+    draws: &[PlannedDraw],
+    commands: &DrawFrame<'_>,
+) {
+    let mut bound = None;
+    let mut set_state = |draw: &PlannedDraw| {
+        let state = (draw.pipeline, draw.vertex_buffer);
+        if bound != Some(state) {
+            encoder.setRenderPipelineState(&targets.pipelines[usize::from(draw.pipeline)]);
+            bind_vertex_stage_buffer(
+                encoder,
+                &targets.vertices[usize::from(draw.vertex_buffer)],
+                DRAW_VERTEX_INDEX,
+            );
+            bound = Some(state);
+        }
+    };
+    match commands {
+        DrawFrame::Constants(constants) => {
+            for (draw, constant) in draws.iter().zip(constants) {
+                set_state(draw);
+                set_vertex_constant(encoder, constant);
+                draw_triangle(encoder);
+            }
+        }
+        DrawFrame::Indirect { data, arguments } => {
+            bind_vertex_stage_buffer(encoder, data, DRAW_DATA_INDEX);
+            for (index, draw) in draws.iter().enumerate() {
+                set_state(draw);
+                // `index < draws.len()` で、引数のバッファは全件ぶんの長さを照らしてある。
+                draw_triangle_indirect(encoder, arguments, index * DRAW_GATE_INDIRECT_STRIDE);
+            }
+        }
+    }
+}
+
+/// 頂点の段の buffer `index` に、バッファを offset 0 で束縛する。
+#[cfg(feature = "gemm-gate")]
+fn bind_vertex_stage_buffer(
+    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    buffer: &ProtocolObject<dyn MTLBuffer>,
+    index: usize,
+) {
+    // SAFETY: 呼び出し元は `encode_draws` だけで、`index` は定数 `DRAW_VERTEX_INDEX`（0）か
+    // `DRAW_DATA_INDEX`（1）。offset 0 はどのバッファの範囲にも収まる。バッファは `draw_row` の
+    // `targets` か `data` が、`draw_frame` の `waitUntilCompleted` の後まで保持する。長さは、
+    // シェーダーが引く範囲以上と `draw_row` が投入の前に照らす（頂点は `check_vertex_range`、
+    // データは `check_indirect_range`）。中身は CPU が書いた値で、GPU が使う間は書き換えない。
+    // 型は、頂点が MSL の `Vertex` と同じ 16 バイトの要素、データが `uint2` と同じ 8 バイトの要素。
+    unsafe {
+        encoder.setVertexBuffer_offset_atIndex(Some(buffer), 0, index);
+    }
+}
+
+/// 描画 1 件の定数 `[i, dyn]` を、頂点の段の buffer 1 に写して渡す。
+#[cfg(feature = "gemm-gate")]
+fn set_vertex_constant(encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>, constant: &[u8; 8]) {
+    let pointer = NonNull::from(constant).cast::<c_void>();
+    // SAFETY: `pointer` は生きている 8 バイトの配列 `constant` を指す非 null のポインタで、長さは
+    // その `constant.len()`。Metal はこの呼び出しの中で中身を写し、ポインタを持ち続けない。
+    // 番号は定数 `DRAW_DATA_INDEX`（1）で、8 バイトは入口が宣言する `uint2` の大きさと同じ。
+    unsafe {
+        encoder.setVertexBytes_length_atIndex(pointer, constant.len(), DRAW_DATA_INDEX);
+    }
+}
+
+/// 頂点 0〜2 の三角形を 1 つ描く。
+#[cfg(feature = "gemm-gate")]
+fn draw_triangle(encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>) {
+    // SAFETY: 読む頂点は 0 から `DRAW_GATE_VERTEX_COUNT` 個で、束縛中の頂点バッファがその範囲を持つことは
+    // `draw_row` の `check_vertex_range` が同じ定数で照らしてある。パイプライン・頂点バッファ・定数は、
+    // 呼び出し元の `encode_draws` がこの呼び出しより前に設定する。
+    unsafe {
+        encoder.drawPrimitives_vertexStart_vertexCount(
+            MTLPrimitiveType::Triangle,
+            0,
+            DRAW_GATE_VERTEX_COUNT as usize,
+        );
+    }
+}
+
+/// 引数のバッファの `offset` の 1 件で、三角形を間接描画する。
+#[cfg(feature = "gemm-gate")]
+fn draw_triangle_indirect(
+    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    arguments: &ProtocolObject<dyn MTLBuffer>,
+    offset: usize,
+) {
+    // SAFETY: `offset` は `encode_draws` が `描画の番号 × DRAW_GATE_INDIRECT_STRIDE`（16。4 の倍数）で
+    // 作り、番号は描画の数より小さい。`draw_row` の `check_indirect_range` が、全件の引数がバッファに
+    // 収まること、頂点の範囲が頂点バッファの中であること、instance の数が 1 で、開始の instance が
+    // 描画の数より小さくデータのバッファの中であることを照らしてある。バッファは `draw_row` の `data` が
+    // 完了の待ちの後まで保持し、照らした後は引数を書き換えない。中身は `indirect_argument_bytes` が作る
+    // 1 件が `u32` 4 個（頂点の数・instance の数・開始の頂点・開始の instance）の並び。
+    unsafe {
+        encoder.drawPrimitives_indirectBuffer_indirectBufferOffset(
+            MTLPrimitiveType::Triangle,
+            arguments,
+            offset,
+        );
+    }
+}
+
+/// 描画先の全体を、読み戻しのバッファへ詰め物なしで写す命令を積む。
+#[cfg(feature = "gemm-gate")]
+fn copy_image(
+    blit: &ProtocolObject<dyn MTLBlitCommandEncoder>,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    readback: &ProtocolObject<dyn MTLBuffer>,
+) {
+    // SAFETY: 写す範囲はスライス 0・ミップ 0 の原点から `DRAW_GATE_WIDTH` × `DRAW_GATE_HEIGHT` × 1 で、
+    // `new_draw_texture` が同じ定数で作ったテクスチャの全体。書き先は offset 0 から行の幅
+    // `DRAW_ROW_BYTES` × 高さで、バッファに収まることは `draw_row` の `check_readback_range` が
+    // 照らしてある。テクスチャとバッファは `draw_row` の `targets` が完了の待ちの後まで保持し、
+    // CPU は完了を確かめた後にだけバッファを読む。この命令は、`draw_frame` が描画のエンコーダを閉じた
+    // 後に同じ command buffer へ積む。テクスチャは device から作り、ハザード追跡の指定を変えていない
+    // （既定は追跡あり）ので、写しは描画の書き込みの後になる。
+    unsafe {
+        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+            texture,
+            0,
+            0,
+            MTLOrigin { x: 0, y: 0, z: 0 },
+            MTLSize {
+                width: DRAW_GATE_WIDTH as usize,
+                height: DRAW_GATE_HEIGHT as usize,
+                depth: 1,
+            },
+            readback,
+            0,
+            DRAW_ROW_BYTES,
+            DRAW_IMAGE_BYTES,
+        );
     }
 }
 

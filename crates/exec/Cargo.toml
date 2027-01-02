@@ -61,6 +61,11 @@ required-features = ["native-blocking-wait"]
 name = "device_gpu_host"
 required-features = ["native-blocking-wait"]
 
+# opt-in・Native を外す指定・能力の差し替えの組み合わせで、経路とカーネルの口の呼び出しを照らす表の試験。
+[[test]]
+name = "route_matrix"
+required-features = ["native-blocking-wait", "fault-injection"]
+
 # 同じ経路の device の形の列の試験。
 [[test]]
 name = "device_gpu_device"

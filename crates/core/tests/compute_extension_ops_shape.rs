@@ -62,6 +62,16 @@ impl ComputeOps for RequiredOnly {
         self.pipeline.clone()
     }
 
+    fn pipeline_binding_layout(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<
+        fandhe_silicon_core::execution::BindingLayout,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        Err(fandhe_silicon_core::error::ContractError::DeviceMismatch)
+    }
+
     fn pipeline_max_threads(&self, _pipeline: &PipelineHandle) -> Result<u32, ContractError> {
         self.queries.set(self.queries.get() + 1);
         Ok(640)
@@ -257,6 +267,7 @@ fn each_e0046_example_lacks_exactly_one_required_method() {
             "compute_extension_values",
             "compute_pipeline_extension_values",
             "pipeline_max_threads",
+            "pipeline_binding_layout",
         ])
     );
 

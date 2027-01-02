@@ -18,9 +18,27 @@ const ALLOWED: [&str; 3] = ["cublasStatus_t", "cublasHandle_t", "libraryProperty
 /// `const _` の右辺にだけ書いてよい関数の名前（署名を照らす代入）。
 const SIGNATURE_CHECKED: [&str; 2] = ["cublasGetStatusString", "cublasGetStatusName"];
 
+/// 生の識別子の `r#` を外す。名指しと取り込みを、同じ名前として照らすため。生の文字列（`r#"`）は残す。
+fn without_raw_prefixes(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(at) = rest.find("r#") {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        let starts = !out.ends_with(ident) && tail[2..].starts_with(ident);
+        if !starts {
+            out.push_str("r#");
+        }
+        rest = &tail[2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 識別子と記号 1 文字の列にする。空白とコメントと文字列は残らない。
 fn tokens(source: &str) -> Vec<String> {
-    let stripped = strip_comments_and_literals(source);
+    let stripped = strip_comments_and_literals(&without_raw_prefixes(source));
     let mut out: Vec<String> = Vec::new();
     let mut word = String::new();
     for c in stripped.chars() {
@@ -172,6 +190,12 @@ fn binding_violations(path: &str, source: &str) -> Vec<String> {
 fn direct_binding_violations(source: &str) -> Vec<String> {
     let t = tokens(source);
     let mut out = Vec::new();
+    // `sys` を別名にすると、下の照らしに当たらない名指しができる。
+    for pattern in ["sys as", "sys : : { self as", "sys : : self as"] {
+        for at in positions(&t, pattern) {
+            out.push(format!("{CALL_FILE}: renamed binding module at token {at}"));
+        }
+    }
     for at in positions(&t, "sys : :") {
         let name = t.get(at + 3).map_or("", String::as_str);
         let named = name == "*" || name == "{" || binding_function(name);
@@ -491,7 +515,10 @@ fn each_declaration_takes_the_address_from_the_bound_library() {
 }
 
 /// 宣言の引数で、書き込み先にしてよい型。状態などの束縛の enum を足さない。
-const WRITTEN_TYPES: [&str; 9] = [
+const WRITTEN_TYPES: [&str; 12] = [
+    "cudarc::driver::sys::CUcontext",
+    "cudarc::driver::sys::CUuuid",
+    "std::ffi::c_char",
     "cudarc::cublas::sys::cublasHandle_t",
     "cudarc::driver::sys::CUarray",
     "cudarc::driver::sys::CUdeviceptr",
@@ -732,9 +759,10 @@ const WRAPPED_METHODS: [&str; 94] = [
 
 /// `WRAPPED_METHODS` と同じ名前の、自分の型か標準ライブラリのものを呼ぶ受け手。（名前, 受け手）の組で、
 /// ここに無い受け手は数える。受け手は、呼び出しの `.` か `::` の前の 1 語。
-const OTHER_RECEIVERS: [(&str, &str); 13] = [
+const OTHER_RECEIVERS: [(&str, &str); 14] = [
     // 標準ライブラリのスライスと `Vec` の値。
     ("as_mut_ptr", "attributes"),
+    ("as_mut_ptr", "name_bytes"),
     ("as_mut_ptr", "params"),
     ("as_mut_ptr", "part"),
     ("as_mut_slice", "out"),
@@ -790,12 +818,15 @@ fn followed_by_call(t: &[String], at: usize) -> bool {
 /// 製品の字句の中の、`cudarc` を通してライブラリを呼ぶ所の名前。束縛の関数は `sys::` を付け、
 /// `result` の module の下は `result::` とまとめる。この 2 つは、呼び出さずに値で渡す形も数える。
 fn wrapped_calls(source: &str) -> Vec<String> {
-    let t = product_tokens(source);
+    wrapped_calls_in(&product_tokens(source))
+}
+
+fn wrapped_calls_in(t: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for (at, token) in t.iter().enumerate() {
         let after = |offset: usize| t.get(at + offset).map_or("", String::as_str);
         let before = |offset: usize| at.checked_sub(offset).map_or("", |i| t[i].as_str());
-        let called = followed_by_call(&t, at);
+        let called = followed_by_call(t, at);
         let path = before(1) == ":" && before(2) == ":";
         // `use` の波括弧の中の関数と glob。
         if token == "sys" && after(1) == ":" && after(2) == ":" {
@@ -930,9 +961,21 @@ fn cudarc_imports(source: &str) -> Vec<String> {
         }
     }
     out.retain(|path| {
-        path.trim_start_matches("::").starts_with("cudarc") || path == "extern crate cudarc"
+        path.trim_start_matches("::").starts_with("cudarc")
+            || path == "extern crate cudarc"
+            || renames_a_module(path)
     });
     out
+}
+
+/// 道が、`cudarc` の module の名前（`sys`・`result`・`driver`・`nvrtc`）を別名にするか。取り込んだ module の
+/// 相対の別名を、道の根によらず捕まえる。
+fn renames_a_module(path: &str) -> bool {
+    path.split_once(" as ").is_some_and(|(from, _)| {
+        let from = from.strip_suffix("::self").unwrap_or(from);
+        let last = from.rsplit("::").next().unwrap_or(from);
+        matches!(last, "sys" | "result" | "driver" | "nvrtc")
+    })
 }
 
 /// `use` の木 1 つを読み、葉を `out` に足す。`at` は木の次の字句まで進む。
@@ -977,11 +1020,8 @@ const REMAINING: &[(&str, usize)] = &[
     ("alloc_zeros", 1),
     ("as_mut_ptr", 1),
     ("as_slice", 1),
-    ("attribute", 2),
     ("binary_version", 1),
-    ("bind_to_thread", 14),
     ("compile_ptx_with_opts", 2),
-    ("compute_capability", 1),
     ("const_size_bytes", 1),
     // `device_ptr`・`device_ptr_mut` は、受け手の型が字句から分からないので、自分の型の同じ名前のメソッドも含む
     // （中で `cudarc` の物を呼ぶ分け方の腕）。
@@ -996,7 +1036,6 @@ const REMAINING: &[(&str, usize)] = &[
     ("memcpy_dtoh", 2),
     ("memcpy_htod", 2),
     ("memset_zeros", 3),
-    ("name", 1),
     ("new_event", 2),
     ("new_stream", 3),
     ("num_regs", 1),
@@ -1009,9 +1048,7 @@ const REMAINING: &[(&str, usize)] = &[
     ("shared_size_bytes", 2),
     ("synchronize", 14),
     ("sys::is_culib_present", 2),
-    ("total_mem", 1),
     ("try_is_complete", 2),
-    ("uuid", 1),
     ("wait", 1),
 ];
 
@@ -1126,6 +1163,9 @@ fn the_call_file_names_no_driver_or_compiler_function() {
         "fn f() { let g = cudarc::driver::sys::cuInit; }",
         "use cudarc::driver::sys::{self, cuInit};",
         "use cudarc::nvrtc::sys::*;",
+        "use cudarc::driver::sys::self; use sys as s; fn f() { s::cuInit(0) }",
+        "use cudarc::driver::sys::self; use r#sys as s; fn f() { s::cuInit(0) }",
+        "use cudarc::driver::sys::{self as s}; fn f() { s::cuInit(0) }",
     ] {
         let added = format!("{call}\n{sample}");
         assert!(!direct_binding_violations(&added).is_empty(), "{sample}");
@@ -1154,6 +1194,13 @@ fn only_the_listed_names_are_imported_from_cudarc() {
         "pub(crate) use ::cudarc::driver::*;",
         "use cudarc as c;",
         "extern crate cudarc as c;",
+        "use cudarc::driver::sys::self; use sys as s;",
+        "use sys::{self as s};",
+        "use self::sys as s;",
+        "use r#sys as s;",
+        "use result as r;",
+        "use super::driver as d;",
+        "use {nvrtc as n};",
     ] {
         let found = cudarc_imports(sample);
         assert!(!found.is_empty(), "{sample}");
@@ -1193,3 +1240,110 @@ fn no_binding_function_that_returns_a_status_is_called() {
         );
     }
 }
+
+/// `cudarc` が、仕事の前に context の記録を見る名前。device の記録はここでは見えないので、呼ぶ側が先に見る。
+const CHECKED_FIRST: [&str; 24] = [
+    "alloc_pinned_with_flags",
+    "alloc_unified",
+    "alloc_zeros",
+    "as_mut_ptr",
+    "as_slice",
+    "binary_version",
+    "const_size_bytes",
+    "join",
+    "load_module",
+    "local_size_bytes",
+    "max_threads_per_block",
+    "memcpy_dtod",
+    "memcpy_dtoh",
+    "memcpy_htod",
+    "memset_zeros",
+    "new_event",
+    "new_stream",
+    "num_regs",
+    "ptx_version",
+    "record",
+    "record_event",
+    "shared_size_bytes",
+    "synchronize",
+    "wait",
+];
+
+/// 記録を見る口（`after_record` と、それを通す `function_attribute`）の括弧の中を除いた字句。
+fn outside_the_gate(source: &str) -> Vec<String> {
+    let t = product_tokens(source);
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < t.len() {
+        out.push(t[at].clone());
+        let gate = matches!(t[at].as_str(), "after_record" | "function_attribute")
+            && t.get(at + 1).is_some_and(|x| x == "(");
+        at += 1;
+        if gate {
+            let mut depth = 0usize;
+            while at < t.len() {
+                match t[at].as_str() {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    _ => {}
+                }
+                at += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+// TASK-2974
+#[test]
+fn the_calls_that_skip_the_record_check_are_listed() {
+    let mut found = std::collections::BTreeMap::new();
+    for (path, source) in sources() {
+        if path.ends_with("_tests.rs") {
+            continue;
+        }
+        for name in wrapped_calls_in(&outside_the_gate(&source)) {
+            if CHECKED_FIRST.contains(&name.as_str()) {
+                *found.entry((path.clone(), name)).or_insert(0usize) += 1;
+            }
+        }
+    }
+    let listed: Vec<String> = found
+        .into_iter()
+        .map(|((path, name), count)| format!("{path} {name} {count}"))
+        .collect();
+    assert_eq!(listed, UNGATED);
+    assert!(
+        wrapped_calls_in(&outside_the_gate(
+            "fn f() { c.after_record(|| s.synchronize()) }"
+        ))
+        .is_empty()
+    );
+    assert_eq!(
+        wrapped_calls_in(&outside_the_gate(
+            "fn f() { c.after_record(|| a()); s.synchronize() }"
+        )),
+        ["synchronize"]
+    );
+}
+
+/// 記録を見る口を通さない呼び出し。解放・終わりの確かめ・device を開く道と、固定した領域を持つ module の待ち。
+const UNGATED: [&str; 9] = [
+    // device を開く道の記録の作成と、`enqueue_zeroing`（解放の道）。
+    "src/backend_cuda.rs memset_zeros 1",
+    "src/backend_cuda.rs new_event 1",
+    "src/backend_cuda.rs new_stream 1",
+    "src/backend_cuda.rs record 1",
+    // `enqueue_zeroing` と `release_unpooled_block`。
+    "src/backend_cuda.rs record_event 2",
+    // device を開く道 1、終わりの確かめ 3、device を落とす道 3。
+    "src/backend_cuda.rs synchronize 7",
+    // `HostMemory` の破棄と、順序の印の待ち。
+    "src/backend_cuda/host_memory.rs synchronize 1",
+    "src/backend_cuda/host_memory.rs wait 1",
+    // 直前の `bind_current_thread` が 2 つの記録を見る。
+    "src/backend_cuda/managed_memory.rs alloc_unified 1",
+];

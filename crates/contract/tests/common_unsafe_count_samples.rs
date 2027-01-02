@@ -390,7 +390,7 @@ fn compare_counts_fails_when_only_kinds_differ() {
 }
 
 /// CUDA の背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const CUDA_EXTRA: [ExpectedFile; 33] = [
+const CUDA_EXTRA: [ExpectedFile; 34] = [
     ExpectedFile {
         path: "src/backend_cuda/buffer_map.rs",
         source: include_str!("../src/backend_cuda/buffer_map.rs"),
@@ -569,6 +569,14 @@ const CUDA_EXTRA: [ExpectedFile; 33] = [
         },
     },
     ExpectedFile {
+        path: "src/backend_cuda/context.rs",
+        source: include_str!("../src/backend_cuda/context.rs"),
+        expected: UnsafeCounts {
+            block: 6,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_cuda/library_status.rs",
         source: include_str!("../src/backend_cuda/library_status.rs"),
         expected: UnsafeCounts::ZERO,
@@ -584,7 +592,7 @@ const CUDA_EXTRA: [ExpectedFile; 33] = [
 ];
 
 /// Metal の背後実装の持ち場にある、ずらさない行。
-const METAL_EXTRA: [ExpectedFile; 34] = [
+const METAL_EXTRA: [ExpectedFile; 35] = [
     ExpectedFile {
         path: "src/backend_metal/imp/buffer_map_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/buffer_map_device_tests.rs"),
@@ -593,6 +601,11 @@ const METAL_EXTRA: [ExpectedFile; 34] = [
     ExpectedFile {
         path: "src/backend_metal/imp/cpu_gpu_order_device_tests.rs",
         source: include_str!("../src/backend_metal/imp/cpu_gpu_order_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_metal/imp/device_descriptor_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/device_descriptor_device_tests.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {

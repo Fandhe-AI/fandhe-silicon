@@ -175,3 +175,26 @@ draw-gate-judge: groups=<数> passed=<数> must_stop=<true|false>
 
 終了コードが 2 のときは、書き出しの途中の失敗を除いて、標準出力に何も出さない。
 標準エラーは英語の 1 行で、入力の文字列とパスを含まない。
+
+## Metal を直に呼んで描く腕
+
+測定専用の別 workspace の `measure/crates/metal-gemm-arm` が、同じ行を Metal の直の呼び出しで描く（TASK-855。腕の名前は `D-plain`・`D-ind`）。
+
+| 項目 | 置き場 |
+| ---- | ------ |
+| 固定の MSL・描画の並び・範囲の照らし（device に触れない） | `src/draw_gate.rs` |
+| 1 行を描く入口 `run_draw_gate_row`（macOS 向け。safe な関数で、ソースを引数で受けない） | `src/metal.rs` |
+| コマンド | `src/bin/draw-gate-metal.rs` |
+| 試験（device を使わず、どの OS でも流れる） | `tests/draw_gate.rs` |
+
+- どの腕も、1 フレームを 1 つの描画パスで描く。パイプラインと頂点バッファは、組が変わる描画の前でだけ設定する。
+- `D-plain` は描画ごとに `[i, dyn]` を定数として渡して描く。`D-ind` は全件のデータのバッファを開始の instance（`data_position`）で引き、描画ごとに間接描画を呼ぶ。
+- フレームの完了を待って状態を確かめてから画像を読み、その後で次のフレームのデータを書く。完了の待ちに期限を付けない。
+- 頂点・データ・間接描画の引数・画像の写しの範囲は、投入の前に照らし、外れたら投入しない。
+- 全部の行を描き終えてから、記録の行をまとめて標準出力に出す。実行の失敗が 1 件でもあれば、記録の行を 1 行も出さない。
+- 終了コードは、全部のフレームが正解と一致すれば 0、全部の行を出して不一致があれば 1、使い方・検証の指定・実行の失敗と macOS の外は 2。引数と検証の指定は、device に触れる前に確かめる。
+
+```bash
+cargo run --locked --manifest-path measure/Cargo.toml -p measure-metal-gemm-arm --bin draw-gate-metal -- <D-plain|D-ind>
+cargo test --locked --manifest-path measure/Cargo.toml -p measure-metal-gemm-arm --test draw_gate
+```

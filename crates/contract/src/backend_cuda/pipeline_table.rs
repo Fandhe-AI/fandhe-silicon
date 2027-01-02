@@ -97,20 +97,20 @@ fn exhausted(detail: &str) -> ContractError {
 /// `unload_idle` が、落とす前後に device へ頼む事。錠の中で呼ばれるので、どれも利用者の関数を呼ばない。
 #[cfg(feature = "hot-reload")]
 pub(super) trait UnloadCalls {
-    /// 回収の前から context に残っていた失敗の記録。
+    /// 回収の前から残っていた失敗の記録。
     type Record;
     /// 回収の間に起きた失敗。
     type Failure;
 
     /// device がロストしているか。
     fn is_lost(&self) -> bool;
-    /// 前の操作が context に残した記録を取り出す。sticky error なら、device をロストへ移して `None`。
+    /// 前の操作が残した記録を取り出す。sticky error なら、device をロストへ移して `None`。
     fn take_earlier(&self) -> Option<Self::Record>;
-    /// 取り出した記録を context に戻す。次に context を使う操作が受け取る。
+    /// 取り出した記録を戻す。次の操作が受け取る。
     fn put_back(&self, earlier: Self::Record);
     /// device の context を今のスレッドに結ぶ。
     fn bind(&self) -> Result<(), Self::Failure>;
-    /// モジュールを落とした後に context に残る失敗を取り出す。sticky error なら device をロストへ移す。
+    /// モジュールを落とした後に `cudarc` の context の記録に残る失敗を取り出す。sticky error なら device をロストへ移す。
     fn take_failure(&self) -> Option<Self::Failure>;
     /// 戻り値の経路が無い失敗を、報告の列に積む。
     fn report(&self, failure: Self::Failure);
@@ -177,7 +177,7 @@ impl<E: HoldsModule> PipelineTable<E> {
 
     /// `unloading` のうち、読み手の残らないモジュールを落とす。読み手が持つ物は残し、次の回に見る。
     ///
-    /// ロストしているか、context を結べなければ、1 つも落とさない。失敗の記録は context に 1 つで、ほかのスレッドの操作と共有する。
+    /// ロストしているか、context を結べなければ、1 つも落とさない。失敗の記録はほかのスレッドの操作と共有する。
     /// 残っていると context を結べないので、前の操作が残した記録は落とす前に取り出して控え、どこで終わっても戻す。
     /// 結べなかった失敗と、落とした後に残る失敗は、前の記録と混ぜずに報告する。控えている間に並行する操作が残した失敗は、
     /// ここの失敗として報告されることがあり、並行する操作がここの失敗を受け取ることもある。

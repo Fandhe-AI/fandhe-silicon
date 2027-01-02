@@ -57,6 +57,14 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_cuda/context.rs",
+        source: include_str!("../src/backend_cuda/context.rs"),
+        expected: UnsafeCounts {
+            block: 6,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_cuda/encoder_handoff_device_tests.rs",
         source: include_str!("../src/backend_cuda/encoder_handoff_device_tests.rs"),
         expected: UnsafeCounts::ZERO,

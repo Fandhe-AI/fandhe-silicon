@@ -4,6 +4,7 @@
 
 const SOURCE: &str = include_str!("../src/backend_cuda.rs");
 const REPLACE: &str = include_str!("../src/backend_cuda/pipeline_replace.rs");
+const CONTEXT: &str = include_str!("../src/backend_cuda/context.rs");
 const TABLE: &str = include_str!("../src/backend_cuda/pipeline_table.rs");
 
 fn between(from: &str, to: &str) -> &'static str {
@@ -193,16 +194,16 @@ fn the_unload_keeps_the_earlier_record_and_reports_its_own_failure() {
     for (start, body) in [
         (
             "fn take_earlier(",
-            "record_to_keep(self.take_record(UNLOAD))",
+            "record_to_keep(self.take_records(UNLOAD))",
         ),
-        ("fn put_back(", ".context().record_err::<()>(Err(earlier));"),
+        ("fn put_back(", "self.context.put_back(earlier);"),
         (
             "fn bind(",
-            "self.driver_result(OP, self.stream.context().bind_to_thread()",
+            "self.driver_result(OP, self.context.bind_current_thread()",
         ),
         (
             "fn take_failure(",
-            "self.driver_result(UNLOAD, self.stream.context().check_err()",
+            "self.driver_result(UNLOAD, self.context.take_given()",
         ),
         ("fn report(", "self.errors.report_queue().push(failure);"),
     ] {
@@ -211,4 +212,52 @@ fn the_unload_keeps_the_earlier_record_and_reports_its_own_failure() {
             "{start}"
         );
     }
+}
+
+/// 完了の問合せは、失敗の記録を取り出さず、残った失敗で未完了の投入を失敗にしない。
+#[test]
+fn a_completion_query_does_not_take_the_recorded_failures() {
+    let classify = between("fn classify_event<", "\n    }\n");
+    assert!(classify.contains("event.try_is_complete()"));
+    assert!(!classify.contains("after_record") && !classify.contains("check_err"));
+    let timing = between("fn gpu_timing(", "\n    }\n");
+    assert!(timing.contains("event_state,"));
+    assert!(!timing.contains("check_err"));
+}
+
+/// device の失敗は device の記録にだけ残し、取り出しは 1 件ずつ返す。
+#[test]
+fn the_device_record_is_kept_apart_from_the_context_record() {
+    let method = |head: &str| between_in(CONTEXT, head, "\n    }\n");
+    let leave = method("pub(super) fn leave_failure<");
+    assert!(leave.contains("self.own.keep(result);") && !leave.contains("cudarc"));
+    assert!(method("pub(super) fn check_err(").contains("self.own.take_first("));
+    assert!(method("pub(super) fn take_all(").contains("self.own.take_all("));
+    // `cudarc` の記録へ書くのは、取り出した物を戻す口だけ。
+    assert_eq!(CONTEXT.matches(".record_err(").count(), 1);
+    assert!(method("pub(super) fn put_back_given(").contains(".record_err(given);"));
+    assert_in_order(
+        method("pub(super) fn after_record<"),
+        &["self.check_err()?;", "call()"],
+    );
+    assert_in_order(
+        method("pub(super) fn bind_current_thread("),
+        &["self.check_err()?;", "self.set_current()"],
+    );
+    assert!(!method("pub(super) fn bind_for_release(").contains("check_err"));
+    assert!(!method("pub(super) fn take_given(").contains("own"));
+}
+
+/// 関数の属性の読み取りは、記録を見てから呼ぶ。
+#[test]
+fn a_function_attribute_is_read_after_the_records() {
+    let read = between("fn function_attribute(", "\n    }\n");
+    assert!(read.contains("self.context.after_record(read)"));
+}
+
+/// 転送の終わりの確かめは、`cudarc` の記録だけを取り出し、device の記録を残す。
+#[test]
+fn a_pinned_read_leaves_the_device_record() {
+    let end = between("impl TransferEnd for PinnedRead {", "fn wait_event");
+    assert!(end.contains("self.context.take_given()") && !end.contains("check_err"));
 }

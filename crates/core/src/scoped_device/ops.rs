@@ -1,4 +1,5 @@
-//! `ScopedDevice` の計算・テクスチャ・束縛・計測・パイプラインのキャッシュ・外部連携・ネイティブ・複素数の操作（TASK-140・TASK-2803 のポインタ）。
+//! `ScopedDevice` の計算・テクスチャ・束縛・計測・パイプラインのキャッシュ・外部連携・ネイティブ・複素数・行列の操作
+//! （TASK-140・TASK-2803・TASK-2754 のポインタ）。
 //!
 //! 各操作は中の device の同じ名前の method を 1 回だけ呼ぶ。`Result` を返す操作は `run` を通り、
 //! 中の口が無くなっていれば `Unsupported` を返す。`Result` を返さない操作は中へ渡すだけで、口が無ければ何も返さない・何もしない。
@@ -40,6 +41,7 @@ use crate::interop::{
 };
 #[cfg(all(feature = "ext-interop", unix))]
 use crate::interop::{ExternalDmaBufHandle, ExternalDrmImageHandle, ShareableMemoryHandle};
+use crate::matrix::{MatrixOperand, MatrixOperandSide, MatrixOps};
 use crate::memory::BufferHandle;
 #[cfg(feature = "ext-interop")]
 use crate::memory::BufferUsage;
@@ -608,6 +610,22 @@ impl ComputeOps for ScopedDevice {
                 }
             },
             |_| Vec::new(),
+        )
+    }
+
+    fn pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        let fields = self.fields(|| vec![("pipeline", pipeline.__backend_id())]);
+        self.run(
+            "compute.pipeline_binding_layout",
+            fields,
+            |d| match d.compute() {
+                Some(ops) => ops.pipeline_binding_layout(pipeline),
+                None => Err(self.unsupported("pipeline_binding_layout")),
+            },
+            |v| vec![("slots", v.slots.len() as u64)],
         )
     }
 
@@ -1267,6 +1285,63 @@ impl NativeKernelOps for ScopedDevice {
             |d| match d.native_kernels() {
                 Some(ops) => ops.run(request, inputs, output, marker),
                 None => Err(self.unsupported("run")),
+            },
+            |_| Vec::new(),
+        )
+    }
+}
+
+impl MatrixOps for ScopedDevice {
+    fn backend_kind(&self) -> crate::capability::BackendKind {
+        let inner = self.inner.matrices();
+        inner.map_or_else(|| self.inner.backend(), |ops| ops.backend_kind())
+    }
+
+    fn create_matrix_temporary(
+        &self,
+        encoder: &mut CommandEncoder,
+        byte_len: u64,
+    ) -> Result<u64, ContractError> {
+        let fields = self.fields(|| vec![("encoder", encoder.__backend_id()), ("bytes", byte_len)]);
+        self.run(
+            "matrix.create_matrix_temporary",
+            fields,
+            |d| match d.matrices() {
+                Some(ops) => ops.create_matrix_temporary(encoder, byte_len),
+                None => Err(self.unsupported("create_matrix_temporary")),
+            },
+            |index| vec![("temporary", *index)],
+        )
+    }
+
+    fn record_matrix_copy(
+        &self,
+        encoder: &mut CommandEncoder,
+        rows: u64,
+        columns: u64,
+        source: MatrixOperandSide<'_>,
+        destination: MatrixOperandSide<'_>,
+    ) -> Result<(), ContractError> {
+        let fields = self.fields(|| {
+            let mut fields = vec![
+                ("encoder", encoder.__backend_id()),
+                ("rows", rows),
+                ("columns", columns),
+            ];
+            for side in [&source, &destination] {
+                fields.push(match side.matrix {
+                    MatrixOperand::Region(region) => ("buffer", region.buffer.__backend_id()),
+                    MatrixOperand::Temporary(t) => ("temporary", t.__backend_index()),
+                });
+            }
+            fields
+        });
+        self.run(
+            "matrix.record_matrix_copy",
+            fields,
+            |d| match d.matrices() {
+                Some(ops) => ops.record_matrix_copy(encoder, rows, columns, source, destination),
+                None => Err(self.unsupported("record_matrix_copy")),
             },
             |_| Vec::new(),
         )

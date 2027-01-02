@@ -360,11 +360,9 @@ impl TextureOps for CudaDevice {
         let generation = self.current_generation();
         let (spec, bytes) = check_texture_request(desc, || self.check_not_lost())?;
         guard_memory_panic(OP, || {
-            self.driver_result(
-                "bind_to_thread",
-                self.stream.context().bind_to_thread(),
-                |e| backend_failure("bind_to_thread", e),
-            )
+            self.driver_result("bind_to_thread", self.context.bind_current_thread(), |e| {
+                backend_failure("bind_to_thread", e)
+            })
         })?;
         let id = guard_memory_panic(OP, || {
             let mut table = self.lock_textures();
@@ -392,11 +390,9 @@ impl TextureOps for CudaDevice {
             return;
         };
         let bound = guard_memory_panic("destroy_texture", || {
-            self.driver_result(
-                "bind_to_thread",
-                self.stream.context().bind_to_thread(),
-                |e| backend_failure("bind_to_thread", e),
-            )
+            self.driver_result("bind_to_thread", self.context.bind_for_release(), |e| {
+                backend_failure("bind_to_thread", e)
+            })
         })
         .is_ok();
         if bound {
