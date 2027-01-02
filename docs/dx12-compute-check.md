@@ -12,10 +12,10 @@ spec の本文・点検の結果は転記しない（[spec-confidentiality](../.
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| feature | `backend-dx12-compute` は `contract-core` だけを有効にする仮の置き場。`default` には入っていない | `grep -n -E "^default|dx12" crates/contract/Cargo.toml` |
-| モジュール | `crates/contract/src` に DX12 のモジュールは無い（Metal・Vulkan・CUDA・GL の 4 つだけ） | `ls crates/contract/src`、`grep -rni dx12 crates --include='*.rs'` |
-| 公開面 | `crates/contract/src/lib.rs` の背後実装の `pub mod` は `backend_metal`・`backend_vulkan`・`backend_cuda`・`backend_gl` の feature ゲート付き 4 つ。`crates/exec`・`crates/upper` の `lib.rs` に `pub mod` は無い。`crates/core` は条件なしの `pub mod hash`・`pub mod execution` と、`test-support` の裏の `parity`・`test_frame`・`rerun` のみ | `grep -n "pub mod" crates/*/src/lib.rs` |
-| build-profiles | `scripts/build-profiles.sh` の feature の組にこの feature は現れない。`--all-features` の実行でだけ有効になる | `grep -n -i dx12 scripts/build-profiles.sh`、`grep -n "all-features" scripts/build-profiles.sh` |
+| feature | `backend-dx12-compute` は `contract-core` と `sync-request` を有効にする。`default` には入っていない | `grep -n -E "^default|dx12" crates/contract/Cargo.toml` |
+| モジュール | `crates/contract/src/backend_dx12_compute.rs`。feature かつ Windows の target でだけコンパイルする | `grep -n -B1 'pub mod backend_dx12_compute' crates/contract/src/lib.rs`、`make gl-target-check` |
+| 公開面 | `backend_dx12_compute` は公開の項目を持たない | `cat crates/contract/src/backend_dx12_compute.rs` |
+| build-profiles | `scripts/build-profiles.sh` の `NATIVE_SETS` と `WASM_SETS` に `contract-core,cpu-isa,cpu-ops,backend-dx12-compute` が 1 行ずつある | `grep -n -i dx12 scripts/build-profiles.sh` |
 
 ## 本リポでの反映の方針
 

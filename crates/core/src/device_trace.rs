@@ -178,6 +178,16 @@ fn error_name(error: &ContractError) -> &'static str {
     }
 }
 
+/// 書き込みが必ず失敗する記録。読み取り専用で開くので、指すファイルは変わらない。
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn unwritable_recording() -> TraceRecording {
+    let out = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+        .expect("open an existing file");
+    TraceRecording {
+        state: Mutex::new(State { out, failed: None }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

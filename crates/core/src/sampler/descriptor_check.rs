@@ -4,8 +4,8 @@
 //! 記述子と能力を受け、値の誤りと能力の不足を `Result` で返す。背後実装の API は呼ばない。
 
 use super::{
-    AddressMode, CompareFunction, FilterMode, MipmapFilterMode, SamplerBorderColor,
-    SamplerDescriptor,
+    AddressMode, CompareFunction, FilterMode, MipmapFilterMode, SAMPLER_SEPARATE_MIN_MAG_FILTER,
+    SamplerBorderColor, SamplerDescriptor,
 };
 use crate::capability::{Capabilities, CapabilityLevel, FeatureId};
 use crate::capability_requirement::{Requirement, check_requirements};
@@ -280,13 +280,15 @@ fn check_values(desc: &SamplerDescriptor<'_>) -> Result<(), ContractError> {
 ///    境界色が `Zero` のときは 8 を照らさず、9 の鍵だけを照らす
 /// 10. `anisotropy_clamp` が 2 以上: [`DOWNLEVEL_ANISOTROPIC_FILTERING`] の不足
 /// 11. 比較関数がある: [`DOWNLEVEL_COMPARISON_SAMPLERS`] の不足
+/// 12. `mag_filter` と `min_filter` が違う: [`SAMPLER_SEPARATE_MIN_MAG_FILTER`] の不足
 ///
-/// 8〜11 の不足は `CapabilityInsufficient`。当たる行の鍵だけを問い合わせる。
+/// 8〜12 の不足は `CapabilityInsufficient`。当たる行の鍵だけを問い合わせる。
 ///
 /// [`FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER`]: crate::feature_key::FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER
 /// [`FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO`]: crate::feature_key::FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO
 /// [`DOWNLEVEL_ANISOTROPIC_FILTERING`]: crate::downlevel_key::DOWNLEVEL_ANISOTROPIC_FILTERING
 /// [`DOWNLEVEL_COMPARISON_SAMPLERS`]: crate::downlevel_key::DOWNLEVEL_COMPARISON_SAMPLERS
+/// [`SAMPLER_SEPARATE_MIN_MAG_FILTER`]: crate::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER
 pub fn check_sampler_descriptor<C: Capabilities + ?Sized>(
     desc: &SamplerDescriptor<'_>,
     caps: &C,
@@ -318,6 +320,9 @@ pub fn check_sampler_descriptor<C: Capabilities + ?Sized>(
     }
     if desc.compare.is_some() {
         need(DOWNLEVEL_COMPARISON_SAMPLERS)?;
+    }
+    if desc.mag_filter != desc.min_filter {
+        need(SAMPLER_SEPARATE_MIN_MAG_FILTER)?;
     }
 
     let border_color = if has_border_axis {
@@ -691,6 +696,15 @@ mod capability_tests {
             ..SamplerDescriptor::default()
         };
         assert_shortage(&desc, DOWNLEVEL_COMPARISON_SAMPLERS);
+    }
+
+    #[test]
+    fn separate_filter_shortage_queries_only_its_key() {
+        let desc = SamplerDescriptor {
+            min_filter: FilterMode::Linear,
+            ..SamplerDescriptor::default()
+        };
+        assert_shortage(&desc, SAMPLER_SEPARATE_MIN_MAG_FILTER);
     }
 
     #[test]

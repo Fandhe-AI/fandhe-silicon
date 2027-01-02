@@ -36,7 +36,7 @@ device の記述子の型・申告の検査・呼び出しの記録の所在と�
 `check_experimental_use` は、操作の要求の列に実験機能があり承諾が無いとき、最初のその要求の鍵を載せた `InvalidArgument` を返す。
 `is_experimental_feature` は鍵の接頭辞だけを見る。
 
-この module を呼ぶ背後実装のコードは無い（`git grep -n device_descriptor -- crates/contract` が 0 件）。
+この module を呼ぶ背後実装の製品のコードは無い（`git grep -n device_descriptor -- crates/contract` が当たるのは `backend_cuda.rs` の試験の `use` の 1 件）。
 
 ## 対応するテスト
 
@@ -120,7 +120,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 `begin_create_pipeline` が返した仕事の `run` は包みを通らず、行を書かない。
 
-`crates/core/tests/device_trace_ops.rs`（22 本。表は主な 18 本）
+`crates/core/tests/device_trace_ops.rs`（27 本。表は主な 18 本）
 
 | 名前 | 確かめること |
 | ---- | ------------ |
@@ -143,7 +143,55 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 | `options_are_written_only_when_they_are_given` | 指定を受ける dispatch と作成の行の全文（時刻の欄は指定したときだけ） |
 | `the_identifiers_are_written_without_their_values` | `device.registry_entry_id`・`device.fingerprint` の行の全文（値は書かない） |
 
-`scoped_device.rs` の `mod tests`（1 本）が、記録なしで欄を組み立てないことを確かめる。
+`scoped_device.rs` の `mod tests`（2 本）が、記録なしで欄を組み立てないことと、記録が止まっても操作の結果が変わらないことを確かめる。
+
+## 記述子を受ける口と、記録の状態を読む口（TASK-1423）
+
+どちらも `crates/core/src/device.rs` にあり、既定の中身を持つ。
+
+```rust
+// trait DeviceProvider（feature `sync-request`）
+fn request_with_descriptor(req: DeviceRequest, descriptor: &DeviceDescriptor)
+    -> Result<Box<dyn Device>, ContractError>;
+
+// trait Device
+fn trace_status(&self) -> TraceStatus;
+```
+
+`request_with_descriptor` の既定の中身は、次の順に照らす。
+
+| 順 | 場合 | 返す値 |
+| -- | ---- | ------ |
+| 1 | `check_values` が誤りを返す | その `InvalidArgument` |
+| 2 | 記述子が `DeviceDescriptor::default()` と等しい | `request(req)` の結果 |
+| 3 | ほか | `Unsupported { op: "request(device descriptor)", backend }`（`backend` は要求の値。`request` は呼ばない） |
+
+`TraceStatus` は `#[non_exhaustive]`。`trace_status` は読むだけで、記録の行を書かない。
+
+| 値 | 場合 |
+| -- | ---- |
+| `NotRecording` | 記録していない（`Device` の既定） |
+| `Recording` | 記録つきの包みで、書き込みが失敗していない |
+| `Stopped(kind)` | 記録つきの包みで、書き込みが失敗した。`kind` は最初の失敗の種類。操作の結果は変わらない |
+
+記録なしの包みと、検査の層（`ValidationLayer`）・共有の device の包みは、中の device の値を返す。
+
+| 確かめること | 試験 | 場所 |
+| ------------ | ---- | ---- |
+| 既定の記述子は `request` と同じ結果 | `the_default_descriptor_gives_the_same_result_as_request` | `crates/core/tests/device_trait_shape.rs` |
+| 既定でない記述子は `Unsupported` | `a_non_default_descriptor_is_unsupported_by_default` | 同上 |
+| 値の誤りが先に返る | `a_value_error_of_the_descriptor_is_returned_before_anything_else` | 同上 |
+| 上書きしない device は `NotRecording` | `default_trace_status_is_not_recording` | 同上 |
+| 記録つきの包みは `Recording` で、行を増やさない | `the_trace_status_of_a_recorded_wrapper_is_read_without_writing_a_line` | `crates/core/tests/device_trace_ops.rs` |
+| 記録が止まっても操作の結果が変わらない | `a_stopped_recording_does_not_change_the_results` | `crates/core/src/scoped_device.rs` の `mod tests` |
+| 包みが中の値を返す | `values_are_returned_unchanged`・`identity_and_capability_values_are_unchanged`・`the_trace_status_comes_from_the_inner_device` | `scoped_device_forward.rs`・`validation_layer_forward.rs`・`crates/contract/src/shared_device.rs` |
+
+```sh
+cargo test -p fandhe-silicon-core --features sync-request --test device_trait_shape
+cargo test -p fandhe-silicon-core --all-features --test device_trace_ops --test scoped_device_forward --test validation_layer_forward
+cargo test -p fandhe-silicon-core --features test-support --lib scoped_device
+cargo test -p fandhe-silicon-contract --all-features --lib shared_device
+```
 
 ## 完了の条件の確かめ（5/5）
 
