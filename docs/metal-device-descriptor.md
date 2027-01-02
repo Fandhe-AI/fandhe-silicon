@@ -121,20 +121,22 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 断った後の共有の device | `a_refused_shared_request_leaves_the_shared_device_usable` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
 | 承諾の有無とパイプラインの作成（描画の 1 本は feature `graphics`） | `an_experimental_declaration_without_consent_makes_no_pipeline`・`an_experimental_declaration_with_consent_follows_the_capability`・`a_render_pipeline_declaration_follows_the_consent` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
 | 記録の行・始められない記録先・指定の無いとき・要求ごとのファイル | `a_recording_holds_one_line_per_operation`・`a_recording_that_cannot_begin_returns_no_device`・`no_trace_setting_makes_no_file`・`a_refused_claim_makes_no_recording`・`each_shared_request_has_its_own_recording` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
+| 投入をはさんだ確保と解放の繰り返しで、ヒントごとの保持の件数とバイト数 | `repeated_allocations_are_kept_only_with_the_performance_hint` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
+| 全部空いた一時資源の領域を、ヒントごとに残すか手放すか | `empty_transient_regions_are_kept_only_with_the_performance_hint` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
+| 使用量の上限を指定しない device で、確保の成否と新しいバッファの中身が 0 であることがヒントで変わらない | `the_hint_changes_neither_the_result_nor_the_zeroed_contents` | `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` | 要る |
 | 協調行列の問合せの値 | `selected_features_return_the_expected_values` | `crates/contract/tests/backend_metal_capability.rs` | 要る |
 | ページ可能の問合せの値 | `the_four_keys_follow_the_rule` | `backend_metal.rs` | 要らない |
 | 記述子の値の検査と申告の照らし（core の型） | `the_first_mistake_is_consent_then_level_then_range`・`features_come_before_limits_and_the_first_failure_stops`・`pageable_memory_is_checked_after_the_features_and_the_limits` | `crates/core/tests/device_descriptor_values.rs`・`device_descriptor_requirements.rs` | 要らない |
 | 記録の開始（core） | `off_begins_nothing`・`a_missing_directory_a_file_and_an_empty_path_are_refused_without_a_path` | `crates/core/tests/device_trace_file.rs` | 要らない |
 
 - `device_descriptor_values.rs` などの core の試験は core の型と関数を確かめる物で、Metal の口は通らない
-- `MemoryUsage` の device の保持の動きを、Metal の device で確かめる試験は無い（部品の試験とソースの字句の試験による）
-- Metal の device の上の申告・記録・承諾の試験は `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` にある。どれも `#[ignore]` で、流していない
+- Metal の device の上の申告・記録・承諾・メモリのヒントの試験は `crates/contract/src/backend_metal/imp/device_descriptor_device_tests.rs` にある。どれも `#[ignore]` で、流していない
 
 ## 確かめ方
 
 - device に触らない試験: `cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait,test-support`（macOS 向けの試験は macOS で走る）
 - device の要る試験の手順: [metal-run-procedure](metal-run-procedure.md)
-- 記述子の申告・承諾・記録の、device の要る試験（流していない）:
+- 記述子の申告・承諾・記録・メモリのヒントの、device の要る試験（流していない）:
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib device_descriptor_device_tests -- --ignored --test-threads=1
