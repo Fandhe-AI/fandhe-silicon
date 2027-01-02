@@ -90,6 +90,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_cuda/complex_ops_device_tests.rs",
+        source: include_str!("../src/backend_cuda/complex_ops_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/indirect_dispatch.rs",
         source: include_str!("../src/backend_cuda/indirect_dispatch.rs"),
         expected: UnsafeCounts::ZERO,

@@ -1,8 +1,10 @@
-//! Vulkan の非同期の読み戻し `download_async`（TASK-331 のポインタ。説明は `docs/vulkan-download-async.md`）。
+//! Vulkan の非同期の読み戻し `download_async`（TASK-331 のポインタ。説明は `docs/vulkan-download-async.md`）と、
+//! 投入の完了を待って読む `download_blocking` の本体（TASK-329 のポインタ。説明は `docs/vulkan-upload-download.md`）。
 //!
 //! 登録した読み戻しはバッファの表の錠の中の一覧に置く。待つ投入が全部終わったと確かめた後に、同じ錠の中でホストの
 //! 領域へ写し、callback は錠を放してから呼ぶ。待つ間のバッファへの書き込みと投入は、同じ錠の中で一覧を見て拒む。
-//! 駆動はこの device の呼び出しの中で起き、待ちのスレッドは持たない。`unsafe` は持たない（写す元の借用は
+//! 駆動はこの device の呼び出しの中で起き、待ちのスレッドは持たない。`download_blocking` は待つ間のバッファを控えて
+//! 同じ拒否に載せ、錠を放して呼び出しのスレッドで待つ（fence の待ちは親の module）。`unsafe` は持たない（写す元の借用は
 //! `RawBuffer::bytes_mut`）。
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -14,12 +16,19 @@ use super::{
     Buffers, InFlightUses, PanicPayload, QueueState, Submissions, VulkanDevice, access_range,
     keep_first_panic,
 };
+#[cfg(feature = "native-blocking-wait")]
+use super::{IN_USE, ReadRefusal, blocking_read_refusal};
+#[cfg(feature = "native-blocking-wait")]
+use std::sync::atomic::Ordering;
 
 /// 読み戻しの結果を受ける callback。
 pub(super) type ReadbackCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
 
 /// 読み戻しを待つ間のバッファへの書き込み・記録・投入を拒む文言。
 const PENDING_READ: &str = "buffer has a download_async read waiting for delivery";
+
+/// `download_blocking` の待ちの間のバッファへの書き込み・記録・投入を拒む文言。
+const BLOCKING_READ: &str = "buffer has a download_blocking read in progress";
 
 /// `free`・`destroy` が読み戻しの待ちを取り消すときに callback へ渡す文言。
 const CANCELLED_READ: &str = "download_async was cancelled because the buffer was freed";
@@ -137,18 +146,60 @@ fn waits_of<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> Vec<u64> {
         .collect()
 }
 
-/// `ids` のどれかに読み戻しの待ちがあれば `InvalidArgument`。
+/// `ids` のどれかに読み戻しの待ち（`download_async` の配達の待ちか、`download_blocking` の呼び出し）があれば
+/// `InvalidArgument`。
 pub(super) fn check_not_waiting(
     reads: &[PendingRead],
+    blocking_reads: &[u64],
     ids: impl IntoIterator<Item = u64>,
 ) -> Result<(), ContractError> {
-    if ids
-        .into_iter()
-        .any(|id| reads.iter().any(|read| read.buffer_id == id))
-    {
-        return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+    for id in ids {
+        if blocking_reads.contains(&id) {
+            return Err(ContractError::InvalidArgument(BLOCKING_READ.into()));
+        }
+        if reads.iter().any(|read| read.buffer_id == id) {
+            return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+        }
     }
     Ok(())
+}
+
+/// `download_blocking` が戻るまで、そのバッファを読み戻しの待ちとして数える印。どの経路で戻っても（panic を含む）落とすときに
+/// 1 件外す。
+///
+/// `Drop` はバッファの表の錠を取るので、その錠の guard より先に宣言した変数で持つ（後に落ちる）。
+#[cfg(feature = "native-blocking-wait")]
+struct HeldRead<'a> {
+    device: &'a VulkanDevice,
+    buffer_id: u64,
+}
+
+#[cfg(feature = "native-blocking-wait")]
+impl Drop for HeldRead<'_> {
+    fn drop(&mut self) {
+        let mut buffers = self.device.lock();
+        let held = &mut buffers.blocking_reads;
+        if let Some(index) = held.iter().position(|&id| id == self.buffer_id) {
+            held.swap_remove(index);
+        }
+    }
+}
+
+/// `download_blocking` の待つ前の照らしの結果。
+#[cfg(feature = "native-blocking-wait")]
+enum BlockingStep<'a> {
+    /// この呼び出しの中で内容か空が決まった。
+    Done(Vec<u8>),
+    /// 最後の使いの失敗などでロストと分かった。錠を放してからロストへ移す。
+    Lost,
+    /// `waits` の投入を待ってから読む。
+    Wait {
+        start: usize,
+        end: usize,
+        out: Vec<u8>,
+        waits: Vec<u64>,
+        hold: HeldRead<'a>,
+    },
 }
 
 /// そのバッファの読み戻しを一覧から外して返す。
@@ -240,9 +291,151 @@ impl VulkanDevice {
         }
     }
 
+    /// `download_blocking` の本体。照らしを全部通してから、そのバッファを使った投入の完了を `wait` で待って読む。
+    ///
+    /// 待つ番号を決めるのと待ちの控えを置くのは同じバッファの表の錠の中で行うので、その後にこのバッファを使う投入と
+    /// `upload` は増えない。`wait` は錠を持たずに 1 回だけ呼ぶ（製品では `wait_for_uses`。試験は待つ間の操作を照らすために
+    /// 差し替える）。待ちの間に利用者の関数は呼ばない。ロストへ移る所（通知先と古い世代の登録の配達）は錠の外。
+    #[cfg(feature = "native-blocking-wait")]
+    pub(super) fn read_after_wait(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+        wait: impl FnOnce(&Self, &[u64]) -> Result<(), ContractError>,
+    ) -> Result<Vec<u8>, ContractError> {
+        const OP: &str = "download_blocking";
+        self.check_not_lost()?;
+        let step = {
+            let mut guard = self.lock();
+            let buffers = &mut *guard;
+            let entry = self.entry_mut(&mut buffers.map, src)?;
+            buffers.resolves.check_host_access(src.__backend_id())?;
+            let (start, end) = access_range(
+                OP,
+                UsageRole::ReadbackSource,
+                entry.usage,
+                entry.byte_len,
+                src_offset,
+                byte_len,
+            )?;
+            if start == end {
+                return Ok(Vec::new());
+            }
+            // 結果の領域は待つ前に確保する。
+            let mut out = Vec::new();
+            out.try_reserve_exact(end - start)
+                .map_err(|_| ContractError::AllocationFailed {
+                    requested_bytes: byte_len,
+                })?;
+            let mut refusal = None;
+            let mut waits = Vec::new();
+            // 使った番号を持たないバッファでは、投入済みの表の錠を取らない。
+            if entry.uses.newest().is_some() {
+                let mut state = self.lock_submit();
+                self.reclaim_submitted(&mut state);
+                let submissions = &state.submissions;
+                // 印の付いた投入は、完了を確かめるまで待たずに使用中とする（終わらない待ちに入らない）。
+                if entry.uses.sequences.iter().any(|&used| {
+                    submissions.has_wait_failure(used) && submissions.is_unfinished(used)
+                }) {
+                    return Err(ContractError::InvalidArgument(IN_USE.into()));
+                }
+                refusal = blocking_read_refusal(submissions, &entry.uses, || {
+                    self.loss_seen.load(Ordering::Acquire)
+                });
+                waits = entry
+                    .uses
+                    .sequences
+                    .iter()
+                    .copied()
+                    .filter(|&used| submissions.is_unfinished(used))
+                    .collect();
+            }
+            match refusal {
+                Some(ReadRefusal::Lost) => BlockingStep::Lost,
+                Some(ReadRefusal::Unconfirmed) => return Err(unconfirmed_use(OP)),
+                None if waits.is_empty() => {
+                    out.extend_from_slice(&entry.raw.bytes_mut()[start..end]);
+                    BlockingStep::Done(out)
+                }
+                None => {
+                    buffers.blocking_reads.push(src.__backend_id());
+                    BlockingStep::Wait {
+                        start,
+                        end,
+                        out,
+                        waits,
+                        hold: HeldRead {
+                            device: self,
+                            buffer_id: src.__backend_id(),
+                        },
+                    }
+                }
+            }
+        };
+        // `_hold` は下のバッファの表の錠の guard より先に宣言するので、guard の後に落ちる。
+        let (start, end, mut out, waits, _hold) = match step {
+            BlockingStep::Done(out) => return Ok(out),
+            BlockingStep::Lost => return Err(self.lost_in_read()),
+            BlockingStep::Wait {
+                start,
+                end,
+                out,
+                waits,
+                hold,
+            } => (start, end, out, waits, hold),
+        };
+        let waited = wait(self, &waits);
+        // ロストは待ちの失敗より先に返す。
+        self.check_not_lost()?;
+        waited?;
+        let mut guard = self.lock();
+        let buffers = &mut *guard;
+        // 待つ間に `free` されたバッファは、表に無いので内容を渡さない。
+        let entry = self.entry_mut(&mut buffers.map, src)?;
+        let judgement = {
+            let mut state = self.lock_submit();
+            self.reclaim_submitted(&mut state);
+            judge(
+                src.__backend_generation(),
+                self.current_generation(),
+                &waits,
+                |sequence| {
+                    state
+                        .submissions
+                        .state_of(sequence, |submitted| self.classify(submitted))
+                },
+                || self.loss_seen.load(Ordering::Acquire),
+            )
+        };
+        match judgement {
+            Judgement::Read => {
+                out.extend_from_slice(&entry.raw.bytes_mut()[start..end]);
+                Ok(out)
+            }
+            Judgement::Lost => {
+                drop(guard);
+                Err(self.lost_in_read())
+            }
+            Judgement::Wait | Judgement::Failed => Err(unconfirmed_use(OP)),
+        }
+    }
+
+    /// `download_blocking` がロストを見つけたときの値。ロストへ移る所は利用者の通知先を呼ぶので、錠を持たずに呼ぶ。
+    #[cfg(feature = "native-blocking-wait")]
+    fn lost_in_read(&self) -> ContractError {
+        match self.settle_observed_loss() {
+            Err(error) => error,
+            Ok(()) => ContractError::DeviceLost {
+                generation: self.current_generation(),
+            },
+        }
+    }
+
     /// 照らして、今渡せるなら `Some`、待つなら一覧に積んで `None`。`Err` では `callback` を取り出さない。
     ///
-    /// 照らす順は `download_blocking` と同じで、使用中は拒まない。長さ 0 は待たない。
+    /// 照らす順は `download_blocking` と同じ（ロストからの順）で、使用中は拒まない。長さ 0 は待たない。
     fn start_readback(
         &self,
         src: &BufferHandle,
@@ -566,10 +759,16 @@ mod tests {
     #[test]
     fn only_a_buffer_with_a_waiting_read_is_refused() {
         let reads = vec![read(7, Box::new(|_| {}))];
-        assert!(check_not_waiting(&reads, [1, 2]).is_ok());
+        assert!(check_not_waiting(&reads, &[], [1, 2]).is_ok());
         assert_eq!(
-            check_not_waiting(&reads, [1, 7]),
+            check_not_waiting(&reads, &[], [1, 7]),
             Err(ContractError::InvalidArgument(PENDING_READ.into()))
+        );
+        let blocking = [3, 3];
+        assert!(check_not_waiting(&[], &blocking, [1, 2]).is_ok());
+        assert_eq!(
+            check_not_waiting(&[], &blocking, [1, 3]),
+            Err(ContractError::InvalidArgument(BLOCKING_READ.into()))
         );
     }
 
@@ -757,5 +956,400 @@ mod device_tests {
             Err(pending_read())
         );
         finish(&d, token, &seen);
+    }
+}
+
+/// 投入の完了を待つ `download_blocking` の device の要る試験。`--ignored` を付けたときだけ走る。
+///
+/// `VulkanDevice` は `Sync` でないので、待つ間の操作は、`read_after_wait` の待ちを差し替えて同じスレッドから呼ぶ。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod blocking_read_device_tests {
+    use std::cell::Cell;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
+
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::error::DeviceLostReason;
+    use fandhe_silicon_core::execution::{CommandQueue, SubmitToken};
+    use fandhe_silicon_core::fault::FaultHooks;
+    use fandhe_silicon_core::memory::{BufferUsage, MemoryOps};
+
+    use super::super::open_device;
+    use super::*;
+    use ash::vk;
+
+    type Delivered = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
+
+    const LEN: u64 = 64;
+    const OLD: [u8; LEN as usize] = [0xEE; LEN as usize];
+    const NEW: [u8; LEN as usize] = [0x5A; LEN as usize];
+    /// 門は期限で自分で開くので、開く前に照らせた回が出るまで繰り返す上限。
+    const GATE_ATTEMPTS: usize = 8;
+    /// 試験 1 本の上限。待ちが戻らないときに止まり続けないためのもの。
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        if receiver.recv_timeout(LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+            panic!("the test body did not end within {LIMIT:?}");
+        }
+        if let Err(payload) = handle.join() {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    /// 門が開く前に照らせた回（`true`）が出るまで `attempt` を繰り返す。`attempt` は、差し替えた待ちが呼ばれなかった回に
+    /// `false` を返す（門が先に開き、待つ投入が無かった回）。
+    fn while_gated(attempt: impl FnMut() -> bool) {
+        assert!(
+            std::iter::repeat_with(attempt)
+                .take(GATE_ATTEMPTS)
+                .any(|checked| checked),
+            "the gate opened too early in every attempt"
+        );
+    }
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn filled(d: &VulkanDevice, bytes: &[u8]) -> BufferHandle {
+        let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let buffer = d.allocate(LEN, usage).expect("allocate");
+        assert_eq!(d.upload(&buffer, 0, bytes), Ok(()));
+        buffer
+    }
+
+    fn copy(d: &VulkanDevice, src: &BufferHandle, dst: &BufferHandle) -> SubmitToken {
+        let mut encoder = d.create_encoder();
+        assert_eq!(
+            d.copy_buffer_to_buffer(&mut encoder, src, 0, dst, 0, LEN),
+            Ok(())
+        );
+        d.submit(encoder, &[]).expect("submit")
+    }
+
+    /// 門で止めたコピーで `dst` を使用中にする。
+    fn gated_copy(d: &VulkanDevice) -> (BufferHandle, BufferHandle, SubmitToken) {
+        let (src, dst) = (filled(d, &NEW), filled(d, &OLD));
+        assert_eq!(d.arm_gate(), Ok(()));
+        let token = copy(d, &src, &dst);
+        (src, dst, token)
+    }
+
+    /// 投入がまだ終わっていないか。回収も通知もしない。
+    fn running(d: &VulkanDevice, token: &SubmitToken) -> bool {
+        let state = d.lock_submit();
+        state
+            .submissions
+            .state_of(token.sequence, |submitted| d.classify(submitted))
+            == CompletionState::Pending
+    }
+
+    fn duplicate(buffer: &BufferHandle) -> BufferHandle {
+        BufferHandle::__backend_new(
+            buffer.__backend_generation(),
+            buffer.__backend_id(),
+            buffer.__backend_device_id(),
+            buffer.size(),
+            buffer.usage(),
+        )
+    }
+
+    fn held(d: &VulkanDevice) -> usize {
+        d.lock().blocking_reads.len()
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_blocking_read_returns_the_bytes_written_by_the_submission_it_waited_for() {
+        within(|| {
+            while_gated(|| {
+                let d = open();
+                let (src, dst, token) = gated_copy(&d);
+                let gated = running(&d, &token);
+                // 門は開けない（期限で開く）。待たずに読めば `OLD` が返る。
+                assert_eq!(d.download_blocking(&dst, 0, LEN), Ok(NEW.to_vec()));
+                assert_eq!(d.download_blocking(&src, 0, LEN), Ok(NEW.to_vec()));
+                assert_eq!(held(&d), 0);
+                gated
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn writes_and_submissions_are_refused_while_a_blocking_read_waits() {
+        within(|| {
+            while_gated(|| {
+                let d = open();
+                let (src, dst, token) = gated_copy(&d);
+                let other = filled(&d, &OLD);
+                let delivered = Delivered::default();
+                let sink = Arc::clone(&delivered);
+                let mut recorded = d.create_encoder();
+                assert_eq!(
+                    d.copy_buffer_to_buffer(&mut recorded, &src, 0, &dst, 0, LEN),
+                    Ok(())
+                );
+                let refused = ContractError::InvalidArgument(BLOCKING_READ.into());
+                let waited = Cell::new(false);
+                let nested_waited = Cell::new(false);
+                let read = d.read_after_wait(&dst, 0, LEN, |d, waits| {
+                    waited.set(true);
+                    assert_eq!(waits, [token.sequence]);
+                    assert_eq!(held(d), 1);
+                    assert_eq!(d.upload(&dst, 0, &OLD), Err(refused.clone()));
+                    assert_eq!(d.submit(recorded, &[]).map(|_| ()), Err(refused.clone()));
+                    // ほかの読み戻しは拒まない。
+                    let nested = d.read_after_wait(&dst, 0, LEN, |d, waits| {
+                        nested_waited.set(true);
+                        assert_eq!(held(d), 2);
+                        d.wait_for_uses(waits)
+                    });
+                    assert_eq!(nested, Ok(NEW.to_vec()));
+                    assert_eq!(held(d), 1);
+                    d.download_async(
+                        &dst,
+                        0,
+                        LEN,
+                        Box::new(move |result| sink.lock().expect("sink").push(result)),
+                    );
+                    // 別のバッファの操作は拒まない。
+                    assert_eq!(d.upload(&other, 0, &NEW), Ok(()));
+                    copy(d, &src, &other);
+                    assert_eq!(d.open_gate(), Ok(()));
+                    d.wait_for_uses(waits)
+                });
+                assert_eq!(read, Ok(NEW.to_vec()));
+                if !waited.get() {
+                    return false;
+                }
+                assert_eq!(held(&d), 0);
+                let _ = d.poll(token);
+                assert_eq!(*delivered.lock().expect("sink"), [Ok(NEW.to_vec())]);
+                assert_eq!(d.upload(&dst, 0, &OLD), Ok(()));
+                nested_waited.get()
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_blocking_read_does_not_deliver_a_waiting_async_read() {
+        within(|| {
+            while_gated(|| {
+                let d = open();
+                let (_src, dst, token) = gated_copy(&d);
+                let delivered = Delivered::default();
+                let sink = Arc::clone(&delivered);
+                d.download_async(
+                    &dst,
+                    0,
+                    LEN,
+                    Box::new(move |result| sink.lock().expect("sink").push(result)),
+                );
+                let completed: Arc<Mutex<Vec<CompletionState>>> = Arc::default();
+                let sink = Arc::clone(&completed);
+                let registered = SubmitToken::__backend_new(
+                    token.generation,
+                    token.sequence,
+                    token.__backend_device_id(),
+                );
+                d.on_complete(
+                    registered,
+                    Box::new(move |state| sink.lock().expect("sink").push(state)),
+                );
+                let waited = Cell::new(false);
+                let read = d.read_after_wait(&dst, 0, LEN, |d, waits| {
+                    waited.set(true);
+                    assert_eq!(d.open_gate(), Ok(()));
+                    d.wait_for_uses(waits)
+                });
+                assert_eq!(read, Ok(NEW.to_vec()));
+                if !waited.get() {
+                    return false;
+                }
+                // 読み戻しの待ちの callback と完了の callback は、`download_blocking` の中では呼ばない。
+                assert!(delivered.lock().expect("sink").is_empty());
+                assert!(completed.lock().expect("sink").is_empty());
+                let _ = d.poll(token);
+                assert_eq!(*delivered.lock().expect("sink"), [Ok(NEW.to_vec())]);
+                assert_eq!(
+                    *completed.lock().expect("sink"),
+                    [CompletionState::Complete]
+                );
+                true
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_blocking_read_waits_for_every_submission_that_uses_the_buffer() {
+        within(|| {
+            while_gated(|| {
+                let d = open();
+                let (src, dst, first) = gated_copy(&d);
+                let second = copy(&d, &src, &dst);
+                let waited = Cell::new(false);
+                let read = d.read_after_wait(&dst, 0, LEN, |d, waits| {
+                    // 後の投入だけが先に終わって回収される回は数えない。
+                    if waits == [first.sequence, second.sequence] {
+                        waited.set(true);
+                    }
+                    assert_eq!(d.open_gate(), Ok(()));
+                    d.wait_for_uses(waits)
+                });
+                assert_eq!(read, Ok(NEW.to_vec()));
+                waited.get()
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn an_empty_blocking_read_of_a_used_buffer_does_not_wait() {
+        within(|| {
+            while_gated(|| {
+                let d = open();
+                let (_src, dst, token) = gated_copy(&d);
+                let read = d.read_after_wait(&dst, LEN, 0, |_, _| panic!("must not wait"));
+                let gated = running(&d, &token);
+                assert_eq!(read, Ok(Vec::new()));
+                assert_eq!(held(&d), 0);
+                assert_eq!(d.open_gate(), Ok(()));
+                gated
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_buffer_freed_during_a_blocking_read_gives_no_bytes() {
+        within(|| {
+            while_gated(|| {
+                let d = open();
+                let (_src, dst, token) = gated_copy(&d);
+                let waited = Cell::new(false);
+                let read = d.read_after_wait(&dst, 0, LEN, |d, waits| {
+                    waited.set(true);
+                    d.free(duplicate(&dst));
+                    assert_eq!(d.open_gate(), Ok(()));
+                    d.wait_for_uses(waits)
+                });
+                if !waited.get() {
+                    return false;
+                }
+                assert_eq!(
+                    read,
+                    Err(ContractError::InvalidArgument(
+                        "unknown buffer handle".into()
+                    ))
+                );
+                assert_eq!(held(&d), 0);
+                assert_eq!(d.poll(token), CompletionState::Complete);
+                assert_eq!(d.pending_release_count(), Some(0));
+                true
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_loss_during_a_blocking_read_returns_device_lost() {
+        within(|| {
+            while_gated(|| {
+                let d = open();
+                let (_src, dst, _token) = gated_copy(&d);
+                let waited = Cell::new(false);
+                let read = d.read_after_wait(&dst, 0, LEN, |d, waits| {
+                    waited.set(true);
+                    assert_eq!(d.simulate_device_lost(DeviceLostReason::Unknown), Ok(()));
+                    d.wait_for_uses(waits)
+                });
+                if !waited.get() {
+                    return false;
+                }
+                assert_eq!(
+                    read,
+                    Err(ContractError::DeviceLost {
+                        generation: d.generation(),
+                    })
+                );
+                assert_eq!(held(&d), 0);
+                true
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_lost_fence_wait_of_a_blocking_read_moves_the_device() {
+        within(|| {
+            while_gated(|| {
+                let d = open();
+                let (_src, dst, token) = gated_copy(&d);
+                let waited = Cell::new(false);
+                let read = d.read_after_wait(&dst, 0, LEN, |d, waits| {
+                    waited.set(true);
+                    d.injected_results
+                        .lock()
+                        .unwrap()
+                        .insert("wait_for_fences", vk::Result::ERROR_DEVICE_LOST);
+                    d.wait_for_uses(waits)
+                });
+                if !waited.get() {
+                    return false;
+                }
+                assert_ne!(d.generation(), token.generation);
+                assert_eq!(
+                    read,
+                    Err(ContractError::DeviceLost {
+                        generation: d.generation(),
+                    })
+                );
+                assert_eq!(held(&d), 0);
+                true
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_panic_during_the_wait_releases_the_buffer() {
+        within(|| {
+            while_gated(|| {
+                let d = open();
+                let (_src, dst, token) = gated_copy(&d);
+                let waited = Cell::new(false);
+                let panicked = catch_unwind(AssertUnwindSafe(|| {
+                    d.read_after_wait(&dst, 0, LEN, |_, _| {
+                        waited.set(true);
+                        panic!("boom")
+                    })
+                }));
+                if !waited.get() {
+                    return false;
+                }
+                assert!(panicked.is_err());
+                assert_eq!(held(&d), 0);
+                assert_eq!(d.open_gate(), Ok(()));
+                assert_eq!(d.wait_blocking(token, None), Ok(()));
+                assert_eq!(d.upload(&dst, 0, &OLD), Ok(()));
+                true
+            });
+        });
     }
 }
