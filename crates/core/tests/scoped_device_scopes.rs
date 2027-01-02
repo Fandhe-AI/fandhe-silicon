@@ -24,7 +24,7 @@ use scoped_device::{Counted, Failable, Log, failable, others};
 
 /// `Result` を返す操作の件数。
 fn failable_ops() -> usize {
-    81 + 2 * usize::from(cfg!(feature = "shader-validation"))
+    82 + 2 * usize::from(cfg!(feature = "shader-validation"))
         + 2 * usize::from(cfg!(feature = "hot-reload"))
         + 3 * usize::from(cfg!(feature = "native-blocking-wait"))
         + 14 * usize::from(cfg!(feature = "ext-interop"))
@@ -116,7 +116,7 @@ fn every_operation_copies_one_failure_once() {
     ))]
     assert_eq!(
         names.len(),
-        130 + 3 * usize::from(cfg!(unix))
+        131 + 3 * usize::from(cfg!(unix))
             + 2 * usize::from(cfg!(feature = "shader-validation"))
             + 2 * usize::from(cfg!(feature = "hot-reload"))
     );

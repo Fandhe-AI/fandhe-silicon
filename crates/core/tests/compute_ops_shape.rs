@@ -50,6 +50,16 @@ impl ComputeOps for Recording {
         })
     }
 
+    fn pipeline_binding_layout(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<
+        fandhe_silicon_core::execution::BindingLayout,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        Err(fandhe_silicon_core::error::ContractError::DeviceMismatch)
+    }
+
     fn pipeline_max_threads(
         &self,
         _: &fandhe_silicon_core::execution::PipelineHandle,

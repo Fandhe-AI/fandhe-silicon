@@ -102,7 +102,7 @@ impl CudaDevice {
         self.check_not_lost()?;
         let generation = self.current_generation();
         let (origin, layout, group_memory) = self.with_pipeline_entry(op, pipeline, |entry| {
-            (entry.origin, entry._layout.clone(), entry.group_memory)
+            (entry.origin, entry.layout.clone(), entry.group_memory)
         })?;
         check_replaceable(origin)?;
         if let Some(declared) = declared {

@@ -27973,6 +27973,9 @@ mod imp {
         /// 識別子から、パイプラインの中身の出どころへの表。`map` と同じ錠の下で同時に入れ、投入の時の照らしが読む。
         /// 破棄の口も上限も無いのは `map` と同じ。
         origins: HashMap<u64, PipelineOrigin>,
+        /// 呼び手の `BindingLayout` を受けずに作ったパイプラインの識別子。`pipeline_binding_layout` が拒む。
+        #[cfg(feature = "artifact-inspection")]
+        without_caller_layout: HashSet<u64>,
         /// 検証を有効にして作ったパイプラインの識別子。これを使う投入だけ、完了の後にログを読む（TASK-1570 のポインタ）。
         /// feature `hot-reload` のビルドでは `PipelineArtifact::validated`。
         #[cfg(all(feature = "shader-validation", not(feature = "hot-reload")))]
@@ -30805,6 +30808,8 @@ mod imp {
                     map: IdMap::default(),
                     entry_names: HashMap::new(),
                     origins: HashMap::new(),
+                    #[cfg(feature = "artifact-inspection")]
+                    without_caller_layout: HashSet::new(),
                     #[cfg(all(feature = "shader-validation", not(feature = "hot-reload")))]
                     validated: HashSet::new(),
                     #[cfg(feature = "hot-reload")]
@@ -33793,6 +33798,24 @@ mod imp {
             wgsl: Option<WgslDispatch>,
             validated: bool,
         ) -> Result<PipelineHandle, ContractError> {
+            self.insert_pipeline(state, function, layout, origin, wgsl, validated, true)
+        }
+
+        /// `register_pipeline_entry` の本体。`caller_layout` が偽（`layout` が呼び手の配置でない）なら、
+        /// その印も表の登録と同じ錠の区間で入れる。偽を渡すのは artifact を読む入口だけ。
+        #[allow(clippy::too_many_arguments)]
+        fn insert_pipeline(
+            &self,
+            state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+            function: &ProtocolObject<dyn MTLFunction>,
+            layout: &BindingLayout,
+            origin: PipelineOrigin,
+            wgsl: Option<WgslDispatch>,
+            validated: bool,
+            caller_layout: bool,
+        ) -> Result<PipelineHandle, ContractError> {
+            #[cfg(not(feature = "artifact-inspection"))]
+            let _ = caller_layout;
             #[cfg(not(feature = "hot-reload"))]
             let _ = validated;
             let entry_name = Self::entry_name_of(function, wgsl.as_ref());
@@ -33816,6 +33839,10 @@ mod imp {
             pipelines.map.insert(id, entry);
             pipelines.entry_names.insert(id, entry_name);
             pipelines.origins.insert(id, origin);
+            #[cfg(feature = "artifact-inspection")]
+            if !caller_layout {
+                pipelines.without_caller_layout.insert(id);
+            }
             Ok(PipelineHandle::__backend_new(id, self.id))
         }
 
@@ -34150,6 +34177,37 @@ mod imp {
                 op: "pipeline_max_threads",
                 backend: fandhe_silicon_core::capability::BackendKind::Metal,
             })
+        }
+
+        /// 作成の時に表へ置いた `BindingLayout` の写しを返す（TASK-778）。
+        ///
+        /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。
+        /// 描画のパイプラインは compute の表に無い。呼び手の配置を受けない入口（feature `artifact-inspection`）で
+        /// 作ったものも `InvalidArgument`。ロストは記録済みの状態だけを読み（`lost_generation` と同じ）、
+        /// command buffer の状態と使用量は取りに行かない。Metal の API は呼ばない。
+        fn pipeline_binding_layout(
+            &self,
+            pipeline: &PipelineHandle,
+        ) -> Result<BindingLayout, ContractError> {
+            super::lost_result(self.lost.is_lost(), self.current_generation())?;
+            if pipeline.__backend_device_id() != self.id {
+                return Err(ContractError::DeviceMismatch);
+            }
+            let pipelines = self.lock_pipelines();
+            let id = pipeline.__backend_id();
+            #[cfg(feature = "artifact-inspection")]
+            if pipelines.without_caller_layout.contains(&id) {
+                return Err(ContractError::InvalidArgument(
+                    "pipeline_binding_layout: the pipeline was created without a caller-provided binding layout"
+                        .into(),
+                ));
+            }
+            let Some((_, layout, _)) = pipelines.map.get(&id) else {
+                return Err(ContractError::InvalidArgument(
+                    "pipeline_binding_layout: unknown pipeline".into(),
+                ));
+            };
+            Ok(BindingLayout::clone(layout))
         }
 
         /// MSL のソースか `metallib` から compute パイプラインを作り、表に登録して返す。
@@ -34548,7 +34606,15 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
-            self.register_pipeline(state, &function, layout, None, false)
+            self.insert_pipeline(
+                state,
+                &function,
+                layout,
+                PipelineOrigin::Caller,
+                None,
+                false,
+                false,
+            )
         }
     }
 
@@ -34675,7 +34741,15 @@ mod imp {
             let function = metallib_function(&library, entry_point)?;
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
-            self.register_pipeline(state, &function, &layout, None, false)
+            self.insert_pipeline(
+                state,
+                &function,
+                &layout,
+                PipelineOrigin::Caller,
+                None,
+                false,
+                false,
+            )
         }
     }
 
