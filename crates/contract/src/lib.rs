@@ -402,6 +402,15 @@ mod metal_flow_device_tests;
 ))]
 mod metal_scene_device_tests;
 
+// 比較の行を Metal の描画の口で描いて正解の画像と照らす試験とその純粋な部品（TASK-855 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "graphics",
+    feature = "test-support"
+))]
+mod metal_draw_gate_device_tests;
+
 // `dispatch_ex` を含む投入で `gpu_timing` を確かめる device の要る試験（TASK-596 のポインタ）。
 #[cfg(all(
     test,

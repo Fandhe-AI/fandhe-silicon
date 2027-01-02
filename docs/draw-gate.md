@@ -71,3 +71,31 @@ draw-gate: arm=<腕> row=<行> frame=<番号> validation=<v|n> sha256=<64 桁> d
 ```bash
 cargo test --locked -p fandhe-silicon-core --features test-support --test parity_draw_gate_inputs
 ```
+
+## Metal の描画の口で描く試験
+
+契約の crate の `crates/contract/src/metal_draw_gate_device_tests.rs` は、`create_render_pipeline` と `draw_ex` で行を描き、読み戻した画像を正解と比べる（TASK-855。腕の名前は `B`）。
+`tests/` のビルドでは描画の投入が `Unsupported` になるので、`src/` の単体試験に置く。
+
+- 1 フレームを 1 つの描画パスで描く。描画ごとに、パイプライン（2 つ）・頂点バッファ（2 つ）・slot 1 の定数 `[i, dyn]` を渡す。
+- 完了の待ち（`wait_blocking`）に期限を付けない。
+- 出力は、先に改行を 1 つ、続けて 1 フレームに 1 行の記録。正解と違うフレームも行を出し、全部の行を描いた後に試験が失敗する。
+- 検証の指定が決まらなければ（`Mixed`・`UnknownValue`）、device を開く前に失敗する。
+
+| 試験（`metal_draw_gate_device_tests::device::` の中） | 受け持つ行 |
+| ---- | ---------- |
+| `thousand_draw_rows_match_the_reference` | 描画の数が 1000 の行 |
+| `ten_thousand_draw_rows_match_the_reference` | 描画の数が 10000 の行 |
+| `hundred_thousand_draw_rows_match_the_reference` | 描画の数が 100000 の行 |
+
+3 本は macOS で `native-blocking-wait` を有効にしたときだけビルドされ、`#[ignore]` 付き。1 本ずつ名前を指定して流す。
+
+```bash
+cargo test --locked -p fandhe-silicon-contract --features backend-metal,graphics,test-support,native-blocking-wait --lib metal_draw_gate_device_tests::device::<試験の名前> -- --exact --ignored --nocapture --test-threads=1
+```
+
+添字と定数の選び方、行の割り当て、出力は、同じファイルの `metal_draw_gate_device_tests::parts` が device なしで確かめる。
+
+```bash
+cargo test --locked -p fandhe-silicon-contract --features backend-metal,graphics,test-support --lib metal_draw_gate_device_tests::parts
+```
