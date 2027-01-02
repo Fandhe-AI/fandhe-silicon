@@ -14,9 +14,7 @@ use fandhe_silicon_core::texture::TextureUsage;
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_ROWS;
 
-use super::{
-    DRAW_VERTEX_SLOT, check_render_inputs, texture_format_floor, texture_format_min_family,
-};
+use super::{DRAW_VERTEX_SLOT, check_render_inputs, texture_format_accepts};
 
 /// 色の添え物の最大数。どの Apple GPU family でも 8。
 const MAX_COLOR_ATTACHMENTS: u32 = 8;
@@ -165,9 +163,7 @@ fn is_integer_format(format: TextureFormat) -> bool {
 
 /// 形式が、捕捉した世代の device で描画先にできるか。テクスチャの作成と同じ表を引く。
 fn renderable(format: TextureFormat, apple_family: Option<u8>) -> bool {
-    texture_format_floor(format)
-        .is_some_and(|(usage, _, _)| usage.contains(TextureUsage::RENDER_ATTACHMENT))
-        && apple_family.is_some_and(|family| family >= texture_format_min_family(format))
+    texture_format_accepts(format, TextureUsage::RENDER_ATTACHMENT, apple_family)
 }
 
 /// 受ける色の出力（ブレンドなし・全チャネル書き込み・3 形式）なら、その画素の形式を返す。
