@@ -3,6 +3,7 @@
 `CLAUDE.md` の Repository Structure から移したツリーの行（`docs/` 配下の文書。原文のまま）。ツリーを更新するときはここに書く。索引は [repo-structure-details.md](../repo-structure-details.md)。
 
 ```text
+├── docs/exec-route-query-lost.md  # 下-2 の経路の問い合わせと、ロストした device の扱いの所在（TASK-920）
 ├── docs/wgsl-syntax.md      # WGSL のソースの解析の所在と、本リポの現状の事実（TASK-1617）・feature と位置の型（2/12）・字句解析（3/12）・宣言・属性・指示（4/12）・型と式（5/12）・文・診断・入口（6/12）・字句解析の入力ごとの試験（7/12）・宣言・属性・指示の受理の試験（8/12）・型・式・文の受理の試験（9/12）・構文の誤りの試験（10/12）・契約の crate の feature 越しの試験（11/12）・完了の条件の確かめ（12/12）・段の表
 ├── docs/wgsl-builtin-functions.md  # WGSL の受理表の共有の型と `enable` の名前の集合の所在と、本リポの現状の事実（TASK-1624）
 ├── docs/wgsl-declarations.md  # WGSL の宣言の受理の判定の所在（TASK-1625）
