@@ -512,12 +512,23 @@ fn a_recording_that_cannot_begin_returns_no_device() {
     assert!(!absent.exists());
 }
 
-/// 記録の指定が無ければ、どちらの口の device もファイルを作らない。
+/// `dir` の直下の記録のファイル（名前が `fandhe-silicon-trace-` で始まる物）。
+fn trace_files(dir: &Path) -> BTreeSet<PathBuf> {
+    let mut found = files(dir);
+    found.retain(|path| {
+        let name = path.file_name().and_then(|name| name.to_str());
+        name.is_some_and(|name| name.starts_with("fandhe-silicon-trace-"))
+    });
+    found
+}
+
+/// 記録の指定が無ければ、どちらの口の device も記録せず、作業ディレクトリに記録のファイルを作らない。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn no_trace_setting_makes_no_file() {
-    let dir = trace_dir("off");
-    let before = files(&dir);
+    // 指定が無いと記録先が無いので、相対パスの書き先になる作業ディレクトリを照らす。
+    let dir = std::env::current_dir().expect("current_dir");
+    let before = trace_files(&dir);
     let described = requested(
         DeviceOwnership::ProductIndependent,
         &DeviceDescriptor::default(),
@@ -528,7 +539,7 @@ fn no_trace_setting_makes_no_file() {
         assert_eq!(d.trace_status(), TraceStatus::NotRecording);
         d.memory().allocate(4, usage()).expect("allocate");
     }
-    assert_eq!(files(&dir), before);
+    assert_eq!(trace_files(&dir), before);
 }
 
 /// 申告で断った要求は、記録先を渡していてもファイルを作らない。
