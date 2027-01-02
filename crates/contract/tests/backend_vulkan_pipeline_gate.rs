@@ -279,7 +279,7 @@ fn a_dispatch_records_the_contents_it_was_checked_against() {
             ".dispatch_info(id);",
             "let Some((key, slots, facts)) = info else {",
             "dispatch::check_dispatch_record(key, &slots,",
-            "dispatch::check_kernel_facts(",
+            "record.narrowed = dispatch::check_kernel_facts(",
             "facts,\n&record,\n&buffer_args,",
             "let mut state = self.lock_submit();",
             ".unfinished_sets(key,",
