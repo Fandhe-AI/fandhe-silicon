@@ -522,3 +522,6 @@ pub use capability_check::{
     TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
     validate_texture_capabilities,
 };
+
+mod theoretical_size;
+pub use theoretical_size::{TheoreticalTextureSize, theoretical_texture_size};
