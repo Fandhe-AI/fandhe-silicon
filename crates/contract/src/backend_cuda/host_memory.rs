@@ -13,12 +13,13 @@ use cudarc::driver::{
     CudaEvent, CudaStream, DevicePtr, DevicePtrMut, DeviceSlice, PinnedHostSlice, SyncOnDrop,
 };
 
+use super::context::DeviceContext;
 use super::library_call;
 use super::status::DriverFailure;
 
 /// ページロックしたホストの確保 1 つ。落とすと、`event` の同期を 1 回試してから解放する。
 ///
-/// 同期が失敗しても解放は行い、失敗は context の記録に残す。同期を始める前から context に残っていた
+/// 同期が失敗しても解放は行い、失敗は device の記録に残す。同期を始める前から context に残っていた
 /// 記録では同期を飛ばさず、その記録は同期の後に戻す。記録を取り出してから同期するまでの間に別のスレッドが記録した失敗では、
 /// 同期は待たずに失敗しうる。
 ///
@@ -33,6 +34,8 @@ pub(super) struct HostMemory {
     /// 転送の後に記録し、別の stream の次の転送が先に待つ印。context が stream を足して使っていない間は、cudarc は記録しない。
     event: CudaEvent,
     stream: Arc<CudaStream>,
+    /// `stream` を持つ device の context。値を返せない所の失敗を残す。
+    context: Arc<DeviceContext>,
     /// 確保のときに渡した write-combined の指定。
     write_combined: bool,
 }
@@ -103,7 +106,9 @@ impl HostMemory {
 
     /// `stream` に、記録済みの転送を待たせる。落とすとこの後の転送を記録する値を返す。
     fn synced<'a>(&'a self, stream: &'a CudaStream) -> SyncOnDrop<'a> {
-        stream.context().record_err(stream.wait(&self.event));
+        // device の記録を見てこの待ちを飛ばすことはしない。飛ばすと、この後の命令の順序が崩れる。待ちの失敗は device の記録に
+        // 残し、後の呼び出しが命令を積む前に返す。`cudarc` の記録の失敗で待たずに返るのは、直前の確かめの後に別の所が記録したときに限る。
+        self.context.leave_failure(stream.wait(&self.event));
         SyncOnDrop::Record(Some((&self.event, stream)))
     }
 }
@@ -111,16 +116,15 @@ impl HostMemory {
 impl Drop for HostMemory {
     fn drop(&mut self) {
         // `pinned` の `Drop` が待つのは自分の event だけなので、転送を記録した `event` はここで待つ。
-        let context = self.event.context();
         // 前の失敗の記録が残っていると、cudarc の同期は context をこのスレッドに結ばず、待たずに失敗を返す。先に取り出す。
         // 取り出した後に別のスレッドが記録した失敗は防げない。
-        let earlier = context.check_err();
+        let earlier = self.context.take_given();
         let synced = self.event.synchronize();
-        // 取り出した記録を戻す。同期も失敗したら、cudarc の記録と同じく新しい方を残す。上の同期が context を結べたときは、
-        // この後の `pinned` の `Drop` はその context で解放する。結べなかったときは解放が失敗しうる。固定したメモリが
-        // 残りうるが、落とす前に GPU の仕事の終わりを確かめてあるので、使用中の解放にはならない。
-        context.record_err(earlier);
-        context.record_err(synced);
+        // 取り出した記録を戻す。device の記録には触っていない。同期の失敗は device の記録に残し、そこでは新しい方が残る。上の同期が
+        // context を結べたときは、この後の `pinned` の `Drop` はその context で解放する。結べなかったときは解放が
+        // 失敗しうる。固定したメモリが残りうるが、落とす前に GPU の仕事の終わりを確かめてあるので、使用中の解放にはならない。
+        self.context.put_back_given(earlier);
+        self.context.leave_failure(synced);
     }
 }
 
@@ -148,19 +152,21 @@ fn allocation_flags(write_combined: bool) -> u32 {
 ///
 /// 呼ぶ側は、返す前に全バイトを 0 にする。`len` は 0 でない。番地を取れなければ、確保を手放して失敗を返す。
 pub(super) fn allocate_uninit(
+    device_context: &Arc<DeviceContext>,
     stream: &Arc<CudaStream>,
     len: usize,
     write_combined: bool,
 ) -> Result<HostMemory, DriverFailure> {
     let context = stream.context();
-    let event = context.new_event(None)?;
+    let event = device_context.after_record(|| context.new_event(None))?;
     // SAFETY: cudarc が書く条件は「確保した領域の中身が決まらない」だけ。`u8` はどのビットの並びも有効な値で、
     // `HostMemory` はホストの側の読み書きの口を出さない。中身は、呼ぶ側が全バイトを 0 にする仕事の終わりを
     // 確かめるまで、バッファとして渡らない。旗は cudarc の定数で、cudarc は旗の組み合わせに制限を置いていない。
-    let mut pinned =
-        unsafe { context.alloc_pinned_with_flags::<u8>(len, allocation_flags(write_combined)) }?;
+    let mut pinned = device_context.after_record(|| unsafe {
+        context.alloc_pinned_with_flags::<u8>(len, allocation_flags(write_combined))
+    })?;
     // 何も記録していない event の同期の後に返る番地で、参照は作らない。
-    let host = pinned.as_mut_ptr()?.cast();
+    let host = device_context.after_record(|| pinned.as_mut_ptr())?.cast();
     let mut device_ptr: CUdeviceptr = 0;
     // SAFETY: `host` は直前に `DEVICEMAP` を付けて確保した `pinned` の先頭で、呼び出しの間は `pinned` が生かす。
     // `device_ptr` はこの関数の局所の値で、呼び出しの間はほかから触らない。初期化してあるので、書かれなくても読める。
@@ -176,6 +182,7 @@ pub(super) fn allocate_uninit(
         device_ptr,
         event,
         stream: Arc::clone(stream),
+        context: Arc::clone(device_context),
         write_combined,
     })
 }

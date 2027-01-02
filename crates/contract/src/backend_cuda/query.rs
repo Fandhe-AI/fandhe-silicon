@@ -18,6 +18,7 @@ use fandhe_silicon_core::query_set::{
     QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType, RecordedUse, ResolveLedger,
 };
 
+use super::context::DeviceContext;
 use super::library_call;
 use super::status::DriverFailure;
 use super::{
@@ -416,8 +417,12 @@ pub(super) fn value_runs(dst_offset: u64, values: &[Option<u64>]) -> Vec<(u64, V
 }
 
 /// 基準の event から `end` の event までの経過（ミリ秒）。完了を確かめた後に呼ぶ。同期しない。
-pub(super) fn event_elapsed(start: &CudaEvent, end: &CudaEvent) -> Result<f32, DriverFailure> {
-    start.context().bind_to_thread()?;
+pub(super) fn event_elapsed(
+    context: &DeviceContext,
+    start: &CudaEvent,
+    end: &CudaEvent,
+) -> Result<f32, DriverFailure> {
+    context.bind_current_thread()?;
     let mut milliseconds = 0.0_f32;
     // SAFETY: `start`・`end` は呼ぶ側が `Arc` で持つ生きた event で、どちらもこの device の同じ context で作り、
     // 同じ stream に時刻つきで記録している。context は直前でこのスレッドに結んだ。呼ぶのは投入の完了を確かめた後で、

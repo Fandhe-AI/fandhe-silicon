@@ -160,6 +160,67 @@ library_function!(
 
 library_function!(
     #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuCtxGetCurrent(
+        pctx: *mut cudarc::driver::sys::CUcontext
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuCtxSetCurrent(
+        ctx: cudarc::driver::sys::CUcontext
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuDeviceGetAttribute(
+        pi: *mut std::ffi::c_int,
+        attrib: cudarc::driver::sys::CUdevice_attribute,
+        dev: cudarc::driver::sys::CUdevice
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuDeviceGetName(
+        name: *mut std::ffi::c_char,
+        len: std::ffi::c_int,
+        dev: cudarc::driver::sys::CUdevice
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuDeviceTotalMem_v2(
+        bytes: *mut usize,
+        dev: cudarc::driver::sys::CUdevice
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+#[cfg(feature = "ext-interop")]
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuDeviceGetUuid(
+        uuid: *mut cudarc::driver::sys::CUuuid,
+        dev: cudarc::driver::sys::CUdevice
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
     pub(super) fn cuArray3DCreate_v2(
         pHandle: *mut cudarc::driver::sys::CUarray,
         pAllocateArray: *const cudarc::driver::sys::CUDA_ARRAY3D_DESCRIPTOR

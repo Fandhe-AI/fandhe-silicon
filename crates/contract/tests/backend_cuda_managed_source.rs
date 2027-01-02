@@ -20,7 +20,7 @@ fn a_new_block_is_zeroed_and_waited_for_before_it_is_recorded() {
     let steps = [
         "managed_memory::allocate_uninit(",
         "host_memory::allocate_uninit(",
-        ".write(0..len, |all| self.stream.memset_zeros(all))",
+        "self.context.after_record(|| self.stream.memset_zeros(all))",
         "self.stream.synchronize()",
         ".record_new(",
     ];
@@ -104,10 +104,10 @@ fn a_dropped_host_block_waits_even_if_an_earlier_failure_is_recorded() {
     let body = &rest[..end];
     // 記録を取り出してから 1 回だけ同期し、取り出した記録、同期の失敗の順に戻す。
     let steps = [
-        "let earlier = context.check_err();",
+        "let earlier = self.context.take_given();",
         "let synced = self.event.synchronize();",
-        "context.record_err(earlier);",
-        "context.record_err(synced);",
+        "self.context.put_back_given(earlier);",
+        "self.context.leave_failure(synced);",
     ];
     let positions: Vec<usize> = steps
         .iter()

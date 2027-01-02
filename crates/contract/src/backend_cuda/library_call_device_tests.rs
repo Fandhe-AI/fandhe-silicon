@@ -78,6 +78,12 @@ fn every_declared_function_is_in_the_loaded_driver() {
     for name in [
         "cuArray3DCreate_v2",
         "cuArrayDestroy",
+        "cuCtxGetCurrent",
+        "cuCtxSetCurrent",
+        "cuDeviceGetAttribute",
+        "cuDeviceGetName",
+        "cuDeviceGetUuid",
+        "cuDeviceTotalMem_v2",
         "cuDriverGetVersion",
         "cuEventElapsedTime",
         "cuFuncGetParamInfo",

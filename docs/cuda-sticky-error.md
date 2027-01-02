@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 実装のファイル | `crates/contract/src/backend_cuda.rs` | 同左 |
-| sticky error の判定 | `sticky_error_description`。13 の値に説明を返し、ほかは `None`。driver を呼ばない | `git grep -n -F "fn sticky_error_description(" -- crates/contract/src/backend_cuda.rs` |
+| sticky error の判定 | `sticky_error`。13 の値に表の行（名前と説明）を返し、ほかは `None`。driver を呼ばない | `git grep -n -F "fn sticky_error(" -- crates/contract/src/backend_cuda.rs` |
 | ロストの理由 | `sticky_lost_reason`。`Unrecoverable("<CUresult の名前>: <説明>")` | `git grep -n -F "fn sticky_lost_reason(" -- crates/contract/src/backend_cuda.rs` |
 | ロストへ移す 1 か所 | `CudaDevice::enter_lost_if_sticky` | `git grep -n -F "fn enter_lost_if_sticky(" -- crates/contract/src/backend_cuda.rs` |
 | 通知を錠の外で呼ぶ所 | `CudaDevice::deliver_lost`。操作の先頭で作る `LostDelivery` と `drive_callbacks` から呼ばれる | `git grep -n -F -e "fn deliver_lost(" -e "struct LostDelivery" -- crates/contract/src/backend_cuda.rs` |
@@ -37,7 +37,8 @@ device に触らない試験（`sticky_error_tests`）:
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `sticky_error_description_covers_the_thirteen_codes_and_not_the_others` | 13 の値は空でない 1 行の英語の説明、成功・引数・メモリ不足・成果物・context・起動の資源・不明などの 16 の値は `None` |
+| `sticky_error_covers_the_thirteen_codes_and_not_the_others` | 13 の値は空でない 1 行の英語の説明、成功・引数・メモリ不足・成果物・context・起動の資源・不明などの 16 の値は `None` |
+| `the_sticky_rows_do_not_repeat` | 表の値と名前が重複しない |
 | `sticky_lost_reason_carries_the_name_and_the_description` | 13 の値のうち 11 の値の理由が `Unrecoverable("<名前>: <説明>")`。`CUDA_ERROR_ILLEGAL_ADDRESS` は `"CUDA_ERROR_ILLEGAL_ADDRESS: a kernel accessed an invalid memory address"`。16 の値は `None` |
 | `mark_keeps_the_callback_until_the_notice_is_taken` | 別の錠を持ったまま移しても通知先は呼ばれず、世代は源の値に進む。通知を取り出して呼ぶと 1 回届き、2 回目の取り出しは `None` |
 | `mark_is_once_and_a_later_callback_is_not_noticed` | 2 回目の移しは `Ok(false)` で世代と通知を変えない。移した後に登録した通知先は通知に入らない |
