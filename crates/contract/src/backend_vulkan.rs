@@ -6482,7 +6482,13 @@ impl CommandQueue for VulkanDevice {
             dispatch::check_dispatch_record(key, &slots, &buffer_args, &const_args, dispatch_dims)?;
         dispatch::check_binding_offsets(&buffer_args, self.min_storage_buffer_offset_alignment)?;
         let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
-        dispatch::check_kernel_facts(facts, &record, threads_per_threadgroup, &memory)?;
+        dispatch::check_kernel_facts(
+            facts,
+            &record,
+            &buffer_args,
+            threads_per_threadgroup,
+            &memory,
+        )?;
         // 上限の照らしと記録は、投入済みの表の同じ錠の中で行う。
         let recorded = {
             let mut state = self.lock_submit();

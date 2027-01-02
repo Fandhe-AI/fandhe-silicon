@@ -28,7 +28,7 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputKinds};
 
-use super::dispatch::{BindingWrite, DispatchTarget, KernelFacts};
+use super::dispatch::{BindingWrite, DispatchTarget, KernelFacts, WriteAxes};
 #[cfg(feature = "graphics")]
 use super::render_pipeline::{RenderFacts, RenderPipelineObjects};
 use super::{BACKEND, VulkanDevice};
@@ -242,7 +242,8 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             constant_bytes: 0,
             local_size: [1, 1, 1],
             threadgroup_memory_bytes: 0,
-            writes_by_x_only: false,
+            write_axes: WriteAxes::Unchecked,
+            required_bytes: None,
         },
     },
     AdmittedKernel {
@@ -253,7 +254,8 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             constant_bytes: 8,
             local_size: [4, 1, 1],
             threadgroup_memory_bytes: 0,
-            writes_by_x_only: true,
+            write_axes: WriteAxes::X,
+            required_bytes: None,
         },
     },
     AdmittedKernel {
@@ -264,7 +266,8 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             constant_bytes: 0,
             local_size: [1, 1, 1],
             threadgroup_memory_bytes: 0,
-            writes_by_x_only: true,
+            write_axes: WriteAxes::X,
+            required_bytes: None,
         },
     },
 ];
@@ -2421,7 +2424,7 @@ pub(super) mod tests {
         assert_eq!(kernel.facts.constant_bytes, 0);
         assert_eq!(kernel.facts.local_size, [1, 1, 1]);
         assert_eq!(kernel.facts.threadgroup_memory_bytes, 0);
-        assert!(!kernel.facts.writes_by_x_only);
+        assert_eq!(kernel.facts.write_axes, WriteAxes::Unchecked);
         assert!(admitted_kernel(&ADMITTED_WORDS, c"main").is_none());
         assert!(admitted_kernel(&ADMITTED_WORDS[..33], c"k").is_none());
         let scale_add = admitted_kernel(&SCALE_ADD_WORDS, c"main").expect("the fixed kernel");
@@ -2429,13 +2432,13 @@ pub(super) mod tests {
         assert_eq!(scale_add.facts.constant_bytes, 8);
         assert_eq!(scale_add.facts.local_size, [4, 1, 1]);
         assert_eq!(scale_add.facts.threadgroup_memory_bytes, 0);
-        assert!(scale_add.facts.writes_by_x_only);
+        assert_eq!(scale_add.facts.write_axes, WriteAxes::X);
         let increment = admitted_kernel(&INCREMENT_WORDS, c"main").expect("the fixed kernel");
         assert_eq!(increment.facts.storage_slots, [0, 1]);
         assert_eq!(increment.facts.constant_bytes, 0);
         assert_eq!(increment.facts.local_size, [1, 1, 1]);
         assert_eq!(increment.facts.threadgroup_memory_bytes, 0);
-        assert!(increment.facts.writes_by_x_only);
+        assert_eq!(increment.facts.write_axes, WriteAxes::X);
     }
 
     #[test]
