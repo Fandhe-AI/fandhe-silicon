@@ -179,6 +179,9 @@ mod buffer_map_device_tests;
 mod buffer_map_ops;
 mod buffer_memory;
 mod complex_ops;
+// 複素数の演算を CUDA の device で照らす試験（TASK-2803 のポインタ）。
+#[cfg(all(test, feature = "test-support"))]
+mod complex_ops_device_tests;
 mod compute_extension;
 mod host_memory;
 mod managed_memory;

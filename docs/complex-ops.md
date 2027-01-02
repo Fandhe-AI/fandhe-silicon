@@ -72,7 +72,7 @@ base は `e7abb1f7`。コードと公開テストが示す事実だけを置く�
 
 ## 現状（3/6）
 
-CUDA の同梱のカーネルと、記録先に積む口。この節の試験はどれも device を使わない。カーネルの NVRTC でのコンパイルと CUDA の device での実行は、この段の確かめに含まない。
+CUDA の同梱のカーネルと、記録先に積む口。この節の試験は、入口の表の「引数の境目の試験」の列（下の 5/6 の試験）を除いて、どれも device を使わない。カーネルの NVRTC でのコンパイルと CUDA の device での実行は、この段の確かめに含まない。
 
 ### 口と能力
 
@@ -95,14 +95,14 @@ CUDA の同梱のカーネルと、記録先に積む口。この節の試験は
 - 束縛は、入力を slot 0 から順、出力、`Params` の順。入力は `const` で宣言する。
 - バリアと threadgroup のメモリは使わない。
 
-| 入口（f32・f16） | 範囲（`i < p.n` の中） | 終わること | 束縛（入力の後に出力と定数） | 要る機能 | 引数の境目の試験 |
+| 入口（f32・f16） | 範囲（`i < p.n` の中） | 終わること | 束縛（入力の後に出力と定数） | 要る機能 | 引数の境目の試験（5/6。device が要る） |
 | ---------------- | ---------------------- | ---------- | ---------------------------- | -------- | ---------------- |
-| `real`・`imag` | `a[2i]` か `a[2i+1]` を読み、`out[i]` に書く | 繰り返しなし | 入力 1 | `COMPLEX_CORE_*`。`record_complex` が断る | なし（device の要る試験はこの段に無い） |
-| `from_parts` | `re[i]`・`im[i]` を読み、`out[2i+1]` まで書く | 繰り返しなし | 入力 2 | 同上 | 同上 |
-| `eq`・`ne` | `a`・`b` の `[2i+1]` まで読み、`out[i]` に 1 バイト書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 2 | `COMPLEX_COMPARE_*`。同上 | 同上 |
-| `add`・`sub`・`mul`・`div` | `a`・`b`・`out` の `[2i+1]` まで | 同上 | 入力 2 | `COMPLEX_MATH_*`。同上 | 同上 |
-| `neg`・`conj` | `a`・`out` の `[2i+1]` まで | 繰り返しなし | 入力 1 | 同上 | 同上 |
-| `abs` | `a[2i+1]` まで読み、`out[i]` に書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 1 | 同上 | 同上 |
+| `real`・`imag` | `a[2i]` か `a[2i+1]` を読み、`out[i]` に書く | 繰り返しなし | 入力 1 | `COMPLEX_CORE_*`。`record_complex` が断る | `parts_and_sign_operations_match_the_reference_bits` |
+| `from_parts` | `re[i]`・`im[i]` を読み、`out[2i+1]` まで書く | 繰り返しなし | 入力 2 | 同上 | `parts_and_sign_operations_match_the_reference_bits` |
+| `eq`・`ne` | `a`・`b` の `[2i+1]` まで読み、`out[i]` に 1 バイト書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 2 | `COMPLEX_COMPARE_*`。同上 | `comparisons_match_the_reference_truth_values` |
+| `add`・`sub`・`mul`・`div` | `a`・`b`・`out` の `[2i+1]` まで | 同上 | 入力 2 | `COMPLEX_MATH_*`。同上 | `arithmetic_and_magnitude_stay_within_the_tolerance`・`arithmetic_on_special_values_follows_the_formula_or_the_class` |
+| `neg`・`conj` | `a`・`out` の `[2i+1]` まで | 繰り返しなし | 入力 1 | 同上 | `parts_and_sign_operations_match_the_reference_bits` |
+| `abs` | `a[2i+1]` まで読み、`out[i]` に書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 1 | 同上 | `arithmetic_and_magnitude_stay_within_the_tolerance`・`arithmetic_on_special_values_follows_the_formula_or_the_class` |
 
 f16 の 2 つの変換の関数は、接頭辞を除いて `native_kernels.cu` と同じ（`conversion_functions_match_the_native_kernels_except_the_prefix`）。
 
@@ -117,6 +117,33 @@ f16 の 2 つの変換の関数は、接頭辞を除いて `native_kernels.cu` �
 | 起動の分け方 | block の上限と要素数の境で、起動は 0 から隙間と重なりなく続き、block 数は 1 以上上限以下で、合計は要素数を 256 で割って切り上げた値 | `launch_plan_holds_at_the_boundary_sizes` |
 | 断る順と鍵 | ロスト、`Unsupported`、引数、段階の不足の順。鍵は演算の区分と精度の組。引数を 1 か所変えると `InvalidArgument` | `admit_complex_refuses_in_order`・`admit_complex_asks_the_key_of_the_class_and_precision`・`admit_complex_checks_the_operands_it_is_given` |
 | 能力の値 | 走らせられるビルドでは、f16 の鍵は `SHADER_F16` が `S2` 以上なら `S2`、ほかはその値のまま。ビルドの可否・f32 の値・f16 の値は、それぞれ対応する鍵の答えだけを変える | `complex_query_follows_every_shader_f16_level`・`each_complex_query_input_changes_only_its_own_keys` |
+
+## 現状（5/6）
+
+CUDA の device が要る試験。`backend_cuda::complex_ops_device_tests`（`crates/contract/src/backend_cuda/complex_ops_device_tests.rs`）にあり、feature `backend-cuda` と `test-support` で組み込む。下の表の 8 本は ignore 属性付きで、この段では流しておらず、結果は載せていない。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_user_kernel_reads_and_writes_declared_complex_values` | `DType::ComplexF32`・`ComplexF16` で引数を宣言した利用者のカーネルが、複素数を逆順に書き写し、実部を別のバッファへ書いた値がビット列で一致 |
+| `parts_and_sign_operations_match_the_reference_bits` | 取り出し・組み立て・符号反転・共役が、特別な値と生成した値で CPU 参照と成分のビット列で一致（NaN どうしは一致） |
+| `comparisons_match_the_reference_truth_values` | `Eq`・`Ne` の出力のバイトが CPU 参照の真偽と一致 |
+| `arithmetic_and_magnitude_stay_within_the_tolerance` | 生成した値の四則と絶対値が、下の式の範囲 |
+| `arithmetic_on_special_values_follows_the_formula_or_the_class` | 特別な値の四則と絶対値が、下の式の対象の要素は式の範囲、対象外の要素は成分ごとの 0・+∞・−∞・NaN・ほかの有限の別で一致 |
+| `the_bytes_around_an_offset_output_are_unchanged` | offset を付けた 1・2・4・8 バイトの要素の出力で、範囲の前後のバイトが変わらない |
+| `split_launches_match_the_reference` | device の上限を下げて 2,049 要素の加算を 3 回の起動に分けた結果が、下の式の範囲 |
+| `refused_calls_leave_the_encoder_and_output_unchanged` | 断られた呼び出しは `InvalidArgument` で、記録先に何も積まず、投入の後もバッファの全バイトが変わらない |
+
+要素数は 1・255・256・257・65,537（分割は 2,049、拒みは 4）。特別な値は ±0・±∞・NaN・最小の非正規化数・最小の正規化数・最大の有限値・1。
+
+四則と絶対値の式は、1 要素の差の大きさを `d`、参照の大きさを `r` として次のとおり。実部と虚部は別々に比べない。
+
+- f32: `d <= 32 * 2^-24 * r`
+- f16: `d <= (32 * 2^-24 + 2 * 2^-11) * r`
+- どちらも、`d` がその型の最小の正規化数より小さければ通る。
+
+式の対象外は、入力か CPU 参照の出力に無限大・NaN がある要素（あふれを含む）と、除算で除数が 0 か式の分母が f32 であふれる要素。取り出しと符号・比較・許容の範囲・特別な値の 4 本（上の表の 2〜5 行目）は、比べた要素・ビット列で違った要素・式の対象外の要素の数を印字する。
+
+判定の関数と入力の生成は、device の要らない 5 本（`the_tolerance_accepts_the_boundary_and_rejects_beyond`・`the_judges_reject_one_changed_element`・`generated_inputs_stay_inside_the_formula`・`the_formula_excludes_non_finite_zero_divisor_and_overflow`・`differences_are_counted_in_elements`）が確かめる。
 
 ## 確かめ方
 
@@ -141,4 +168,11 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib nvrtc_option
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib complex_ops
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib pipeline_origin_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib gate_rejects_lists_with_a_dispatch_only_when_closed
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib complex_ops_device_tests
+```
+
+次のコマンドは CUDA の device が要る。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib -- --ignored --test-threads=1 --nocapture complex_ops_device_tests
 ```
