@@ -6,7 +6,7 @@
 //! 口だけにする。背後実装の種類で分かれる処理は、失敗の語の対応（`error_kind`）のほかに置かない。
 //!
 //! どのフローも、段のすべてを 1 つの記録先に続けて記録し、1 回で投入する。段の間は読み戻さず、前の段の出力のバッファを
-//! 次の段に束縛する。束縛は slot 0 から続けて並べ、`offset` は 0。失敗の文言は固定の語で、値とハンドルの識別子を含まない。
+//! 次の段に束縛する。束縛は slot 0 から続けて並べ、`offset` は 0（段を要素の範囲で分ける `run_gemm_add_relu_parts` の切れは除く）。失敗の文言は固定の語で、値とハンドルの識別子を含まない。
 //!
 //! 1 つのカーネルを 1 つのパイプラインで N 回続けて記録し、1 回で投入する `run_repeated` もある（TASK-637 のポインタ）。
 
@@ -135,11 +135,19 @@ enum Buffer<'a> {
     Output(usize),
 }
 
-/// 1 段。`buffers` は、slot 0 から順に束縛するバッファの番号。
+/// 1 段を要素の範囲で分けて記録するときの 1 切れ。`offset` は、段の束縛の全部に足すバイト数。
+pub(crate) struct StagePart<'a> {
+    pub(crate) kernel: StageKernel<'a>,
+    pub(crate) offset: u64,
+}
+
+/// 1 回の dispatch。`buffers` は、slot 0 から順に束縛するバッファの番号。
 struct Stage<'a> {
     name: &'static str,
     kernel: StageKernel<'a>,
     buffers: &'a [usize],
+    /// 束縛の全部の `offset`。
+    offset: u64,
 }
 
 /// 段のすべてを 1 回で投入し、`Output` のバッファの中身を番号の順に返す。確保したバッファは成否に関わらず解放する。
@@ -176,7 +184,7 @@ fn run_held(
         let pipeline = compute
             .create_pipeline(input, &BindingLayout::new(launch.layout.to_vec()))
             .map_err(|e| RunError::new(stage.name, "pipeline", error_kind(&e)))?;
-        ready.push((stage.name, pipeline, launch, stage.buffers));
+        ready.push((stage.name, pipeline, launch, stage.buffers, stage.offset));
     }
 
     let memory = device.memory();
@@ -200,10 +208,10 @@ fn run_held(
 
     let queue = device.queue();
     let mut encoder = queue.create_encoder();
-    for (name, pipeline, launch, at) in &ready {
+    for (name, pipeline, launch, at, offset) in &ready {
         let bindings: Vec<Binding<'_>> = (0u32..)
             .zip(*at)
-            .map(|(slot, &at)| Binding::new(slot, &held[at], 0))
+            .map(|(slot, &at)| Binding::new(slot, &held[at], *offset))
             .collect();
         let constants: Vec<ConstantBinding<'_>> = launch
             .constants
@@ -283,6 +291,7 @@ pub(crate) fn run_gemm(
         name: "gemm",
         kernel,
         buffers: &[0, 1, 2],
+        offset: 0,
     }];
     let [out] = <[_; 1]>::try_from(run(device, &buffers, stages)?).map_err(|_| output_count())?;
     Ok(to_f32(&out))
@@ -299,6 +308,31 @@ pub(crate) fn run_gemm_add_relu(
     b: &[f32],
     addend: &[f32],
 ) -> Result<FlowOutputs, RunError> {
+    let [gemm, add, relu] = kernels;
+    let whole_range = |kernel| vec![StagePart { kernel, offset: 0 }];
+    run_gemm_add_relu_parts(
+        device,
+        gemm,
+        whole_range(add),
+        whole_range(relu),
+        a,
+        b,
+        addend,
+    )
+}
+
+/// `run_gemm_add_relu` と同じ 3 段を、加算と Relu を要素の範囲の切れに分けて流す。切れは順に記録し、投入は 1 回。
+///
+/// 起動の組の数が device の上限を超える段に使う。切れが要素の全部を覆うことと `offset` の境界は、呼ぶ側が確かめる。
+pub(crate) fn run_gemm_add_relu_parts(
+    device: &dyn Device,
+    gemm: StageKernel<'_>,
+    add: Vec<StagePart<'_>>,
+    relu: Vec<StagePart<'_>>,
+    a: &[f32],
+    b: &[f32],
+    addend: &[f32],
+) -> Result<FlowOutputs, RunError> {
     let len = addend.len();
     let buffers = [
         Buffer::Input(a),
@@ -308,24 +342,24 @@ pub(crate) fn run_gemm_add_relu(
         Buffer::Output(len),
         Buffer::Output(len),
     ];
-    let [gemm, add, relu] = kernels;
-    let stages = vec![
-        Stage {
-            name: "gemm",
-            kernel: gemm,
-            buffers: &[0, 1, 2],
-        },
-        Stage {
-            name: "add",
-            kernel: add,
-            buffers: &[2, 3, 4],
-        },
-        Stage {
-            name: "relu",
-            kernel: relu,
-            buffers: &[4, 5],
-        },
-    ];
+    let mut stages = vec![Stage {
+        name: "gemm",
+        kernel: gemm,
+        buffers: &[0, 1, 2],
+        offset: 0,
+    }];
+    stages.extend(add.into_iter().map(|part| Stage {
+        name: "add",
+        kernel: part.kernel,
+        buffers: &[2, 3, 4],
+        offset: part.offset,
+    }));
+    stages.extend(relu.into_iter().map(|part| Stage {
+        name: "relu",
+        kernel: part.kernel,
+        buffers: &[4, 5],
+        offset: part.offset,
+    }));
     let [gemm, add, relu] =
         <[_; 3]>::try_from(run(device, &buffers, stages)?).map_err(|_| output_count())?;
     Ok(FlowOutputs {
@@ -360,11 +394,13 @@ pub(crate) fn run_scores_topk(
             name: "scores",
             kernel: scores,
             buffers: &[0, 1, 2],
+            offset: 0,
         },
         Stage {
             name: "topk",
             kernel: topk,
             buffers: &[2, 3, 4],
+            offset: 0,
         },
     ];
     let [scores, vals, idx] =

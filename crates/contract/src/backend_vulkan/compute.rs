@@ -1631,6 +1631,8 @@ pub(super) mod tests {
         KernelChecks,
         /// 記録の時点に `required_bytes` で照らす。
         GateChecks,
+        /// 記録の時点の照らしと、カーネル自身の照らしの両方。
+        Both,
     }
 
     /// SPIR-V の語の列にある `OpArrayLength` の命令の数。
@@ -1646,19 +1648,22 @@ pub(super) mod tests {
         count
     }
 
-    /// 門の表の全部の行が、`cmd_dispatch` の `// SAFETY:` が依る 3 通りのどれかに当たることを、行の名前の表で固定する。
+    /// 門の表の全部の行が、`cmd_dispatch` の `// SAFETY:` が依る守り方のどれかに当たることを、行の名前の表で固定する。
     /// 行を足すと、この表に足すまで失敗する。
     #[test]
     fn every_admitted_row_has_a_named_length_guard() {
         use super::super::test_kernels::TEST_KERNELS;
-        use LengthGuard::{BindsNothing, GateChecks, KernelChecks};
-        let table: [(&str, &[u32], LengthGuard); 6] = [
+        use LengthGuard::{BindsNothing, Both, GateChecks, KernelChecks};
+        let table: [(&str, &[u32], LengthGuard); 9] = [
             ("no-op", &ADMITTED_WORDS, BindsNothing),
             ("scale-add", &SCALE_ADD_WORDS, KernelChecks),
             ("increment", &INCREMENT_WORDS, KernelChecks),
             ("gemm", TEST_KERNELS[0].words, GateChecks),
             ("topk", TEST_KERNELS[1].words, GateChecks),
             ("relu", TEST_KERNELS[2].words, GateChecks),
+            ("add", TEST_KERNELS[3].words, Both),
+            ("batch-scores", TEST_KERNELS[4].words, Both),
+            ("batch-topk", TEST_KERNELS[5].words, Both),
         ];
         assert_eq!(admitted_rows().count(), table.len());
         for (row, (name, words, guard)) in admitted_rows().zip(table) {
@@ -1671,6 +1676,7 @@ pub(super) mod tests {
                 }
                 KernelChecks => (false, true),
                 GateChecks => (true, false),
+                Both => (true, true),
             };
             assert_eq!(row.facts.required_bytes.is_some(), required, "{name}");
             if kernel_checks {
