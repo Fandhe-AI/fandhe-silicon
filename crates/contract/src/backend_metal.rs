@@ -24537,7 +24537,7 @@ mod imp {
     };
     use fandhe_silicon_core::device::{
         __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
-        DeviceRequest, Profile, RegistryEntryId,
+        DeviceRequest, Profile, RegistryEntryId, TraceStatus,
     };
     use fandhe_silicon_core::device_fingerprint::DeviceFingerprint;
     #[cfg(feature = "fault-injection")]
@@ -25363,6 +25363,10 @@ mod imp {
         ) -> Result<fandhe_silicon_core::device_fingerprint::DeviceFingerprint, ContractError>
         {
             self.inner.fingerprint()
+        }
+
+        fn trace_status(&self) -> TraceStatus {
+            self.inner.trace_status()
         }
 
         fn poll_device(&self) -> CompletionStateEx {
