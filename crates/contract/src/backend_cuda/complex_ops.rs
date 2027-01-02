@@ -666,6 +666,11 @@ mod tests {
                 SourceProblem::OutsideAccess(first()),
             ),
             (
+                "out[i] = a[2 * i];\n  }",
+                "out[i] = a[2 * i];\n  }\n  out[0] = a[0];",
+                SourceProblem::OutsideAccess(first()),
+            ),
+            (
                 "out[i] = a[2 * i];",
                 "out[i] = a[2 * i + 2];",
                 SourceProblem::Subscript(first(), "2 * i + 2".to_string()),
@@ -737,6 +742,7 @@ mod tests {
         check(&|p| p[1].base_group += 1, PlanProblem::NotContiguous);
         check(&|p| p[2].blocks += 1, PlanProblem::Total);
         check(&|p| p[2].blocks -= 1, PlanProblem::Total);
+        check(&|p| p[2].blocks = 0, PlanProblem::BlocksOutOfRange);
         check(&|p| p[0].blocks = max + 1, PlanProblem::BlocksOutOfRange);
     }
 
@@ -893,7 +899,8 @@ mod tests {
             level: CapabilityLevel::S2,
             rest: CapabilityLevel::S2,
         };
-        let (a, b, out) = (buffer(1, 16), buffer(2, 16), buffer(3, 16));
+        // `a` は 4 バイトずらしても 2 要素が範囲に収まる大きさにする。
+        let (a, b, out) = (buffer(1, 24), buffer(2, 16), buffer(3, 16));
         let short = buffer(4, 15);
         let call = |op, n, inputs: &[ComplexBuffer<'_>], output| {
             let p = ComplexPrecision::F32;
@@ -904,7 +911,7 @@ mod tests {
         assert_eq!(call(add, 2, &good, at(&out, 0)), Ok(()));
         for refused in [
             call(add, 0, &good, at(&out, 0)),
-            call(add, 1, &[at(&a, 4), at(&b, 0)], at(&out, 0)),
+            call(add, 2, &[at(&a, 4), at(&b, 0)], at(&out, 0)),
             call(add, 2, &[at(&short, 0), at(&b, 0)], at(&out, 0)),
             call(add, 2, &good, at(&a, 0)),
             call(add, 2, &good[..1], at(&out, 0)),
