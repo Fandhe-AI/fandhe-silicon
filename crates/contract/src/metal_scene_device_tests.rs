@@ -3,6 +3,7 @@
 //! 参照は比較基準の別 workspace の bin `scene-reference` が書いた 4 ファイルのディレクトリで、環境変数
 //! `FANDHE_SILICON_SCENE_REFERENCE_DIR` で受ける。画像はリポジトリに置かない。場所が無い・読めない・大きさが違う・
 //! 入力のバイト列がこの試験の入力と違うときは、飛ばさずに失敗する。
+//! 同じ入力を続けて描いた出力が、参照と互いに一致することも照らす（TASK-1339 のポインタ）。
 //! 描く部分は crate の中の単体試験に置く（`tests/` のビルドでは描画の投入が `Unsupported` になる）。
 //! 参照の受け取りと画素の比べは device を使わないので、どの OS でも試験する。
 
@@ -23,6 +24,8 @@ const MATRIX_FILE: &str = "matrix.bin";
 /// 画像 1 枚のバイト数（`Rgba8Unorm`、行優先、詰め物なし）。
 const IMAGE_BYTES: usize =
     DRAW_TARGET_WIDTH as usize * DRAW_TARGET_HEIGHT as usize * CHANNELS_PER_PIXEL;
+/// 同じ入力を続けて描く回数。
+const RUNS: usize = 5;
 
 /// 描くパイプラインと描画先の組。組が増えたら、分岐の全部に足す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +131,30 @@ fn compare_images(
     ))
 }
 
+/// `RUNS` 回分の画像を、全部は参照と、2 回目以降は 1 回目とも、バイト単位で比べる。
+///
+/// 枚数が `RUNS` でなければ失敗する。違えば、何回目をどれと比べたかを先頭に置いた文を返す。
+fn compare_runs(
+    reference: &[u8],
+    runs: &[Vec<u8>],
+    width: usize,
+    height: usize,
+) -> Result<(), String> {
+    if runs.len() != RUNS {
+        return Err(format!("expected {RUNS} images, got {}", runs.len()));
+    }
+    for (index, actual) in runs.iter().enumerate() {
+        let run = index + 1;
+        if index > 0 {
+            compare_images(&runs[0], actual, width, height)
+                .map_err(|e| format!("run {run} against run 1: {e}"))?;
+        }
+        compare_images(reference, actual, width, height)
+            .map_err(|e| format!("run {run} against the reference: {e}"))?;
+    }
+    Ok(())
+}
+
 /// device を使わない部品の試験。読み込みは、ファイル名ごとの中身を返す閉包に差し替える。
 mod parts {
     use super::*;
@@ -212,6 +239,54 @@ mod parts {
         );
         assert!(compare_images(&reference, &actual[4..], 3, 2).is_err());
     }
+
+    /// 3×2 の参照と、参照と同じ画像の `RUNS` 枚。
+    fn same_runs() -> (Vec<u8>, Vec<Vec<u8>>) {
+        let reference = vec![10u8; 3 * 2 * 4];
+        let runs = vec![reference.clone(); RUNS];
+        (reference, runs)
+    }
+
+    #[test]
+    fn equal_runs_pass_and_a_wrong_count_is_a_failure() {
+        let (reference, mut runs) = same_runs();
+        assert_eq!(compare_runs(&reference, &runs, 3, 2), Ok(()));
+        runs.pop();
+        assert_eq!(
+            compare_runs(&reference, &runs, 3, 2),
+            Err("expected 5 images, got 4".into())
+        );
+        assert!(compare_runs(&reference, &[], 3, 2).is_err());
+        let extra = vec![reference.clone(); RUNS + 1];
+        assert!(compare_runs(&reference, &extra, 3, 2).is_err());
+    }
+
+    #[test]
+    fn one_different_byte_in_any_run_is_a_failure() {
+        for changed in 0..RUNS {
+            let (reference, mut runs) = same_runs();
+            runs[changed][5] ^= 1;
+            let message = compare_runs(&reference, &runs, 3, 2).expect_err("must differ");
+            // 1 回目が違えば参照との比べが、ほかが違えば 1 回目との比べが先に当たる。
+            let expected = if changed == 0 {
+                "run 1 against the reference: ".to_owned()
+            } else {
+                format!("run {} against run 1: ", changed + 1)
+            };
+            assert!(message.starts_with(&expected), "{message}");
+        }
+    }
+
+    #[test]
+    fn equal_runs_that_differ_from_the_reference_are_a_failure() {
+        let (mut reference, runs) = same_runs();
+        reference[0] ^= 1;
+        let message = compare_runs(&reference, &runs, 3, 2).expect_err("must differ");
+        assert!(
+            message.starts_with("run 1 against the reference: "),
+            "{message}"
+        );
+    }
 }
 
 /// Metal の device で描いて照らす試験。
@@ -225,6 +300,7 @@ mod device {
     };
     use fandhe_silicon_core::execution::{BindingLayout, ConstantBinding, PipelineInput};
     use fandhe_silicon_core::graphics::{CompareFunction, DepthConfig, DepthFormat, PixelFormat};
+    use fandhe_silicon_core::hash::sha256_bytes;
     use fandhe_silicon_core::memory::BufferUsage;
     use fandhe_silicon_core::parity::draw_inputs::{
         DRAW_CLEAR_COLOR, DRAW_CLEAR_DEPTH, DRAW_VERTEX_COUNT, DRAW_VERTEX_STRIDE,
@@ -262,7 +338,7 @@ mod device {
         }
     }
 
-    /// `set` の組で 1 枚描き、バッファへ写して読み戻す。
+    /// `set` の組で 1 枚描き、バッファへ写して読み戻す。読み戻した後に、バッファと描画先を手放す。
     fn draw(device: &dyn Device, set: DrawSet, vertices: &[u8], matrix: &[u8]) -> Vec<u8> {
         // 製品の照らしは 1 頂点 4 バイトの下限だけなので、シェーダーが読む長さはここで確かめる。
         assert_eq!(vertices.len(), DRAW_VERTEX_COUNT * DRAW_VERTEX_STRIDE);
@@ -279,7 +355,10 @@ mod device {
             .upload(&vertex_buffer, 0, vertices)
             .expect("upload vertices");
         let destination = memory
-            .allocate(IMAGE_BYTES as u64, usage)
+            .allocate(
+                IMAGE_BYTES as u64,
+                BufferUsage::UPLOAD | BufferUsage::DOWNLOAD,
+            )
             .expect("destination buffer");
 
         let (color, depth, pipeline) = match set {
@@ -330,19 +409,19 @@ mod device {
             .copy_target_to_buffer(&mut copy, &color, &destination, 0)
             .expect("record copy");
         let token = queue.submit(copy, &[]).expect("submit copy");
-        queue
-            .wait_blocking(token, Some(WAIT_LIMIT))
-            .expect("copy completes");
-        memory
+        queue.wait_blocking(token, None).expect("copy completes");
+        let image = memory
             .download_blocking(&destination, 0, IMAGE_BYTES as u64)
-            .expect("download")
+            .expect("download");
+        memory.free(destination);
+        memory.free(vertex_buffer);
+        graphics.destroy_offscreen_target(color);
+        graphics.destroy_offscreen_target(depth);
+        image
     }
 
-    #[test]
-    #[ignore = "touches the Metal device; run only in a dedicated device session"]
-    fn depth_tested_draw_matches_the_reference_byte_for_byte() {
-        let set = DrawSet::Depth;
-        // 参照が使えないときは、device に触れる前に失敗する。
+    /// 参照を読み、その入力で描ける device を返す。参照が使えないときは、device に触れる前に失敗する。
+    fn reference_and_device(set: DrawSet) -> (Reference, Box<dyn Device>) {
         let reference = load_reference(std::env::var_os(REFERENCE_DIR_ENV), set, read_limited)
             .unwrap_or_else(|e| panic!("the reference is not usable: {e:?}"));
         let device = MetalDeviceProvider::request(DeviceRequest {
@@ -351,12 +430,49 @@ mod device {
             ownership: DeviceOwnership::ProductIndependent,
         })
         .unwrap_or_else(|e| panic!("request must succeed: {e:?}"));
+        (reference, device)
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn depth_tested_draw_matches_the_reference_byte_for_byte() {
+        let set = DrawSet::Depth;
+        let (reference, device) = reference_and_device(set);
 
         let actual = draw(&*device, set, &reference.vertices, &reference.matrix);
 
         let compared = compare_images(
             &reference.image,
             &actual,
+            DRAW_TARGET_WIDTH as usize,
+            DRAW_TARGET_HEIGHT as usize,
+        );
+        if let Err(message) = compared {
+            panic!("{message}");
+        }
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn repeated_depth_tested_draws_are_byte_for_byte_identical() {
+        let set = DrawSet::Depth;
+        let (reference, device) = reference_and_device(set);
+
+        // 1 つの device で順に描く。`draw` は描画の投入の完了を待ってから返る。
+        let runs: Vec<Vec<u8>> = (0..RUNS)
+            .map(|_| draw(&*device, set, &reference.vertices, &reference.matrix))
+            .collect();
+        for (index, image) in runs.iter().enumerate() {
+            let digest: String = sha256_bytes(image)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            eprintln!("run {} sha256={digest}", index + 1);
+        }
+
+        let compared = compare_runs(
+            &reference.image,
+            &runs,
             DRAW_TARGET_WIDTH as usize,
             DRAW_TARGET_HEIGHT as usize,
         );

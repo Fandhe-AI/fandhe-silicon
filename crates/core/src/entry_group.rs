@@ -136,8 +136,26 @@ mod tests {
         (EntryGroup::CuSolver, BackendKind::Cuda),
     ];
 
+    /// 1 つの並びから、群の一覧の期待値と、`_` の腕の無い `match` の両方を作る。
+    /// variant を足すと、この並びに足すまで試験がコンパイルできず、足せば `ENTRY_GROUPS` との比べに入る。
+    macro_rules! every_group {
+        ($($variant:ident),+ $(,)?) => {
+            const EVERY_GROUP: &[EntryGroup] = &[$(EntryGroup::$variant),+];
+
+            const _: fn(EntryGroup) = |group| match group {
+                $(EntryGroup::$variant => {})+
+            };
+        };
+    }
+
+    every_group!(
+        Mps, MpsGraph, MetalMl, VulkanArm, DirectMl, CuBlas, CuDnn, CuSparse, CuFft, CuRand,
+        CuSolver,
+    );
+
     #[test]
     fn group_list_has_each_group_once() {
+        assert_eq!(ENTRY_GROUPS, EVERY_GROUP);
         assert_eq!(ENTRY_GROUPS.len(), 11);
         for (group, _) in PROVIDERS {
             assert_eq!(ENTRY_GROUPS.iter().filter(|g| **g == group).count(), 1);

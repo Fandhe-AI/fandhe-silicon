@@ -394,10 +394,10 @@ crates/core/src/entry_group.rs:14:pub enum EntryGroup {
 crates/core/src/entry_group.rs:40:pub const ENTRY_GROUPS: &[EntryGroup] = &[
 crates/core/src/entry_group.rs:57:    pub const fn provider(self) -> BackendKind {
 crates/core/src/entry_group.rs:98:pub fn query_entry_group(
-crates/core/src/entry_group.rs:140:    fn group_list_has_each_group_once() {
-crates/core/src/entry_group.rs:148:    fn provider_matches_the_table() {
-crates/core/src/entry_group.rs:155:    fn other_backends_get_no_api_without_calling_provided() {
-crates/core/src/entry_group.rs:175:    fn provider_backend_gets_the_provided_value_unchanged() {
+crates/core/src/entry_group.rs:157:    fn group_list_has_each_group_once() {
+crates/core/src/entry_group.rs:166:    fn provider_matches_the_table() {
+crates/core/src/entry_group.rs:173:    fn other_backends_get_no_api_without_calling_provided() {
+crates/core/src/entry_group.rs:193:    fn provider_backend_gets_the_provided_value_unchanged() {
 crates/core/tests/entry_group_unsupported.rs:221:fn port_table_covers_every_group() {
 crates/core/tests/entry_group_unsupported.rs:228:fn other_backends_reject_every_port() {
 crates/core/tests/entry_group_unsupported.rs:248:fn group_entry_port_returns_an_error_and_hides_the_inner_port() {

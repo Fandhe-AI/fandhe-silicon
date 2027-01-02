@@ -264,3 +264,29 @@ fn create_pipeline_after_the_loss_returns_device_lost() {
         assert_eq!(create(device.as_ref(), input, &[0]), lost, "{name:?}");
     }
 }
+
+// TASK-519 のポインタ。
+/// 公開の `Device` の `compute()` から `pipeline_cache_key` に届き、同じ入力で同じキーを返す。模擬のロストの後も同じ。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn pipeline_cache_key_reaches_through_the_public_device() {
+    let device = new_device();
+    let compute = compute(device.as_ref());
+    let input = PipelineInput::SpirV {
+        words: &SPIRV_WORDS,
+        entry_point: "k",
+    };
+    let first = compute.pipeline_cache_key(&input, false).expect("a key");
+    assert_eq!(compute.pipeline_cache_key(&input, false), Some(first));
+    assert_eq!(first.compiler_id, "vulkan-driver");
+    assert_eq!(first.target, "spirv");
+    println!("specialization_hash={:#018x}", first.specialization_hash);
+    assert_eq!(
+        inject(
+            device.fault_hooks(),
+            HookFault::DeviceLost(DeviceLostReason::Unknown)
+        ),
+        Ok(())
+    );
+    assert_eq!(compute.pipeline_cache_key(&input, false), Some(first));
+}
