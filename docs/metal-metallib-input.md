@@ -61,11 +61,11 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 | 全体の大きさ | 欄の値がバイト列の長さと違う |
 | 4 つの区画 | 位置と大きさの和があふれる、ファイルからはみ出る。一覧・public metadata・private metadata・bitcode の順でない、重なる |
 | 関数の一覧 | 件数ぶんの群れが、それぞれ `ENDT` で終わって一覧をちょうど埋めない、群れの大きさの欄がその長さ（欄自身の 4 バイトを含む）と違う。一覧の後に、public metadata の手前で `ENDT` で終わるタグの列が無い |
-| 関数 | `NAME`・`TYPE`・`HASH`・`MDSZ`・`OFFT` が無い、同じタグが 2 つある。この 5 つと、8 バイトの `VERS`・`RFLT` のほかのタグがある。`NAME` が空か、終端の NUL が無い。`TYPE` が通す値（vertex・fragment・kernel・visible・intersection）でない。`OFFT` の値や `MDSZ` が対応する区画の外を指す。public metadata のタグの列が `ENDT` で終わらない |
+| 関数 | `NAME`・`TYPE`・`HASH`・`MDSZ`・`OFFT` が無いか、この 5 つのどれかが 2 つある。この 5 つと、8 バイトの `VERS`・`RFLT` のほかのタグがある。`NAME` が 1 バイト以下か、終端の NUL が無い。`TYPE` が通す値（vertex・fragment・kernel・visible・intersection）でない。`OFFT` の値や `MDSZ` が対応する区画の外を指す。public metadata のタグの列が `ENDT` で終わらない |
 | 関数の bitcode | `OFFT` の 3 つ目と `MDSZ` が指す範囲が、大きさ 0、区画の外、あふれる。範囲の SHA-256 が `HASH`（32 バイト）と違う。全部の関数が指す大きさの合計が区画を越える |
 
 - `HASH` の計算は、合わせて bitcode の区画を 1 回走査するぶんを越えない。public metadata のタグの列は、複数の関数が同じ所を指しても 1 回だけ読むので、読むタグの数は入力の大きさに比例する。入力の写しは作らない（public metadata の大きさぶんの印の表だけを持つ）。
-- 照らさないもの: public・private の塊の大きさの欄、private metadata の中身、`VERS` と `RFLT` の値、`NAME` の文字、一覧の後と public metadata のタグの名前と中身、`OFFT` が指す private metadata の塊の形、bitcode の中身（`HASH` との一致だけを見る）。
+- 照らさないもの: public・private の塊の大きさの欄、private metadata の中身、`VERS` と `RFLT` の値と個数、`NAME` の文字、一覧の後と public metadata のタグの名前と中身、`OFFT` が指す private metadata の塊の形、bitcode の中身（`HASH` との一致だけを見る）、表に挙げた欄のほかの先頭の欄、区画と区画の間の余り、どの関数も指さない bitcode。
 - mesh と object の関数を持つ `metallib` は断る。この 2 つの種類を使うパイプラインを作る口が無い。
 
 ## 一時ファイル
@@ -92,6 +92,7 @@ private spec 側の記録に従う（ポインタのみ。TASK-1680）。
 | 同 `device::the_validated_entries_take_the_bytes`（feature `shader-validation`） | 検証つきの 2 つの作成の口を、`MTL_SHADER_VALIDATION=1` を付けた子のプロセスで流す。正しい中身はでき、`metallib` でない中身は `metallib` の拒否 | 要る |
 | 同 `device::the_bytes_and_the_path_give_the_same_result` | バイト列の口とファイルのパスの口の値が等しい（17 ケースの宣言・`C2`・`C3`・無い入口・必須の定数・頂点の入口） | 要る |
 | 同 `device::every_creation_entry_runs_the_bytes_after_their_file_is_removed` | 元のファイルを消した後のバイト列から作ったパイプラインの書いた値、`layout.slots` の重複、2 つの差し替えの口（頂点の関数は断り、前の中身のまま）、診断とキーの口 | 要る |
+| 同 `device::the_cache_data_after_adding_a_function_holds_no_scratch_name` | 関数を足したパイプラインのキャッシュから取り出したデータに、一時の置き場の名前が無いこと。取り出しが失敗したときは、その説明文に名前が無いことだけを見る | 要る |
 | `backend_metal::imp::device_tests::metallib_bytes` の `rejected_bytes_leave_the_tables_unchanged` | 読み込み・入口・関数の種類・必須の定数・宣言の照らしの拒否の後に、パイプラインの 3 つの表の件数が変わらない | 要る |
 | 同 `only_the_entries_created_through_the_cache_are_in_the_archive` | キャッシュを渡して作った入口は archive だけから作れ、渡さずに作った入口は作れない | 要る |
 | `metal_options_parity_device_tests` の `metallib_bytes_run_the_17_cases_with_zero_error` | GEMM・Relu・Top-k の 17 ケースが CPU の参照と一致し、誤差が 0 | 要る |
