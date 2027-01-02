@@ -34,7 +34,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 4 | `slots` の数が上限を超える | `InvalidArgument` |
 | 5 | `slots` の番号が 30 を超えるか、device の `maxPerSetDescriptors` 以上 | `InvalidArgument` |
 | 6 | 入口名が NUL を含む | `InvalidArgument` |
-| 7 | 上の全部を通り、門の表の 1 行と語の列・入口名が完全に一致し、その行の番号が全部 `slots` にある入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
+| 7 | 上の全部を通り、門の表の 1 行と語の列・入口名が完全に一致し、その行の番号が全部 `slots` にあり、行の要る版と `LocalSize` が device に収まる入力（契約の crate の単体試験のビルド） | パイプラインを作り `Ok(PipelineHandle)`。下位の失敗は次の節の値 |
 | 7 | 上の全部を通ったほかの入力と、ほかのビルドの全部の入力 | `Unsupported { op: "create_pipeline", backend: Vulkan }` |
 
 `slots` の数の上限は、物理 device の `maxPerStageDescriptorStorageBuffers`・`maxDescriptorSetStorageBuffers`・`maxPerStageResources` の最小。
@@ -46,7 +46,13 @@ private spec 側の記録に従う（ポインタのみ）。
 どの上限も `request` の中で 1 回だけ読む。拒否の理由にソース・語の列・入口名は載らない。
 
 門の表は `compute.rs` の `ADMITTED_KERNELS` で、行は次の 3 つ。語の列と入口名が 1 行と完全に一致し、その行の番号が
-全部 `slots` にある入力だけが門を通る。`slots` にほかの番号があってもよい。一般の SPIR-V の検証はしない。
+全部 `slots` にあり、行の要る版と `LocalSize` が device に収まる入力だけが門を通る。`slots` にほかの番号があってもよい。
+一般の SPIR-V の検証はしない。
+
+版と `LocalSize` は次のとおり照らす。
+
+- 要る版が 1.3 の行は、実効の版が 1.3 以上の device だけを通す。実効の版を読んでいないときは 1.0 とする
+- `LocalSize` の各軸が `maxComputeWorkGroupSize` 以下で、3 軸の積が `maxComputeWorkGroupInvocations` 以下
 
 | 語の列 | 語数 | 入口名 | storage buffer の番号 | 定数のバイト数 |
 | ------ | ---- | ------ | --------------------- | -------------- |
@@ -55,7 +61,19 @@ private spec 側の記録に従う（ポインタのみ）。
 | `INCREMENT_WORDS` | 340 | `main` | 0・1 | 0 |
 
 `ADMITTED_WORDS` は storage buffer も push constant も使わず、何もしない compute の入口を持つ。
-`SCALE_ADD_WORDS`・`INCREMENT_WORDS` の中身は `compute.rs` の定数。
+`SCALE_ADD_WORDS`・`INCREMENT_WORDS` の中身は `compute.rs` の定数。この 3 行の要る版は 1.0。
+
+契約の crate の単体試験のビルドの門は、`test_kernels.rs` の次の 3 行も見る（TASK-507）。ほかのビルドには無い。
+入口名は `main`、共有メモリは 0、要る版は 1.3（SPIR-V 1.6）。束縛の長さは、記録の時点に照らす
+（[vulkan-dispatch-record](vulkan-dispatch-record.md)）。
+
+| 語の列 | 語数 | storage buffer の番号 | 定数のバイト数 | `LocalSize` |
+| ------ | ---- | --------------------- | -------------- | ----------- |
+| `GEMM_WORDS` | 666 | 0・1・2 | 12 | `[8, 8, 1]` |
+| `TOPK_WORDS` | 945 | 0・1・2 | 8 | `[64, 1, 1]` |
+| `RELU_WORDS` | 352 | 0・1 | 4 | `[64, 1, 1]` |
+
+実効の版が 1.3 より古い device では、番号のある配置を 5 行目が先に拒むので、この 3 行の版の照らしはその後の守りになる。
 
 ## 生成の順と持つ物
 
@@ -103,6 +121,14 @@ device の要る試験は `crates/contract/tests/backend_vulkan_create_pipeline.
 | `create_pipeline_after_the_loss_returns_device_lost` | 模擬のロストの後は `DeviceLost` |
 
 もう 1 組は `compute.rs` の `mod pipeline_device_tests` で、契約の crate の単体試験のビルドで動く。
+device に触らない `test_kernels.rs` の `mod tests` は、次を確かめる。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `the_words_are_the_fixed_spirv_modules` | 3 つの語の列の SHA-256 |
+| `every_added_row_checks_the_lengths_and_the_version_its_words_need` | 足した行が要る長さの関数を持ち、SPIR-V 1.6 の行が 1.3 を要る |
+| `a_device_outside_the_version_or_the_local_size_is_refused_before_any_call` | 版 1.2、`LocalSize` の各軸か総数が 1 足りない上限で、下位を呼ばずに `Unsupported`。ちょうどの上限では作る |
+
 下位の作成へ進める入力は、門の表の行と一致し、その行の番号が `slots` に全部あるものだけ。この module の試験は
 `ADMITTED_WORDS` の行を使う。
 
@@ -117,7 +143,7 @@ device の要らない試験は `crates/contract/tests/backend_vulkan_pipeline_g
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `pipeline_creation_gate_stays_closed_outside_unit_tests` | 門の値の行、門の呼び出しと拒否の返却の行、門と表の照らしの本体がある。照らしは `admit_pipeline` に 1 つだけあり、作成がそれを下位の作成より前に通る |
+| `pipeline_creation_gate_stays_closed_outside_unit_tests` | 門の値の行、門の呼び出しと拒否の返却の行、門と表と版・大きさの照らしの本体がある。照らしは `admit_pipeline` に 1 つだけあり、作成がそれを下位の作成より前に通る |
 | `a_replacement_follows_the_creation_gate_and_builds_without_a_lock` | 中身の差し替えも同じ `admit_pipeline` を通る（[pipeline-replace](pipeline-replace.md)） |
 | `creation_loss_is_settled_after_the_table_lock` | ロストの印を立てる行が表の錠を持つブロックの中にあり、ロストへ移す行がそのブロックより後にある |
 | `pipelines_are_released_before_the_device_is_destroyed` | `VulkanDevice` の `Drop` で待ちの後にパイプラインの解放があり、logical device の破棄は `Native` の `Drop` にある |

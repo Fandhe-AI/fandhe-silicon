@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 8 | `dispatch_dims` が 0 を含むか、軸ごとの上限を超える | `InvalidArgument` |
 | 9 | slot の重なり・配置に無い・渡されない、定数の空・長さ・合計 128 バイトの超過 | `InvalidArgument` |
 | 10 | `offset` が長さ以上か、`minStorageBufferOffsetAlignment` の倍数でない | `InvalidArgument` |
-| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。`writes_by_x_only` が真のカーネルは、続けて `dispatch_dims` の y・z と、x の invocation の総数と、`storage_slots` のバッファの重なり | `InvalidArgument` |
+| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。`write_axes` が `Unchecked` でないカーネルは、続けて `dispatch_dims` の残りの軸と、軸ごとの invocation の総数と、`storage_slots` のバッファの重なり。`required_bytes` があるカーネルは、最後に束縛の長さ | `InvalidArgument` |
 | 12 | 記述子セットの上限 | `CapacityExceeded { op: "dispatch_ex", backend: Vulkan, capacity: 4 }` |
 | 13 | 上の全部を通る | 記録先の末尾に dispatch を積んで `Ok(())` |
 
@@ -40,21 +40,41 @@ private spec 側の記録に従う（ポインタのみ）。
 12 行目の照らしと記録は、投入済みの表の同じ錠の中で行う。記録の前にロストの印が立っていれば、積まずに `DeviceLost` を返す。
 
 カーネルの事実の表は、門が通すカーネルごとに、語の列・入口名・storage buffer の番号・定数のバイト数・`LocalSize`・
-共有メモリのバイト数、`writes_by_x_only` を持つ。行は次の 3 つ。
+共有メモリのバイト数、書き込む場所の軸 `write_axes`、要る長さの関数 `required_bytes` を持つ。製品の表の行は次の 3 つ。
 
-| 語の列 | storage buffer の番号 | 定数のバイト数 | `LocalSize` | 共有メモリのバイト数 | `writes_by_x_only` |
+| 語の列 | storage buffer の番号 | 定数のバイト数 | `LocalSize` | 共有メモリのバイト数 | `write_axes` |
 | ------ | --------------------- | -------------- | ----------- | -------------------- | -------------- |
-| `ADMITTED_WORDS` | なし | 0 | `[1, 1, 1]` | 0 | 偽 |
-| `SCALE_ADD_WORDS` | 0・1 | 8 | `[4, 1, 1]` | 0 | 真 |
-| `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 | 真 |
+| `ADMITTED_WORDS` | なし | 0 | `[1, 1, 1]` | 0 | `Unchecked` |
+| `SCALE_ADD_WORDS` | 0・1 | 8 | `[4, 1, 1]` | 0 | `X` |
+| `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 | `X` |
 
-`writes_by_x_only` が真の行で追加で返る `InvalidArgument` の文は次の 3 つ。上から順に照らす。
+この 3 行の `required_bytes` は無い。カーネルが束縛の長さを自分で照らすか、束縛を使わない。
+契約の crate の単体試験のビルドは、`test_kernels.rs` の次の 3 行も持つ（TASK-507。[vulkan-create-pipeline](vulkan-create-pipeline.md)）。
+この 3 行は束縛の長さを自分で照らさず、`required_bytes` を持つ。要る長さは定数から求め、単位はバイト。
+
+| 語の列 | 定数（`u32` の順） | `write_axes` | 番号ごとの要る長さ |
+| ------ | ------------------ | ------------ | ------------------ |
+| `GEMM_WORDS` | `m`・`k`・`n` | `XAndY`（x が列、y が行） | 0: `m·k·4`、1: `k·n·4`、2: `m·n·4` |
+| `TOPK_WORDS` | `n`・`k` | `X` | 0: `n·4`、1・2: `min(n, k)·4` |
+| `RELU_WORDS` | `len` | `X` | 0・1: `len·4` |
+
+`write_axes` が `X` の行で追加で返る `InvalidArgument` の文は次の 3 つ。上から順に照らす。
 
 - `dispatch_ex: dispatch_dims y and z must be 1 for this kernel`。`dispatch_dims` が `[x, 1, 1]` の形でないとき
 - `dispatch_ex: dispatch_dims x times the kernel local size x must fit in u32 for this kernel`。`dispatch_dims` の x と
   `LocalSize` の x の積が `u32` に収まらないとき
 - `dispatch_ex: kernel storage buffer slots <a> and <b> share a buffer`。`storage_slots` の `a` と `b`（`a` が小さい側）の
   `buffer_id` と `generation` がそろって一致するとき。`offset` の値は見ない。`storage_slots` に無い slot は比べない
+
+`XAndY` の行は、残りの軸が z だけで、文は `dispatch_ex: dispatch_dims z must be 1 for this kernel`。積は x、y の順に
+照らし、y の文は x の文の軸の名前を `y` にしたもの。
+
+`required_bytes` のある行は、上の照らしの後に、`storage_slots` の順で番号ごとに照らす。
+
+- `dispatch_ex: required length of binding slot <a> cannot be computed`。定数が足りないか、要素の数の積が `u32` に
+  収まらないとき
+- `dispatch_ex: binding slot <a> is shorter than the <bytes> bytes the kernel uses`。束縛の `offset` より後ろの長さが
+  要る長さより小さいとき。要る長さが 0 なら通る
 
 ## 投入の計画
 
@@ -131,6 +151,7 @@ feature `hot-reload` のビルドでは、この頁の「パイプラインご�
 | 同上 | `gate_returns_the_matching_row_when_slots_cover_it` | 番号がそろう `slots` で、一致した行が返る |
 | 同上 | `gate_rejects_any_difference_from_every_row` | 全部の行で、門の閉鎖・語と入口名の違いが通らない |
 | 同上 | `gate_requires_every_slot_the_kernel_uses` | 行の番号が `slots` に欠けると通らない |
+| 同上 | `the_rows_without_a_version_requirement_pass_at_version_1_0_and_their_own_local_size` | 要る版の無い行が、版 1.0 と自分の `LocalSize` ちょうどの上限で通る |
 | 同上 | `admitted_constants_fit_the_push_constant_range` | 定数のバイト数が 4 の倍数で 128 以下 |
 | 同上 | `a_registered_pipeline_keeps_its_slots_and_facts` | 表の 1 件が持つ slot と事実 |
 | 同上 | `descriptor_sets_are_allocated_up_to_four_and_reused_after_completion` | セットの確保と使い回し |
@@ -147,6 +168,15 @@ feature `hot-reload` のビルドでは、この頁の「パイプラインご�
 | 同上 | `x_only_kernels_reject_an_x_invocation_total_that_does_not_fit_in_u32` | 積が収まる最大の x の受け入れと超える x の拒否、欄が偽の事実では通ること |
 | 同上 | `x_only_kernels_reject_one_buffer_on_two_kernel_slots` | 同じバッファの拒否と、別のバッファ・使わない番号の受け入れ |
 | 同上 | `earlier_kernel_facts_are_reported_before_the_x_only_checks` | 11 行目の中の順 |
+| 同上 | `two_axis_kernels_require_z_of_one_both_products_and_distinct_buffers` | `XAndY` の z の拒否、x・y の積、バッファの重なり |
+| 同上 | `required_bytes_are_compared_with_the_length_after_the_offset` | ちょうどの受け入れと、不足・`offset` の分の不足の拒否 |
+| 同上 | `a_required_length_that_cannot_be_computed_is_rejected` | 求められないときの拒否と、関数の無い事実では長さを見ないこと |
+| 同上 | `other_kernel_facts_are_reported_before_the_required_bytes` | 長さの照らしが後に来る |
+| `test_kernels.rs` の `mod tests` | `each_binding_needs_its_exact_length_after_the_offset` | 3 行の番号ごとの、ちょうど・1 要素の不足・`offset` の分の不足 |
+| 同上 | `an_element_count_that_does_not_fit_in_u32_is_rejected` | 積が `u32` を超える定数の拒否 |
+| 同上 | `the_required_length_is_unknown_without_its_constants_or_for_another_slot` | 定数の不足と、行に無い番号 |
+| 同上 | `one_buffer_on_two_slots_is_rejected` | 番号の組の全部で、同じバッファの拒否 |
+| 同上 | `gemm_takes_a_y_count_but_not_a_z_count` | 行列の積の行の y と z |
 
 各照らしの関数は `dispatch.rs` の `mod tests` が確かめる。
 
