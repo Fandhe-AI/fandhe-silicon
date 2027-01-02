@@ -78,6 +78,7 @@
 //! spec との対応: TASK-5（ポインタ表記）。
 
 mod compute;
+mod compute_extension;
 mod dispatch;
 mod format_query;
 #[cfg(feature = "graphics")]
@@ -111,6 +112,8 @@ mod texture;
 pub(crate) use test_kernels::{
     BATCH_SCORES_WORDS, BATCH_TOPK_WORDS, EW_ADD_WORDS, GEMM_WORDS, RELU_WORDS, TOPK_WORDS,
 };
+
+use compute_extension::VULKAN_COMPUTE_EXTENSION_TABLE;
 
 use crate::placement_support::{ManagedMemory, unified_memory_query};
 use std::collections::{BTreeMap, BTreeSet};
@@ -848,10 +851,12 @@ enum VulkanRule {
     },
     /// 版と subgroup の性質によらず、常に `S2`（理由なし・根拠 `RuntimeApi`）。
     CoreEnumerant,
+    /// 版と subgroup の性質によらず、常に `Unsupported`・`NoApi`（根拠なし）。
+    NoApi,
 }
 
-/// Vulkan の能力の表。この表と `VULKAN_SURFACE_TABLE` のどちらにも行の無い鍵は、`vulkan_capability_of` が
-/// `UNLISTED_FEATURE_QUERY` を返す。
+/// Vulkan の能力の表。この表にも、子モジュール `compute_extension` の表にも、`VULKAN_SURFACE_TABLE` にも
+/// 行の無い鍵は、`vulkan_capability_of` が `UNLISTED_FEATURE_QUERY` を返す。
 static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 5] = [
     FeatureRow {
         feature: FEATURE_SUBGROUP,
@@ -880,7 +885,7 @@ static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 5] = [
     },
 ];
 
-/// 表示先の鍵だけの表。`vulkan_capability_of` が、能力の表に行の無い鍵のときに引く。
+/// 表示先の鍵だけの表。`vulkan_capability_of` が、ほかの 2 つの表に行の無い鍵のときに引く。
 static VULKAN_SURFACE_TABLE: [FeatureRow<VulkanRule>; 1] = [FeatureRow {
     feature: FEATURE_SURFACE,
     rule: VulkanRule::NotSupported { evidence: None },
@@ -936,6 +941,11 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
             level: CapabilityLevel::S2,
             unsupported_reason: None,
             evidence: Some(CapabilityEvidence::RuntimeApi),
+        },
+        VulkanRule::NoApi => CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
         },
     }
 }
@@ -1016,6 +1026,8 @@ fn vulkan_capability_of(
     }
     let table: &[FeatureRow<VulkanRule>] = if find_row(&VULKAN_FEATURE_TABLE, feature).is_some() {
         &VULKAN_FEATURE_TABLE
+    } else if find_row(&VULKAN_COMPUTE_EXTENSION_TABLE, feature).is_some() {
+        &VULKAN_COMPUTE_EXTENSION_TABLE
     } else {
         &VULKAN_SURFACE_TABLE
     };
@@ -8393,7 +8405,7 @@ mod tests {
         }
     }
 
-    fn snapshots() -> Vec<Option<CapabilitySnapshot>> {
+    pub(super) fn snapshots() -> Vec<Option<CapabilitySnapshot>> {
         let mut all = vec![None];
         for v in [
             vk::API_VERSION_1_0,
@@ -8743,7 +8755,7 @@ mod tests {
     }
 
     /// 捕捉の値を固定して `query_ex` を委ねる、device に触らない口。
-    struct Captured(Option<CapabilitySnapshot>);
+    pub(super) struct Captured(pub(super) Option<CapabilitySnapshot>);
 
     static LIMITS: LimitsTable = LimitsTable {
         max_buffer_bytes: 0,

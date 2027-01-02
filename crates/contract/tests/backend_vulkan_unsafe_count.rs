@@ -26,6 +26,11 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_vulkan/compute_extension.rs",
+        source: include_str!("../src/backend_vulkan/compute_extension.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_vulkan/dispatch.rs",
         source: include_str!("../src/backend_vulkan/dispatch.rs"),
         expected: UnsafeCounts::ZERO,
