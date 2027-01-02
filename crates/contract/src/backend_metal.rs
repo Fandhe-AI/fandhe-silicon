@@ -115,6 +115,7 @@ mod heap_places;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -19764,6 +19765,101 @@ mod sync_combination_tests {
     }
 }
 
+/// device の作成で、口の有無を見ずに `MTLDevice` へ必ず送る selector。条件つきで送る物は入れない。
+///
+/// 1 つでも無い device は作らない。呼び出しを足すか外すときは本表も直す（`tests/backend_metal_required_selectors.rs` が
+/// 呼び出しの字句と照らす）。次は入れない。
+/// - `counterSets`・`supportsCounterSampling:`: 無ければ問合せの組を「使えない」にして device は作る。
+/// - `newComputePipelineStateWithFunction:error:`: probe の library のコンパイルが通ったときだけ送る。
+/// - `newCommandQueueWithDescriptor:`・`newLogStateWithDescriptor:error:`: シェーダーのログを受ける指定のときだけ送り、
+///   provider の要求は指定しない。
+/// - `newComputePipelineStateWithDescriptor:options:reflection:error:`: feature `shader-validation` で、OS の版と
+///   GPU family の規則を通った device だけが送る。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const REQUIRED_DEVICE_SELECTORS: [&CStr; 10] = [
+    c"recommendedMaxWorkingSetSize",
+    c"newCommandQueue",
+    c"maxBufferLength",
+    c"maxThreadsPerThreadgroup",
+    c"name",
+    c"registryID",
+    c"supportsFamily:",
+    c"supportsBCTextureCompression",
+    c"hasUnifiedMemory",
+    c"newLibraryWithSource:options:error:",
+];
+
+/// `REQUIRED_DEVICE_SELECTORS` を `responds` に順に問い、最初に無いもので断る。device の作成は、ほかのメッセージを
+/// 送る前にこれを通す。
+///
+/// # Errors
+///
+/// - 無い selector がある: `ContractError::DeviceUnavailable`（文は selector の名前を含む）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_required_selectors(mut responds: impl FnMut(&CStr) -> bool) -> Result<(), ContractError> {
+    match REQUIRED_DEVICE_SELECTORS
+        .iter()
+        .find(|selector| !responds(selector))
+    {
+        Some(selector) => Err(ContractError::DeviceUnavailable(format!(
+            "MTLDevice does not respond to required selector `{}`",
+            selector.to_string_lossy()
+        ))),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod required_selector_tests {
+    use super::*;
+
+    const EXPECTED: [&str; 10] = [
+        "recommendedMaxWorkingSetSize",
+        "newCommandQueue",
+        "maxBufferLength",
+        "maxThreadsPerThreadgroup",
+        "name",
+        "registryID",
+        "supportsFamily:",
+        "supportsBCTextureCompression",
+        "hasUnifiedMemory",
+        "newLibraryWithSource:options:error:",
+    ];
+
+    /// `missing` だけが無い下位に照らし、結果と問われた selector を返す。
+    fn check(missing: Option<&str>) -> (Result<(), ContractError>, Vec<String>) {
+        let mut asked = Vec::new();
+        let result = check_required_selectors(|selector| {
+            let name = selector.to_str().expect("ascii").to_owned();
+            let responds = missing != Some(name.as_str());
+            asked.push(name);
+            responds
+        });
+        (result, asked)
+    }
+
+    #[test]
+    fn a_device_with_every_selector_passes() {
+        let (result, asked) = check(None);
+        assert_eq!(result, Ok(()));
+        assert_eq!(asked, EXPECTED);
+    }
+
+    #[test]
+    fn each_missing_selector_is_refused_and_stops_the_questions() {
+        for (index, missing) in EXPECTED.iter().enumerate() {
+            let (result, asked) = check(Some(missing));
+            assert_eq!(
+                result,
+                Err(ContractError::DeviceUnavailable(format!(
+                    "MTLDevice does not respond to required selector `{missing}`"
+                )))
+            );
+            assert_eq!(asked, EXPECTED[..=index]);
+        }
+    }
+}
+
 /// 問合せの組の使えるかの捕捉が下位に問う 4 つ。実物は `MetalQueryProbe`、試験は偽の値を使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 trait QuerySetProbe {
@@ -25386,7 +25482,7 @@ mod imp {
         ValidationCallback, ValidationIntake, ValidationReporter,
     };
     use objc2::rc::{Retained, autoreleasepool};
-    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject, Sel};
     use objc2::sel;
     // コマンドラインのプログラムで `MTLCreateSystemDefaultDevice` が既定の device を返すには、
     // Core Graphics がリンクされている必要がある。参照を置いてリンクを確実にする（シンボルは使わない）。
@@ -25717,6 +25813,11 @@ mod imp {
                 })?
             }
         };
+
+        // 既定の device も取り込んだ device も、ここより前にはメッセージを送らない。無い selector を送ると例外になる。
+        super::check_required_selectors(|selector| {
+            device.respondsToSelector(Sel::register(selector))
+        })?;
 
         super::check_thresholds_readable(thresholds, device.recommendedMaxWorkingSetSize())?;
         // 旗を立てたのに受け取れない device は、キューを作る前に断る。
@@ -26263,6 +26364,7 @@ mod imp {
         ///   無ければ（ロスト済み・全部落ちた後を含む）新しく作る。`ProductIndependent`・`Imported` とは共有しない。
         /// - `Imported` の中身が Metal の device への参照を保持する値でない: `InvalidCombination`（device を作る前）。
         ///   合う中身なら、既定の device は取らず渡された device を使い、その上にコマンドキューを作る。
+        /// - 得た device（`Imported` を含む）が、作成で必ず送る selector のどれかに応えない: `DeviceUnavailable`。
         /// - 既定の device またはコマンドキューが得られない: `DeviceUnavailable`。
         ///
         /// 別の背後実装へは切り替えない。返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
