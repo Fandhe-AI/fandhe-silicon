@@ -449,6 +449,13 @@ pub trait Device: Capabilities + Any {
         None
     }
 
+    /// 複素数の演算を記録先に積む口。既定は `None`（持たない）。
+    ///
+    /// 持つ実装だけが上書きする。対応するタスクのポインタ: TASK-2803。
+    fn complex(&self) -> Option<&dyn crate::complex::ComplexOps> {
+        None
+    }
+
     /// 診断メッセージの登録と取り出しの口。既定は `None`（持たない）。
     ///
     /// 持つ実装だけが上書きする。`None` の device は診断メッセージを届けず、溜めもしない。

@@ -22,7 +22,7 @@ use super::super::binding::storage_numbers;
 use super::super::gl::Program;
 use super::super::pipeline_input::accept_pipeline_input;
 use super::compute_shaders::{
-    TranslatedBuffer, TranslationRequest, log_or_absent, translate_compute,
+    SourceKind, TranslatedBuffer, TranslationRequest, log_or_absent, translate_compute,
 };
 use super::programs::{ProgramId, ProgramKey};
 use super::*;
@@ -48,6 +48,8 @@ pub(super) struct ComputeRequest<'a, C: Capabilities + ?Sized> {
 #[derive(Debug)]
 pub(super) struct ComputePipeline {
     pub(super) program: ProgramId,
+    /// プログラムのソースの種類。
+    pub(super) kind: SourceKind,
     /// `@binding` の昇順の、束縛するバッファの一覧。扱いは `TranslatedCompute::buffers` と同じ。
     pub(super) buffers: Vec<TranslatedBuffer>,
     /// 配置の slot の並び。
@@ -149,8 +151,10 @@ impl GlDevice {
         };
         let translated = translate_compute(OP, translation, capabilities)?;
         let wgsl = accept_pipeline_input(OP, &input)?;
+        let kind = SourceKind::TranslatedWgsl;
         // 0 初期化の欄は常に `true`。
         let key = ProgramKey::compute(
+            kind,
             wgsl.source,
             wgsl.entry_point,
             true,
@@ -165,7 +169,7 @@ impl GlDevice {
         let id = self.take_compute_pipeline_id()?;
         self.in_compile_turn(OP, |gl| {
             let program = self.acquire_program(OP, gl, key, || {
-                let program = self.link_compute_program(gl, &translated.source)?;
+                let program = self.link_compute_program(gl, &translated.source, kind)?;
                 if sets_numbers && let Err(error) = self.set_block_numbers(gl, &program, &names) {
                     gl.delete_program(program);
                     return Err(error);
@@ -194,6 +198,7 @@ impl GlDevice {
                 })?;
             let pipeline = ComputePipeline {
                 program,
+                kind,
                 buffers: translated.buffers,
                 slots: layout.slots.clone(),
                 context: gl.context_id(),
@@ -227,12 +232,14 @@ impl GlDevice {
     ///
     /// - 前提: `gl` は、この device の `in_compile_turn` が渡した印。
     /// - GL のエラーは、リンクの成否より先に見て、`allocation_failure` の値にする。
+    /// - コンパイルとリンクの失敗の理由の頭は `kind` で決まる。
     fn link_compute_program(
         &self,
         gl: &Current<'_>,
         source: &str,
+        kind: SourceKind,
     ) -> Result<Program, ContractError> {
-        let shader = self.compile_compute_shader(OP, gl, source)?;
+        let shader = self.compile_compute_shader(OP, gl, source, kind)?;
         let program = gl.create_program();
         let failure = program.as_ref().and_then(|program| {
             (!gl.link_program(program, &[&shader])).then(|| gl.program_info_log(program))
@@ -251,9 +258,10 @@ impl GlDevice {
         };
         gl.delete_program(program);
         let log = log_or_absent(&log);
+        let origin = kind.origin();
         Err(ContractError::ArtifactRejected {
             kind: "compute-pipeline",
-            reason: format!("translated from WGSL: the compute program failed to link: {log}"),
+            reason: format!("{origin}the compute program failed to link: {log}"),
         })
     }
 
@@ -298,6 +306,15 @@ impl GlDevice {
         let pipelines = self.lock_compute_pipelines();
         let found = pipelines.live.get(&handle.__backend_id());
         found.cloned().ok_or_else(|| unknown("compute pipeline"))
+    }
+
+    /// 表のパイプラインの種類を書き換える。ほかに参照があれば panic。
+    #[cfg(test)]
+    pub(super) fn set_compute_pipeline_kind(&self, handle: &PipelineHandle, kind: SourceKind) {
+        let mut pipelines = self.lock_compute_pipelines();
+        let pipeline = pipelines.live.get_mut(&handle.__backend_id());
+        let pipeline = pipeline.and_then(Arc::get_mut);
+        pipeline.expect("the pipeline is not shared").kind = kind;
     }
 
     /// 識別子のパイプライン。表に無ければ `None`。
@@ -807,6 +824,33 @@ mod tests {
             assert_eq!(count(&calls, "glCreateProgram"), 1);
             fixture.assert_all_answers_used();
         }
+    }
+
+    #[test]
+    fn a_link_failure_of_an_untranslated_source_names_no_translation() {
+        let simulation = simulation(&[71], &[81], &[0])
+            .with_info_log(b"0:1: bad")
+            .answering(LINK_LOG, &[8]);
+        let fixture = Fixture::new(simulation, &[0; 3]);
+        let device = fixture.open();
+        let (result, calls) = fixture.during(|| {
+            device.in_compile_turn(OP, |gl| {
+                let source = "void main() {}";
+                let program = device.link_compute_program(gl, source, SourceKind::Untranslated)?;
+                gl.delete_program(program);
+                Ok(())
+            })
+        });
+        assert_eq!(
+            result,
+            Err(ContractError::ArtifactRejected {
+                kind: "compute-pipeline",
+                reason: "the compute program failed to link: 0:1: bad".to_owned(),
+            })
+        );
+        assert_eq!(count(&calls, "glDeleteShader"), 1);
+        assert_eq!(count(&calls, "glDeleteProgram"), 1);
+        fixture.assert_all_answers_used();
     }
 
     #[test]

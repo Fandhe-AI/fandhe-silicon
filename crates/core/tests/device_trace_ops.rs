@@ -11,6 +11,7 @@ use fandhe_silicon_core::binding::{
     BindGroupDescriptor, BindGroupLayoutDescriptor, PipelineLayoutDescriptor,
 };
 use fandhe_silicon_core::capture::CaptureDestination;
+use fandhe_silicon_core::complex::{ComplexBuffer, ComplexOp, ComplexPrecision};
 use fandhe_silicon_core::device::{Device, as_custom};
 use fandhe_silicon_core::device_descriptor::Trace;
 use fandhe_silicon_core::device_trace::__backend_begin_trace;
@@ -542,6 +543,35 @@ fn launch_attributes_are_written_only_when_they_are_given() {
         [
             line.to_string(),
             format!("{line} cluster_x=2 cluster_y=1 cluster_z=3 cooperative=1"),
+        ]
+    );
+}
+
+/// TASK-2803 のポインタ。
+#[test]
+fn a_complex_operation_is_written_with_its_numbers() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let [a, b, out] =
+        [21, 22, 23].map(|id| BufferHandle::__backend_new(1, id, 1, 64, BufferUsage::STORAGE));
+    let at = |buffer, offset| ComplexBuffer { buffer, offset };
+    device
+        .complex()
+        .unwrap()
+        .record_complex(
+            &mut CommandEncoder::__backend_new(42, None),
+            ComplexOp::Add,
+            ComplexPrecision::F32,
+            2,
+            &[at(&a, 8), at(&b, 16)],
+            at(&out, 24),
+        )
+        .unwrap();
+    assert_eq!(
+        recording.take(),
+        [
+            "complex.record_complex ok encoder=42 elements=2 input=21 offset=8 input=22 offset=16 \
+            output=23 offset=24"
         ]
     );
 }

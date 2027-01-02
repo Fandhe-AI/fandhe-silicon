@@ -51,6 +51,7 @@ const GATED_OPS: &[(&str, &str)] = &[
     // 表の行は cluster の大きさを付けて呼ぶ。
     ("dispatch_with_attributes", "dispatch_with_attributes"),
     ("QuerySetOps::write_timestamp", "write_timestamp"),
+    ("record_complex", "record_complex"),
     ("create_residency_set", "create_residency_set"),
     ("residency_set_add", "residency_set_add"),
     ("residency_set_remove", "residency_set_remove"),

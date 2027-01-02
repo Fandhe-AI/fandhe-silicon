@@ -15,6 +15,36 @@ use super::super::gl::{Shader, ShaderStage};
 use super::super::pipeline_input::accept_pipeline_input;
 use super::*;
 
+/// GL に渡す計算のソースの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SourceKind {
+    /// WGSL を検証して変換した出力。
+    TranslatedWgsl,
+    /// 変換していないソース。
+    #[cfg(test)]
+    Untranslated,
+}
+
+impl SourceKind {
+    /// コンパイルとリンクの失敗の理由の頭。
+    pub(super) fn origin(self) -> &'static str {
+        match self {
+            Self::TranslatedWgsl => "translated from WGSL: ",
+            #[cfg(test)]
+            Self::Untranslated => "",
+        }
+    }
+
+    /// 断りの文でソースを呼ぶ語。
+    pub(super) fn language(self) -> &'static str {
+        match self {
+            Self::TranslatedWgsl => "WGSL",
+            #[cfg(test)]
+            Self::Untranslated => "shader",
+        }
+    }
+}
+
 /// 変換した計算のシェーダー。
 #[derive(Debug)]
 pub(super) struct TranslatedCompute {
@@ -135,11 +165,11 @@ impl GlDevice {
         body(&gl)
     }
 
-    /// 変換した計算のシェーダーをコンパイルする。
+    /// 計算のシェーダーをコンパイルする。
     ///
     /// - 前提: `gl` は、この device の `in_compile_turn` が渡した印。
     /// - 戻り値: 自動では消えない。呼び手が同じ順番の中で 1 回だけ消す。
-    /// - コンパイルの失敗: `ArtifactRejected`（`kind: "glsl"`）で、理由に段の名前とドライバーの記録
+    /// - コンパイルの失敗: `ArtifactRejected`（`kind: "glsl"`）で、理由に `kind` の頭、段の名前、ドライバーの記録
     ///   （`MESSAGE_BODY_LIMIT` バイトまで）を載せる。device は使い続けられる。
     /// - 作成の失敗はバッファの `allocate` と同じ扱い。どの失敗でも、作ったシェーダーは残さない。
     pub(super) fn compile_compute_shader(
@@ -147,6 +177,7 @@ impl GlDevice {
         op: &'static str,
         gl: &Current<'_>,
         source: &str,
+        kind: SourceKind,
     ) -> Result<Shader, ContractError> {
         let Some(shader) = gl.create_shader(ShaderStage::Compute) else {
             return Err(self.allocation_failure(op, &read_errors(gl)));
@@ -162,9 +193,10 @@ impl GlDevice {
         };
         gl.delete_shader(shader);
         let log = log_or_absent(&log);
+        let origin = kind.origin();
         Err(ContractError::ArtifactRejected {
             kind: "glsl",
-            reason: format!("translated from WGSL: the compute shader failed to compile: {log}"),
+            reason: format!("{origin}the compute shader failed to compile: {log}"),
         })
     }
 }
@@ -440,7 +472,8 @@ mod tests {
         /// コンパイルを 1 回呼び、できたシェーダーは同じ順番の中で消す。
         fn compile(&self, device: &GlDevice) -> (Result<(), ContractError>, Vec<String>) {
             self.in_one_turn(device, |gl| {
-                let shader = device.compile_compute_shader(OP, gl, SOURCE)?;
+                let shader =
+                    device.compile_compute_shader(OP, gl, SOURCE, SourceKind::TranslatedWgsl)?;
                 gl.delete_shader(shader);
                 Ok(())
             })
@@ -501,6 +534,31 @@ mod tests {
         );
         assert_eq!(calls.last().map(String::as_str), Some("glDeleteShader 71"));
         assert!(device.check_not_lost().is_ok());
+    }
+
+    #[test]
+    fn a_compile_failure_of_an_untranslated_source_names_no_translation() {
+        let simulation = Simulation::new()
+            .with_info_log(b"0:1: bad")
+            .answering(CREATE, &[71])
+            .answering(STATUS, &[0])
+            .answering(INFO_LOG, &[8]);
+        let fixture = Fixture::new(simulation, &[0, 0]);
+        let device = fixture.open();
+        let (result, calls) = fixture.in_one_turn(&device, |gl| {
+            let source = "void main() {}";
+            let shader = device.compile_compute_shader(OP, gl, source, SourceKind::Untranslated)?;
+            gl.delete_shader(shader);
+            Ok(())
+        });
+        assert_eq!(
+            result,
+            Err(ContractError::ArtifactRejected {
+                kind: "glsl",
+                reason: "the compute shader failed to compile: 0:1: bad".to_owned(),
+            })
+        );
+        assert_eq!(calls.last().map(String::as_str), Some("glDeleteShader 71"));
     }
 
     // ドライバーが返す記録と長さは信じない。
@@ -576,7 +634,9 @@ mod tests {
             });
             is_held.recv().unwrap();
             let (result, calls) = fixture.source.simulation.during(|| {
-                device.in_compile_turn(OP, |gl| device.compile_compute_shader(OP, gl, SOURCE))
+                device.in_compile_turn(OP, |gl| {
+                    device.compile_compute_shader(OP, gl, SOURCE, SourceKind::TranslatedWgsl)
+                })
             });
             assert!(
                 matches!(result, Err(ContractError::DeviceLost { .. })),
@@ -629,7 +689,8 @@ mod tests {
         let fixture = Fixture::new(simulation, &[0, 0]);
         let device = fixture.open();
         let (result, calls) = fixture.in_one_turn(&device, |gl| {
-            let shader = device.compile_compute_shader(OP, gl, SOURCE)?;
+            let shader =
+                device.compile_compute_shader(OP, gl, SOURCE, SourceKind::TranslatedWgsl)?;
             let program = gl.create_program().unwrap();
             let linked = gl.link_program(&program, &[&shader]);
             gl.delete_shader(shader);

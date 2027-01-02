@@ -1,10 +1,22 @@
 //! 複素数の値の型・バイト列の並び・ホストのバイト列との変換（TASK-2742 のポインタ）。
 //!
+//! 能力の鍵（[`complex_feature`]）、演算を記録先に積む口（[`ComplexOps`]）、その引数の検査（[`validate_complex_operands`]）も持つ。
+//!
 //! `to_le_bytes`・`from_le_bytes` などで直列化したバイト列の並びは実部、虚部の順で、各成分はリトルエンディアン。
 //! 構造体自体のメモリ配置（`repr`）は保証しない。
 //! 半精度の 2 型の成分は、それぞれの形式のビット列を `u16` で持つ。
 
 use crate::error::ContractError;
+
+mod capability_key;
+mod ops;
+
+pub use capability_key::{
+    COMPLEX_CAPABILITY_KEYS, COMPLEX_COMPARE_BF16, COMPLEX_COMPARE_F16, COMPLEX_COMPARE_F32,
+    COMPLEX_COMPARE_F64, COMPLEX_CORE_BF16, COMPLEX_CORE_F16, COMPLEX_CORE_F32, COMPLEX_CORE_F64,
+    COMPLEX_MATH_BF16, COMPLEX_MATH_F16, COMPLEX_MATH_F32, COMPLEX_MATH_F64, complex_feature,
+};
+pub use ops::{ComplexBuffer, ComplexOps, ComplexPrecision, validate_complex_operands};
 
 macro_rules! complex_type {
     (

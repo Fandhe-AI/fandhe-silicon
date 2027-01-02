@@ -23,6 +23,7 @@ use fandhe_silicon_core::capture::{
     __BackendCaptureCloser, CaptureDestination, CaptureRegion, DeviceCapture,
 };
 use fandhe_silicon_core::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
+use fandhe_silicon_core::complex::{ComplexBuffer, ComplexOp, ComplexOps, ComplexPrecision};
 use fandhe_silicon_core::compute_extension::{ComputeExtensionValues, PipelineExtensionValues};
 use fandhe_silicon_core::compute_extension::{
     MemoryOrder, MemoryScope, SyncCombination, SyncOperation,
@@ -1938,6 +1939,57 @@ fn null_fd() -> std::os::fd::OwnedFd {
     std::fs::File::open("/dev/null").expect("open").into()
 }
 
+/// `Counted::record_complex` が `args` の先頭に積む、演算と精度の番号。
+pub fn complex_codes(op: ComplexOp, precision: ComplexPrecision) -> [u64; 2] {
+    use ComplexOp as O;
+    use ComplexPrecision as P;
+    const OPS: [O; 14] = [
+        O::Read,
+        O::Write,
+        O::Real,
+        O::Imag,
+        O::FromParts,
+        O::Eq,
+        O::Ne,
+        O::Add,
+        O::Sub,
+        O::Mul,
+        O::Div,
+        O::Neg,
+        O::Conj,
+        O::Abs,
+    ];
+    const PRECISIONS: [P; 4] = [P::F16, P::Bf16, P::F32, P::F64];
+    let op = OPS.iter().position(|o| *o == op).expect("listed operation");
+    let precision = PRECISIONS
+        .iter()
+        .position(|p| *p == precision)
+        .expect("listed precision");
+    [op as u64, precision as u64]
+}
+
+impl ComplexOps for Counted {
+    fn record_complex(
+        &self,
+        _: &mut CommandEncoder,
+        op: ComplexOp,
+        precision: ComplexPrecision,
+        elements: u64,
+        inputs: &[ComplexBuffer<'_>],
+        output: ComplexBuffer<'_>,
+    ) -> Result<(), ContractError> {
+        self.op("record_complex");
+        let mut args = self.args.borrow_mut();
+        args.extend(complex_codes(op, precision));
+        args.push(elements);
+        for operand in inputs.iter().chain([&output]) {
+            args.extend([operand.buffer.__backend_id(), operand.offset]);
+        }
+        drop(args);
+        self.result(())
+    }
+}
+
 #[cfg(feature = "native-blocking-wait")]
 impl NativeKernelOps for Counted {
     fn run(
@@ -2545,6 +2597,10 @@ impl Device for Counted {
         self.port("bindings").then_some(self)
     }
 
+    fn complex(&self) -> Option<&dyn fandhe_silicon_core::complex::ComplexOps> {
+        self.port("complex").then_some(self)
+    }
+
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         self.port("query_sets").then_some(self)
     }
@@ -2998,6 +3054,21 @@ pub fn port_failable() -> Vec<Failable> {
                 .unwrap()
                 .create_bind_group(&BindGroupDescriptor::new(&layout, &[]))
                 .map(drop)
+        }),
+        ("record_complex", |d| {
+            let buffer = buffer();
+            let operand = ComplexBuffer {
+                buffer: &buffer,
+                offset: 0,
+            };
+            d.complex().unwrap().record_complex(
+                &mut encoder(),
+                ComplexOp::Neg,
+                ComplexPrecision::F32,
+                1,
+                &[operand],
+                operand,
+            )
         }),
         ("create_query_set", |d| {
             d.query_sets()

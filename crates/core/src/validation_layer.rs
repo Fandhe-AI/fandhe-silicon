@@ -343,6 +343,10 @@ impl Device for ValidationLayer {
         self.inner.pipeline_caches()
     }
 
+    fn complex(&self) -> Option<&dyn crate::complex::ComplexOps> {
+        self.inner.complex()
+    }
+
     fn diagnostic_messages(
         &self,
     ) -> Option<&dyn crate::diagnostic_message::DiagnosticMessageNotify> {
