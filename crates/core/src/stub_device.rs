@@ -2806,7 +2806,7 @@ impl Capabilities for StubDevice {
 
     /// WebGPU の口の 2 つの鍵には背後実装と同じ値（`WEBGPU_PORT_UNSUPPORTED`）を返し、
     /// 共通の検査 `check_webgpu_ports` を通す。custom の 3 つの鍵には決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）を返し、`check_custom_ports` を通す。置き場を指定した確保の鍵（`MEMORY_PLACEMENT`）には `CUSTOM_PORT_AVAILABLE` を返す。描画パイプラインと描画パスの 2 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_render_custom_ports` を通す。adapter と instance の 4 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_instance_custom_ports` を通す。束縛の組・束縛の組の配置・パイプラインの配置の 3 鍵には `NATIVE_PORT_NO_API` を返し、`check_binding_custom_ports` を通す。ネイティブの物を受け渡す 5 鍵には `NATIVE_PORT_NO_API`（instance）・`NATIVE_PORT_NOT_BUILT`（device）を返す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
-    /// `Unsupported`・理由 `NotSupported`・根拠なしを返す。それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵と `FEATURE_MAPPABLE_PRIMARY_BUFFERS` にはプロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
+    /// `Unsupported`・理由 `NotSupported`・根拠なしを返す。それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵と `SAMPLER_SEPARATE_MIN_MAG_FILTER`・`FEATURE_MAPPABLE_PRIMARY_BUFFERS` にはプロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         StubCaps.query_ex(feature)
     }
