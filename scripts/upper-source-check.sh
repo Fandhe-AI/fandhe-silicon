@@ -1,36 +1,42 @@
 #!/usr/bin/env bash
-# 上の層の crate（crates/upper）のソースを字句で数える検査（spec TASK-2387 のポインタ。親 Issue #1059 の 1/4〜3/4）。
-# 入れている走査は 4 つ。
+# 上の層の crate（crates/upper）と下-2 の crate（crates/exec）のソースを字句で数える検査（spec TASK-2387 のポインタ。親 Issue #1059）。
+# 入れている走査は 5 つ。(1)〜(4) は crates/upper だけ、(5) は両方に当てる。
 #   (1) グローバルな状態: `static`・`thread_local!`・`Mutex` の出現。
 #   (2) 環境変数とファイルの読み取り: 6 つの字句と、`use std::{…}` の中の `env`・`fs` の出現。
 #   (3) 契約の呼び出し: 関数の表の各関数の本体での、core の `CommandQueue` の操作の呼び出しの数。
 #   (4) 失敗の構築: 同じ本体での `Err(`・panic 系のマクロ・`.unwrap(`・`.expect(` の出現。
 #   (3)(4) はコメント・文字列・文字のリテラルを空白にした写しの上で数える。
+#   (5) backend の隠しの口: src/ の .rs の、`__backend_` で始まる識別子の出現（コメント・文字列も数える）。
 # 呼び出し元: `make upper-source-check`、CI の `deny` ジョブ、回帰テスト `scripts/test-upper-source-check.sh`。
 #
 # 使い方:
-#   scripts/upper-source-check.sh                      既定の crates/upper を走査する
-#   scripts/upper-source-check.sh --crate-dir <dir>    <dir> の crate を走査する（回帰テストが一時ディレクトリへ写した crate を渡す）
+#   scripts/upper-source-check.sh                      既定の crates/upper と crates/exec を走査する
+#   scripts/upper-source-check.sh --crate-dir <dir>    <dir> の crate を上の層として走査する（回帰テストが一時ディレクトリへ写した crate を渡す）。
+#                                                      --exec-dir が無ければ crates/exec は読まない
+#   scripts/upper-source-check.sh --exec-dir <dir>     <dir> の crate を下-2 として (5) で走査する
 #   scripts/upper-source-check.sh --queue-trait-file <path>   契約の操作の名前を読む trait のファイルを差し替える
 # 終了コード: 0 期待どおり（違反 0 件）/ 1 違反あり /
 #   2 誤用・前提の不足・読み切れない入力（python3 が無い、未知の引数、crate ディレクトリや src/ が無い、
 #     src/ の .rs が 0 件、UTF-8 でない、シンボリックリンク、src/ 以下のディレクトリやファイルが読めない、`use std::{` の対応する `}` が無い、
-#     閉じていないコメント・文字列・文字のリテラル、関数の表の関数の定義の数が期待と違う・本体が無い・閉じない、
+#     閉じていないコメント・文字列・文字のリテラル、下-2 の crate ディレクトリや src/ が無い・.rs が 0 件（読むとき）、
+#     関数の表の関数の定義の数が期待と違う・本体が無い・閉じない、
 #     trait のファイルが読めない・trait が無い・操作の名前が 0 件・関数の表の操作が trait に無い、想定外の例外）
-# 標準出力: 読んだファイルごとに `scanned: file=<crate からの相対パス>`、数え終えたとき（終了コード 0 と 1）だけ
+# 標準出力: 読んだファイルごとに `scanned: file=<crate からの相対パス>`（下-2 のファイルは末尾に ` crate=exec`）、数え終えたとき（終了コード 0 と 1）だけ
 #   `record: commit=<rev|-> rs_files=<n> build_rs=<yes|no> global_state=<n> env_fs=<n> table_fns=<n> contract_ops=<n>
-#   contract_calls=<n> contract_call_mismatch=<n> dispatch_ex=<n> failure_constructs=<n>`、合格時の `ok:` の 1 行。
+#   contract_calls=<n> contract_call_mismatch=<n> dispatch_ex=<n> failure_constructs=<n> exec_rs_files=<n>
+#   backend_hidden=<n>`、合格時の `ok:` の 1 行。exec_rs_files は下-2 を読まないとき 0。
 #   rs_files は build.rs を除く src/ 配下の .rs の数。commit は既定の crate を走査したときだけ HEAD
-#   （変更が在れば末尾に `-dirty`）、リビジョンを読めないときと --crate-dir・--queue-trait-file のときは `-`。
+#   （変更が在れば末尾に `-dirty`）、リビジョンを読めないときと --crate-dir・--exec-dir・--queue-trait-file のときは `-`。
 # 標準エラー: 違反ごとに `violation: check=<global-state|env-fs> file=<相対パス> line=<n> word=<字句>`、
 #   `violation: check=contract-call fn=<関数> op=<名前> expected=<n> found=<n> file=<相対パス> line=<本体の始まりの行>`、
 #   `violation: check=failure-construct fn=<関数> file=<相対パス> line=<n> word=<字句>`、
+#   `violation: check=backend-hidden file=<相対パス> line=<n> word=<識別子>`（下-2 のファイルは末尾に ` crate=exec`）、
 #   違反があれば `FAILED: <n> violation(s)`、前提の不足は `error:`。
 #
 # 数え方: 対象のファイル、字句、期待は、Python 部の先頭の「数え方の定義」ブロックにだけ置く。
 # 検査しないもの: 構文の解釈（マクロが生成するパス、別名の取り込み）、tests/・benches/・examples/・target/・
 #   `.` 始まりのディレクトリ、`src/` と `build.rs` の外のファイル、関数の impl の型、関数の表に無い関数、
-#   `build.rs` への (3)(4)。
+#   `build.rs` への (3)(4)(5)。
 # cargo を呼ばない。ホストの絶対パス・環境変数の値は出力に出さない。ソースを変更しない。ネットワークを使わない。
 # Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
@@ -54,6 +60,8 @@ if sys.version_info < (3, 8):
 # ==== 数え方の定義（数え方を変えるときはここだけを変える） ====
 # 既定の対象の crate（リポジトリのルートからの相対）。
 DEFAULT_CRATE_REL = "crates/upper"
+# 下-2 の crate（(5) だけを当てる。(1)〜(4) は上の層の約束なので当てない）。
+DEFAULT_EXEC_REL = "crates/exec"
 # 走査するソース: crate 直下の src/ 以下のすべての .rs と、crate 直下の build.rs。
 SRC_DIR = "src"
 BUILD_FILE = "build.rs"
@@ -114,6 +122,8 @@ FAILURE_PATTERNS = (
     (".unwrap(", r"\.\s*unwrap\s*\("),
     (".expect(", r"\.\s*expect\s*\("),
 )
+# (5) backend の隠しの口: 頭が `__backend_` の識別子。src/ の生のテキストで数える（コメント・文字列を除かない）。期待は 0 件で、許しの一覧は持たない。
+BACKEND_HIDDEN = r"(?<![%s])__backend_[%s]*" % (IDENT, IDENT)
 # リビジョンを読む外部コマンドの待ち時間の上限（秒）。
 REV_TIMEOUT = 20
 # ==== 数え方の定義ここまで ====
@@ -389,6 +399,11 @@ def scan_env_fs(text):
     return hits
 
 
+def scan_backend_hidden(text):
+    """(語, 行) の一覧。"""
+    return [(m.group(0), line_of(text, m.start())) for m in re.finditer(BACKEND_HIDDEN, text)]
+
+
 def vcs_out(args):
     env = dict(os.environ)
     env["GIT_OPTIONAL_LOCKS"] = "0"
@@ -422,11 +437,16 @@ def commit_label():
 def run(argv):
     parser = argparse.ArgumentParser(prog="upper-source-check.sh", allow_abbrev=False)
     parser.add_argument("--crate-dir", default=None)
+    parser.add_argument("--exec-dir", default=None)
     parser.add_argument("--queue-trait-file", default=None)
     args = parser.parse_args(argv)
-    default_run = args.crate_dir is None and args.queue_trait_file is None
+    default_run = args.crate_dir is None and args.exec_dir is None and args.queue_trait_file is None
     trait_path = os.path.join(ROOT, DEFAULT_QUEUE_TRAIT_REL) if args.queue_trait_file is None else args.queue_trait_file
     crate = os.path.join(ROOT, DEFAULT_CRATE_REL) if args.crate_dir is None else args.crate_dir
+    # 上の層だけを差し替えた呼び出し（回帰テストの写し）では、下-2 を読まない。
+    exec_crate = args.exec_dir
+    if exec_crate is None and args.crate_dir is None:
+        exec_crate = os.path.join(ROOT, DEFAULT_EXEC_REL)
 
     rs, has_build = collect_files(crate)
     files = list(rs) + ([BUILD_FILE] if has_build else [])
@@ -444,6 +464,21 @@ def run(argv):
         for word, line in scan_env_fs(text):
             env_fs_total += 1
             violations.append(("env-fs", rel, line, word))
+
+    # (5): 上の層の src/ は読み込み済みの内容を使い、下-2 はここで読む。build.rs は対象にしない。
+    hidden_total = 0
+    for rel in rs:
+        for word, line in scan_backend_hidden(texts[rel]):
+            hidden_total += 1
+            violations.append(("backend-hidden", rel, line, word))
+    exec_rs = [] if exec_crate is None else collect_files(exec_crate)[0]
+    for rel in exec_rs:
+        text = read_text(exec_crate, rel)
+        print("scanned: file=%s crate=exec" % rel)
+        for word, line in scan_backend_hidden(text):
+            hidden_total += 1
+            # 上の層と下-2 は同じ相対パスを持つので、下-2 の違反は行の末尾で区別する。
+            violations.append(("backend-hidden", rel, line, word + " crate=exec"))
 
     # (3)(4): build.rs は対象にしない。マスクの失敗・表の関数・trait の問題はここで終了コード 2 になる。
     masked_files = [(rel, mask(texts[rel])) for rel in rs]
@@ -489,8 +524,9 @@ def run(argv):
     print(
         "record: commit=%s rs_files=%d build_rs=%s global_state=%d env_fs=%d table_fns=%d contract_ops=%d"
         " contract_calls=%d contract_call_mismatch=%d dispatch_ex=%d failure_constructs=%d"
+        " exec_rs_files=%d backend_hidden=%d"
         % (commit, len(rs), "yes" if has_build else "no", global_total, env_fs_total, len(FUNCTION_TABLE), len(ops),
-            contract_calls, mismatch, dispatch_ex, failure_total)
+            contract_calls, mismatch, dispatch_ex, failure_total, len(exec_rs), hidden_total)
     )
     for check, rel, line, word in violations:
         if rel is None:

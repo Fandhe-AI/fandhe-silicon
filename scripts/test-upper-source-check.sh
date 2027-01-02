@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# upper-source-check.sh の回帰テスト（spec TASK-2387 のポインタ。親 Issue #1059 の 1/4〜3/4）。
-# 実物の crates/upper の src/ と Cargo.toml を一時ディレクトリへ写し、1 か所だけ字句を足した変異体を
-# --crate-dir で走査させて検出を確かめる。陰性の対照・誤用の入力・実物の合格も確かめる。
+# upper-source-check.sh の回帰テスト（spec TASK-2387 のポインタ。親 Issue #1059）。
+# 実物の crates/upper・crates/exec の src/ と Cargo.toml を一時ディレクトリへ写し、1 か所だけ字句を足した変異体を
+# --crate-dir・--exec-dir で走査させて検出を確かめる。陰性の対照・誤用の入力・実物の合格も確かめる。
 # リポジトリのファイルは変更しない（実物は読むだけ）・ネットワーク不要。
 # 呼び出し元: `make test-upper-source-check`（直接実行も可）、CI の `deny` ジョブ。
 #
@@ -16,6 +16,7 @@ require_cmd python3
 
 TOOL="${DIR}/upper-source-check.sh"
 REAL_CRATE="${ROOT_DIR}/crates/upper"
+REAL_EXEC="${ROOT_DIR}/crates/exec"
 work="$(mktemp -d "${TMPDIR:-/tmp}/test-upper-source-check.XXXXXX")"
 trap 'rm -rf "${work:?}"' EXIT
 OUT_F="${work}/stdout.txt"
@@ -122,7 +123,7 @@ TRAIT_REAL="${ROOT_DIR}/crates/core/src/execution/submit.rs"
 
 # ---- 実物の合格 ----
 run_tool
-judge "real crate passes" 0 "o:ok: upper source scan passed" "o:record:" "o:global_state=0 env_fs=0" "o:table_fns=7" "o:contract_calls=3" "o:contract_call_mismatch=0" "o:dispatch_ex=0" "o:failure_constructs=0" "o:scanned: file=src/lib.rs" "e:!violation" "!error:" "!${ROOT_DIR}"
+judge "real crate passes" 0 "o:ok: upper source scan passed" "o:record:" "o:global_state=0 env_fs=0" "o:table_fns=7" "o:contract_calls=3" "o:contract_call_mismatch=0" "o:dispatch_ex=0" "o:failure_constructs=0" "o:scanned: file=src/lib.rs" "o:scanned: file=src/lib.rs crate=exec" "o:!exec_rs_files=0" "o:backend_hidden=0" "e:!violation" "!error:" "!${ROOT_DIR}"
 REAL_OPS="$(grep -o 'contract_ops=[0-9]*' "${OUT_F}" | head -n 1 | cut -d= -f2)"
 
 # ---- 変異体（終了コード 1）----
@@ -427,6 +428,80 @@ judge "queue trait file not utf-8" 2 "e:error: queue trait file is not valid UTF
 ln -s "${TRAIT_REAL}" "${work}/trait-link.rs"
 run_tool --queue-trait-file "${work}/trait-link.rs"
 judge "queue trait file is a symlink" 2 "e:error: queue trait file is a symbolic link" "o:!ok:" "o:!record:"
+
+# ---- (5) backend の隠しの口（spec TASK-2387 のポインタ）----
+# この節の場面は、場面ごとに別の名前の写しを作り、途中で消さない（後始末は冒頭の trap がまとめて行う）。
+
+# fresh_exec_copy <名前>: 実物の下-2 の crate を写した一時 crate のパスを COPY に入れる。
+fresh_exec_copy() {
+  COPY="${work}/$1"
+  mkdir "${COPY}"
+  cp -R "${REAL_EXEC}/src" "${COPY}/src"
+  cp "${REAL_EXEC}/Cargo.toml" "${COPY}/Cargo.toml"
+}
+
+# 行: 名前|期待する語|src/lib.rs の末尾に足す行。上の層の写しと下-2 の写しの両方に当てる。
+HIDDEN_MUTANTS=(
+  'method call|__backend_id|fn h(handle: &H) { handle.__backend_id(); }'
+  'use path|__backend_scoped|use fandhe_silicon_contract::__backend_scoped;'
+  'in comment|__backend_note|// __backend_note'
+  'in string|__backend_text|const S: &str = "__backend_text";'
+)
+n=0
+for row in "${HIDDEN_MUTANTS[@]}"; do
+  IFS='|' read -r name word add <<<"${row}"
+  n=$((n + 1))
+  fresh_copy "hu${n}"
+  printf '%s\n' "${add}" >>"${COPY}/src/lib.rs"
+  run_tool --crate-dir "${COPY}"
+  judge "hidden upper: ${name}" 1 "e:violation: check=backend-hidden file=src/lib.rs line=" "e:word=${word}" "e:!crate=exec" "e:FAILED: 1 violation(s)" "o:exec_rs_files=0 backend_hidden=1" "o:!ok:" "!${ROOT_DIR}"
+  fresh_exec_copy "he${n}"
+  printf '%s\n' "${add}" >>"${COPY}/src/lib.rs"
+  run_tool --exec-dir "${COPY}"
+  judge "hidden exec: ${name}" 1 "e:violation: check=backend-hidden file=src/lib.rs line=" "e:word=${word} crate=exec" "e:FAILED: 1 violation(s)" "o:record: commit=-" "o:backend_hidden=1" "o:!exec_rs_files=0" "o:!ok:" "!${ROOT_DIR}"
+done
+
+# 陰性の対照: 頭が `__backend_` でない語と、src/ の外（tests/・benches/・build.rs）
+fresh_copy hneg_upper
+UPPER_NEG="${COPY}"
+fresh_exec_copy hneg_exec
+EXEC_NEG="${COPY}"
+for d in "${UPPER_NEG}" "${EXEC_NEG}"; do
+  printf 'fn backend_id() {}\nfn my__backend_x() {}\nfn _backend_y() {}\n' >"${d}/src/names.rs"
+  mkdir "${d}/tests" "${d}/benches"
+  printf 'fn t(h: &H) { h.__backend_id(); }\n' >"${d}/tests/x.rs"
+  printf 'fn b(h: &H) { h.__backend_id(); }\n' >"${d}/benches/x.rs"
+  printf 'fn main() { __backend_build(); }\n' >"${d}/build.rs"
+done
+run_tool --crate-dir "${UPPER_NEG}" --exec-dir "${EXEC_NEG}"
+judge "hidden negative controls pass" 0 "o:ok: upper source scan passed" "o:backend_hidden=0" "o:scanned: file=src/names.rs crate=exec" "o:!tests/x.rs" "e:!violation"
+
+# 契約の trait のファイルだけを差し替えた呼び出しは、下-2 も読む
+run_tool --queue-trait-file "${TRAIT_REAL}"
+judge "trait file only still reads exec" 0 "o:ok: upper source scan passed" "o:!exec_rs_files=0"
+
+# 下-2 の読み切れない入力（終了コード 2）
+run_tool --exec-dir
+judge "exec option without value" 2 "o:!ok:" "o:!record:"
+
+run_tool --exec-dir "${work}/does-not-exist"
+judge "missing exec dir" 2 "e:error: crate directory not found" "o:!ok:" "o:!record:" "!${work}"
+
+mkdir "${work}/exec-nosrc" "${work}/exec-empty" "${work}/exec-empty/src"
+run_tool --exec-dir "${work}/exec-nosrc"
+judge "exec: no src dir" 2 "e:error: src directory not found" "o:!ok:" "o:!record:" "!${work}"
+run_tool --exec-dir "${work}/exec-empty"
+judge "exec: no rs files" 2 "e:error: no .rs file" "o:!ok:" "o:!record:" "!${work}"
+
+fresh_exec_copy exec-badutf
+printf '\377\n' >"${COPY}/src/bad.rs"
+run_tool --exec-dir "${COPY}"
+judge "exec: non-utf8 source" 2 "e:error: source is not valid UTF-8" "o:!ok:" "o:!record:"
+
+fresh_exec_copy exec-symlink
+ln -s lib.rs "${COPY}/src/link.rs"
+run_tool --exec-dir "${COPY}"
+judge "exec: symlink in src" 2 "e:error: symbolic link" "o:!ok:" "o:!record:"
 
 # ---- 誤用・前提の不足（終了コード 2）----
 run_tool --no-such-option
