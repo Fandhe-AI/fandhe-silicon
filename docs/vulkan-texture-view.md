@@ -38,14 +38,17 @@ Vulkan の背後実装の `create_view` が引数を照らす順と返す値、�
 
 ### 写さない組
 
-`plan_view` が `Unsupported` にする組。試験は `texture_view_plan_tests` のもの。
+5 で `Unsupported` になる組。
 
 | 組 | 試験 |
 | -- | ---- |
-| 標本化・storage・描画先のどの用途も持たないテクスチャ、image の用途に写せない用途を持つテクスチャ | `a_view_capable_texture_usage_is_required` |
-| `Cube`・`CubeArray`、4 サンプルの `D2Array`、1 と 4 以外のサンプル数 | `dimensions_and_sample_counts_without_a_mapping_are_unsupported` |
-| 元と違う形式、平面の面 | `a_format_other_than_the_source_is_unsupported` |
-| 深度とステンシルの両方を持つ形式の片方の面 | `single_aspect_views_pass_only_when_the_format_is_unchanged` |
+| コピーの用途だけのテクスチャ | `a_copy_only_texture_has_no_view` |
+| `Cube`・`CubeArray` | `a_cube_array_view_is_checked_for_the_capability_then_not_mapped` |
+| 深度とステンシルの両方を持つ形式の片方の面、4 サンプルの `D2Array` | `one_aspect_of_a_combined_format_and_a_multisample_array_are_not_mapped` |
+
+テクスチャの形式と違う形式の view は、4 で `InvalidArgument` になる（`a_format_other_than_the_texture_is_refused_by_the_core_check`）。
+
+写し `plan_view` を単体で確かめる試験は `texture_view_plan_tests` にある。
 
 ## 確かめ方
 

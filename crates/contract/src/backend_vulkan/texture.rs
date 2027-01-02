@@ -499,7 +499,8 @@ fn plan_view(
 }
 
 /// view の照らしで使う能力の答え。描画先と storage の用途の要素は、テクスチャの作成の用途に在る分を `S2` と答える
-/// （形式と用途の組は作成のときに照らし終えている）。ほかは中の device の答え。
+/// （作成の用途と形式の組は、作成のときに `check_texture_limits` を通っている）。
+/// ほかは中の device の答え。
 struct RecordedUsage<'a, C: ?Sized> {
     device: &'a C,
     usage: TextureUsage,
@@ -3459,6 +3460,45 @@ mod texture_view_request_tests {
         )
         .err()
         .unwrap();
+        assert_view_unsupported(err);
+    }
+
+    #[test]
+    fn a_format_other_than_the_texture_is_refused_by_the_core_check() {
+        let mut buffers = Buffers::default();
+        let handle = register(&mut buffers, &layered(1, 1), None);
+        let mut desc = TextureViewDescriptor::new();
+        desc.format = Some(TextureFormat::Rgba8UnormSrgb);
+        let err = check(&buffers, &BARE, &handle, &desc).err().unwrap();
+        assert!(matches!(err, ContractError::InvalidArgument(_)), "{err:?}");
+    }
+
+    #[test]
+    fn one_aspect_of_a_combined_format_and_a_multisample_array_are_not_mapped() {
+        let recorded = choices(&[vk::Format::D24_UNORM_S8_UINT]);
+        let mut buffers = Buffers::default();
+        let combined = d2(
+            TextureFormat::Depth24PlusStencil8,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        let handle = register(&mut buffers, &combined, Some(&recorded));
+        for aspect in [TextureAspect::DepthOnly, TextureAspect::StencilOnly] {
+            let mut desc = TextureViewDescriptor::new();
+            desc.aspect = aspect;
+            let err = check(&buffers, &BARE, &handle, &desc).err().unwrap();
+            assert_view_unsupported(err);
+        }
+
+        let multisample = texture(
+            TextureDimension::D2,
+            (8, 8, 1),
+            (1, 4),
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::RENDER_ATTACHMENT,
+        );
+        let handle = register(&mut buffers, &multisample, None);
+        let array = view_of(TextureViewDimension::D2Array);
+        let err = check(&buffers, &BARE, &handle, &array).err().unwrap();
         assert_view_unsupported(err);
     }
 
