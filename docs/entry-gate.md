@@ -380,3 +380,56 @@ cargo test -p fandhe-silicon-core --doc -- entry_group
 ```sh
 cargo test -p fandhe-silicon-core --features test-support,fault-injection --test entry_group_unsupported
 ```
+
+## 口の群の完了の条件の確かめ（TASK-2741 の 6/6）
+
+2/6 と 4/6 が足した型・関数・試験の所在と、流したコマンドの結果を置く。
+
+### 型・関数・試験の所在
+
+出力は `パス:行:宣言` の形。試験の補助の型・関数は載せていない。
+
+```text
+crates/core/src/entry_group.rs:14:pub enum EntryGroup {
+crates/core/src/entry_group.rs:40:pub const ENTRY_GROUPS: &[EntryGroup] = &[
+crates/core/src/entry_group.rs:57:    pub const fn provider(self) -> BackendKind {
+crates/core/src/entry_group.rs:98:pub fn query_entry_group(
+crates/core/src/entry_group.rs:140:    fn group_list_has_each_group_once() {
+crates/core/src/entry_group.rs:148:    fn provider_matches_the_table() {
+crates/core/src/entry_group.rs:155:    fn other_backends_get_no_api_without_calling_provided() {
+crates/core/src/entry_group.rs:175:    fn provider_backend_gets_the_provided_value_unchanged() {
+crates/core/tests/entry_group_unsupported.rs:221:fn port_table_covers_every_group() {
+crates/core/tests/entry_group_unsupported.rs:228:fn other_backends_reject_every_port() {
+crates/core/tests/entry_group_unsupported.rs:248:fn group_entry_port_returns_an_error_and_hides_the_inner_port() {
+crates/core/tests/entry_group_unsupported.rs:268:fn missing_row_changes_the_reason_but_not_the_port_error() {
+crates/core/tests/entry_group_unsupported.rs:293:fn provider_backend_runs_or_reports_its_own_reason() {
+crates/core/tests/entry_group_unsupported.rs:314:fn query_failure_is_s0_on_every_backend() {
+crates/core/tests/entry_group_unsupported.rs:346:fn lost_comes_before_the_entry_and_the_entry_before_arguments() {
+```
+
+### 試験の件数
+
+| コマンド | passed | failed | ignored |
+| -------- | ------ | ------ | ------- |
+| `cargo test -p fandhe-silicon-core --lib entry_group` | 4 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --doc -- entry_group` | 1 | 0 | 0 |
+| `cargo test -p fandhe-silicon-core --features test-support,fault-injection --test entry_group_unsupported` | 7 | 0 | 0 |
+
+2 つのソースのファイルに `#[ignore]` の属性の行は無い。
+
+### 検査の結果
+
+2/6 と 4/6 の変更を含む作業木で流し、どれも終了コード 0 だった。
+
+- `make check`
+- `make verify`
+- `make deny`
+- `make build-profiles`
+- `make darwin-clippy`
+- `make wasm-verify`
+- `make doctest-error-code-check`
+- `make public-name-check`
+
+### 依存と unsafe の差
+
+`Cargo.lock`・`deps-approved.toml`・ルートの `Cargo.toml` に差は無い。`crates/core/Cargo.toml` の差は `[[test]]` の 1 項目（`name` と `required-features`）だけ。`unsafe` を含む行は増えていない。
