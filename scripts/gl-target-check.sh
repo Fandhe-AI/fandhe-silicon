@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# GL の背後実装のモジュールの target ごとの型検査（TASK-2583 のポインタ）。
+# GL の背後実装のモジュールの target ごとの型検査（TASK-2583 のポインタ）。DX12 の compute のモジュールの条件も照らす
+# （TASK-234 のポインタ）。
 #
 # Linux と Windows の 2 つの target で、行ごとに一時の crate を `cargo check` し、
 # `use` できる経路・private の経路・解決できない経路が期待どおりかを照らす。型検査だけでリンクしない。
@@ -41,11 +42,14 @@ linux_egl|${LINUX}|backend-gl|backend_gl::egl|fail|E0603|egl
 linux_gl|${LINUX}|backend-gl|backend_gl::gl|fail|E0603|gl
 linux_wgl|${LINUX}|backend-gl|backend_gl::wgl|fail|E0432|${CRATE}::backend_gl::wgl
 linux_off|${LINUX}|contract-core|backend_gl|fail|E0432|${CRATE}::backend_gl
+linux_dx12_compute|${LINUX}|backend-dx12-compute|backend_dx12_compute|fail|E0432|${CRATE}::backend_dx12_compute
 windows_module|${WINDOWS}|backend-gl|backend_gl|pass|-|-
 windows_wgl|${WINDOWS}|backend-gl|backend_gl::wgl|fail|E0603|wgl
 windows_gl|${WINDOWS}|backend-gl|backend_gl::gl|fail|E0603|gl
 windows_egl|${WINDOWS}|backend-gl|backend_gl::egl|fail|E0432|${CRATE}::backend_gl::egl
 windows_off|${WINDOWS}|contract-core|backend_gl|fail|E0432|${CRATE}::backend_gl
+windows_dx12_compute|${WINDOWS}|backend-dx12-compute|backend_dx12_compute|pass|-|-
+windows_dx12_compute_off|${WINDOWS}|contract-core|backend_dx12_compute|fail|E0432|${CRATE}::backend_dx12_compute
 TABLE
 }
 

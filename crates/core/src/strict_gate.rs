@@ -17,6 +17,7 @@ use crate::feature_key::{
 };
 use crate::instance_flags::InstanceFlags;
 use crate::limit_value::LimitValueQuery;
+use crate::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER;
 use crate::texture::{
     TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
 };
@@ -66,11 +67,12 @@ pub fn is_strictly_allowed(feature: FeatureId) -> bool {
 }
 
 /// 許可の集合の外で、旗があっても答えを変えない鍵。
-const STRICT_PASSTHROUGH: [FeatureId; 4] = [
+const STRICT_PASSTHROUGH: [FeatureId; 5] = [
     FEATURE_SURFACE,
     TEXTURE_RENDER_ATTACHMENT,
     TEXTURE_TRANSIENT_ATTACHMENT,
     TEXTURE_MULTISAMPLE,
+    SAMPLER_SEPARATE_MIN_MAG_FILTER,
 ];
 
 /// 旗があり、`feature` が `feature:` か `cap:` で始まり、
@@ -95,7 +97,8 @@ const GATED: CapabilityQuery = CapabilityQuery {
 /// [`FEATURE_SURFACE`]、
 /// [`TEXTURE_RENDER_ATTACHMENT`]、
 /// [`TEXTURE_TRANSIENT_ATTACHMENT`]、
-/// [`TEXTURE_MULTISAMPLE`]。
+/// [`TEXTURE_MULTISAMPLE`]、
+/// [`SAMPLER_SEPARATE_MIN_MAG_FILTER`](crate::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER)。
 ///
 /// ```
 /// use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};

@@ -146,11 +146,12 @@
 | `backend_gl_module_is_visible` | `crates/contract/tests/backend_cfg_gate.rs` | モジュールのパスが解決できる | `cargo test -p fandhe-silicon-contract --features backend-gl --test backend_cfg_gate` | 手元と CI（`make verify`・`make build-profiles` でも流れる） |
 | `make wasm-backend-check` | `scripts/wasm-backend-check.sh` | wasm32 に `backend_gl` が無い（[wasm32-backend-check](wasm32-backend-check.md)） | `make wasm-backend-check` | 手元と CI |
 | `make gl-target-check` | `scripts/gl-target-check.sh` | `x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の 2 つの target で、在る子は private のエラー（`E0603`）、無い子は解決できないエラー（`E0432`）になることを行ごとに照らす | `make gl-target-check` | 手元と CI（`verify` ジョブ） |
-| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | `x86_64-pc-windows-msvc` で、契約の crate の `backend-gl` だけの組と共通の crate の `ext-interop` だけの組が、試験を含めて clippy の警告なしで通る | `make gl-windows-clippy` | 手元と CI（`verify` ジョブ） |
+| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | `x86_64-pc-windows-msvc` で、契約の crate の `backend-gl` だけの組、共通の crate の `ext-interop` だけの組、契約の crate の `backend-dx12-compute` を含む組が、試験を含めて clippy の警告なしで通る | `make gl-windows-clippy` | 手元と CI（`verify` ジョブ） |
 
 - `make gl-target-check` は型検査だけでリンクしない。2 つの target の依存を先に取得する。target が未導入のときと、依存を取得できないときは終了コード 2 で止まる
 - `make gl-target-check` の回帰テストは `make test-gl-target-check`（`scripts/test-gl-target-check.sh`）
 - `make gl-windows-clippy` の回帰テストは `make test-gl-windows-clippy`（`scripts/test-gl-windows-clippy.sh`）
+- `scripts/gl-target-check.sh` の表には DX12 の compute のモジュールの 3 行もあり（TASK-234 のポインタ）、今は 13 行。下の時点つきの記録の 10 行は、その時点の値
 
 ## `unsafe` の個数の試験
 

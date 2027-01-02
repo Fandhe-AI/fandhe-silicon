@@ -20,7 +20,9 @@ use fandhe_silicon_core::memory::{AllocationDescriptor, BufferUsage, MemoryPlace
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::validation_layer::ValidationLayer;
 
-use scoped_device::{CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, failable, others, timed};
+use scoped_device::{
+    CHECKED_CAPACITY, CHECKED_LIMIT, Counted, Ports, TRACE_STATUS, failable, others, timed,
+};
 
 /// 空白と改行を除いた文字列。
 fn squeeze(s: &str) -> String {
@@ -212,11 +214,13 @@ fn identity_and_capability_values_are_unchanged() {
     assert_eq!(device.diagnostics().adapter_name, "counted-adapter");
     assert_eq!(device.internal_counters(), scoped_device::counters());
     assert_eq!(device.allocator_report(), scoped_device::report());
+    assert_eq!(device.trace_status(), TRACE_STATUS);
     let reads = |name| gets.borrow().iter().filter(|n| **n == name).count();
     assert_eq!(
         (reads("internal_counters"), reads("allocator_report")),
         (1, 1)
     );
+    assert_eq!(reads("trace_status"), 1);
     assert_eq!(device.query(FeatureId("k")), CapabilityLevel::S1);
     assert_eq!(device.limits().max_buffer_bytes, 1 << 20);
     assert!(gets.borrow().contains(&"backend"));

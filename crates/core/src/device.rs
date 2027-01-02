@@ -130,6 +130,31 @@ pub struct DeviceDiagnostics {
     pub backend_name: &'static str,
 }
 
+/// 呼び出しの記録の状態。`Device::trace_status` が返す。
+///
+/// `Stopped` は、最初に失敗した書き込みの種類を持つ。
+///
+/// 外の crate の `match` は、残りを受ける腕が要る。
+///
+/// ```compile_fail,E0004
+/// use fandhe_silicon_core::device::TraceStatus;
+/// fn f(status: TraceStatus) {
+///     match status {
+///         TraceStatus::NotRecording | TraceStatus::Recording | TraceStatus::Stopped(_) => {}
+///     }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TraceStatus {
+    /// 記録していない。
+    NotRecording,
+    /// 記録している。
+    Recording,
+    /// 書き込みが失敗して、記録が止まった。
+    Stopped(std::io::ErrorKind),
+}
+
 /// device の登録の識別子。`u64` を 1 つ持つ。
 ///
 /// 欄は非公開で、`from_u64` と `as_u64` で出し入れする。
@@ -490,6 +515,14 @@ pub trait Device: Capabilities + Any {
         None
     }
 
+    /// 呼び出しの記録の状態。既定は `NotRecording`（TASK-1423 のポインタ）。
+    ///
+    /// 読むだけで、記録の行は書かない。`Stopped` になった後も、操作の結果は変わらない。
+    /// ほかの device を包む型は、中の device の値を返す（渡さなければ既定の `NotRecording` になる）。
+    fn trace_status(&self) -> TraceStatus {
+        TraceStatus::NotRecording
+    }
+
     /// device が持つ投入の完了の確かめ。
     ///
     /// 既定の本体は `Unknown`（確かめていないものを完了と言わない）。確かめる実装だけが上書きする。対応するタスクのポインタ: TASK-1879。
@@ -641,6 +674,26 @@ pub trait DeviceProvider {
     ///
     /// エラーに添える文字列の文言は契約にしない。試験は値の種類（`ContractError` の variant）で照らす。
     fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError>;
+
+    /// 要求と記述子から device を作る（TASK-1423 のポインタ）。
+    ///
+    /// 既定の本体は、次の順に照らす。
+    /// 1. 記述子の値の誤り（`DeviceDescriptor::check_values`）は `InvalidArgument`
+    /// 2. 既定の記述子なら `request(req)` の結果
+    /// 3. ほかは `request` を呼ばずに `Unsupported { op: "request(device descriptor)", .. }`（`backend` は要求の値）
+    fn request_with_descriptor(
+        req: DeviceRequest,
+        descriptor: &crate::device_descriptor::DeviceDescriptor,
+    ) -> Result<Box<dyn Device>, ContractError> {
+        descriptor.check_values()?;
+        if *descriptor == crate::device_descriptor::DeviceDescriptor::default() {
+            return Self::request(req);
+        }
+        Err(ContractError::Unsupported {
+            op: "request(device descriptor)",
+            backend: req.backend,
+        })
+    }
 }
 
 /// device の識別子の源。背後実装をまたいで、プロセス全体で通し番号にする。0 は払い出さない。

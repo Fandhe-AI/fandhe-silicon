@@ -112,6 +112,9 @@ case "${row}" in
   linux:backend-gl:backend_gl::wgl | windows:backend-gl:backend_gl::egl)
     unresolved "fandhe_silicon_contract::${path}" ;;
   linux:contract-core:backend_gl | windows:contract-core:backend_gl) unresolved "${base}" ;;
+  windows:backend-dx12-compute:backend_dx12_compute) exit 0 ;;
+  linux:backend-dx12-compute:backend_dx12_compute | windows:contract-core:backend_dx12_compute)
+    unresolved "fandhe_silicon_contract::${path}" ;;
   *) echo "error: fake cargo: unexpected input: ${row}" >&2 ;;
 esac
 finish_error
@@ -206,6 +209,9 @@ R_WINDOWS_WGL="record: probe=windows_wgl ${W} features=backend-gl path=backend_g
 R_WINDOWS_GL="record: probe=windows_gl ${W} features=backend-gl path=backend_gl::gl expect=fail code=E0603"
 R_WINDOWS_EGL="record: probe=windows_egl ${W} features=backend-gl path=backend_gl::egl expect=fail code=E0432"
 R_WINDOWS_OFF="record: probe=windows_off ${W} features=contract-core path=backend_gl expect=fail code=E0432"
+R_LINUX_DX12="record: probe=linux_dx12_compute ${L} features=backend-dx12-compute path=backend_dx12_compute expect=fail code=E0432"
+R_WINDOWS_DX12="record: probe=windows_dx12_compute ${W} features=backend-dx12-compute path=backend_dx12_compute expect=pass code=-"
+R_WINDOWS_DX12_OFF="record: probe=windows_dx12_compute_off ${W} features=contract-core path=backend_dx12_compute expect=fail code=E0432"
 NO_ROOT="!${ROOT_DIR}"
 
 # 1. 偽の cargo: 全行 ok と呼び出しの引数。
@@ -214,16 +220,17 @@ expect "good" 0 \
   "${R_LINUX_MODULE} result=ok" "${R_LINUX_EGL} result=ok" "${R_LINUX_GL} result=ok" \
   "${R_LINUX_WGL} result=ok" "${R_LINUX_OFF} result=ok" "${R_WINDOWS_MODULE} result=ok" \
   "${R_WINDOWS_WGL} result=ok" "${R_WINDOWS_GL} result=ok" "${R_WINDOWS_EGL} result=ok" \
-  "${R_WINDOWS_OFF} result=ok" "gl-target-check: all probes passed" "!result=ng" "${NO_ROOT}"
-expect_results "good" 10 0
-expect_count "args-calls" "${LOG_F}" 10 '^ARGS: '
-expect_count "args-check" "${LOG_F}" 10 '^ARGS: check '
-expect_count "args-offline" "${LOG_F}" 10 -e '^ARGS: .* --offline '
-expect_count "args-manifest" "${LOG_F}" 10 -e '^ARGS: .* --manifest-path '
-expect_count "args-linux" "${LOG_F}" 5 -e '^ARGS: .* --target x86_64-unknown-linux-gnu '
-expect_count "args-windows" "${LOG_F}" 5 -e '^ARGS: .* --target x86_64-pc-windows-msvc '
-expect_count "args-target-dir" "${LOG_F}" 10 -e '^ARGS: .* --target-dir .*/target/gl-target-check$'
-expect_count "manifest-no-default" "${LOG_F}" 10 -e '^MANIFEST: .*default-features = false'
+  "${R_WINDOWS_OFF} result=ok" "${R_LINUX_DX12} result=ok" "${R_WINDOWS_DX12} result=ok" \
+  "${R_WINDOWS_DX12_OFF} result=ok" "gl-target-check: all probes passed" "!result=ng" "${NO_ROOT}"
+expect_results "good" 13 0
+expect_count "args-calls" "${LOG_F}" 13 '^ARGS: '
+expect_count "args-check" "${LOG_F}" 13 '^ARGS: check '
+expect_count "args-offline" "${LOG_F}" 13 -e '^ARGS: .* --offline '
+expect_count "args-manifest" "${LOG_F}" 13 -e '^ARGS: .* --manifest-path '
+expect_count "args-linux" "${LOG_F}" 6 -e '^ARGS: .* --target x86_64-unknown-linux-gnu '
+expect_count "args-windows" "${LOG_F}" 7 -e '^ARGS: .* --target x86_64-pc-windows-msvc '
+expect_count "args-target-dir" "${LOG_F}" 13 -e '^ARGS: .* --target-dir .*/target/gl-target-check$'
+expect_count "manifest-no-default" "${LOG_F}" 13 -e '^MANIFEST: .*default-features = false'
 expect_count "args-fetch-calls" "${LOG_F}" 1 '^FETCH: '
 expect_count "args-fetch" "${LOG_F}" 1 \
   -e '^FETCH: fetch .*--locked .* --target x86_64-unknown-linux-gnu --target x86_64-pc-windows-msvc$'
@@ -239,7 +246,7 @@ one_ng() {
   shift 2
   run_fake "${mode}"
   expect "${mode}" 1 "${line} result=ng" "1 probe(s) failed" "!all probes passed" "${NO_ROOT}" "$@"
-  expect_results "${mode}" 9 1
+  expect_results "${mode}" 12 1
 }
 one_ng linux-wgl-passes "${R_LINUX_WGL}"
 one_ng wrong-code "${R_LINUX_EGL}"
@@ -276,7 +283,7 @@ expect "no-target" 2 "target is not installed" "!record:" "!all probes passed" "
 run_fake no-windows-target
 expect "no-windows-target" 2 "the x86_64-pc-windows-msvc target is not installed" \
   "!record: probe=windows_" "!all probes passed" "${NO_ROOT}"
-expect_results "no-windows-target" 5 0
+expect_results "no-windows-target" 6 0
 run_fake good --bogus
 expect "unknown-arg" 2 "usage:" "!record:" "${NO_ROOT}"
 expect_count "unknown-arg-no-cargo" "${LOG_F}" 0 '^ARGS: '
@@ -293,7 +300,7 @@ expect "env-unset" 0 "all probes passed" "${NO_ROOT}"
 for v in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS \
   CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR CARGO_BUILD_TARGET; do
-  expect_count "env-unset-${v}" "${LOG_F}" 10 -x -e "ENV ${v}=unset"
+  expect_count "env-unset-${v}" "${LOG_F}" 13 -x -e "ENV ${v}=unset"
 done
 expect_count "env-no-sentinel" "${LOG_F}" 0 -F -e zz-sentinel
 
@@ -335,7 +342,7 @@ GL_SRC="crates/contract/src/backend_gl.rs"
 
 run_tool "${REAL}"
 expect "real-all-ok" 0 "gl-target-check: all probes passed" "!result=ng"
-expect_results "real-all-ok" 10 0
+expect_results "real-all-ok" 13 0
 
 # 陽性対照: 写しの `cfg` を 1 行外すと、もう片方の target でその子が現れる行だけが ng になる。
 # positive_control <name> <外す行> <ng になる record 行>
@@ -348,7 +355,7 @@ positive_control() {
   grep -v -F -x -e "${gate}" -- "${ROOT_DIR}/${GL_SRC}" >"${S}/${GL_SRC}" || :
   run_tool "${REAL}"
   expect "${name}" 1 "${line} result=ng" "1 probe(s) failed" "!all probes passed"
-  expect_results "${name}" 9 1
+  expect_results "${name}" 12 1
 }
 positive_control real-egl-ungated '#[cfg(not(target_os = "windows"))]' "${R_WINDOWS_EGL}"
 positive_control real-wgl-ungated '#[cfg(any(target_os = "windows", test))]' "${R_LINUX_WGL}"
