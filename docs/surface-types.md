@@ -68,6 +68,31 @@ cargo test -p fandhe-silicon-core --features graphics --doc CurrentSurfaceTextur
 cargo test -p fandhe-silicon-core --features graphics --doc SurfaceStatus
 ```
 
+## 取得したテクスチャの型
+
+- 実装: `crates/core/src/graphics/surface_texture.rs`
+- 公開のパス: `fandhe_silicon_core::graphics::SurfaceTexture`・`fandhe_silicon_core::graphics::check_surface_texture_device`（feature `graphics` の裏）
+- `SurfaceTexture` は `RenderTargetHandle` とは別の所有の値。欄は非公開で、ネイティブの画像を持たない。`Clone` は無く、描画先の handle に変える口も無い。`Debug` は欄を出さない
+- 値を落とすと印が立つ。落とすときは印を書くだけで、待たず、下位の API を呼ばない
+
+| `check_surface_texture_device` の入力（上から順に照らす） | 返し |
+| ---- | ---- |
+| ロストしている | `DeviceLost { generation }` |
+| 値の device の識別子が違う | `DeviceMismatch` |
+| それ以外 | `Ok(())` |
+
+### 対応するテスト
+
+- doctest: `SurfaceTexture` の `///` に通常 1 本と `compile_fail`（`E0599`・`E0308`・`E0277`・`E0451`）、`check_surface_texture_device` に通常 1 本
+- `mod tests`: `surface_texture_returns_the_given_values`・`surface_texture_sets_the_flag_only_when_dropped`・`surface_texture_debug_hides_the_fields`・`surface_texture_is_send_and_sync`・`surface_texture_device_check_order_and_values`
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --features graphics --lib graphics::surface_texture
+cargo test -p fandhe-silicon-core --features graphics --doc surface_texture
+```
+
 ## 境界の入力と対応の試験（3/4）
 
 - 所在: `crates/core/tests/graphics_surface_types.rs`（`crates/core/Cargo.toml` の `[[test]]`、`required-features = ["graphics"]`）
