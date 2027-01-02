@@ -29,7 +29,7 @@ pub fn check_sampler_descriptor<C: Capabilities + ?Sized>(
 
 ## 照らす順
 
-上から照らし、最初に当たった 1 件を返す。1〜7 を全部照らしてから 8〜11 を照らし、1〜7 の間は `caps` を呼ばない。
+上から照らし、最初に当たった 1 件を返す。1〜7 を全部照らしてから 8〜12 を照らし、1〜7 の間は `caps` を呼ばない。
 
 | 順 | 場合 | 返し |
 | -- | ---- | ---- |
@@ -42,8 +42,17 @@ pub fn check_sampler_descriptor<C: Capabilities + ?Sized>(
 | 9 | 境界色が `Zero`（軸の有無を問わない。`Zero` のときは 8 を照らさず、この鍵だけを照らす） | `Zero` の鍵の不足 |
 | 10 | `anisotropy_clamp` が 2 以上 | 異方性の鍵の不足 |
 | 11 | 比較関数がある | 比較サンプラーの鍵の不足 |
+| 12 | `mag_filter` と `min_filter` が違う（`mipmap_filter` は見ない） | 違うフィルタの鍵の不足 |
 
-8〜11 は当たる行の鍵だけを `required_level` の段階で問い合わせ、満たさなければ `CapabilityInsufficient`（`actual` は問合せの値のまま）を返す。
+8〜12 は当たる行の鍵だけを `required_level` の段階で問い合わせ、満たさなければ `CapabilityInsufficient`（`actual` は問合せの値のまま）を返す。
+
+## 違うフィルタの鍵（TASK-373）
+
+鍵は `fandhe_silicon_core::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER`。
+
+- 足りないときは `CapabilityInsufficient` を返し、片方のフィルタに寄せない。
+- Vulkan・Metal の問合せの値は、`API_DEVICE_CREATE_SAMPLER` と同じ。
+- `STRICT_WEBGPU_COMPLIANCE` があっても、問合せの答えは変わらない。
 
 ## 境界色の解決
 
@@ -101,6 +110,12 @@ cargo test -p fandhe-silicon-core --test sampler_descriptor_check
 | `required_level_is_used_and_reported` | 鍵ごとに違う要る段階が `required` に載る。1 つ下の段階は不足、要る段階なら通る |
 | `s0_and_unsupported_are_not_enough` | `actual` も `required` も `S0`・`Unsupported` は不足で、値がそのまま載る |
 | `resolved_values_follow_descriptor` | 11 欄の読み出しは記述子の値。境界色なしで軸ありは `TransparentBlack` |
+| `separate_filters_need_feature` | フィルタが違う 2 組は違うフィルタの鍵の不足になり、満たせば通って 2 つのフィルタは記述子の値 |
+| `equal_filters_do_not_query_separate_filter_feature` | 同じフィルタの 2 組は、全部 `Unsupported` でも通り、`query` は 0 回 |
+| `mipmap_filter_alone_does_not_need_separate_filter_feature` | `mipmap_filter` だけが違う記述子は通り、`query` は 0 回 |
+| `separate_filter_feature_is_checked_last` | 境界（または `Zero`）・比較の次に照らし、前の鍵が不足なら問い合わせない |
+| `value_errors_come_before_separate_filter_feature` | 値の誤りを同時に持つ記述子は `InvalidArgument` で、`query` は 0 回 |
+| `separate_filter_key_string_is_fixed` | 鍵の文字列 |
 
 ```sh
 cargo test -p fandhe-silicon-core --test sampler_descriptor_check
