@@ -44,7 +44,7 @@ cargo test -p fandhe-silicon-core --test scoped_device_strict
 cargo test -p fandhe-silicon-core --test scoped_device_strict --all-features
 ```
 
-## 計算・テクスチャ・束縛・計測・パイプラインのキャッシュ・外部連携・ネイティブ・複素数の操作の転送
+## 計算・テクスチャ・束縛・計測・パイプラインのキャッシュ・外部連携・ネイティブ・複素数・行列の操作の転送
 
 - 所在: `crates/core/src/scoped_device/ops.rs`。`ComputeOps`・`TextureOps`・`QuerySetOps`・`PipelineCacheOps` と、feature `ext-interop` の `ExternalInterop`、feature `native-blocking-wait` の `NativeKernelOps` を、包む型が実装する（TASK-140）。`BindingOps` も同じく包む型が実装する（TASK-152）。`ComplexOps` も同じ（TASK-2803）。`MatrixOps` も同じ（TASK-2754）
 - 口: 上の 9 つの口（`compute`・`textures`・`bindings`・`query_sets`・`pipeline_caches`・`external_interop`・`native_kernels`・`complex`・`matrices`）は、中の口が `Some` のときだけ包みを返し、`None` のときは `None` を返す。`STRICT_WEBGPU_COMPLIANCE` を持たせた包みの `external_interop` は、中の口によらず `None` を返す

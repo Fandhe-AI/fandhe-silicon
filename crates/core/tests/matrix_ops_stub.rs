@@ -17,6 +17,7 @@ use fandhe_silicon_core::matrix::{
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MapMode};
 use fandhe_silicon_core::scoped_device::__backend_scoped;
 use fandhe_silicon_core::stub_device::StubDevice;
+#[cfg(feature = "api-validation")]
 use fandhe_silicon_core::validation_layer::ValidationLayer;
 
 fn stub(profile: Profile) -> Box<dyn Device> {
@@ -27,12 +28,13 @@ fn stub(profile: Profile) -> Box<dyn Device> {
     }))
 }
 
-/// そのままの device と、2 つの包み。
-fn devices() -> [(&'static str, Box<dyn Device>); 3] {
+/// そのままの device と、2 つの包み（検証の層は feature `api-validation` があるときだけ）。
+fn devices() -> Vec<(&'static str, Box<dyn Device>)> {
     let compute = || stub(Profile::ComputeOnly);
-    [
+    vec![
         ("stub", compute()),
         ("scoped", __backend_scoped(compute())),
+        #[cfg(feature = "api-validation")]
         ("validation", Box::new(ValidationLayer::new(compute()))),
     ]
 }
@@ -442,6 +444,7 @@ fn the_port_is_absent_without_compute() {
             .matrices()
             .is_none()
     );
+    #[cfg(feature = "api-validation")]
     assert!(
         ValidationLayer::new(stub(Profile::CpuOnly))
             .matrices()
