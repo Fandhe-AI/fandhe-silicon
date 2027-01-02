@@ -301,4 +301,116 @@ mod tests {
             ));
         }
     }
+
+    // 取り出しが `Ok` を返す作成元を使う、表示先を作る入口の試験。
+    #[cfg(feature = "contract-core")]
+    mod create_surface {
+        use std::sync::{Arc, Mutex};
+
+        use fandhe_silicon_core::backend_set::BackendSet;
+        use fandhe_silicon_core::capability::BackendKind;
+        use fandhe_silicon_core::instance::InstanceDescriptor;
+
+        use super::*;
+        use crate::instance::BundledInstance;
+        use crate::instance::part::{BackendPart, PartCtor, PartList, SurfacePart};
+        use crate::surface::__BackendSurface;
+
+        /// 部品が受けた Wayland のウィンドウとディスプレイの番地。生ポインタは部品に持たせられないので整数で持つ。
+        type Calls = Arc<Mutex<Vec<(usize, usize)>>>;
+
+        struct Lower;
+
+        impl __BackendSurface for Lower {}
+
+        /// 受けた生の値を記録して表示先を作る部品。
+        struct Part(Calls);
+
+        impl BackendPart for Part {
+            fn adapters(self: Arc<Self>) -> Result<PartList, String> {
+                Ok(PartList::default())
+            }
+
+            fn surfaces(&self) -> Option<&dyn SurfacePart> {
+                Some(self)
+            }
+        }
+
+        impl SurfacePart for Part {
+            fn create_surface(
+                &self,
+                window: RawWindow,
+                display: Option<RawDisplay>,
+            ) -> Result<Box<dyn __BackendSurface>, ContractError> {
+                let (RawWindow::Wayland { surface }, Some(RawDisplay::Wayland { display })) =
+                    (window, display)
+                else {
+                    panic!("unexpected raw values: {window:?} {display:?}");
+                };
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((surface.addr(), display.addr()));
+                Ok(Box::new(Lower))
+            }
+        }
+
+        fn instance(calls: &Calls) -> BundledInstance {
+            let mut descriptor = InstanceDescriptor::default();
+            descriptor.backends = BackendSet::VULKAN;
+            let calls = Arc::clone(calls);
+            let ctor: Box<PartCtor> =
+                Box::new(move |_| Ok(Arc::new(Part(Arc::clone(&calls))) as Arc<dyn BackendPart>));
+            BundledInstance::from_parts(
+                &descriptor,
+                BackendSet::VULKAN,
+                &[(BackendKind::Vulkan, &*ctor)],
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn each_handle_is_taken_once_and_the_raw_values_reach_the_part() {
+            let calls = Calls::default();
+            let target = Target::new(1, 2);
+            let source = SurfaceSource::from_display_and_window(&target, &target);
+            let surface = instance(&calls).create_surface(source).unwrap();
+            assert!(surface.backend_errors().is_empty());
+            assert_eq!(target.calls(), (1, 1));
+            assert_eq!(*calls.lock().unwrap(), [(1, 2)]);
+        }
+
+        /// 表示先の種類がウィンドウと合わないディスプレイ。
+        struct AppKitDisplay;
+
+        impl HasDisplayHandle for AppKitDisplay {
+            fn display_handle(&self) -> Result<DisplayHandle<'_>, ContractError> {
+                Ok(display_of(RawDisplay::AppKit))
+            }
+        }
+
+        #[test]
+        fn rejected_handles_do_not_reach_the_part() {
+            let calls = Calls::default();
+            let instance = instance(&calls);
+            let null_window = Target::new(0, 2);
+            let null_display = Target::new(1, 0);
+            let valid = Target::new(1, 2);
+            for source in [
+                SurfaceSource::from_display_and_window(&null_window, &null_window),
+                SurfaceSource::from_display_and_window(&null_display, &null_display),
+                SurfaceSource::from_display_and_window(&NoDisplay, &valid),
+                // ディスプレイの不足と、種類の食い違い。
+                SurfaceSource::from_window(&valid),
+                SurfaceSource::from_display_and_window(&AppKitDisplay, &valid),
+            ] {
+                let result = instance.create_surface(source);
+                assert!(
+                    matches!(result, Err(ContractError::InvalidArgument(_))),
+                    "{result:?}"
+                );
+            }
+            assert!(calls.lock().unwrap().is_empty());
+        }
+    }
 }

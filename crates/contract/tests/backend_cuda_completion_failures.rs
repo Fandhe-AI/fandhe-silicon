@@ -1,8 +1,9 @@
 //! CUDA の背後実装の実機の queue に完了不明の差し込みを被せ、`wait_blocking` の `Timeout` と、
 //! 100 ミリ秒以上たった後の `poll_ex` の `Unknown` を公開の `Device` から照らす試験（TASK-292 のポインタ）。
+//! 完了不明を観測した投入が自動で投入し直されないことの試験（TASK-356 のポインタ）も置く。
 //!
 //! どの試験も device に触るので `#[ignore]` を付ける。どの試験も本体を別のスレッドで流し、上限の時間を過ぎたら失敗とする。
-//! 差し込みのデコレータは完了不明の筋書きで内側の queue を呼ばずに値を返すので、内側の呼び出しの数と、
+//! 差し込みのデコレータは完了不明の筋書きで内側の queue を呼ばずに値を返すので、完了の確認と待ちの試験は、内側の呼び出しの数と、
 //! 差し込みの無い筋書きの値も照らして、差し込みが効いていることを確かめる。実機に投入した作業は、試験の終わりに本物の queue で完了まで待つ。
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -271,5 +272,39 @@ fn a_completion_unknown_poll_ex_stays_unknown_after_the_wait_limit_over_the_cuda
             unknown.poll_ex_with(|q| q.poll_ex(token)),
             CompletionStateEx::Unknown
         );
+    });
+}
+
+/// TASK-356 のポインタ。宣言なしの `submit` を完了不明の差し込みを通して 1 回流す。完了不明を 2 回観測しても、
+/// 内側の `submit` は 1 回のまま（`submit_call_count`）で、実機の queue への投入も増えない（次の投入の通し番号が 1 だけ進む）。
+/// 同じ形の Metal の試験は `backend_metal_fault.rs`、device に触らない試験は `crates/core/tests/fault_no_auto_retry.rs`。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_plain_submit_over_unknown_completion_is_not_retried_over_the_cuda_device() {
+    within(|| {
+        let device = new_device();
+        let device = device.as_ref();
+        let queue = device.queue();
+        let unknown = FaultInjecting::new(queue, FaultScript::CompletionUnknown);
+
+        let submitted = unknown.submit_with(|q| q.submit(q.create_encoder(), &[]));
+        let token = match submitted {
+            Ok(t) => t,
+            Err(e) => panic!("submit failed: {e:?}"),
+        };
+        assert_eq!(unknown.submit_call_count(), 1);
+        for _ in 0..2 {
+            assert_eq!(
+                unknown.poll_ex_with(|q| q.poll_ex(token)),
+                CompletionStateEx::Unknown
+            );
+        }
+        assert_eq!(unknown.submit_call_count(), 1);
+
+        // 差し込みを通さずに投入し、間に別の投入が入っていないことを通し番号で照らす。
+        let next = submit_empty(device);
+        assert_eq!(next.sequence, token.sequence + 1);
+        assert_eq!(queue.wait_blocking(next, None), Ok(()));
+        assert_eq!(queue.wait_blocking(token, None), Ok(()));
     });
 }

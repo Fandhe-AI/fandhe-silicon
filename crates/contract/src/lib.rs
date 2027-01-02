@@ -312,7 +312,12 @@ mod shared_device;
 #[cfg(feature = "cpu-ops")]
 pub mod cpu_ops;
 
-// パイプラインのキャッシュの中身を Metal とファイル越しに受け渡す一時の置き場（TASK-506 のポインタ）。
+// `metallib` のバイト列を Metal に渡す前の検査（TASK-1680 のポインタ）。
+#[cfg(feature = "backend-metal")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod metallib_check;
+
+// バイト列を Metal とファイル越しに受け渡す一時の置き場（TASK-506・TASK-1680 のポインタ）。
 #[cfg(all(feature = "backend-metal", any(target_os = "macos", all(test, unix))))]
 mod metal_cache_scratch;
 
@@ -522,6 +527,16 @@ mod metal_cache_check_device_tests;
     feature = "native-blocking-wait"
 ))]
 mod metal_broken_artifact_device_tests;
+
+// metallib のバイト列の入力の、壊れた中身・別の種類の中身の device の要る試験とその純粋な部品（TASK-1680 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "test-support",
+    feature = "artifact-inspection",
+    feature = "native-blocking-wait"
+))]
+mod metal_metallib_input_device_tests;
 
 // 定数と数学モード・関数の精度を付けた特殊化の MSL の作成と投入の device の要る試験とその純粋な部品（TASK-486 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]

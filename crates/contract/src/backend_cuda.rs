@@ -34283,6 +34283,25 @@ mod capability_list_tests {
         }
     }
 
+    /// 外部テクスチャの作成を断る間、その鍵の問合せは、どの捕捉の値・probe の結果でも使える段階を返さない（TASK-373）。
+    /// 作成の返しと問合せの答えの突き合わせは、device の要る `tests/backend_cuda_texture.rs` が持つ。
+    #[test]
+    fn the_external_texture_feature_is_not_usable_for_any_capture() {
+        for snapshot in snapshots() {
+            for (name, probe) in probes() {
+                let q = cuda_capability_with_probe(
+                    &snapshot,
+                    probe.as_ref(),
+                    fandhe_silicon_core::feature_key::FEATURE_EXTERNAL_TEXTURE,
+                );
+                assert!(
+                    matches!(q.level, CapabilityLevel::S0 | CapabilityLevel::Unsupported),
+                    "{snapshot:?} {name} {q:?}"
+                );
+            }
+        }
+    }
+
     const BINDING_CUSTOM_PORTS: [FeatureId; 3] = [
         fandhe_silicon_core::capability::API_BIND_GROUP_AS_CUSTOM,
         fandhe_silicon_core::capability::API_BIND_GROUP_LAYOUT_AS_CUSTOM,

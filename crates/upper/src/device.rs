@@ -8,6 +8,7 @@
 //! `UpperDevice::destroy` は借用ではなく値の `Box<dyn Device>` を受け取り、契約の `Device` の `destroy` を 1 回呼ぶ。
 //! `UpperDevice` の `create_buffer` は契約の `memory()` の `allocate` を 1 回呼び、結果を `Buffer` に包んで返す。
 //! `UpperDevice` の `push_error_scope`・`on_uncaptured_error` も契約の `errors()` の部品の操作を 1 回呼んで値のまま渡す。
+//! `UpperDevice` の `set_device_lost_callback` は契約の `lost_notify` の口へ関数を 1 回渡し、口の無い device では `Unsupported` を返す。
 //! `compute_ops`・`graphics_ops`（feature `graphics`）は契約の操作の口を返し、持たない device では `Unsupported` を返す。
 //! 能力・上限・情報の問合せ（`query` から `backend` まで）は契約の同名の操作を 1 回呼び、値のまま返す。
 
@@ -15,6 +16,7 @@ use fandhe_silicon_core::capability::{
     BackendKind, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
 };
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics};
+use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
 use fandhe_silicon_core::error_scope::{
     ErrorFilter, ErrorScope, ErrorScopes, UncapturedErrorCallback, UncapturedErrorNotify,
@@ -275,6 +277,39 @@ impl<'d> UpperDevice<'d> {
         self.device.errors().set_uncaptured_error_callback(handler)
     }
 
+    /// 契約の `lost_notify()` の口で `set_lost_callback(callback)` を 1 回呼び、関数をそのまま渡す。
+    ///
+    /// 上の層は関数を保持しない。wasm32 以外では関数に `Send` を求める。
+    /// 関数が呼ばれる条件と、登録し直したときの置き換えは、包んだ device の口に従う。
+    ///
+    /// # Errors
+    ///
+    /// device が口を持たないときは `ContractError::Unsupported`（`op` は `"set_device_lost_callback"`、
+    /// `backend` は device の `backend()`）。渡した関数は呼ばずに落とす。
+    ///
+    #[cfg_attr(not(target_arch = "wasm32"), doc = "```compile_fail,E0277")]
+    #[cfg_attr(target_arch = "wasm32", doc = "```")]
+    #[doc = "use std::rc::Rc;"]
+    #[doc = "use fandhe_silicon_upper::UpperDevice;"]
+    #[doc = ""]
+    #[doc = "fn probe(d: &UpperDevice<'_>) {"]
+    #[doc = "    let local = Rc::new(0u8);"]
+    #[doc = "    let _ = d.set_device_lost_callback(Box::new(move |_| {"]
+    #[doc = "        let _ = &local;"]
+    #[doc = "    }));"]
+    #[doc = "}"]
+    #[doc = "```"]
+    pub fn set_device_lost_callback(&self, callback: LostCallback) -> Result<(), ContractError> {
+        let Some(notify) = self.device.lost_notify() else {
+            return Err(ContractError::Unsupported {
+                op: "set_device_lost_callback",
+                backend: self.device.backend(),
+            });
+        };
+        notify.set_lost_callback(callback);
+        Ok(())
+    }
+
     /// 既定がどちらの代わりの実行も許さない窓口を作る。呼ぶたびに新しい値で、契約の操作は呼ばない。
     pub fn exec(&self) -> UpperExec<'d> {
         UpperExec::from_exec(Exec::deny_by_default(self.device))
@@ -386,6 +421,8 @@ impl<'d> Queue<'d> {
     /// 契約の `upload(buffer, offset, data)` を 1 回呼び、結果を値のまま返す。
     ///
     /// 上の層は `data` を保持しない。
+    ///
+    /// 終わっていない投入が使うバッファへの書き込みは、失敗を返すことがある。その投入の完了を待ってから呼び直す。
     ///
     /// # Errors
     ///

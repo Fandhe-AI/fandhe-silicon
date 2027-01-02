@@ -317,7 +317,8 @@ fn default_query_follows_the_table() {
             K::Wgsl,
             K::MslSpecialized,
             K::MslWithOptions,
-            K::MslSpecializedWithOptions
+            K::MslSpecializedWithOptions,
+            K::Metallib
         ]
     );
     assert_eq!(

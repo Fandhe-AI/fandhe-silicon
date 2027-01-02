@@ -4,7 +4,7 @@
 //! 型の持ち主は TASK-136（ポインタ）。
 //!
 //! 加えて、背後実装が実装する device の口 `Device` と、それを得る入口 `DeviceProvider`、診断の値 `DeviceDiagnostics` を置く
-//! （TASK-158 のポインタ）。`Device` は投入の窓口 `queue` と compute の口 `compute`（既定は `None`）を持ち、feature `graphics` のビルドでは描画の口 `graphics`（既定は `None`）も持つ。ロストの通知の method は持たない（TASK-588・TASK-592・TASK-769・TASK-2956 のポインタ）。テクスチャを作る操作の口 `textures`（既定は `None`）も持つ（TASK-150 のポインタ）。
+//! （TASK-158 のポインタ）。`Device` は投入の窓口 `queue` と compute の口 `compute`（既定は `None`）を持ち、feature `graphics` のビルドでは描画の口 `graphics`（既定は `None`）も持つ。ロストの通知先の登録の口 `lost_notify`（既定は `None`）も持つ（TASK-2397 のポインタ）。テクスチャを作る操作の口 `textures`（既定は `None`）も持つ（TASK-150 のポインタ）。
 //!
 //! `Device::errors` は、エラーの範囲を開く・口を登録する・取り出すための部品 `ErrorRouter` を返す（TASK-140 のポインタ）。
 //!
@@ -202,8 +202,8 @@ pub(crate) mod language_features {
 /// 背後実装が実装する device の口。
 ///
 /// 上と下-2 は `DeviceProvider::request` で `Box<dyn Device>` を得て、能力の問合せ（`Capabilities`）と
-/// メモリ操作（`memory`）・投入の窓口（`queue`）・compute の口（`compute`。既定は `None`）・描画の口（`graphics`。feature `graphics` の裏・既定は `None`）を呼ぶ。この段の `Device` は、
-/// ロストの通知の method を持たない（TASK-769・TASK-2956 のポインタ）。ここに無い method を前提にしない。
+/// メモリ操作（`memory`）・投入の窓口（`queue`）・compute の口（`compute`。既定は `None`）・描画の口（`graphics`。feature `graphics` の裏・既定は `None`）を呼ぶ。ロストの通知先は
+/// `lost_notify`（既定は `None`）の口へ登録する（TASK-2397 のポインタ）。ここに無い method を前提にしない。
 ///
 /// 利用者も実装できる trait で、`core::any::Any` を supertrait に持つので、実装する型は `'static` である（TASK-2929 のポインタ）。
 /// `&dyn Device` から実装した具体型へは `as_custom` で戻せる。
@@ -453,6 +453,15 @@ pub trait Device: Capabilities + Any {
     /// feature `fault-injection` のビルドにだけある。対応する項目のポインタ: DEV-80、TASK-271。
     #[cfg(feature = "fault-injection")]
     fn fault_hooks(&self) -> Option<&dyn crate::fault::FaultHooks> {
+        None
+    }
+
+    /// ロストの通知先を登録する口。既定は `None`（持たない）。
+    ///
+    /// 持つ実装だけが上書きし、ほかの device を包む型は中の device の口をそのまま返す。
+    /// `None` の device には通知先を登録できない。登録と呼び出しの決まりは
+    /// [`DeviceLostNotify`](crate::device_lost::DeviceLostNotify) を参照。対応するタスクのポインタ: TASK-2397。
+    fn lost_notify(&self) -> Option<&dyn crate::device_lost::DeviceLostNotify> {
         None
     }
 

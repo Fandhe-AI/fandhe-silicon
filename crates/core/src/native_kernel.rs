@@ -206,7 +206,10 @@ pub trait NativeKernelOps {
     /// - 戻り値: 完了後に `Ok(())`。印には経路の [`NativeKernelRoute::marker`] の値が 1 回書かれる。
     /// - エラー: 照らす順は、ロストで `DeviceLost`、値で `InvalidArgument`（[`NativeKernelRequest::check_operands`] と同じ規則）、
     ///   別の device のバッファで `DeviceMismatch`、走らせられない経路で `Unsupported { op: request.op.name(), .. }`。
-    ///   エラーのとき投入せず、出力と印に触れない。
+    ///   照らしの後のパイプラインの作成・記録・投入・完了の待ちの失敗は、下の操作のエラーをそのまま返す
+    ///   （投入の門で断るときは `Unsupported { op: "submit", .. }`）。
+    ///   照らしで断るときと、投入が始まる前の失敗では投入せず、出力と印に触れない。
+    ///   投入が始まった後の失敗では、出力と印の中身を約束しない。
     fn run(
         &self,
         request: &NativeKernelRequest,

@@ -120,6 +120,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "measure-draw-gate"
+version = "0.0.0"
+dependencies = [
+ "fandhe-silicon-core",
+]
+
+[[package]]
 name = "measure-exec-metal-buffers"
 version = "0.0.0"
 dependencies = [

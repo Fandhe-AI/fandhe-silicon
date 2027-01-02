@@ -17,8 +17,9 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue};
 use fandhe_silicon_core::memory::{
     __BackendStagingRegion, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryOps, StagingWrite, UsageRole, validate_usage_for_role,
+    MemoryOps, StagingWrite, UsageRole, validate_allocation_size, validate_usage_for_role,
 };
+use fandhe_silicon_core::native_kernel::{NativeKernelOps, NativeKernelRequest};
 use fandhe_silicon_core::stub_device::StubDevice;
 use std::cell::{Cell, RefCell};
 
@@ -41,6 +42,26 @@ pub enum MemCall {
     Other(&'static str),
 }
 
+/// 偽のカーネルの口が書く値。
+#[derive(Clone, Debug, Default)]
+pub struct KernelScript {
+    /// 出力の buffer の先頭へ書くバイト列。空なら書かない。
+    pub output: Vec<u8>,
+    /// 印の buffer へ書く値。`None` なら書かない。
+    pub marker: Option<u32>,
+}
+
+/// 偽のカーネルの口が受けた 1 回の呼び出し。中身は書く前の値。
+#[derive(Clone, Debug)]
+pub struct KernelRun {
+    pub request: NativeKernelRequest,
+    pub inputs: Vec<Vec<u8>>,
+    pub output: Vec<u8>,
+    pub marker: Vec<u8>,
+    /// 入力・出力・印の順の用途。
+    pub usages: Vec<BufferUsage>,
+}
+
 /// 呼び出しを記録し、失敗を差し込む試験用の device。
 pub struct MemoryProbe {
     inner: StubDevice,
@@ -51,6 +72,15 @@ pub struct MemoryProbe {
     fail_at: RefCell<Option<(usize, ContractError)>>,
     /// `download_blocking` の返すバイト列の長さを差し替える。
     readback_len: Cell<Option<usize>>,
+    /// `Some` のとき、`native_kernels()` を持ち、この値を書く。
+    kernels: RefCell<Option<KernelScript>>,
+    runs: RefCell<Vec<KernelRun>>,
+    /// `Some` のとき、どの鍵の問合せにもこの値を返す。
+    answer: Cell<Option<CapabilityQuery>>,
+    /// 確保して、まだ解放していない buffer の数。
+    live: Cell<usize>,
+    /// `Some` のとき、`StubDevice` の上限の表の代わりにこれを返し、確保の大きさを照らす。
+    limits: Option<LimitsTable>,
 }
 
 impl MemoryProbe {
@@ -67,7 +97,40 @@ impl MemoryProbe {
             queue_calls: Cell::new(0),
             fail_at: RefCell::new(None),
             readback_len: Cell::new(None),
+            kernels: RefCell::new(None),
+            runs: RefCell::new(Vec::new()),
+            answer: Cell::new(None),
+            live: Cell::new(0),
+            limits: None,
         }
+    }
+
+    /// 1 回の確保の上限を `max_buffer_bytes` にする。ほかの上限は変えない。
+    pub fn set_max_buffer_bytes(&mut self, max_buffer_bytes: u64) {
+        self.limits = Some(LimitsTable {
+            max_buffer_bytes,
+            ..*self.inner.limits()
+        });
+    }
+
+    /// `native_kernels()` を持つようにする。呼び直すと書く値が変わる。
+    pub fn set_kernels(&self, script: KernelScript) {
+        *self.kernels.borrow_mut() = Some(script);
+    }
+
+    /// 偽のカーネルの口が受けた呼び出しを、取り出して空にする。
+    pub fn take_runs(&self) -> Vec<KernelRun> {
+        self.runs.borrow_mut().drain(..).collect()
+    }
+
+    /// どの鍵の能力の問合せにも `query` を返すようにする。
+    pub fn set_query(&self, query: CapabilityQuery) {
+        self.answer.set(Some(query));
+    }
+
+    /// 確保して、まだ解放していない buffer の数。
+    pub fn live(&self) -> usize {
+        self.live.get()
     }
 
     /// `bytes` を入れた buffer を作る。用途の照らしを通さずに中身を入れる（記録しない）。
@@ -137,7 +200,10 @@ fn map_unsupported(op: &'static str) -> ContractError {
 impl MemoryOps for MemoryProbe {
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
         self.enter(MemCall::Other("allocate"))?;
-        self.inner.memory().allocate(byte_len, usage)
+        validate_allocation_size(byte_len, self.limits().max_buffer_bytes)?;
+        let buffer = self.inner.memory().allocate(byte_len, usage)?;
+        self.live.set(self.live.get() + 1);
+        Ok(buffer)
     }
 
     fn allocate_transient(
@@ -216,6 +282,7 @@ impl MemoryOps for MemoryProbe {
 
     fn free(&self, buffer: BufferHandle) {
         let _ = self.enter(MemCall::Other("free"));
+        self.live.set(self.live.get().saturating_sub(1));
         self.inner.memory().free(buffer);
     }
 
@@ -413,15 +480,15 @@ impl MemoryOps for MemoryProbe {
 
 impl Capabilities for MemoryProbe {
     fn limits(&self) -> &LimitsTable {
-        self.inner.limits()
+        self.limits.as_ref().unwrap_or_else(|| self.inner.limits())
     }
 
     fn query(&self, f: FeatureId) -> CapabilityLevel {
-        self.inner.query(f)
+        self.query_ex(f).level
     }
 
     fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
-        self.inner.query_ex(f)
+        self.answer.get().unwrap_or_else(|| self.inner.query_ex(f))
     }
 }
 
@@ -461,5 +528,56 @@ impl Device for MemoryProbe {
 
     fn diagnostics(&self) -> DeviceDiagnostics {
         self.inner.diagnostics()
+    }
+
+    fn native_kernels(&self) -> Option<&dyn NativeKernelOps> {
+        if self.kernels.borrow().is_some() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+}
+
+/// 値の照らしは core の規則を通し、決めた出力と印を書く偽のカーネルの口。
+impl NativeKernelOps for MemoryProbe {
+    fn run(
+        &self,
+        request: &NativeKernelRequest,
+        inputs: &[&BufferHandle],
+        output: &BufferHandle,
+        marker: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("run"))?;
+        request.check_operands(inputs, output, marker, self.limits().max_buffer_bytes)?;
+        let foreign = inputs
+            .iter()
+            .copied()
+            .chain([output])
+            .any(|b| b.__backend_device_id() != marker.__backend_device_id());
+        if foreign {
+            return Err(ContractError::DeviceMismatch);
+        }
+        self.runs.borrow_mut().push(KernelRun {
+            request: *request,
+            inputs: inputs.iter().map(|b| self.contents(b)).collect(),
+            output: self.contents(output),
+            marker: self.contents(marker),
+            usages: inputs
+                .iter()
+                .copied()
+                .chain([output, marker])
+                .map(BufferHandle::usage)
+                .collect(),
+        });
+        let script = self.kernels.borrow().clone().unwrap_or_default();
+        let mem = self.inner.memory();
+        if !script.output.is_empty() {
+            mem.upload(output, 0, &script.output)?;
+        }
+        if let Some(value) = script.marker {
+            mem.upload(marker, 0, &value.to_le_bytes())?;
+        }
+        Ok(())
     }
 }

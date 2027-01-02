@@ -30,6 +30,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `specialization_hash` | `entry=<入口名>` の `sha256_u64` |
 | `driver_version` | `driverVersion` を `0x` と 8 桁の 16 進にした文字列の `sha256_u64` の `Some` |
 
+- 物理 device の識別子は欄に入らない。同じ版の driver を使う別の物理 device とは区別しない。
 - パイプラインを作らず、生成の門もロストも照らさず、下位の API を呼ばない。
 - driver の版は device の作成で保持した値を使う。名前の文字列と環境変数は読まない。
 - 語の列は渡されたまま使い、SPIR-V として正しいかは見ない。キーが返ることは、その入力が `create_pipeline` で受け付けられることを意味しない。生成の門が閉じたビルド（[vulkan-create-pipeline](vulkan-create-pipeline.md)）でもキーは返る。

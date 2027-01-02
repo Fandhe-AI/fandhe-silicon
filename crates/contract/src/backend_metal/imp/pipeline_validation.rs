@@ -114,7 +114,10 @@ impl MetalDevice {
             )
             .map_err(|e| ContractError::ArtifactRejected {
                 kind: "compute-pipeline",
-                reason: format!("pipeline state creation failed: {}", describe(&e)),
+                reason: format!(
+                    "pipeline state creation failed: {}",
+                    describe_artifact_error(&e)
+                ),
             })?;
         check_created_state(op, &state)?;
         Ok(state)

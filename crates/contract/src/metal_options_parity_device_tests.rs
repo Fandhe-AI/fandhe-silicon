@@ -1061,6 +1061,9 @@ mod device {
         /// 事前にコンパイルした成果物から作ったパイプラインと、宣言を照らす投入。
         #[cfg(feature = "artifact-inspection")]
         Precompiled(precompiled::Libs),
+        /// 事前にコンパイルした成果物のバイト列を `create_pipeline_checked` の `Metallib` に渡して作ったパイプラインと、宣言を照らす投入。
+        #[cfg(feature = "artifact-inspection")]
+        Bytes(precompiled::LibBytes),
     }
 
     /// Metal の device を 1 つ作る（ComputeOnly・ProductIndependent）。
@@ -1137,6 +1140,15 @@ mod device {
                     &plan.specs(),
                 )
             }
+            #[cfg(feature = "artifact-inspection")]
+            Route::Bytes(libs) => compute.create_pipeline_checked(
+                PipelineInput::Metallib {
+                    bytes: libs.of(plan.kernel),
+                    entry_point: plan.kernel.entry(),
+                },
+                &layout,
+                &plan.specs(),
+            ),
         };
         created.map_err(|e| err("pipeline", error_kind(&e)))
     }
@@ -1170,7 +1182,7 @@ mod device {
                 &tg,
             ),
             #[cfg(feature = "artifact-inspection")]
-            Route::Checked | Route::Precompiled(_) => queue.dispatch_checked(
+            Route::Checked | Route::Precompiled(_) | Route::Bytes(_) => queue.dispatch_checked(
                 &mut encoder,
                 pipeline,
                 &bindings,
@@ -1453,6 +1465,33 @@ mod device {
             }
         }
 
+        /// 3 つのカーネルの事前にコンパイルした成果物のバイト列。
+        pub(super) struct LibBytes {
+            gemm: Vec<u8>,
+            relu: Vec<u8>,
+            topk: Vec<u8>,
+        }
+
+        impl LibBytes {
+            fn read(libs: &Libs) -> Self {
+                let read = |kernel| std::fs::read(libs.path(kernel)).expect("read library");
+                Self {
+                    gemm: read(Kernel::Gemm),
+                    relu: read(Kernel::Relu),
+                    topk: read(Kernel::Topk),
+                }
+            }
+
+            /// `kernel` の成果物のバイト列。
+            pub(super) fn of(&self, kernel: Kernel) -> &[u8] {
+                match kernel {
+                    Kernel::Gemm => &self.gemm,
+                    Kernel::Relu => &self.relu,
+                    Kernel::Topk => &self.topk,
+                }
+            }
+        }
+
         /// `source` を `.metal` に書いて成果物にし、`.metal` と `.air` を消して成果物のパスを返す。
         fn build_library(dir: &ScratchDir, name: &str, source: &str) -> PathBuf {
             let metal = dir.path().join(format!("{name}.metal"));
@@ -1603,6 +1642,32 @@ mod device {
                     let route = Route::Precompiled(build_libs(&dir));
                     run_17_strict(&*device, &route)
                 })
+            });
+        }
+
+        /// 成果物のバイト列だけを `create_pipeline_checked` に渡して 17 ケースを流し、全ケースで CPU の参照と一致して
+        /// 誤差が 0 になる。元のファイルは、読んだ後、作る前に消す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn metallib_bytes_run_the_17_cases_with_zero_error() {
+            // 項目 ID のポインタ: ART-58
+            within(|| {
+                judge(
+                    &subject("options_metallib_bytes_17_cases", "ART-58"),
+                    || {
+                        let device = match open_device() {
+                            Ok(d) => d,
+                            Err(e) => {
+                                println!("{e}");
+                                return Verdict::Mismatch;
+                            }
+                        };
+                        let dir = ScratchDir::new("metallib-bytes");
+                        let bytes = LibBytes::read(&build_libs(&dir));
+                        drop(dir);
+                        run_17_strict(&*device, &Route::Bytes(bytes))
+                    },
+                )
             });
         }
     }

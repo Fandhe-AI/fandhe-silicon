@@ -56,5 +56,15 @@ required-features = ["native-blocking-wait"]
 name = "native_probe_routes"
 required-features = ["native-blocking-wait"]
 
+# 経路が Native・GpuEmulated の host の形の列を、偽のカーネルの口を持つ試験用の device で確かめる試験。
+[[test]]
+name = "device_gpu_host"
+required-features = ["native-blocking-wait"]
+
+# 同じ経路の device の形の列の試験。
+[[test]]
+name = "device_gpu_device"
+required-features = ["native-blocking-wait"]
+
 [lints]
 workspace = true

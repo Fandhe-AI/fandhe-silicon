@@ -9,6 +9,7 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::native_kernel::{NativeKernelOp, NativeKernelRequest, NativeKernelRoute};
 use fandhe_silicon_core::stub_device::StubDevice;
 use fandhe_silicon_exec::{
     AtomicAddOperands, Exec, F16FmaOperands, OpId, OptIn, Outcome, Route, SubgroupSumF32Operands,
@@ -149,7 +150,8 @@ fn override_call_returns_contract_error_type() {
     let exec = Exec::deny_by_default(d);
     let mut bufs = alloc_all(d);
 
-    // `Route::GpuEmulated` に届く印では、4 つの入口とも入口の名前の `Unsupported` を契約の型で返す。
+    // `Route::GpuEmulated` に届く印では、4 つの入口とも本体が device の口に届く。`StubDevice` の口は要求を
+    // 記録するだけで印を書かないので、入口の名前の `BackendFailure` を契約の型で返す。
     let results = call_all(&exec, over(true, false), &mut bufs);
     let names = [
         "f16_fma",
@@ -160,10 +162,63 @@ fn override_call_returns_contract_error_type() {
     for (r, name) in results.into_iter().zip(names) {
         let r: Result<Outcome, ContractError> = r;
         assert!(
-            matches!(r, Err(ContractError::Unsupported { op, .. }) if op == name),
-            "{name}"
+            matches!(r, Err(ContractError::BackendFailure { op, .. }) if op == name),
+            "{name}: {r:?}"
         );
     }
+    // f32 の 2 操作は、非正規化数の判定の要求（n = 768）の後に本体の要求が届く。
+    let request = |op, n, m| NativeKernelRequest {
+        op,
+        route: NativeKernelRoute::GpuEmulated,
+        n,
+        m,
+    };
+    assert_eq!(
+        dev.native_kernel_requests(),
+        vec![
+            request(NativeKernelOp::F16Fma, 8, None),
+            request(NativeKernelOp::SubgroupSumU32, 4, None),
+            request(NativeKernelOp::SubgroupSumF32, 768, None),
+            request(NativeKernelOp::SubgroupSumF32, 4, None),
+            request(NativeKernelOp::AtomicAdd, 768, Some(3)),
+            request(NativeKernelOp::AtomicAdd, 4, Some(1)),
+        ]
+    );
+    for (i, b) in bufs.iter().enumerate() {
+        assert_eq!(b.handle().size(), LEN);
+        assert_eq!(b.handle().usage(), BufferUsage::STORAGE);
+        assert_eq!(read(d, b), vec![i as u8 + 1; LEN as usize], "buffer {i}");
+    }
+    free_all(d, bufs);
+}
+
+#[test]
+fn override_call_without_native_kernels_stays_unsupported() {
+    // `CpuOnly` の `StubDevice` は `native_kernels()` を持たない。
+    let dev = StubDevice::new(DeviceRequest {
+        backend: BackendKind::Metal,
+        profile: Profile::CpuOnly,
+        ownership: DeviceOwnership::Shared,
+    });
+    let d: &dyn Device = &dev;
+    assert!(d.native_kernels().is_none());
+    let exec = Exec::deny_by_default(d);
+    let mut bufs = alloc_all(d);
+
+    let results = call_all(&exec, over(true, false), &mut bufs);
+    let names = [
+        "f16_fma",
+        "subgroup_sum_u32",
+        "subgroup_sum_f32",
+        "atomic_add",
+    ];
+    for (r, name) in results.into_iter().zip(names) {
+        assert!(
+            matches!(r, Err(ContractError::Unsupported { op, .. }) if op == name),
+            "{name}: {r:?}"
+        );
+    }
+    assert!(dev.native_kernel_requests().is_empty());
     for (i, b) in bufs.iter().enumerate() {
         assert_eq!(b.handle().size(), LEN);
         assert_eq!(b.handle().usage(), BufferUsage::STORAGE);

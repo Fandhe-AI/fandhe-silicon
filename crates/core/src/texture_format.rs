@@ -8,6 +8,7 @@
 //! 面・深度ステンシル・平面・圧縮ブロック・sRGB の対・要る機能の ID を、形式の値だけから決める。
 
 use crate::capability::FeatureId;
+use crate::storage_format::StorageFormat;
 use crate::texture::TextureAspect;
 
 /// ASTC のブロックの大きさ。14 値。
@@ -1029,6 +1030,103 @@ impl TextureFormat {
             | F::EacRg11Unorm
             | F::EacRg11Snorm
             | F::Astc { .. } => all.then_some(16),
+        }
+    }
+
+    /// storage texture の格納形式としての値を返す。格納形式の値が無い形式は `None`。
+    ///
+    /// `Some` でも、その device で格納に使えるとは限らない。使えるかは形式の問合せで見る。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::storage_format::StorageFormat;
+    /// use fandhe_silicon_core::texture_format::TextureFormat;
+    ///
+    /// assert_eq!(
+    ///     TextureFormat::Rgba8Unorm.to_storage_format(),
+    ///     Some(StorageFormat::Rgba8Unorm)
+    /// );
+    /// assert_eq!(TextureFormat::Depth32Float.to_storage_format(), None);
+    /// ```
+    #[must_use]
+    pub const fn to_storage_format(self) -> Option<StorageFormat> {
+        match self {
+            TextureFormat::R8Unorm => Some(StorageFormat::R8Unorm),
+            TextureFormat::R8Snorm => Some(StorageFormat::R8Snorm),
+            TextureFormat::R8Uint => Some(StorageFormat::R8Uint),
+            TextureFormat::R8Sint => Some(StorageFormat::R8Sint),
+            TextureFormat::R16Uint => Some(StorageFormat::R16Uint),
+            TextureFormat::R16Sint => Some(StorageFormat::R16Sint),
+            TextureFormat::R16Unorm => Some(StorageFormat::R16Unorm),
+            TextureFormat::R16Snorm => Some(StorageFormat::R16Snorm),
+            TextureFormat::R16Float => Some(StorageFormat::R16Float),
+            TextureFormat::Rg8Unorm => Some(StorageFormat::Rg8Unorm),
+            TextureFormat::Rg8Snorm => Some(StorageFormat::Rg8Snorm),
+            TextureFormat::Rg8Uint => Some(StorageFormat::Rg8Uint),
+            TextureFormat::Rg8Sint => Some(StorageFormat::Rg8Sint),
+            TextureFormat::R32Uint => Some(StorageFormat::R32Uint),
+            TextureFormat::R32Sint => Some(StorageFormat::R32Sint),
+            TextureFormat::R32Float => Some(StorageFormat::R32Float),
+            TextureFormat::Rg16Uint => Some(StorageFormat::Rg16Uint),
+            TextureFormat::Rg16Sint => Some(StorageFormat::Rg16Sint),
+            TextureFormat::Rg16Unorm => Some(StorageFormat::Rg16Unorm),
+            TextureFormat::Rg16Snorm => Some(StorageFormat::Rg16Snorm),
+            TextureFormat::Rg16Float => Some(StorageFormat::Rg16Float),
+            TextureFormat::Rgba8Unorm => Some(StorageFormat::Rgba8Unorm),
+            TextureFormat::Rgba8Snorm => Some(StorageFormat::Rgba8Snorm),
+            TextureFormat::Rgba8Uint => Some(StorageFormat::Rgba8Uint),
+            TextureFormat::Rgba8Sint => Some(StorageFormat::Rgba8Sint),
+            TextureFormat::Bgra8Unorm => Some(StorageFormat::Bgra8Unorm),
+            TextureFormat::Rgb10a2Uint => Some(StorageFormat::Rgb10a2Uint),
+            TextureFormat::Rgb10a2Unorm => Some(StorageFormat::Rgb10a2Unorm),
+            TextureFormat::Rg11b10Ufloat => Some(StorageFormat::Rg11b10Ufloat),
+            TextureFormat::R64Uint => Some(StorageFormat::R64Uint),
+            TextureFormat::Rg32Uint => Some(StorageFormat::Rg32Uint),
+            TextureFormat::Rg32Sint => Some(StorageFormat::Rg32Sint),
+            TextureFormat::Rg32Float => Some(StorageFormat::Rg32Float),
+            TextureFormat::Rgba16Uint => Some(StorageFormat::Rgba16Uint),
+            TextureFormat::Rgba16Sint => Some(StorageFormat::Rgba16Sint),
+            TextureFormat::Rgba16Unorm => Some(StorageFormat::Rgba16Unorm),
+            TextureFormat::Rgba16Snorm => Some(StorageFormat::Rgba16Snorm),
+            TextureFormat::Rgba16Float => Some(StorageFormat::Rgba16Float),
+            TextureFormat::Rgba32Uint => Some(StorageFormat::Rgba32Uint),
+            TextureFormat::Rgba32Sint => Some(StorageFormat::Rgba32Sint),
+            TextureFormat::Rgba32Float => Some(StorageFormat::Rgba32Float),
+            TextureFormat::Rgba8UnormSrgb
+            | TextureFormat::Bgra8UnormSrgb
+            | TextureFormat::Rgb9e5Ufloat
+            | TextureFormat::Stencil8
+            | TextureFormat::Depth16Unorm
+            | TextureFormat::Depth24Plus
+            | TextureFormat::Depth24PlusStencil8
+            | TextureFormat::Depth32Float
+            | TextureFormat::Depth32FloatStencil8
+            | TextureFormat::NV12
+            | TextureFormat::P010
+            | TextureFormat::Bc1RgbaUnorm
+            | TextureFormat::Bc1RgbaUnormSrgb
+            | TextureFormat::Bc2RgbaUnorm
+            | TextureFormat::Bc2RgbaUnormSrgb
+            | TextureFormat::Bc3RgbaUnorm
+            | TextureFormat::Bc3RgbaUnormSrgb
+            | TextureFormat::Bc4RUnorm
+            | TextureFormat::Bc4RSnorm
+            | TextureFormat::Bc5RgUnorm
+            | TextureFormat::Bc5RgSnorm
+            | TextureFormat::Bc6hRgbUfloat
+            | TextureFormat::Bc6hRgbFloat
+            | TextureFormat::Bc7RgbaUnorm
+            | TextureFormat::Bc7RgbaUnormSrgb
+            | TextureFormat::Etc2Rgb8Unorm
+            | TextureFormat::Etc2Rgb8UnormSrgb
+            | TextureFormat::Etc2Rgb8A1Unorm
+            | TextureFormat::Etc2Rgb8A1UnormSrgb
+            | TextureFormat::Etc2Rgba8Unorm
+            | TextureFormat::Etc2Rgba8UnormSrgb
+            | TextureFormat::EacR11Unorm
+            | TextureFormat::EacR11Snorm
+            | TextureFormat::EacRg11Unorm
+            | TextureFormat::EacRg11Snorm
+            | TextureFormat::Astc { .. } => None,
         }
     }
 }

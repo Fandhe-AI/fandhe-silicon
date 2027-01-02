@@ -64,7 +64,7 @@ feature が無いビルドと、`native_kernels()` を持たない device は上
 
 | 試験（`crates/exec/tests/native_probe_routes.rs`） | 確かめること |
 | ---- | ---- |
-| `gpu_emulated_is_judged_through_stub_kernels` | `GpuEmulated` が判定の値を返し、要求が 1 回だけ届く。2 回目は保持で増えない |
+| `gpu_emulated_is_judged_through_stub_kernels` | `GpuEmulated` が判定の値を返し、問い合わせの要求は 1 回だけ届く（2 回目は保持で増えない）。続く入口の呼び出しは本体の要求がもう 1 回届き、印が書かれないので `BackendFailure` |
 | `native_is_judged_through_recording_kernels` | 記録する口を差すと `Native` が判定の値を返し、要求が 1 回届く |
 | `cpu_is_judged_on_host_without_device_requests` | `Cpu` は device に要求を出さない |
 | `stub_native_run_error_is_returned_unchanged` | 試験用の device の `Native` は `run` の `Unsupported { op: <操作名> }` をそのまま返す |

@@ -27,11 +27,13 @@
 //! device の記述子の型と、記述子の値の検査・申告を能力の問合せに当てる検査（`device_descriptor` モジュール）も feature の条件なしで公開される。
 //! 描画先の handle の型と、device の識別子の照合の関数（`render_target` モジュール）も feature の条件なしで公開される。
 //! テクスチャの形式の型と、機材に依らない性質を返す関数（`texture_format` モジュール）も feature の条件なしで公開される。
+//! storage texture の格納形式の型と、テクスチャの形式との写し（`storage_format` モジュール）も feature の条件なしで公開される。
 //! テクスチャの形式の問合せの鍵の一覧と、機能一覧の行・形式の値との対応の表（`texture_format_key` モジュール）も feature の条件なしで公開される。
 //! 形式ごとの能力の値の型と組み立ての口（`texture_format_features` モジュール）も feature の条件なしで公開される。
 //! 機能の問合せの鍵の定数と一覧（`feature_key` モジュール）も feature の条件なしで公開される。
 //! 能力の表の行の型と、鍵で行を引く関数と行の無い鍵に返す値（`capability_table` モジュール）も feature の条件なしで公開される。
 //! 能力の要求の型と、要求を引く表の行・宣言とまとめる関数・段階の比較・能力の問合せに当てる関数（`capability_requirement` モジュール）も feature の条件なしで公開される。確かめの結果を問合せの値へ写す型と、操作の入口の有無を照らす関数（`entry_gate` モジュール）も同じく条件なしで公開される。操作の口の群の型と、群の問合せの値を返す関数（`entry_group` モジュール）も同じく条件なしで公開される。次元と範囲の形を照らす関数と型（`shape_check` モジュール）も条件なしで公開される。OS が持つ計算のカーネルの集まりを使えるかを判定する関数（`system_kernel_library` モジュール）も条件なしで公開される。範囲外のアクセスの結果の保証の鍵と階の型は `out_of_bounds_access` モジュール。compute の拡張の能力の鍵と同期の語彙の型は `compute_extension` モジュール。列の割り当て方針と本数の上限の型・番号を求める関数は `queue_assignment` モジュール。
+//! 行列とベクトルの記述子と、写しの範囲を照らす関数（`matrix` モジュール）も条件なしで公開される。
 //! 上限と downlevel の問合せの鍵の定数と一覧（`limit_key`・`downlevel_key` モジュール）も feature の条件なしで公開される。
 //! 値を指す鍵の型と、上限の値の鍵の定数と一覧（`value_key` モジュール）も feature の条件なしで公開される。
 //! 値を返す鍵と段階を返す鍵の定数と一覧、上限の値の型 `LimitValue` と問合せの結果の型 `LimitValueQuery`（`with_value`・`unsupported`・`capture_failed` で作り、`level`・`value` などで読む）、配列の配置の制約の組 `ArrayLayoutConstraint`（`limit_value` モジュール）も feature の条件なしで公開される。
@@ -113,6 +115,7 @@ pub mod ray_tracing;
 pub mod render_target;
 pub mod sampler;
 pub mod spirv;
+pub mod storage_format;
 pub mod strict_gate;
 pub mod texture;
 pub mod texture_format;
@@ -188,6 +191,7 @@ pub mod entry_gate;
 pub mod entry_group;
 pub mod launch_attributes;
 pub mod launch_failure_mark;
+pub mod matrix;
 pub mod shader_runtime_checks;
 pub mod shape_check;
 pub mod system_kernel_library;

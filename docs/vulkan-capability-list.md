@@ -145,3 +145,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 1/3 | 表示先の鍵の行とテクスチャの大きさの上限を足す | #9616 |
 | 2/3 | 一覧・形式単位・表示先の鍵・上限の device の要る試験を ignore 付きで足す | #9617 |
 | 3/3 | 完了の条件の確かめ | #9618 |
+
+## 今の値の補い（TASK-2061）
+
+compute の拡張の鍵は、能力の表・表示先の表とは別の表 `VULKAN_COMPUTE_EXTENSION_TABLE` で答える（TASK-2061。[vulkan-compute-extension-capability](vulkan-compute-extension-capability.md)）。`FEATURE_QUERY_KEYS` の鍵の値は変わらない。

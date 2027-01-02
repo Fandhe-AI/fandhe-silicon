@@ -11,7 +11,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 入力の照らし | `crates/contract/src/backend_metal.rs` の `check_render_inputs`（`imp` の外。compute と同じ `classify_pipeline_input`・`compile_plan`・`check_unique_slots`・`prepare_constants` を呼ぶ） | 同ファイル |
+| 入力の照らし | `crates/contract/src/backend_metal.rs` の `check_render_inputs`（`imp` の外。`classify_pipeline_input`（MSL の分類は compute と同じ `classify_msl_input`）と、compute と同じ `compile_plan`・`check_unique_slots`・`prepare_constants` を呼ぶ） | 同ファイル |
 | エラーの写し | 同ファイルの `RenderStage`（`imp` の外。`map_error`・`wrong_function_kind`） | 同ファイル |
 | 作成の手順 | `imp` の中の `MetalDevice` の `new_render_pipeline`・`render_function`。関数は compute と分け合う `compile_function_of` で作る | 同ファイル |
 | 表 | `imp` の中の `Pipelines` の `render`（項目は `RenderPipelineEntry`）。番号の源 `next_id` は compute の表と 1 つ | 同ファイル |

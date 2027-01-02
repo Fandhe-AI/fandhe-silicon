@@ -1993,6 +1993,9 @@ pub use target_check::{
 mod surface;
 pub use surface::{CurrentSurfaceTexture, SurfaceStatus, validate_surface_size};
 
+mod surface_texture;
+pub use surface_texture::{SurfaceTexture, check_surface_texture_device};
+
 mod present_mode;
 pub use present_mode::{PresentMode, present_mode_list, resolve_present_mode};
 
