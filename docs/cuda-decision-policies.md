@@ -14,7 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 試験 | `crates/contract/tests/backend_cuda_decision_policies.rs` | 下の「確かめ方」 |
 | `required-features` | `backend-cuda`（`crates/contract/Cargo.toml` の `[[test]]`） | `grep -n -A1 'name = "backend_cuda_decision_policies"' crates/contract/Cargo.toml` |
 | cfg | `not(target_arch = "wasm32")` | 同ファイル |
-| 利用コードの模擬と決定表を呼ぶ口 | `crates/contract/tests/policy_mocks/mod.rs`（試験のファイルが `mod policy_mocks;` で取り込む） | [decision-policy-mocks](decision-policy-mocks.md)（TASK-219） |
+| 利用コードの模擬と決定表を呼ぶ口 | `crates/contract/tests/policy_mocks/mod.rs`（試験のファイルが `mod policy_mocks;` で取り込む。模擬の本体は `crates/core/tests/common/policy_mocks.rs`） | [decision-policy-mocks](decision-policy-mocks.md)（TASK-219） |
 | 決定表 | `crates/core/src/decision.rs` の `decide` | [decision-table](decision-table.md) |
 | 能力の問合せ | `crates/contract/src/backend_cuda.rs` の `query_ex` | [cuda-capability-query](cuda-capability-query.md) |
 

@@ -84,3 +84,35 @@ host の形は、どの失敗でも出力の列は呼ぶ前のままで、確保
 | `a_device_without_native_kernels_is_not_touched` | 口の無い device |
 
 feature `native-blocking-wait` の無いビルドは `crates/exec/tests/device_gpu_without_wait.rs` が確かめる。
+
+## 経路の選び方と走らせる口の呼び出し（TASK-934）
+
+`crates/exec/tests/route_matrix.rs`（feature `native-blocking-wait`・`fault-injection`）が、4 操作の host の形を `MemoryProbe` の上で呼び、opt-in の 4 通りと下の 6 つの状態の組を照らす。
+欄の値は、opt-in が なし・GPU の代わりの実行だけ・CPU だけ・両方 のときの経路。「非対応」は報告の経路が無い結果。
+
+| 状態 | 作り方 | 経路 | `native_reason` |
+| ---- | ------ | ---- | --------------- |
+| そのまま（`S2`・`S3`） | 能力の問合せの値 | N・N・N・N | 無し |
+| 対象の操作だけ外す | `Exec::force_unsupported` | 非対応・G・C・G | `ForcedUnsupported` |
+| 対象の鍵の差し替え（`Unsupported`） | `MemoryProbe::set_query_for` | 非対応・G・C・G | `CapabilityUnsupported` |
+| 対象の鍵の差し替え（`S0`・`S1`） | 同上 | 非対応・G・C・G | `CapabilityUnknown` |
+
+N は `Route::Native`、G は `Route::GpuEmulated`、C は `Route::Cpu`。非対応の `fallback_reason` は `OptInNotGiven`。
+
+照らすこと。
+
+- 入口を呼ぶ前の `query_route` の報告と、入口の報告が一致する
+- N・G は走らせる口の呼び出しが 1 回で、要求の操作と経路が合う
+- C と非対応は、`query_route` と入口を合わせて、`memory()` の記録・`queue`・走らせる口の呼び出しが 0 回。非対応は出力の列が呼ぶ前のまま
+- `force_unsupported` はその操作だけに効く。鍵の差し替えは同じ鍵を引く操作に効き、`subgroup_sum_u32` と `subgroup_sum_f32` は同じ鍵を引く。ほかの操作は `S2`・`S3` の値のまま `Route::Native` になる
+- 能力の問合せの値は、呼び出しの前後で変わらない
+
+同じファイルは、能力の段階の 8 つの値を下-2 の報告の `observed_level` として取り、データの規模 2 × 置き場 3 × 数の型 3 の入力で決定表と 2 つの利用コードの模擬（[decision-policy-mocks](decision-policy-mocks.md)）に通す。
+opt-in の 4 通りと入口を呼ぶ前後で、全件が同じになることを照らす。経路の候補が出るのは `S5`・`S6` のそれぞれ 9 件。
+
+確かめ方:
+
+```bash
+cargo test -p fandhe-silicon-exec --all-features --test route_matrix
+```
+
