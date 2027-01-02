@@ -51592,6 +51592,39 @@ mod imp {
                 assert!(seen.lock().unwrap().is_empty());
             }
 
+            /// 実行時エラーで失敗にした投入は、待っても、問い合わせても、次の投入で回収しても、ロストの通知先を呼ばない。
+            /// 同じ通知先は、その後の模擬のロストで 1 回呼ばれる（TASK-280 のポインタ）。
+            #[cfg(feature = "native-blocking-wait")]
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn an_injected_runtime_error_does_not_notify_a_loss() {
+                let device = new_device();
+                let seen = notified(&device);
+                inject(
+                    device.fault_hooks(),
+                    HookFault::RuntimeError("injected".to_string()),
+                )
+                .expect("arm the failure");
+                let failed = device.submit(device.create_encoder(), &[]).expect("submit");
+                assert!(matches!(
+                    device.wait_blocking(failed, None),
+                    Err(ContractError::BackendFailure { detail, .. }) if detail == "injected"
+                ));
+                assert_eq!(device.poll_ex(failed), CompletionStateEx::RuntimeError);
+                let next = device.submit(device.create_encoder(), &[]).expect("submit");
+                assert_eq!(device.wait_blocking(next, None), Ok(()));
+                assert_eq!(device.poll_ex(next), CompletionStateEx::Complete);
+                assert_eq!(device.poll_ex(failed), CompletionStateEx::RuntimeError);
+                assert!(seen.lock().unwrap().is_empty());
+
+                inject(
+                    device.fault_hooks(),
+                    HookFault::DeviceLost(DeviceLostReason::Unknown),
+                )
+                .expect("loss");
+                assert_eq!(*seen.lock().unwrap(), [DeviceLostReason::Unknown]);
+            }
+
             /// TASK-318 のポインタ。待っている読み戻しは、ロストの注入の呼び出しの中で `DeviceLost` で 1 回だけ呼ばれ、その後の破棄では呼ばれない。
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]

@@ -39,6 +39,8 @@ device に触らない単体試験で確かめている範囲（投入済みの�
 | `the_device_keeps_working_after_the_injected_failure` | 失敗の後も世代は変わらない。確保・書き込み・読み戻しの往復は値を保つ。新しい投入は `wait_blocking` が `Ok(())`、`poll` と `poll_ex` は `Complete` |
 | `only_the_armed_submission_fails_among_three` | 投入 A・仕込み・投入 B・投入 C の順で、B だけが `BackendFailure`。A と C は `Ok(())` と `Complete` で、B の失敗の後も `Complete` のまま。B の `poll_ex` は `RuntimeError` |
 
+- 失敗にした投入がロストの通知先を呼ばないことは、`crates/contract/src/backend_metal.rs` の単体試験 `an_injected_runtime_error_does_not_notify_a_loss`（device に触る）が照らす。待ち・問い合わせ・次の投入による回収の後も呼ばれず、同じ通知先は模擬のロストで 1 回呼ばれる
+
 - ファイル: `crates/contract/tests/backend_metal_runtime_error.rs`
 - `required-features`: `backend-metal`・`fault-injection`・`native-blocking-wait`
 - cfg: `target_os = "macos"`
