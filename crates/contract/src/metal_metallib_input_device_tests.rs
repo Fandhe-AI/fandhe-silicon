@@ -1185,6 +1185,54 @@ mod device {
         u32::from_ne_bytes(bytes.try_into().expect("4 bytes"))
     }
 
+    /// バイト列から作ったパイプラインを足したキャッシュの取り出しは、値が返るか、番号だけの失敗になる。
+    /// 取り出したバイト列には、読み込みに使った一時ファイルの置き場とファイルの名前が入らない。
+    #[test]
+    #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+    fn the_cache_data_after_adding_a_function_holds_no_scratch_name() {
+        let device = request_device();
+        let dir = ScratchDir::new("metallib-cache-data").expect("scratch directory");
+        let bytes = std::fs::read(build_library(&dir, "entries", ENTRIES_MSL)).expect("read");
+        let compute = device.compute().expect("compute ops");
+        let caches = device.pipeline_caches().expect("pipeline caches");
+        let mut cache = caches
+            .create_cache(&PipelineCacheDescriptor::new())
+            .expect("create cache");
+        let mut options = PipelineCreationOptions::new();
+        options.cache = Some(&cache);
+        compute
+            .create_pipeline_reported(
+                PipelineInput::Metallib {
+                    bytes: &bytes,
+                    entry_point: "seven",
+                },
+                &BindingLayout::new(vec![0]),
+                &options,
+            )
+            .expect("create with the cache");
+        match caches.pipeline_cache_data(&mut cache) {
+            Ok(data) => {
+                for name in ["fandhe-silicon-cache-", "library.metallib"] {
+                    let held = data.windows(name.len()).any(|w| w == name.as_bytes());
+                    assert!(!held, "the cache data holds {name}");
+                }
+                println!("cache-data bytes={}", data.len());
+            }
+            Err(ContractError::BackendFailure { op, detail, .. }) => {
+                assert_eq!(op, "pipeline_cache_data");
+                let number = detail
+                    .strip_prefix("binary archive serialization failed: ")
+                    .unwrap_or_else(|| panic!("another failure: {detail}"));
+                assert!(
+                    !number.contains(SCRATCH_PREFIX) && !number.contains('/'),
+                    "{number}"
+                );
+                println!("cache-data failed: {detail}");
+            }
+            Err(other) => panic!("another error: {other:?}"),
+        }
+    }
+
     /// 元のファイルを消した後のバイト列だけから、どの作成の口でも動くパイプラインができ、中身の差し替えにも使える。
     /// 診断とキャッシュキーの口は `metallib` を受けない。
     #[test]
