@@ -72,7 +72,6 @@ host の形は、どの失敗でも出力の列は呼ぶ前のままで、確保
 | `a_missing_or_wrong_marker_is_a_backend_failure` | 印が無い・違う値 |
 | `a_short_readback_is_a_backend_failure` | 短い読み戻し |
 | `a_device_without_native_kernels_is_not_touched` | 口の無い device |
-
 | `a_rounded_length_over_the_limit_returns_the_allocation_error` | 切り上げた長さが上限を超えるときの確保の失敗 |
 
 | 試験（`crates/exec/tests/device_gpu_device.rs`） | 確かめること |
