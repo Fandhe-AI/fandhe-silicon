@@ -16,7 +16,13 @@ const PACKAGE: &str = "fandhe-silicon-contract";
 const ASH: (&str, &[&str]) = ("ash", &["loaded", "std"]);
 const CUDARC: (&str, &[&str]) = (
     "cudarc",
-    &["driver", "nvrtc", "fallback-dynamic-loading", "cuda-12060"],
+    &[
+        "driver",
+        "nvrtc",
+        "cublas",
+        "fallback-dynamic-loading",
+        "cuda-12060",
+    ],
 );
 const LIBLOADING: (&str, &[&str]) = ("libloading", &["std"]);
 /// 宣言を固定する依存と、期待する feature の集合。
@@ -410,7 +416,7 @@ fn a_changed_cudarc_feature_set_is_reported() {
         set_key(
             kv,
             "features",
-            strs(&["driver", "fallback-dynamic-loading", "cuda-12060"]),
+            strs(&["driver", "cublas", "fallback-dynamic-loading", "cuda-12060"]),
         );
     });
     assert!(!problems(&removed).is_empty());
@@ -421,6 +427,7 @@ fn a_changed_cudarc_feature_set_is_reported() {
             strs(&[
                 "driver",
                 "nvrtc",
+                "cublas",
                 "fallback-dynamic-loading",
                 "cuda-12060",
                 "static-linking",
