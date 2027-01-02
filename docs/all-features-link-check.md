@@ -11,7 +11,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | 物 | 場所 | 確かめ方 |
 | -- | ---- | -------- |
-| `ash`・`cudarc` の宣言 | `crates/contract/Cargo.toml`（`ash` は `loaded`・`std`、`cudarc` は `driver`・`nvrtc`・`fallback-dynamic-loading`・`cuda-12060`。どちらも `default-features = false`） | `grep -n -E '^(ash\|cudarc) = ' crates/contract/Cargo.toml` |
+| `ash`・`cudarc` の宣言 | `crates/contract/Cargo.toml`（`ash` は `loaded`・`std`、`cudarc` は `driver`・`nvrtc`・`cublas`・`fallback-dynamic-loading`・`cuda-12060`。どちらも `default-features = false`） | `grep -n -E '^(ash\|cudarc) = ' crates/contract/Cargo.toml` |
 | 宣言を固定する試験 | `crates/contract/tests/loader_features.rs` | `cargo test -p fandhe-silicon-contract --test loader_features` |
 | CI が呼ぶ検査の実体 | `scripts/verify.sh`・`scripts/build-profiles.sh` | 下の「CI の対応」 |
 

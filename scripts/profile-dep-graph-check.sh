@@ -5,6 +5,9 @@
 # Graphics（Vulkan）の組では ash・libloading だけを許す。
 # Graphics と相互運用の組では ash・cudarc・libloading だけを許す。
 # ComputeOnly（Metal）の組では、`objc2-metal` の per-header feature も `cargo tree -e features` で数える。
+# DX12 の compute の組と、それに Vulkan の描画を足した組は Windows の target で数え、wgpu 系の crate 名も判定する
+# （許す SDK は、描画を足した組の ash・libloading だけ）。D3D12・DXC の crate 名はどの組でも判定する。
+# 詳細は docs/dx12-compute-dep-check.md。
 # 呼び出し元: `make profile-dep-graph-check` と `make deny`（`scripts/deny.sh`）。直接実行も可。
 # CI の `deny` ジョブは `make deny` の中で流す（別ステップにしない）。
 #
@@ -63,12 +66,18 @@ if sys.version_info < (3, 8):
 
 # 検査する crate（cargo の -p に渡す package 名）。
 PACKAGE = "fandhe-silicon-contract"
-# 数える依存の種類と target（"all" か target triple）。
+# 数える依存の種類と target（"all" か target triple）。TARGET は組に target が無いときと比較基準に使う。
 DEP_KINDS = ("normal", "build", "dev")
 TARGET = "all"
+# DX12 の組を数える target。
+DX12_TARGET = "x86_64-pc-windows-msvc"
 # 判定に使う名前（GPU の SDK・ローダ / 描画・surface）。
 SDK_LOADER_NAMES = ("objc2-metal", "ash", "cudarc", "libloading")
 SURFACE_NAMES = ("objc2-quartz-core", "raw-window-handle", "winit")
+# D3D12・DXC の crate（全部の組で判定する。完全一致なので windows-link・windows-sys は当たらない）。
+DX12_NAMES = ("windows", "windows-core", "d3d12", "hassle-rs", "mach-dxcompiler-rs")
+# wgpu 系の crate（DX12 の組だけで判定する）。dep-graph-wgpu-check.sh の NARROW_NAMES と同じ値で、回帰テストが照らす。
+WGPU_NAMES = ("wgpu", "wgpu-core", "wgpu-hal", "wgpu-types", "naga")
 # ComputeOnly（Metal）の組で許す SDK・ローダ（判定の名前からこれを除いたものが、その組の判定になる）。
 COMPUTE_ONLY_METAL_ALLOWED_SDK = ("objc2-metal",)
 # Graphics（Vulkan）の組で許す SDK・ローダ（判定の名前からこれを除いたものが、その組の判定になる）。
@@ -85,26 +94,26 @@ HEADER_CRATE = "objc2-metal"
 RENDER_HEADER_FEATURES = ("MTLRenderPipeline", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLTexture", "MTLDrawable")
 RECORD_ONLY_HEADER_FEATURES = ("MTLDepthStencil", "MTLBlitCommandEncoder", "MTLPixelFormat")
 # プロファイル名 -> 設定。処理はこの表を回すだけ。
-#   features: feature の cargo 引数 / names: crate の判定の名前の一覧
+#   features: feature の cargo 引数 / target: 任意。無ければ TARGET / names: crate の判定の名前の一覧
 #   header_crate: per-header feature を数える package 名（無ければ None）/ judged_features・recorded_features: その feature 名
 PROFILES = {
     "cpu-only": {
         "features": ("--no-default-features", "--features", "contract-core,cpu-isa,cpu-ops"),
-        "names": SDK_LOADER_NAMES + SURFACE_NAMES,
+        "names": SDK_LOADER_NAMES + SURFACE_NAMES + DX12_NAMES,
         "header_crate": None,
         "judged_features": (),
         "recorded_features": (),
     },
     "compute-only-metal": {
         "features": ("--no-default-features", "--features", "contract-core,cpu-isa,cpu-ops,backend-metal"),
-        "names": tuple(n for n in SDK_LOADER_NAMES if n not in COMPUTE_ONLY_METAL_ALLOWED_SDK) + SURFACE_NAMES,
+        "names": tuple(n for n in SDK_LOADER_NAMES if n not in COMPUTE_ONLY_METAL_ALLOWED_SDK) + SURFACE_NAMES + DX12_NAMES,
         "header_crate": HEADER_CRATE,
         "judged_features": RENDER_HEADER_FEATURES,
         "recorded_features": RECORD_ONLY_HEADER_FEATURES,
     },
     "graphics-vulkan": {
         "features": ("--no-default-features", "--features", "contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics"),
-        "names": tuple(n for n in SDK_LOADER_NAMES if n not in GRAPHICS_VULKAN_ALLOWED_SDK) + SURFACE_NAMES,
+        "names": tuple(n for n in SDK_LOADER_NAMES if n not in GRAPHICS_VULKAN_ALLOWED_SDK) + SURFACE_NAMES + DX12_NAMES,
         "header_crate": None,
         "judged_features": (),
         "recorded_features": (),
@@ -115,7 +124,28 @@ PROFILES = {
             "--features",
             "contract-core,cpu-isa,cpu-ops,backend-vulkan,backend-cuda,graphics,ext-interop",
         ),
-        "names": tuple(n for n in SDK_LOADER_NAMES if n not in GRAPHICS_INTEROP_ALLOWED_SDK) + SURFACE_NAMES,
+        "names": tuple(n for n in SDK_LOADER_NAMES if n not in GRAPHICS_INTEROP_ALLOWED_SDK) + SURFACE_NAMES + DX12_NAMES,
+        "header_crate": None,
+        "judged_features": (),
+        "recorded_features": (),
+    },
+    "compute-only-dx12": {
+        "features": ("--no-default-features", "--features", "contract-core,cpu-isa,cpu-ops,backend-dx12-compute"),
+        "target": DX12_TARGET,
+        "names": SDK_LOADER_NAMES + SURFACE_NAMES + DX12_NAMES + WGPU_NAMES,
+        "header_crate": None,
+        "judged_features": (),
+        "recorded_features": (),
+    },
+    "compute-dx12-graphics-vulkan": {
+        "features": (
+            "--no-default-features",
+            "--features",
+            "contract-core,cpu-isa,cpu-ops,backend-dx12-compute,backend-vulkan,graphics",
+        ),
+        "target": DX12_TARGET,
+        "names": tuple(n for n in SDK_LOADER_NAMES if n not in GRAPHICS_VULKAN_ALLOWED_SDK)
+        + SURFACE_NAMES + DX12_NAMES + WGPU_NAMES,
         "header_crate": None,
         "judged_features": (),
         "recorded_features": (),
@@ -154,18 +184,18 @@ def fold(name):
     return folded
 
 
-def tree_cmd(feature_args):
+def tree_cmd(feature_args, target=TARGET):
     return ["cargo", "tree", "--locked", "-p", PACKAGE, *feature_args,
-            "-e", ",".join(DEP_KINDS), "--target", TARGET, "--prefix", "none"]
+            "-e", ",".join(DEP_KINDS), "--target", target, "--prefix", "none"]
 
 
-def features_cmd(feature_args, inverse=None):
+def features_cmd(feature_args, inverse=None, target=TARGET):
     """features の辺を含む cargo tree。inverse に "名前@版" を渡すと、その package の有効な feature を逆向きに引く。"""
     kinds = ",".join(DEP_KINDS + ("features",))
     cmd = ["cargo", "tree", "--locked", "-p", PACKAGE, *feature_args, "-e", kinds]
     if inverse is not None:
         cmd += ["-i", inverse]
-    return cmd + ["--target", TARGET, "--prefix", "none"]
+    return cmd + ["--target", target, "--prefix", "none"]
 
 
 def _git(root, args):
@@ -253,10 +283,11 @@ def header_versions(crates, header_crate):
 def cargo_features(root, profile, crates):
     """cargo を流して features の辺を含む出力を返す（順方向 + header_crate の版ごとの逆向き）。"""
     cfg = PROFILES[profile]
-    out = run_cargo(root, features_cmd(cfg["features"]))
+    target = cfg.get("target", TARGET)
+    out = run_cargo(root, features_cmd(cfg["features"], target=target))
     for ver in header_versions(crates, cfg["header_crate"]):
         need(VERSION_ARG.match(ver) is not None, "unreadable cargo tree line")
-        out += "\n" + run_cargo(root, features_cmd(cfg["features"], "%s@%s" % (cfg["header_crate"], ver)))
+        out += "\n" + run_cargo(root, features_cmd(cfg["features"], "%s@%s" % (cfg["header_crate"], ver), target))
     return out
 
 
@@ -323,7 +354,7 @@ def main():
         commit = source_commit(a.root)
         run_cargo(a.root, ["cargo", "--version"])
         for profile, cfg in PROFILES.items():
-            crates = parse_tree(run_cargo(a.root, tree_cmd(cfg["features"])))
+            crates = parse_tree(run_cargo(a.root, tree_cmd(cfg["features"], cfg.get("target", TARGET))))
             feats = None
             if cfg["header_crate"] is not None:
                 feats = parse_feature_tree(cargo_features(a.root, profile, crates))[1]

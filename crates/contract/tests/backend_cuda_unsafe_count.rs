@@ -90,6 +90,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_cuda/complex_ops_device_tests.rs",
+        source: include_str!("../src/backend_cuda/complex_ops_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/indirect_dispatch.rs",
         source: include_str!("../src/backend_cuda/indirect_dispatch.rs"),
         expected: UnsafeCounts::ZERO,
@@ -171,6 +176,28 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_cuda/transient_memory_device_tests.rs",
         source: include_str!("../src/backend_cuda/transient_memory_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/library_call.rs",
+        source: include_str!("../src/backend_cuda/library_call.rs"),
+        expected: UnsafeCounts {
+            block: 8,
+            func: 5,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/library_call_device_tests.rs",
+        source: include_str!("../src/backend_cuda/library_call_device_tests.rs"),
+        expected: UnsafeCounts {
+            block: 2,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/library_status.rs",
+        source: include_str!("../src/backend_cuda/library_status.rs"),
         expected: UnsafeCounts::ZERO,
     },
 ];
