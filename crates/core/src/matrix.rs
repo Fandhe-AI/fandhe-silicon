@@ -1,15 +1,19 @@
 //! 行列とベクトルをバッファの上の範囲として表す型（TASK-2754 のポインタ）。
 //!
-//! 並びは行が先。間隔はバイトで持つ。値の型と純粋関数だけを置き、device には触れない。
-//! 写しの範囲の検査は `copy_check` に置き、ここから再公開する。
+//! 並びは行が先。間隔はバイトで持つ。この file の値の型と純粋関数は device に触れない。
+//! 写しの範囲の検査は `copy_check` に、写しを記録する口と一時の値は `ops` に置き、ここから再公開する。
 
 use crate::error::ContractError;
 use crate::memory::{BufferHandle, validate_buffer_range};
 use crate::shape_check::StridedRegion;
 
 mod copy_check;
+mod ops;
 
 pub use copy_check::{MatrixCopySide, validate_matrix_copy};
+pub use ops::{
+    MatrixOperand, MatrixOperandSide, MatrixOps, MatrixSection, TemporaryMatrix, TemporaryVector,
+};
 
 fn invalid(message: String) -> ContractError {
     ContractError::InvalidArgument(message)

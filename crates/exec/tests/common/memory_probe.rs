@@ -77,6 +77,8 @@ pub struct MemoryProbe {
     runs: RefCell<Vec<KernelRun>>,
     /// `Some` のとき、どの鍵の問合せにもこの値を返す。
     answer: Cell<Option<CapabilityQuery>>,
+    /// `Some` のとき、この鍵の能力の問合せにだけ `answer` より先にこの値を返す。
+    key_answer: Cell<Option<(FeatureId, CapabilityQuery)>>,
     /// 確保して、まだ解放していない buffer の数。
     live: Cell<usize>,
     /// `Some` のとき、`StubDevice` の上限の表の代わりにこれを返し、確保の大きさを照らす。
@@ -100,6 +102,7 @@ impl MemoryProbe {
             kernels: RefCell::new(None),
             runs: RefCell::new(Vec::new()),
             answer: Cell::new(None),
+            key_answer: Cell::new(None),
             live: Cell::new(0),
             limits: None,
         }
@@ -126,6 +129,12 @@ impl MemoryProbe {
     /// どの鍵の能力の問合せにも `query` を返すようにする。
     pub fn set_query(&self, query: CapabilityQuery) {
         self.answer.set(Some(query));
+    }
+
+    /// `key` の能力の問合せにだけ `query` を返すようにする。ほかの鍵は [`Self::set_query`] の値のまま。
+    /// 呼び直すと、鍵と値の組ごと置き換わる。
+    pub fn set_query_for(&self, key: FeatureId, query: CapabilityQuery) {
+        self.key_answer.set(Some((key, query)));
     }
 
     /// 確保して、まだ解放していない buffer の数。
@@ -488,7 +497,10 @@ impl Capabilities for MemoryProbe {
     }
 
     fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
-        self.answer.get().unwrap_or_else(|| self.inner.query_ex(f))
+        match self.key_answer.get() {
+            Some((key, query)) if key == f => query,
+            _ => self.answer.get().unwrap_or_else(|| self.inner.query_ex(f)),
+        }
     }
 }
 

@@ -29,6 +29,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_metal/imp/device_descriptor_device_tests.rs",
+        source: include_str!("../src/backend_metal/imp/device_descriptor_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_metal/imp/heap.rs",
         source: include_str!("../src/backend_metal/imp/heap.rs"),
         expected: UnsafeCounts::ZERO,

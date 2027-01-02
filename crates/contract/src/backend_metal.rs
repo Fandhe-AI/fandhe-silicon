@@ -26147,6 +26147,10 @@ mod imp {
             self.inner.compute()
         }
 
+        fn matrices(&self) -> Option<&dyn fandhe_silicon_core::matrix::MatrixOps> {
+            self.inner.matrices()
+        }
+
         fn bindings(&self) -> Option<&dyn fandhe_silicon_core::binding::BindingOps> {
             self.inner.bindings()
         }
@@ -38241,6 +38245,10 @@ mod imp {
 
     #[cfg(test)]
     mod label_device_tests;
+
+    // device の記述子の申告・承諾・記録の、device の要る試験（TASK-1423 のポインタ）。
+    #[cfg(test)]
+    mod device_descriptor_device_tests;
 
     /// `compile_options` が計画をオプションに書くことの確認。device には触らない。
     #[cfg(test)]

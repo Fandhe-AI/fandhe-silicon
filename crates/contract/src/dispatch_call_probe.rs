@@ -489,6 +489,10 @@ impl Device for CallProbe {
         self.inner.bindings()
     }
 
+    fn matrices(&self) -> Option<&dyn fandhe_silicon_core::matrix::MatrixOps> {
+        self.inner.matrices()
+    }
+
     fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         self.inner.query_sets()
     }

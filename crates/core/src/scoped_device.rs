@@ -2164,6 +2164,12 @@ impl Device for ScopedDevice {
             .map(|_| self as &dyn crate::binding::BindingOps)
     }
 
+    fn matrices(&self) -> Option<&dyn crate::matrix::MatrixOps> {
+        self.inner
+            .matrices()
+            .map(|_| self as &dyn crate::matrix::MatrixOps)
+    }
+
     fn diagnostic_messages(
         &self,
     ) -> Option<&dyn crate::diagnostic_message::DiagnosticMessageNotify> {

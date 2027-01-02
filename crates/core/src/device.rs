@@ -494,6 +494,13 @@ pub trait Device: Capabilities + Any {
         None
     }
 
+    /// 行列の操作を記録先に積む口。既定は `None`（持たない）。
+    ///
+    /// 持つ実装だけが上書きする。対応するタスクのポインタ: TASK-2754。
+    fn matrices(&self) -> Option<&dyn crate::matrix::MatrixOps> {
+        None
+    }
+
     /// 複素数の演算を記録先に積む口。既定は `None`（持たない）。
     ///
     /// 持つ実装だけが上書きする。対応するタスクのポインタ: TASK-2803。

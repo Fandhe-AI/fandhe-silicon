@@ -11,6 +11,9 @@
 //!
 //! `Device::bindings()` は `CpuOnly` が `None`、`ComputeOnly`・`Graphics` が `Some` を返す。3 操作は照らさずに値を作る（TASK-152 のポインタ）。
 //!
+//! `Device::matrices()` は `bindings()` と同じ答え方をする。写しは記録の時に検査し、投入の時に CPU で写す。一時の記憶は
+//! 投入を登録した後か、記録を投入せずに捨てたときに手放す（TASK-2754 のポインタ）。
+//!
 //! `Device::query_sets()` はどのプロファイルでも `Some` を返す。作れるのは `Timestamp` の組だけで、周期は固定の `1.0`。
 //! 解決を含む投入は、`poll`・`wait_blocking` が完了を返すまで解決先を確かめていない状態にし、その間の解決の投入の再度の使用と
 //! ホストの読み書きは `InvalidArgument` で拒む（dispatch の束縛やコピーが使うバッファは台帳に照らさない）（TASK-609 のポインタ）。
@@ -30,6 +33,8 @@
 //! device の能力の問合せの値（`StubCaps`）に当ててから印を払い出し、印に要求の列を持たせる。
 //! compute の記録の操作（`dispatch_ex`）と描画の記録の操作（`draw`・`draw_ex`）は、印が持つ要求の列を同じ値に当て直す（TASK-2961 のポインタ）。
 //! 描画パスの状態を設定する操作（`set_pipeline` ほか）は当て直さない。
+
+mod matrix;
 
 use std::collections::{HashMap, HashSet};
 use std::mem::MaybeUninit;
@@ -379,18 +384,7 @@ impl StubMemory {
     fn release_buffer(&self, buffer: BufferHandle) {
         let mut guard = lock(&self.buffers);
         if self.check(&mut guard.map, &buffer).is_ok() {
-            if let Some(data) = guard.map.remove(&buffer.__backend_id()) {
-                guard.counters.record_free(ResourceKind::Buffer);
-                guard
-                    .counters
-                    .record_lower_release(ResourceKind::Buffer, data.len() as u64);
-            }
-            guard.usages.remove(&buffer.__backend_id());
-            guard.write_combined.remove(&buffer.__backend_id());
-            guard.mappings.remove(&buffer.__backend_id());
-            guard.write_lent.remove(&buffer.__backend_id());
-            guard.loans.retain(|_, lent| *lent != buffer.__backend_id());
-            lock(&self.ledger).release(buffer.__backend_id());
+            remove_buffer(&mut guard, &self.ledger, buffer.__backend_id());
         }
     }
 
@@ -1031,6 +1025,11 @@ struct OpenEncoders {
     ids: Mutex<HashSet<u64>>,
     /// 記録先ごとの問合せの組の記録。
     records: Mutex<HashMap<u64, Vec<StubQueryRecord>>>,
+    /// 記録先ごとの行列の記録と一時の記憶。
+    matrices: Mutex<HashMap<u64, matrix::StubMatrixRecording>>,
+    /// 一時の記憶を手放すための、`StubMemory` と共有する表。
+    buffers: Arc<Mutex<Buffers>>,
+    ledger: Arc<Mutex<ResolveLedger>>,
 }
 
 /// 記録先に積んだ問合せの組の記録。
@@ -1063,6 +1062,50 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
     fn close(&self, id: u64) {
         lock(&self.ids).remove(&id);
         lock(&self.records).remove(&id);
+        let recording = lock(&self.matrices).remove(&id);
+        if let Some(mut recording) = recording {
+            self.release(recording.take_temporaries());
+        }
+    }
+}
+
+impl OpenEncoders {
+    /// 一時の記憶を手放す。表と台帳の錠を持たずに呼ぶ。
+    fn release(&self, temporaries: Vec<BufferHandle>) {
+        let mut buffers = lock(&self.buffers);
+        for handle in temporaries {
+            remove_buffer(&mut buffers, &self.ledger, handle.__backend_id());
+        }
+    }
+}
+
+/// 確保の表・用途・対応付け・台帳から 1 つ外す。表の錠を持つ側が呼ぶ。
+fn remove_buffer(buffers: &mut Buffers, ledger: &Mutex<ResolveLedger>, id: u64) {
+    if let Some(data) = buffers.map.remove(&id) {
+        buffers.counters.record_free(ResourceKind::Buffer);
+        buffers
+            .counters
+            .record_lower_release(ResourceKind::Buffer, data.len() as u64);
+    }
+    buffers.usages.remove(&id);
+    buffers.write_combined.remove(&id);
+    buffers.mappings.remove(&id);
+    buffers.write_lent.remove(&id);
+    buffers.loans.retain(|_, lent| *lent != id);
+    lock(ledger).release(id);
+}
+
+/// 投入のために表から取り出した行列の記録。破棄で一時の記憶を手放す。
+struct TakenMatrices<'a> {
+    open: &'a OpenEncoders,
+    recordings: Vec<matrix::StubMatrixRecording>,
+}
+
+impl Drop for TakenMatrices<'_> {
+    fn drop(&mut self) {
+        for recording in &mut self.recordings {
+            self.open.release(recording.take_temporaries());
+        }
     }
 }
 
@@ -1113,6 +1156,9 @@ impl StubQueue {
             open: Arc::new(OpenEncoders {
                 ids: Mutex::new(HashSet::new()),
                 records: Mutex::new(HashMap::new()),
+                matrices: Mutex::new(HashMap::new()),
+                buffers: Arc::clone(&buffers),
+                ledger: Arc::clone(&ledger),
             }),
             next_sequence: Arc::new(AtomicU64::new(1)),
             buffers,
@@ -1145,9 +1191,23 @@ impl StubQueue {
             .iter()
             .map(|d| RecordedUse::Resolve { destination: *d })
             .collect();
-        let buffers = lock(&self.buffers);
+        // この関数を抜けるどの道でも、一時の記憶を手放す。錠より先に宣言し、錠を放した後に破棄させる。
+        let mut matrices = TakenMatrices {
+            open: &self.open,
+            recordings: Vec::new(),
+        };
+        {
+            let mut table = lock(&self.open.matrices);
+            matrices
+                .recordings
+                .extend(ids.iter().filter_map(|id| table.remove(id)));
+        }
+        let mut buffers = lock(&self.buffers);
         for d in &uses {
             check_not_mapped(&buffers.mappings, *d)?;
+        }
+        for recording in &matrices.recordings {
+            recording.check(&buffers, self.backend)?;
         }
         let mut ledger = lock(&self.ledger);
         ledger.check_submission(&recorded)?;
@@ -1155,6 +1215,9 @@ impl StubQueue {
         let token = self.issue()?;
         for d in &uses {
             ledger.register_resolve(*d, token.sequence);
+        }
+        for recording in &matrices.recordings {
+            recording.run(&mut buffers.map);
         }
         Ok(token)
     }
@@ -3006,6 +3069,13 @@ impl Device for StubDevice {
         match self.profile {
             Profile::CpuOnly => None,
             Profile::ComputeOnly | Profile::Graphics => Some(&self.bindings),
+        }
+    }
+
+    fn matrices(&self) -> Option<&dyn crate::matrix::MatrixOps> {
+        match self.profile {
+            Profile::CpuOnly => None,
+            Profile::ComputeOnly | Profile::Graphics => Some(self),
         }
     }
 
