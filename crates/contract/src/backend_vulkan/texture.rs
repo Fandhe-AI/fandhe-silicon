@@ -980,7 +980,7 @@ impl TextureOps for VulkanDevice {
     }
 }
 
-/// 作成の鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）の値。捕捉と実効の版 1.3 以上が成り立てば `S2`、なければ `S0`。理由・根拠は無い。
+/// 作成の鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）と、拡大と縮小で違うフィルタの鍵（`SAMPLER_SEPARATE_MIN_MAG_FILTER`）の値。捕捉と実効の版 1.3 以上が成り立てば `S2`、なければ `S0`。理由・根拠は無い。
 pub(super) fn create_texture_query(
     captured: bool,
 ) -> fandhe_silicon_core::capability::CapabilityQuery {

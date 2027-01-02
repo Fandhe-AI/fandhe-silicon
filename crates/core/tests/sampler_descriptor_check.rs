@@ -15,7 +15,8 @@ use fandhe_silicon_core::feature_key::{
 };
 use fandhe_silicon_core::sampler::{
     AddressMode, CompareFunction, FilterMode, MipmapFilterMode, ResolvedSampler,
-    SamplerBorderColor, SamplerDescriptor, check_sampler_descriptor,
+    SAMPLER_SEPARATE_MIN_MAG_FILTER, SamplerBorderColor, SamplerDescriptor,
+    check_sampler_descriptor,
 };
 
 static LIMITS: LimitsTable = LimitsTable {
@@ -307,12 +308,13 @@ fn value_errors_do_not_query_capabilities() {
     }
 }
 
-/// 能力の問合せの検査で使う 4 つの鍵（検査が当てる順）。
+/// 能力の問合せの検査で使う 5 つの鍵（検査が当てる順）。
 const BORDER: FeatureId = FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER;
 const ZERO: FeatureId = FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO;
 const ANISO: FeatureId = DOWNLEVEL_ANISOTROPIC_FILTERING;
 const COMPARE: FeatureId = DOWNLEVEL_COMPARISON_SAMPLERS;
-const ALL_KEYS: [FeatureId; 4] = [BORDER, ZERO, ANISO, COMPARE];
+const SEPARATE: FeatureId = SAMPLER_SEPARATE_MIN_MAG_FILTER;
+const ALL_KEYS: [FeatureId; 5] = [BORDER, ZERO, ANISO, COMPARE, SEPARATE];
 
 const ALL_COMPARE: [CompareFunction; 8] = [
     CompareFunction::Never,
@@ -567,6 +569,8 @@ fn level_by_key(feature: FeatureId) -> CapabilityLevel {
         CapabilityLevel::S4
     } else if feature == COMPARE {
         CapabilityLevel::S5
+    } else if feature == SEPARATE {
+        CapabilityLevel::S6
     } else {
         CapabilityLevel::S1
     }
@@ -580,7 +584,9 @@ fn required_level_is_used_and_reported() {
     zero.border_color = Some(SamplerBorderColor::Zero);
     let mut cmp = SamplerDescriptor::default();
     cmp.compare = Some(CompareFunction::Less);
+    let separate = separate_filters(FilterMode::Nearest, FilterMode::Linear);
     let cases = [
+        (separate, SEPARATE, CapabilityLevel::S6, CapabilityLevel::S5),
         (border, BORDER, CapabilityLevel::S2, CapabilityLevel::S1),
         (zero, ZERO, CapabilityLevel::S3, CapabilityLevel::S2),
         (
@@ -625,6 +631,98 @@ fn s0_and_unsupported_are_not_enough() {
             CapabilityLevel::S6,
         );
     }
+}
+
+fn separate_filters(mag: FilterMode, min: FilterMode) -> SamplerDescriptor<'static> {
+    let mut d = SamplerDescriptor::default();
+    d.mag_filter = mag;
+    d.min_filter = min;
+    d
+}
+
+const SEPARATE_PAIRS: [(FilterMode, FilterMode); 2] = [
+    (FilterMode::Nearest, FilterMode::Linear),
+    (FilterMode::Linear, FilterMode::Nearest),
+];
+
+#[test]
+fn separate_filters_need_feature() {
+    for (mag, min) in SEPARATE_PAIRS {
+        let d = separate_filters(mag, min);
+        let caps = Caps::unsupported(&[SEPARATE]);
+        assert_insufficient(
+            run(&d, &caps),
+            SEPARATE,
+            CapabilityLevel::S1,
+            CapabilityLevel::Unsupported,
+        );
+        assert_eq!(caps.asked(), [SEPARATE], "{mag:?} {min:?}");
+
+        let caps = Caps::unsupported(&[BORDER, ZERO, ANISO, COMPARE]);
+        let r = run(&d, &caps).expect("鍵が満たされれば通る");
+        assert_eq!(caps.asked(), [SEPARATE]);
+        assert_eq!((r.mag_filter(), r.min_filter()), (mag, min));
+    }
+}
+
+#[test]
+fn equal_filters_do_not_query_separate_filter_feature() {
+    for filter in [FilterMode::Nearest, FilterMode::Linear] {
+        let d = separate_filters(filter, filter);
+        let caps = Caps::unsupported(&ALL_KEYS);
+        run(&d, &caps).expect("通る");
+        assert_eq!(caps.call_count(), 0, "{filter:?}");
+    }
+}
+
+#[test]
+fn mipmap_filter_alone_does_not_need_separate_filter_feature() {
+    let mut d = SamplerDescriptor::default();
+    d.mipmap_filter = MipmapFilterMode::Linear;
+    let caps = Caps::unsupported(&ALL_KEYS);
+    run(&d, &caps).expect("通る");
+    assert_eq!(caps.call_count(), 0);
+}
+
+#[test]
+fn separate_filter_feature_is_checked_last() {
+    let mut d = separate_filters(FilterMode::Nearest, FilterMode::Linear);
+    d.address_mode_u = AddressMode::ClampToBorder;
+    d.compare = Some(CompareFunction::Less);
+    for (color, first) in [
+        (SamplerBorderColor::OpaqueBlack, BORDER),
+        (SamplerBorderColor::Zero, ZERO),
+    ] {
+        d.border_color = Some(color);
+        let order = [first, COMPARE, SEPARATE];
+        for i in 0..order.len() {
+            let caps = Caps::unsupported(&order[i..]);
+            assert_insufficient(
+                run(&d, &caps),
+                order[i],
+                CapabilityLevel::S1,
+                CapabilityLevel::Unsupported,
+            );
+            assert_eq!(caps.asked(), order[..=i], "{color:?} 段 {i}");
+        }
+    }
+}
+
+#[test]
+fn value_errors_come_before_separate_filter_feature() {
+    let mut d = separate_filters(FilterMode::Nearest, FilterMode::Linear);
+    d.anisotropy_clamp = 2;
+    let caps = Caps::unsupported(&[SEPARATE]);
+    assert!(matches!(
+        run(&d, &caps),
+        Err(ContractError::InvalidArgument(_))
+    ));
+    assert_eq!(caps.call_count(), 0);
+}
+
+#[test]
+fn separate_filter_key_string_is_fixed() {
+    assert_eq!(SEPARATE.0, "cap:SAMPLER_SEPARATE_MIN_MAG_FILTER");
 }
 
 #[test]

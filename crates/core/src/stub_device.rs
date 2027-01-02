@@ -99,7 +99,9 @@ use crate::query_set::{
 };
 #[cfg(feature = "graphics")]
 use crate::render_target::{RenderTargetHandle, check_render_target_device};
-use crate::sampler::{SamplerDescriptor, SamplerHandle};
+use crate::sampler::{
+    SAMPLER_SEPARATE_MIN_MAG_FILTER, SamplerDescriptor, SamplerHandle, check_sampler_descriptor,
+};
 use crate::shader_runtime_checks::__backend_check_wgsl_options;
 use crate::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
@@ -1541,7 +1543,8 @@ impl StubTextureRecord {
 /// `create_view` は別の device の handle を `DeviceMismatch`、世代違いと表に無い handle を `InvalidArgument` とし、
 /// 作成時の記録に `resolve_texture_view` を当てる。view の番号は 1 から増え、尽きたら
 /// `BackendFailure { op: "create_view", .. }` を返す。
-/// `create_sampler` も記述子を検査せず、handle の device の識別子と世代は `generation()` と同じ値で、
+/// `create_sampler` は `check_sampler_descriptor` を要る段階 `S1` で通し、通らなければ番号を進めずにそのエラーを返す。
+/// handle の device の識別子と世代は `generation()` と同じ値で、
 /// 通し番号はテクスチャとは別に device ごとに 1 から増える。尽きたら `BackendFailure { op: "create_sampler", .. }` を返す（panic しない）。
 struct StubTextures {
     backend: BackendKind,
@@ -1640,7 +1643,8 @@ impl TextureOps for StubTextures {
     }
 
     fn create_sampler(&self, desc: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {
-        let _ = desc;
+        // 番号を払い出す前に照らし、拒んだときは状態を変えない。
+        check_sampler_descriptor(desc, &StubCaps, |_| CapabilityLevel::S1)?;
         let mut current = self.next_sampler.load(Ordering::Relaxed);
         loop {
             let Some(next) = current.checked_add(1) else {
@@ -2602,14 +2606,14 @@ impl NativeKernelOps for StubNativeKernels {
 /// 要求の `backend` と所有形態をそのまま持つ。
 /// 能力問合せは `query` が `query_ex` と同じ段階を返し、`query_ex` は鍵で返す値が変わる。
 /// WebGPU の口の 2 鍵には `WEBGPU_PORT_UNSUPPORTED`、custom の device の 2 鍵と描画パイプライン・描画パスの 2 鍵（`check_render_custom_ports` を通す）と adapter・instance の 4 鍵（`check_instance_custom_ports` を通す）には `CUSTOM_PORT_AVAILABLE`、`API_INSTANCE_FROM_CORE` には `CORE_PORT_UNSUPPORTED`、置き場を指定した確保の鍵（`MEMORY_PLACEMENT`）には `CUSTOM_PORT_AVAILABLE`、束縛の組・束縛の組の配置・パイプラインの配置の 3 鍵（`check_binding_custom_ports` を通す）とネイティブの物を受け渡す instance の 2 鍵には `NATIVE_PORT_NO_API`、device の 3 鍵には `NATIVE_PORT_NOT_BUILT`、形式の問合せの鍵には `Unsupported`・理由 `NotSupported`・根拠なし、
-/// それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）と `FEATURE_MAPPABLE_PRIMARY_BUFFERS` には、プロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
+/// それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）と `SAMPLER_SEPARATE_MIN_MAG_FILTER`・`FEATURE_MAPPABLE_PRIMARY_BUFFERS` には、プロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
 /// メモリはホストの `Vec<u8>`、投入は即時に完了済みとして扱う。
 /// `compute()` は要求の `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
 /// `Some` の `create_pipeline` は、`WgslWithOptions` の選択のほかは `Ok(PipelineHandle)` を返し、印の device の識別子は `generation()` と等しい。
 /// `textures()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
 /// `Some` の `create_texture` は記述子を検査せず `Ok(TextureHandle)` を返し、handle の device の識別子は `generation()` と等しい。
 /// `Some` の `destroy_texture` は作ったテクスチャを表から除き、別 device・作っていないテクスチャの破棄と `destroy_view` は何もしない。
-/// `Some` の `create_sampler` は記述子を検査せず `Ok(SamplerHandle)` を返し、handle の device の識別子は `generation()` と等しい。
+/// `Some` の `create_sampler` は記述子を `check_sampler_descriptor` に通し、通れば `Ok(SamplerHandle)` を返す。handle の device の識別子は `generation()` と等しい。
 ///
 /// `bindings()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
 /// `Some` の 3 操作は記述子を照らさず `Ok` を返し、値の device の識別子は `generation()` と等しい。
@@ -2727,7 +2731,7 @@ impl StubDevice {
     }
 }
 
-/// テクスチャとサンプラーを作る操作とバッファの対応付けの鍵に `query_ex` が返す値（段階 `S2`・理由なし・根拠なし）。
+/// テクスチャとサンプラーを作る操作・違うフィルタのサンプラー・バッファの対応付けの鍵に `query_ex` が返す値（段階 `S2`・理由なし・根拠なし）。
 const CREATE_OPERATION_QUERY: CapabilityQuery = CapabilityQuery {
     level: CapabilityLevel::S2,
     unsupported_reason: None,
@@ -2782,6 +2786,7 @@ impl Capabilities for StubCaps {
         }
         if feature == crate::capability::API_DEVICE_CREATE_TEXTURE
             || feature == crate::capability::API_DEVICE_CREATE_SAMPLER
+            || feature == SAMPLER_SEPARATE_MIN_MAG_FILTER
             || feature == FEATURE_MAPPABLE_PRIMARY_BUFFERS
         {
             return CREATE_OPERATION_QUERY;
@@ -2801,7 +2806,7 @@ impl Capabilities for StubDevice {
 
     /// WebGPU の口の 2 つの鍵には背後実装と同じ値（`WEBGPU_PORT_UNSUPPORTED`）を返し、
     /// 共通の検査 `check_webgpu_ports` を通す。custom の 3 つの鍵には決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）を返し、`check_custom_ports` を通す。置き場を指定した確保の鍵（`MEMORY_PLACEMENT`）には `CUSTOM_PORT_AVAILABLE` を返す。描画パイプラインと描画パスの 2 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_render_custom_ports` を通す。adapter と instance の 4 鍵にも `CUSTOM_PORT_AVAILABLE` を返し、`check_instance_custom_ports` を通す。束縛の組・束縛の組の配置・パイプラインの配置の 3 鍵には `NATIVE_PORT_NO_API` を返し、`check_binding_custom_ports` を通す。ネイティブの物を受け渡す 5 鍵には `NATIVE_PORT_NO_API`（instance）・`NATIVE_PORT_NOT_BUILT`（device）を返す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
-    /// `Unsupported`・理由 `NotSupported`・根拠なしを返す。それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵と `FEATURE_MAPPABLE_PRIMARY_BUFFERS` にはプロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
+    /// `Unsupported`・理由 `NotSupported`・根拠なしを返す。それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵と `SAMPLER_SEPARATE_MIN_MAG_FILTER`・`FEATURE_MAPPABLE_PRIMARY_BUFFERS` にはプロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         StubCaps.query_ex(feature)
     }
@@ -3466,6 +3471,18 @@ mod tests {
             .expect("sampler");
         let texture = textures.create_texture(&texture_desc()).expect("texture");
         assert_eq!(texture.__backend_id(), 1);
+    }
+
+    // TASK-373
+    #[test]
+    fn rejected_sampler_does_not_advance_the_counter() {
+        let textures = StubTextures::new(BackendKind::Vulkan, 5);
+        let desc = SamplerDescriptor {
+            anisotropy_clamp: 0,
+            ..SamplerDescriptor::default()
+        };
+        assert!(textures.create_sampler(&desc).is_err());
+        assert_eq!(textures.next_sampler.load(Ordering::Relaxed), 1);
     }
 
     // DEV-154: 通し番号が尽きたら panic せず BackendFailure を返す。
