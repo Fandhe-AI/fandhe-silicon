@@ -3,8 +3,11 @@
 //! 欄の指す先がずれた `metallib` を Metal に渡すと、値を返さずにプロセスが止まることがある。ここでは、読み方の
 //! 分かる形だけを通し、読めない形と分からない値は全部断る。形式に公式の文書は無く、非公式の解析と観察に基づく。
 //! 通った中身が安全だとは言えないので、受け付けるのは信頼できる `metallib` だけという条件は変わらない。
+//! 各関数の `HASH` は bitcode の SHA-256 と照らす。一致は、中身が壊れていないことの手がかりで、作り手の保証ではない。
 //!
 //! Metal にも device にもファイルにも触らない。呼び手は `backend_metal` の `function_from_metallib`。
+
+use fandhe_silicon_core::hash::sha256_bytes;
 
 /// 先頭の固定の部分の長さ。
 const HEADER_LEN: u64 = 88;
@@ -13,7 +16,8 @@ const FILE_TYPE_AT: usize = 10;
 const EXECUTABLE: u8 = 0;
 /// 関数の種類（`TYPE`）として通す値。順に vertex・fragment・kernel・visible・intersection。
 ///
-/// どれも Metal の公開の列挙に在る種類。ほかの値は、対応が分からないので断る。
+/// どれも Metal の公開の列挙に在る種類。mesh（7）と object（8）は、それを使うパイプラインを作る口が無いので通さない。
+/// ほかの値は、対応が分からないので断る。
 const FUNCTION_TYPES: [u8; 5] = [0, 1, 2, 4, 6];
 
 /// 4 つの区画の 1 つ。`start..end` がファイルの中の範囲。
@@ -94,6 +98,7 @@ struct Function {
     kind: Option<u8>,
     offsets: Option<[u64; 3]>,
     bitcode_size: Option<u64>,
+    hash: Option<[u8; 32]>,
 }
 
 /// `slot` に 1 回だけ値を入れる。同じタグが 2 つある群れは、どちらが読まれるか分からないので断る。
@@ -109,6 +114,9 @@ fn once<T>(slot: &mut Option<T>, value: Option<T>, tag: &str) -> Result<(), Stri
 }
 
 /// 関数 1 つのタグの列（`start` から `limit` まで）を読み、値を区画と照らす。返すのは `ENDT` の次の位置。
+///
+/// `hashed` は、これまでの関数が指した bitcode の大きさの合計。合計が区画を越える形は断るので、
+/// `HASH` の計算は合わせて区画 1 回ぶんを越えない。
 fn check_function(
     bytes: &[u8],
     start: u64,
@@ -116,6 +124,7 @@ fn check_function(
     public: Section,
     private: Section,
     bitcode: Section,
+    hashed: &mut u64,
 ) -> Result<u64, String> {
     let mut found = Function::default();
     let after = walk_tags(bytes, start, limit, |name, at, length| match &name {
@@ -135,6 +144,10 @@ fn check_function(
                 })
                 .flatten();
             once(&mut found.offsets, value, "OFFT")
+        }
+        b"HASH" => {
+            let value = (length == 32).then(|| read::<32>(bytes, at)).flatten();
+            once(&mut found.hash, value, "HASH")
         }
         b"MDSZ" => {
             let value = (length == 8).then(|| read_u64(bytes, at)).flatten();
@@ -163,10 +176,28 @@ fn check_function(
             return Err(format!("the {name} offset {offset} is outside its section"));
         }
     }
-    if let Some(size) = found.bitcode_size
-        && size > bitcode.end - bitcode.start - in_bitcode
-    {
+    let Some(size) = found.bitcode_size else {
+        return Err("a function has no MDSZ tag".into());
+    };
+    let Some(hash) = found.hash else {
+        return Err("a function has no HASH tag".into());
+    };
+    let whole = bitcode.end - bitcode.start;
+    if size == 0 || size > whole - in_bitcode {
         return Err(format!("the bitcode size {size} is outside its section"));
+    }
+    *hashed = hashed
+        .checked_add(size)
+        .filter(|&total| total <= whole)
+        .ok_or("the functions name more bitcode than the section holds")?;
+    let from = bitcode.start + in_bitcode;
+    let named = usize::try_from(from)
+        .ok()
+        .zip(usize::try_from(from + size).ok())
+        .and_then(|(from, to)| bytes.get(from..to))
+        .ok_or("the bitcode of a function cannot be read")?;
+    if sha256_bytes(named) != hash {
+        return Err("the bitcode of a function does not match its HASH".into());
     }
     // public metadata の塊は、4 バイトの大きさの欄とタグの列。大きさの欄は使わず、列の終わりを照らす。
     let block = public.start + in_public;
@@ -216,13 +247,22 @@ pub(crate) fn check_metallib(bytes: &[u8]) -> Result<(), String> {
 
     let count = read_u32(bytes, list.start).ok_or("the function count cannot be read")?;
     let mut at = list.start + 4;
+    let mut hashed = 0;
     for _ in 0..count {
         let size = read_u32(bytes, at)
             .filter(|_| list.end - at >= 4)
             .ok_or_else(|| format!("the function group at {at} cannot be read"))?;
-        let end = check_function(bytes, at + 4, list.end, public, private, bitcode)?;
-        // 大きさの欄が自身の 4 バイトを数えるかは確かめていないので、どちらの数え方も通し、ほかの値は断る。
-        if size != end - at && size != end - at - 4 {
+        let end = check_function(
+            bytes,
+            at + 4,
+            list.end,
+            public,
+            private,
+            bitcode,
+            &mut hashed,
+        )?;
+        // 大きさの欄は、自身の 4 バイトを数える。
+        if size != end - at {
             return Err(format!(
                 "the function group at {at} ends at {end} but its size says {size}"
             ));
@@ -246,22 +286,25 @@ pub(crate) fn check_metallib(bytes: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// 手で組む `metallib`。関数は 1 つで、タグの並びは `tags`。
-    fn library(tags: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
-        let mut group = Vec::new();
-        for (name, content) in tags {
-            group.extend_from_slice(*name);
-            group.extend((content.len() as u16).to_le_bytes());
-            group.extend_from_slice(content);
+    type Tags = Vec<(&'static [u8; 4], Vec<u8>)>;
+
+    /// 手で組む `metallib`。関数ごとのタグの並びと、bitcode の区画の中身を受ける。
+    fn library_of(functions: &[Tags], bitcode: &[u8]) -> Vec<u8> {
+        let mut list = (functions.len() as u32).to_le_bytes().to_vec();
+        for tags in functions {
+            let mut group = Vec::new();
+            for (name, content) in tags {
+                group.extend_from_slice(*name);
+                group.extend((content.len() as u16).to_le_bytes());
+                group.extend_from_slice(content);
+            }
+            group.extend(b"ENDT");
+            list.extend((group.len() as u32 + 4).to_le_bytes());
+            list.extend(&group);
         }
-        group.extend(b"ENDT");
-        let mut list = 1_u32.to_le_bytes().to_vec();
-        list.extend((group.len() as u32 + 4).to_le_bytes());
-        list.extend(&group);
         let extension = b"ENDT".to_vec();
         let mut metadata = 4_u32.to_le_bytes().to_vec();
         metadata.extend(b"ENDT");
-        let bitcode = vec![0xab_u8; 16];
         let list_at = HEADER_LEN;
         let public_at = list_at + (list.len() + extension.len()) as u64;
         let private_at = public_at + metadata.len() as u64;
@@ -279,10 +322,21 @@ mod tests {
             out.extend(offset.to_le_bytes());
             out.extend(size.to_le_bytes());
         }
-        for part in [list, extension, metadata.clone(), metadata, bitcode] {
+        for part in [
+            list,
+            extension,
+            metadata.clone(),
+            metadata,
+            bitcode.to_vec(),
+        ] {
             out.extend(part);
         }
         out
+    }
+
+    /// 関数が 1 つで、bitcode が 16 バイトの `metallib`。
+    fn library(tags: &[(&'static [u8; 4], Vec<u8>)]) -> Vec<u8> {
+        library_of(&[tags.to_vec()], &[0xab; 16])
     }
 
     fn offsets(public: u64, private: u64, bitcode: u64) -> Vec<u8> {
@@ -292,13 +346,19 @@ mod tests {
             .collect()
     }
 
-    fn tags() -> Vec<(&'static [u8; 4], Vec<u8>)> {
+    /// bitcode の `from` から `size` バイトを指す関数のタグ。`code` は区画の中身。
+    fn function_of(code: &[u8], from: usize, size: usize) -> Tags {
         vec![
             (b"NAME", b"k\0".to_vec()),
             (b"TYPE", vec![2]),
-            (b"MDSZ", 16_u64.to_le_bytes().to_vec()),
-            (b"OFFT", offsets(0, 0, 0)),
+            (b"HASH", sha256_bytes(&code[from..from + size]).to_vec()),
+            (b"MDSZ", (size as u64).to_le_bytes().to_vec()),
+            (b"OFFT", offsets(0, 0, from as u64)),
         ]
+    }
+
+    fn tags() -> Tags {
+        function_of(&[0xab; 16], 0, 16)
     }
 
     /// `tags` のうち `name` のタグの中身を `content` にする。
@@ -388,10 +448,10 @@ mod tests {
             &patched(group, &(size - 1).to_le_bytes()),
             "but its size says",
         );
-        // 大きさの欄が自身を数えない形も通る。
-        assert_eq!(
-            check_metallib(&patched(group, &(size - 4).to_le_bytes())),
-            Ok(())
+        // 大きさの欄が自身の 4 バイトを数えない形は断る。
+        refused(
+            &patched(group, &(size - 4).to_le_bytes()),
+            "but its size says",
         );
         // 群れの大きさより手前に `ENDT` がある形。
         let mut early = tags();
@@ -423,12 +483,18 @@ mod tests {
             &with(b"MDSZ", 17_u64.to_le_bytes().to_vec()),
             "bitcode size",
         );
-        for (missing, part) in [(0, "no NAME"), (1, "no TYPE"), (3, "no OFFT")] {
+        for (missing, part) in [
+            (0, "no NAME"),
+            (1, "no TYPE"),
+            (2, "no HASH"),
+            (3, "no MDSZ"),
+            (4, "no OFFT"),
+        ] {
             let mut list = tags();
             list.remove(missing);
             refused(&library(&list), part);
         }
-        for twice in 0..4 {
+        for twice in 0..5 {
             let mut list = tags();
             let again = list[twice].clone();
             list.push(again);
@@ -444,6 +510,48 @@ mod tests {
         // 4〜7 バイト目を指すと、塊の残りが読めない。
         refused(&with(b"OFFT", offsets(5, 0, 0)), "public metadata at");
         refused(&with(b"OFFT", offsets(4, 0, 0)), "ENDT");
+    }
+
+    /// `HASH` と、`OFFT` と `MDSZ` が指す bitcode の範囲が合わない関数は断る。
+    #[test]
+    fn the_bitcode_of_a_function_matches_its_hash() {
+        let code = [0xab; 16];
+        refused(&with(b"HASH", vec![0; 31]), "HASH tag has an unexpected");
+        let mut hash = sha256_bytes(&code);
+        hash[31] ^= 1;
+        refused(&with(b"HASH", hash.to_vec()), "does not match its HASH");
+        let mut bytes = library(&tags());
+        *bytes.last_mut().unwrap() ^= 1;
+        refused(&bytes, "does not match its HASH");
+        // 大きさと範囲。
+        refused(&with(b"MDSZ", 0_u64.to_le_bytes().to_vec()), "bitcode size");
+        let huge = u64::MAX.to_le_bytes().to_vec();
+        refused(&with(b"MDSZ", huge), "bitcode size");
+        let mut crossing = tags();
+        crossing[3].1 = 9_u64.to_le_bytes().to_vec();
+        crossing[4].1 = offsets(0, 0, 8);
+        refused(&library(&crossing), "bitcode size");
+    }
+
+    /// 関数が 2 つあれば、どちらの `HASH` と bitcode も照らす。
+    #[test]
+    fn every_function_is_compared_with_its_own_bitcode() {
+        let mut code = [1_u8; 32];
+        code[16..].fill(2);
+        let two = [function_of(&code, 0, 16), function_of(&code, 16, 16)];
+        let whole = library_of(&two, &code);
+        assert_eq!(check_metallib(&whole), Ok(()));
+        for which in 0..2 {
+            let mut functions = two.clone();
+            functions[which][2].1[0] ^= 1;
+            refused(&library_of(&functions, &code), "does not match its HASH");
+            let mut bytes = whole.clone();
+            bytes[whole.len() - 32 + which * 16] ^= 1;
+            refused(&bytes, "does not match its HASH");
+        }
+        // 指す大きさの合計が区画を越える形は、HASH が合っていても断る。
+        let both = [function_of(&code, 0, 32), function_of(&code, 0, 32)];
+        refused(&library_of(&both, &code), "more bitcode than");
     }
 
     /// 1 バイトをどの値にしても、panic せずに値で返る。
@@ -479,7 +587,7 @@ mod tests {
         };
         tag(b"NAME", b"relu_f32\0");
         tag(b"TYPE", &[2]);
-        tag(b"HASH", &[0x5a; 32]);
+        tag(b"HASH", &sha256_bytes(&[0xab; 3424]));
         tag(b"MDSZ", &3424_u64.to_le_bytes());
         tag(b"OFFT", &[0; 24]);
         tag(b"VERS", &[1; 8]);
@@ -518,6 +626,13 @@ mod tests {
                     assert!(check_metallib(&bytes).is_err(), "{at} {i}");
                 }
             }
+        }
+        // `HASH` の欄（124..156）と bitcode の区画（238..3662）は、どの 1 バイトの違いも断る。
+        for at in (124..156).chain(238..3662) {
+            let mut bytes = whole.clone();
+            bytes[at] ^= 1;
+            let why = check_metallib(&bytes).expect_err("changed");
+            assert!(why.contains("does not match its HASH"), "{at}: {why}");
         }
         // 0 は vertex の値なので、形としては通る。
         let mut vertex = whole;
