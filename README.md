@@ -49,7 +49,7 @@ MIT OR Apache-2.0 のデュアルライセンスです（[LICENSE-MIT](./LICENSE
 | `backend-metal`・`backend-vulkan`・`backend-cuda` | | 各 GPU の背後実装。いずれも `contract-core` を有効にする（`--no-default-features` でも共通契約の入口は含まれる）。`backend-vulkan`・`backend-cuda` は `wasm32` では有効にならない。Apple の target では、`backend-vulkan` だけでは Vulkan の背後実装の module を含めない |
 | `backend-vulkan-portability` | | Apple の target で Vulkan の背後実装の module を含める（既定では無効）。`backend-vulkan` を有効にする。ほかの target では `backend-vulkan` と同じ（[docs/vulkan-apple-build.md](docs/vulkan-apple-build.md)） |
 | `backend-gl` | | GL（GLES）の背後実装。既定では無効。`contract-core` と `wgsl` を有効にする。`wasm32` ではモジュールが無い。公開の項目を持たない。Windows 以外では `enabled_backends` が GL を数え、`BundledInstance::new`・`request_with` が端末の EGL を開く（Apple の target では開かない。[docs/gl-egl-context.md](docs/gl-egl-context.md)） |
-| `backend-dx12-compute` | | DX12 の compute の背後実装の置き場（名前は仮）。現時点で中身はなく、既定では無効。`contract-core` を有効にする |
+| `backend-dx12-compute` | | DX12 の compute の背後実装。既定では無効。`contract-core` と `sync-request` を有効にする。Windows の target でだけ、公開の項目を持たないモジュール `backend_dx12_compute` をコンパイルする |
 | `graphics`・`ext-interop`・`native-blocking-wait` | | 描画・外部 API との相互運用・ブロッキング待機 |
 | `wgsl` | | WGSL のソースの解析の module。`core` の同名 feature へ転送する（既定では無効）。`backend-metal`・`backend-cuda`・`backend-gl` はこの feature を有効にする |
 | `native-handles` | | Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の行の値を選ぶ（既定では無効・空の feature） |
@@ -108,6 +108,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/parity-small-matmul-inputs.md` | 小さな行列積の試験の入力と CPU の参照の所在（TASK-2172） |
 | `docs/exec-skeleton-types.md` | 下-2 の公開の型の所在と、本リポの現状の事実・opt-in の印と経路・操作・理由の型（1/7）・経路の報告と結果の値の型（2/7）・列の渡し方の型（3/7）・下-2 の値と 7 つの入口（4/7）・opt-in の既定と呼び出しごとの上書きの試験（5/7）・理由の値の区別と f32 の非正規化数の項の試験（6/7）・完了の条件の確かめ（7/7）・今の値の補い（base c79863d）・今の値の補い（base 2f36d3d）・今の値の補い（base 48025c6）・今の値の補い（base c956c96）・今の値の補い（base 2373576）・今の値の補い（base 904126a）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 1dcd7241）（TASK-919）・device の形の 4 つの入口の補い（TASK-260） |
 | `docs/exec-route-choice.md` | 下-2 の経路の選び方の所在と、本リポの現状の事実・判定を受ける経路の選び方（1/5）・経路の報告を返す `query_route`（2/5）・能力の値・印・判定の全組み合わせの試験（3/5）・模擬の能力の値での `query_route` と入口の一致の試験（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 48025c6）・今の値の補い（base 2373576）・今の値の補い（base 904126a）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 1dcd7241）（TASK-920）・device の形の 4 つの入口の補い（TASK-260） |
+| `docs/exec-route-query-lost.md` | 下-2 の経路の問い合わせと、ロストした device の扱いの所在（TASK-920） |
 | `docs/exec-fault-injection.md` | 下-2 の試験用の口の所在と、本リポの現状の事実・試験用の feature と `Native` を外す口（2/6）・f32 の非正規化数の判定を差し込む口（3/6）・3 つの口を公開のパスから使う試験と使い方（4/6）・build-profiles と wasm-verify の feature の組（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 1dcd7241）（TASK-921） |
 | `docs/exec-length-check.md` | 下-2 の入口の長さの検査の所在と、本リポの現状の事実・入口の最初の長さの検査（1/4）・長さ 0 と出力の数 0 の入口経由の試験（2/4）・上限を差し替えた device とバイト数のあふれの入口経由の試験（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base 904126a）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）（TASK-924） |
 | `docs/exec-denormal-judgment.md` | 下-2 の f32 の非正規化数の判定の所在と、本リポの現状の事実・判定と操作・経路ごとの保持（1/6）・報告の資料の記述の項（2/6）・拒否した呼び出しと経路の無い呼び出しで試しの実行を流さない試験（3/6）・試しの実行の失敗をそのまま返す試験（4/6）・組み合わせの表の呼び出しの回数と判定できない経路を外す試験（5/6）・完了の条件の確かめ（6/6）・段の表（今の値の補いは `docs/exec-denormal-judgment-current.md`）（TASK-925） |
@@ -161,6 +162,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/parity-vertex-reference.md` | 頂点形式の値の CPU の参照（TASK-2212）の所在と確かめ |
 | `docs/parity-multisample-reference.md` | マルチサンプルの書き込み・alpha to coverage の mask・解決の CPU の参照（TASK-2232）の所在と確かめ |
 | `docs/parity-depth-stencil-reference.md` | 深度とステンシルの比較・操作・深度バイアスの CPU の参照（TASK-2244）の所在と確かめ |
+| `docs/draw-gate.md` | 描画の比較の入力・正解の画像・記録の行（TASK-855）の所在・振る舞い・確かめ方 |
 | `docs/blend-state-types.md` | ブレンドの状態の型と検査の関数（TASK-2236）の所在 |
 | `docs/render-pass-descriptor.md` | 描画パスの記述子の型（TASK-2251）の所在 |
 | `docs/render-pipeline-descriptor.md` | 描画パイプラインの記述子の型と検査の関数（TASK-2260）の所在 |
@@ -247,7 +249,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/debug-labels.md` | 記録先の名前（TASK-1918）の所在と、本リポの現状の事実・操作・包む型の転送・鍵・Metal の動き・ほかの背後実装・捕捉・試験・確かめ方 |
 | `docs/capture-types.md` | 投入の捕捉の操作と値（TASK-1918）の所在と、本リポの現状の事実・操作・型・包む型の転送・鍵・Metal の動き・試験・確かめ方 |
 | `docs/texture-format-types.md` | テクスチャの形式の型（TASK-1312）の所在と、本リポの現状の事実・現状の形（2/6）・CI への組み込み（3/6）・試験（4/6・5/6）・完了の条件の確かめ（6/6）・既存の 2 型からの変換（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 2f36d3d） |
-| `docs/texture-types.md` | テクスチャの値・記述子・handle の型の所在と、本リポの現状の事実・現状の形（1/6・2/6・3/6）・試験（4/6）・CI への組み込み（5/6）・完了の条件の確かめ（6/6）（TASK-371） |
+| `docs/texture-types.md` | テクスチャの値・記述子・handle の型の所在と、本リポの現状の事実・現状の形（1/6・2/6・3/6）・試験（4/6）・CI への組み込み（5/6）・完了の条件の確かめ（6/6）（TASK-371）・理論上の大きさ（TASK-1949） |
 | `docs/texture-descriptor-check.md` | テクスチャの作成の記述子の検査の所在と、本リポの現状の事実・現状の振る舞い（1/6）・形式と次元の組・mip の段数（2/6）・一時的な描画先・マルチサンプル・view_formats（3/6）・操作の時点の用途と view の形式（4/6）・対応するテスト・項目ごとの受理と拒否の入力の試験（5/6）・確かめ方・完了の条件の確かめ（6/6）・作成の能力の検査（7/10）・描画先の鍵・形式の用途・view_formats（8/10）・作成の能力の検査の項目ごとの試験（9/10）・完了の条件の確かめ（10/10）・段の表（TASK-1942） |
 | `docs/transient-attachment-check.md` | 一時的な描画先を描画パスに置くときの検査（TASK-1942）の所在と、照らす順・返し・試験の一覧・確かめの結果（12/12） |
 | `docs/storage-texture-access.md` | storage texture のアクセスの型と束縛の検査の所在・アクセスの型（1/4）・束縛の用途とシェーダーとの照合（2/4）・項目ごとの受理と拒否の入力の試験（3/4）・完了の条件の確かめ（4/4）・アクセスと形式の能力の照らし（5/6）・dispatch の中の範囲の重なりの検査（6/6）（TASK-1944） |
@@ -313,7 +315,8 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/inventory-trace-check.md` | 一覧と項目の対応を確かめる検査（TASK-16）の所在・検査のスクリプト・対応するテスト・確かめ方・追随分の取り込みの手順（TASK-17） |
 | `docs/implementation-scope.md` | 実装に含める範囲の決定の記録の所在と、本リポの現状の事実（TASK-43） |
 | `docs/vulkan-operand-extraction.md` | Vulkan の成果物からオペランドの宣言を取り出す道具の所在と、本リポの現状の事実・置き場と有効になる条件・公開面・取り出す内容と対象・対象外の形と拒否する入力・振る舞いとテストの対応・確かめ方（TASK-98）・binding ごとの不明を返す関数・入口の名前で絞る関数（TASK-513） |
-| `docs/dx12-compute-check.md` | DX12 の compute に関する点検の記録の所在と、本リポの現状（feature・モジュール・公開面）の事実・本リポでの反映の方針（TASK-236） |
+| `docs/dx12-compute-check.md` | DX12 の compute に関する点検の記録の所在と、本リポの現状（feature・モジュール・公開面・数え方・Windows の clippy）の事実・本リポでの反映の方針（TASK-236） |
+| `docs/dx12-compute-dep-check.md` | DX12 の compute の 2 組の依存グラフの検査の組・target・判定の名前・回帰テスト・確かめ方と、完了の条件の確かめ（6/6）（TASK-234） |
 | `docs/ci-job-split.md` | CI の分け方の決定の記録の所在と、本リポの CI の現状（ジョブ・runner・呼ぶ make）の事実・今の値の補い（base d082bc1）・今の値の補い（base 55fd9c1）・今の値の補い（base 5fa953d）（TASK-18）・今の値の補い（base 3c5c6d1）・今の値の補い（base 7cb3d6e） |
 | `docs/ci-device-free-jobs.md` | 機材の要らないジョブの枠の所在と、本リポの現状の事実・枠の対象・分類（どのジョブに足すか）・実行場所・失敗したときの扱い・`ci-frame-check`・規則とテストの対応・検査を足すときの手順・確かめ方（TASK-112） |
 | `docs/ci-device-free-jobs-make-targets.md` | `ci.yml` が呼ぶ検査と make ターゲットの対応 |
@@ -724,9 +727,9 @@ direnv allow  # direnv を使う場合のみ。.envrc の読み込みを許可�
 | `make check` | `scripts/check.sh` | editorconfig-checker + shellcheck（ソースは変更しない） |
 | `make verify` | `scripts/verify.sh` | `cargo fmt --check` + `cargo clippy`（`-D warnings`）+ `cargo test`（ソースは変更しない）。`cargo test` の 1 回だけ試験の枠の記録を新しい一時ディレクトリへ書かせ、試験の後に集計の表（機材の組み合わせ × ラベルの件数）を標準出力に出して一時ディレクトリを消す。呼び出し側の環境に `FANDHE_SILICON_TEST_RECORD_DIR` が既にあるときは上書きせず、集計も片づけもしない |
 | `make darwin-clippy` | `scripts/darwin-clippy.sh` | macOS 向け（`aarch64-apple-darwin`）の clippy（`-D warnings`）を Linux でも流す型検査（workspace の `--all-features`、契約の crate の `backend-metal` だけの組、契約の crate の `backend-vulkan` を含む 3 組の計 5 回）。`rustup target add aarch64-apple-darwin` が要る（未導入は失敗）。ソースは変更しない。CI の `verify` ジョブも実行する |
-| `make gl-target-check` | `scripts/gl-target-check.sh` | GL の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに出す。`x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の target（`rustup target add`）が要る（未導入は失敗）。型検査だけでリンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
+| `make gl-target-check` | `scripts/gl-target-check.sh` | GL と DX12 の compute の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに出す。`x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の target（`rustup target add`）が要る（未導入は失敗）。型検査だけでリンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
 | `make test-gl-target-check` | `scripts/test-gl-target-check.sh` | `gl-target-check` 自体の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・陽性対照）。`x86_64-unknown-linux-gnu` と `x86_64-pc-windows-msvc` の target が要る（未導入は失敗）。依存が取得済みならネットワーク不要。リポジトリのファイルは変更しない。CI の `verify` ジョブも実行する |
-| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | Windows 向け（`x86_64-pc-windows-msvc`）の clippy（`-D warnings`）を、契約の crate の `backend-gl` だけの組と共通の crate の `ext-interop` だけの組で Linux でも流す型検査。`rustup target add x86_64-pc-windows-msvc` が要る（未導入は失敗）。リンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
+| `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | Windows 向け（`x86_64-pc-windows-msvc`）の clippy（`-D warnings`）を、契約の crate の `backend-gl` だけの組、共通の crate の `ext-interop` だけの組、契約の crate の `backend-dx12-compute` を含む組の 3 組で Linux でも流す型検査。`rustup target add x86_64-pc-windows-msvc` が要る（未導入は失敗）。リンクしない。ソースは変更しない。CI の `verify` ジョブも実行する |
 | `make test-gl-windows-clippy` | `scripts/test-gl-windows-clippy.sh` | `gl-windows-clippy` 自体の回帰テスト（偽の cargo・rustup と、一時 workspace の実物の cargo・陽性対照）。`x86_64-pc-windows-msvc` の target が要る（未導入は失敗）。ネットワーク不要。リポジトリのファイルは変更しない。CI の `verify` ジョブも実行する |
 | `make build-profiles` | `scripts/build-profiles.sh` | contract crate の feature の組ごとに build / clippy / test、exec・upper の feature なしと `native-blocking-wait` 付きの clippy / test（exec は `fault-injection` 付きも）、wasm32 は check（contract・exec・upper。exec は `fault-injection` 付きも）と `crates/wasm-abi` の 2 版の release ビルド、core crate は feature なしで clippy / test（target は `rust-toolchain.toml` で導入。未導入なら失敗） |
 | `make build-profiles-shard-1`・`make build-profiles-shard-2` | `scripts/build-profiles.sh --shard <n>` | `build-profiles` の分担。2 つを合わせると全部になる（CI の `build-profiles-1`・`build-profiles-2` ジョブと、macOS の `test-hooks-macos`〔分担 1〕・`verify-macos`〔分担 2〕ジョブが実行する） |

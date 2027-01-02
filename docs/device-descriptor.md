@@ -36,7 +36,7 @@ device の記述子の型・申告の検査・呼び出しの記録の所在と�
 `check_experimental_use` は、操作の要求の列に実験機能があり承諾が無いとき、最初のその要求の鍵を載せた `InvalidArgument` を返す。
 `is_experimental_feature` は鍵の接頭辞だけを見る。
 
-この module を呼ぶ背後実装の製品のコードは無い（`git grep -n device_descriptor -- crates/contract` が当たるのは `backend_cuda.rs` の試験の `use` の 1 件）。
+この module を呼ぶ背後実装の製品のコードは Metal にある（[metal-device-descriptor](metal-device-descriptor.md)）。
 
 ## 対応するテスト
 

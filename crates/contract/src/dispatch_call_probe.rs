@@ -386,6 +386,10 @@ impl Device for CallProbe {
         self.inner.generation()
     }
 
+    fn lost_generation(&self) -> Option<u64> {
+        self.inner.lost_generation()
+    }
+
     fn feature_level_support(&self, level: FeatureLevel) -> FeatureLevelSupport {
         self.inner.feature_level_support(level)
     }

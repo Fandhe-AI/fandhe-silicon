@@ -32,7 +32,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 順 | 段 | 所在 |
 | -- | -- | ---- |
 | 1 | ロストの照らし | 各操作の `check_not_lost` |
-| 2 | 操作ごとの前の照らし。`create_pipeline_checked` は `slots` の重複・宣言の件数と次元数・配置との一致、`create_pipeline_with_requirements` は要求のまとめ | `check_unique_slots`・`validate_declared_operands`・`check_layout_matches_declared`・`merge_requirements` |
+| 2 | 操作ごとの前の照らし。`create_pipeline_checked` は `slots` の重複・宣言の件数と次元数・配置との一致、`create_pipeline_with_requirements` は実験機能の承諾（承諾の無い device で実験機能を宣言すれば `InvalidArgument`）、続けて要求のまとめ | `check_unique_slots`・`validate_declared_operands`・`check_layout_matches_declared`・`check_experimental_use`・`merge_requirements` |
 | 3 | 変換の口の有無。無ければ選択もソースも読まずに、元の入力のまま本体へ渡す。あれば続けて選択（`Wgsl` の選択は既定で、検査は 2 つともあり） | `with_msl_input` の `__backend_check_wgsl_options` |
 | 4 | 配置の `slots` の重複。続けて `create_pipeline_with_requirements` に渡した能力の要求（ほかの 3 つは空で、問い合わせない） | `with_msl_input` の `check_unique_slots`・`check_requirements` |
 | 5 | 検証（定数は空の列） | `translate_wgsl` の `validate_compute_for_slots` |

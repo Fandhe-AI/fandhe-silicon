@@ -66,9 +66,9 @@ purpose = "Metal の背後実装で、シェーダーのログを受ける関数
 name = "cudarc"
 version = "=0.19.10"
 used_by = ["fandhe-silicon-contract"]
-approved_on = "2026-10-20"
+approved_on = "2026-10-27"
 approval_ref = "#423"
-purpose = "CUDA の背後実装の device の取得・診断・確保とパイプライン生成（NVRTC）の FFI（ドライバと NVRTC は実行時に動的に読み込む）"
+purpose = "CUDA の背後実装の device の取得・診断・確保、パイプライン生成（NVRTC）と cuBLAS の FFI（ドライバ・NVRTC・cuBLAS は実行時に動的に読み込む）"
 
 [[approval]]
 name = "ash"

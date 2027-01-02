@@ -113,7 +113,7 @@ cargo test -p fandhe-silicon-core --test scoped_device_scopes --all-features
 
 ## 背後実装の provider が返す device
 
-- 包む所: `MetalDeviceProvider::request`・`VulkanDeviceProvider::request`（`crates/contract/src/backend_metal.rs`・`backend_vulkan.rs`）と、`crates/contract/src/backend_cuda.rs` の `request_device`（`CudaDeviceProvider::request` が呼ぶ）・`injected_nvrtc_provider!` の `request` が、作った device を `__backend_scoped` に渡して返す（TASK-140）
+- 包む所: `VulkanDeviceProvider::request`（`crates/contract/src/backend_vulkan.rs`）と、`crates/contract/src/backend_cuda.rs` の `request_device`（`CudaDeviceProvider::request` が呼ぶ）・`injected_nvrtc_provider!` の `request` が、作った device を `__backend_scoped` に渡して返す（TASK-140）。`MetalDeviceProvider` の 2 つの口は、`finish_request`（`backend_metal/device_request.rs`）が `__backend_scoped_with_trace` に渡して返す（TASK-1423）
 - 包まない所: feature `fault-injection` の `MetalDefaultDeviceNoneProvider` に、合う中身の `Imported` を渡したとき。差し込みは当たらず、渡された device を使う device が包まれずに返る
 - Metal の `Shared`: 返す device は、同じ `MetalDevice` を持つどうしで `errors()` の部品も同じになる（`SharedMetalDevice::errors` が中の device の部品を返す）
 - CUDA・Vulkan の `Shared`: 同じ `CudaDevice`・`VulkanDevice` を持つどうしで `errors()` の部品も同じになる（`SharedDevice::errors` が中の device の部品を返す）

@@ -16,10 +16,12 @@
 //!
 //! バッファの確保・`upload`・`download_blocking`・`free` は、`HOST_VISIBLE | HOST_COHERENT` のメモリ型に
 //! 確保して永続にマップした領域を読み書きし、解放したバッファは同期的にゼロ化してから再利用の一覧へ回す。
-//! コピー・クリアで使った投入が 1 つでも終わっていないバッファは、`upload`・`download_blocking` を拒み、解放（ゼロ化と再利用の
+//! コピー・クリアで使った投入が 1 つでも終わっていないバッファは、`upload` を拒み、解放（ゼロ化と再利用の
 //! 一覧への回し）をその投入が終わるまで保留する（TASK-618 のポインタ。説明は `docs/vulkan-copy-clear.md`）。
+//! `download_blocking` は、バッファを使う投入の完了を待ってから読む（TASK-329 のポインタ。説明は
+//! `docs/vulkan-upload-download.md`）。
 //! `download_async` は、バッファを使う投入が終わるのを待たずに戻り、終わったと確かめた後の呼び出しの中で内容を渡す。
-//! 待つ間のバッファへの `upload`・投入は拒む。描画の投入と、描画先からの写しの記録を同じく拒むのは、この crate の
+//! `download_async` と `download_blocking` が待つ間のバッファへの `upload`・投入は拒む。描画の投入と、描画先からの写しの記録を同じく拒むのは、この crate の
 //! 単体試験のビルドに限る（ほかのビルドは `Unsupported`。TASK-331 のポインタ。説明は `docs/vulkan-download-async.md`）。
 //! `pending_release_count` は解放を保留しているバッファと描画先の数を返し、呼ぶだけでは回収しない（TASK-332 のポインタ。説明は
 //! `docs/vulkan-fault-gate.md`）。
@@ -100,6 +102,8 @@ mod shader_arith;
 pub mod spirv_operands;
 #[cfg(feature = "graphics")]
 mod target_copy;
+#[cfg(test)]
+mod test_kernels;
 mod texture;
 
 use crate::placement_support::{ManagedMemory, unified_memory_query};
@@ -1478,8 +1482,8 @@ struct RawBuffer {
 impl RawBuffer {
     /// マップした領域 `[0, len)` を書き込み用に借りる。
     ///
-    /// 呼ぶのは、コピー・クリアで使った投入が全部終わったか、使っていないバッファだけ（`upload`・`download_blocking` は
-    /// 使用中なら拒み、`download_async` の配達は待つ投入の完了を確かめた後だけ呼び、`free` は保留し、`allocate` は
+    /// 呼ぶのは、コピー・クリアで使った投入が全部終わったか、使っていないバッファだけ（`upload` は使用中なら拒み、
+    /// `download_blocking` と `download_async` の配達は待つ投入の完了を確かめた後だけ呼び、`free` は保留し、`allocate` は
     /// 作ったばかりか再利用の一覧のバッファに呼ぶ）。
     fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: `mapped` は `allocate` が `map_memory`（offset 0・`WHOLE_SIZE`）で得た、`memory` の先頭を指す
@@ -1489,8 +1493,9 @@ impl RawBuffer {
         // invalidate は要らない。借用は `&mut self` に縛られるので、同じ領域への別の参照は同時に存在しない
         // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きと重ならない: 呼ぶのは、コピー・クリアで使った投入が
         // 全部、投入済みの表にも待避の表にも残らないか（失敗として外れた投入を含む。待ちか投入の失敗の印の番号は、その投入
-        // 自身の fence の完了を確かめるまで待避の表に残る）、どの投入も使っていないバッファだけ。`download_async` の配達は、バッファを
-        // 使った投入の全部の完了を確かめた後に、写し元として読むためだけに呼ぶ（投入を待たない長さ 0 では呼ばない）。
+        // 自身の fence の完了を確かめるまで待避の表に残る）、どの投入も使っていないバッファだけ。`download_blocking` と `download_async` の
+        // 配達は、バッファを使った投入の全部の完了を確かめた後に、写し元として読むためだけに呼ぶ（待つ間の書き込みと投入は拒むので、
+        // 確かめた後に使う投入は増えない。長さ 0 の読み出しは呼ばない）。
         unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.len) }
     }
 }
@@ -1619,7 +1624,7 @@ fn any_use_wait_failed<G>(submissions: &Submissions<G>, uses: &InFlightUses) -> 
         .any(|&used| submissions.has_wait_failure(used))
 }
 
-/// 使用中でないバッファの `download_blocking` が内容を返さない理由。
+/// `download_blocking` が、待たずに内容を返さないと決める理由。
 #[cfg(any(test, feature = "native-blocking-wait"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadRefusal {
@@ -1705,6 +1710,9 @@ struct BufferEntry {
 struct Buffers {
     /// 配達を待つ `download_async` の読み戻し。書き込みと投入の拒否が同じ錠の中で読む。
     reads: Vec<readback::PendingRead>,
+    /// `download_blocking` が待っているバッファの識別子。1 回の待ちにつき 1 件で、同じ識別子が重なりうる。
+    /// `reads` と同じく書き込みと投入の拒否が読む。配達と取り消しの対象ではない。
+    blocking_reads: Vec<u64>,
     next_id: u64,
     next_slot: u64,
     map: BTreeMap<u64, BufferEntry>,
@@ -2477,7 +2485,9 @@ fn record_transfer_command(
             // SAFETY: `command_buffer` の状態と外部同期は上の束縛と同じで、パイプライン・セットは束縛した。グループの数は
             // 軸ごとに 1 以上で `maxComputeWorkGroupCount` 以下（記録の時点の照らし）。カーネルが使う番号の記述子と定数は
             // 全部書いてある（記録の時点の `check_kernel_facts`）。指すバッファは、この投入が終わるまで解放も使い回しも
-            // しない（投入の後に使った投入として登録する）。
+            // しない（投入の後に使った投入として登録する）。カーネルは束縛の外に触れない。自分で長さを照らす行か、
+            // `required_bytes` の行で、後者は記録の時点に `check_kernel_facts` が `offset` より後ろの長さを要る長さ以上と
+            // 照らし、記述子の `range` は同じ `buffer_id` の同じ長さから作る。書き込みの競合は `write_axes` の照らしが防ぐ。
             unsafe { device.cmd_dispatch(command_buffer, x, y, z) };
         }
         TransferCommand::TransferBarrier | TransferCommand::HostBarrier => {
@@ -2522,8 +2532,9 @@ fn record_transfer_command(
             // ちょうどで作り、投入が終わるまで破棄しない、表に無い中間のバッファ（`target_copy::StagingBuffers`）。
             // どちらも `TRANSFER_SRC | TRANSFER_DST` で作りメモリを結び付けた。
             // バッファごとに別の `VkDeviceMemory` を確保して offset 0 で結び付けるので、元と先の領域は重ならない。領域は 1 つで、長さは 1 以上、範囲は
-            // 投入の時点に表の長さで照らし直した。投入が終わるまで、`free` は解放もゼロ化も保留し、`upload`・`download_blocking`
-            // は拒むので、GPU の読み書きの間に host が同じ領域に触らず、資源も破棄されない。配列は呼び出しの間だけ生きる局所の値。
+            // 投入の時点に表の長さで照らし直した。投入が終わるまで、`free` は解放もゼロ化も保留し、`upload` は拒み、
+            // `download_blocking` と `download_async` は完了を確かめるまで読まないので、GPU の読み書きの間に host が同じ領域に
+            // 触らず、資源も破棄されない。配列は呼び出しの間だけ生きる局所の値。
             unsafe { device.cmd_copy_buffer(command_buffer, src, dst, &regions) };
         }
         #[cfg(feature = "graphics")]
@@ -2644,7 +2655,7 @@ fn record_transfer_command(
             // `validate_query_resolve` で照らし、個数は変わらない）で、範囲の問合せは初めて使う組の全範囲のリセットで
             // uninitialized でない。`dst` は表の生きているバッファで `TRANSFER_DST` で作り、`dst_offset` は 256 の倍数、
             // 範囲は投入の時点に表の長さで照らし直した。間隔は 8、旗は `TYPE_64` だけで待たない。投入が終わるまでと確かめるまで、
-            // ホストの読み書きは拒み、`free` は手放しを遅らせる。
+            // ホストの読み書きはこの領域に届かず（書き込みは拒み、読み出しは拒むか完了を待つ）、`free` は手放しを遅らせる。
             unsafe {
                 device.cmd_copy_query_pool_results(
                     command_buffer,
@@ -2661,7 +2672,10 @@ fn record_transfer_command(
     }
 }
 
-/// `upload` の宛先と `download_blocking` の元を、記録した用途・使用中・範囲の順に照らす。device に触らない。
+/// 終わっていない投入が使うバッファを拒む文言。
+const IN_USE: &str = "buffer is in use by an unfinished submission";
+
+/// `upload` の宛先を、記録した用途・使用中・範囲の順に照らす。device に触らない。
 ///
 /// 使用中の判定 `in_use` は、用途を通ったときにだけ 1 度呼ぶ。使用中は `InvalidArgument` で、範囲は `access_range` で照らす。
 fn host_access_range(
@@ -2675,9 +2689,7 @@ fn host_access_range(
 ) -> Result<(usize, usize), ContractError> {
     check_transfer_usage(op, recorded, role)?;
     if in_use() {
-        return Err(ContractError::InvalidArgument(
-            "buffer is in use by an unfinished submission".into(),
-        ));
+        return Err(ContractError::InvalidArgument(IN_USE.into()));
     }
     access_range(op, role, recorded, entry_len, offset, len)
 }
@@ -4713,6 +4725,12 @@ impl Device for VulkanDevice {
     fn generation(&self) -> u64 {
         self.current_generation()
     }
+
+    /// 記録済みのロストの状態だけを読む。印を先に読み、世代を後に読む（移す側は世代を先に書く）。
+    /// 失敗の印（`loss_seen`）だけが立ち、まだロストへ移していない間は `None`。
+    fn lost_generation(&self) -> Option<u64> {
+        self.lost.is_lost().then(|| self.current_generation())
+    }
     fn memory(&self) -> &dyn MemoryOps {
         self
     }
@@ -5000,7 +5018,11 @@ impl MemoryOps for VulkanDevice {
         let buffers = &mut *guard;
         let entry = self.entry_mut(&mut buffers.map, dst)?;
         buffers.resolves.check_host_access(dst.__backend_id())?;
-        readback::check_not_waiting(&buffers.reads, [dst.__backend_id()])?;
+        readback::check_not_waiting(
+            &buffers.reads,
+            &buffers.blocking_reads,
+            [dst.__backend_id()],
+        )?;
         let (start, end) = host_access_range(
             "upload",
             UsageRole::UploadDestination,
@@ -5018,16 +5040,19 @@ impl MemoryOps for VulkanDevice {
         Ok(())
     }
 
-    /// 照らす順は `upload` と同じで（`download_async` の配達の待ちは拒まない）、用途は `DOWNLOAD`。通れば永続にマップした領域から `byte_len` バイトを写して返す。
-    /// コピー・クリアで使った投入が 1 つでも終わっていなければ待たずに `InvalidArgument` で、終わっていれば投入の終わりの
-    /// host へのバリアにより、GPU の書き込みが見える。
-    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
+    /// 照らす順は、ロスト、ハンドル、確かめていない解決先、記録した用途の `DOWNLOAD`、範囲。長さ 0 はここまで通れば投入を
+    /// 待たずに空を返す。読み戻しの待ちは理由に拒まない。
+    /// そのバッファを使った投入が終わっていなければ、全部が終わるまで待ってから読み、`byte_len` バイトを写して返す。
+    /// 待つ間はこの背後実装の錠を持たない。呼び出しが戻るまで、そのバッファを使う投入と `upload` は `InvalidArgument`。
+    /// この呼び出しの待ちに期限は無い。投入の終わりの host へのバリアにより、GPU の書き込みが見える。
+    /// ロスト済みと、待つ間に device を失った場合は、呼んだ時点の世代を載せた `DeviceLost`。
     /// バッファを最後に使った投入が呼ぶ前に失敗して終わっていた場合もこれに当たる（Vulkan で投入が失敗として終わるのは
     /// device のロストだけで、入口の照らしが fence の状態を取得する）。入口の照らしの後、この呼び出しの中の回収で
     /// その失敗が分かったときも、内容を返さずに `DeviceLost` を返す。長さ 0 の読み出しは回収の結果を見ない。
     ///
-    /// `wait_blocking` の待ちが失敗した投入と、下位の投入がメモリ不足のほかの失敗を返した投入が使ったバッファは、その投入の完了を確かめるまでは使用中で `InvalidArgument`、
+    /// `wait_blocking` の待ちが失敗した投入と、下位の投入がメモリ不足のほかの失敗を返した投入が使ったバッファは、その投入の完了を確かめるまでは待たずに `InvalidArgument`、
     /// 確かめた後は内容を返さずに `download_async` と同じ `BackendFailure`（後の投入が成功していても同じ。長さ 0 は除く）。
+    /// この呼び出しの待ちが `VK_ERROR_DEVICE_LOST` のほかの失敗を返した場合も、その投入に同じ印を付けて `BackendFailure` を返す。
     /// 問合せの結果の解決先は、解決の投入の完了を確かめていないことの照らしが先なので、前後とも `InvalidArgument`。
     #[cfg(feature = "native-blocking-wait")]
     fn download_blocking(
@@ -5036,47 +5061,7 @@ impl MemoryOps for VulkanDevice {
         src_offset: u64,
         byte_len: u64,
     ) -> Result<Vec<u8>, ContractError> {
-        self.check_not_lost()?;
-        let mut guard = self.lock();
-        let buffers = &mut *guard;
-        let entry = self.entry_mut(&mut buffers.map, src)?;
-        buffers.resolves.check_host_access(src.__backend_id())?;
-        let (start, end) = host_access_range(
-            "download_blocking",
-            UsageRole::ReadbackSource,
-            entry.usage,
-            || {
-                entry
-                    .uses
-                    .in_use(|sequence| self.submission_unfinished(sequence))
-            },
-            entry.byte_len,
-            src_offset,
-            byte_len,
-        )?;
-        // 入口の照らしの後に device が失われると、上の使用中の照らしの回収で最後の使いの失敗が分かる。番号を持たない
-        // バッファでは錠を取らない。
-        if start != end && entry.uses.newest().is_some() {
-            let refusal =
-                blocking_read_refusal(&self.lock_submit().submissions, &entry.uses, || {
-                    self.loss_seen.load(Ordering::Acquire)
-                });
-            match refusal {
-                None => {}
-                Some(ReadRefusal::Lost) => {
-                    // ロストへ移る所は利用者の通知先を呼ぶので、錠を放してから。
-                    drop(guard);
-                    self.settle_observed_loss()?;
-                    return Err(ContractError::DeviceLost {
-                        generation: self.current_generation(),
-                    });
-                }
-                Some(ReadRefusal::Unconfirmed) => {
-                    return Err(readback::unconfirmed_use("download_blocking"));
-                }
-            }
-        }
-        Ok(entry.raw.bytes_mut()[start..end].to_vec())
+        self.read_after_wait(src, src_offset, byte_len, Self::wait_for_uses)
     }
 
     /// 読み出しを `callback` に 1 回だけ渡す。待たずに戻り、失敗も `callback` に渡す。feature `native-blocking-wait` の
@@ -6015,6 +6000,7 @@ impl VulkanDevice {
         )?;
         readback::check_not_waiting(
             &buffers.reads,
+            &buffers.blocking_reads,
             groups
                 .iter()
                 .flatten()
@@ -6483,7 +6469,13 @@ impl CommandQueue for VulkanDevice {
             dispatch::check_dispatch_record(key, &slots, &buffer_args, &const_args, dispatch_dims)?;
         dispatch::check_binding_offsets(&buffer_args, self.min_storage_buffer_offset_alignment)?;
         let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
-        dispatch::check_kernel_facts(facts, &record, threads_per_threadgroup, &memory)?;
+        dispatch::check_kernel_facts(
+            facts,
+            &record,
+            &buffer_args,
+            threads_per_threadgroup,
+            &memory,
+        )?;
         // 上限の照らしと記録は、投入済みの表の同じ錠の中で行う。
         let recorded = {
             let mut state = self.lock_submit();
@@ -6692,6 +6684,84 @@ impl VulkanDevice {
         result
     }
 
+    /// 投入済みの表の fence 1 つの完了を待つ。`wait_blocking` と `download_blocking` の待ちが使う。
+    ///
+    /// `device` はこの値の `native` の device、`fence` は呼び出し側が投入済みの表から取り出した値で、待ちが戻るまで
+    /// 呼び出し側は回収を呼ばない。`op` は門の見張りが残した失敗に付ける操作の名前。表の錠は取らず、変えない。
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_fence(
+        &self,
+        device: &ash::Device,
+        fence: vk::Fence,
+        timeout: Option<std::time::Duration>,
+        generation: u64,
+        op: &'static str,
+    ) -> Result<(), WaitFailure> {
+        // SAFETY: `fence` はこの device から作り、投入済みの表が持つ fence。表から外して破棄するのは、回収
+        // （`reclaim_submitted`）と `&mut self` の `Drop` だけで、どちらもこの device への呼び出しの中で起きる。呼び出し側は、
+        // 投入済みの表の錠を握ったまま待つ（`wait_on_token`）か、錠を持たずに待つ（`wait_for_uses`）。後者でも
+        // `VulkanDevice` は `Sync` でない（下の `const` が保つ）のでほかのスレッドはこの device を呼べず、待ちを呼んだスレッドは
+        // 戻るまで回収を呼ばない（待ちの間に呼ぶのはロストの印を立てることと門の錠だけ）。device の中のスレッドは門の見張り
+        // だけで、門の錠しか取らない（錠の順は投入の表、次に門）。fence の配列は呼び出しの間だけ生きる局所の値で、要素は
+        // 1 つ。待ちは fence を変えず、queue と command pool には触らない。
+        let wait_once = |nanos: u64| unsafe { device.wait_for_fences(&[fence], true, nanos) };
+        let wait_once = |nanos: u64| self.observe_wait(wait_once(nanos));
+        #[cfg(not(feature = "fault-injection"))]
+        {
+            let _ = op;
+            wait_fence_result(wait_once(wait_timeout_nanos(timeout)), generation)
+        }
+        #[cfg(feature = "fault-injection")]
+        wait_in_slices(
+            timeout,
+            WAIT_SLICE,
+            generation,
+            || {
+                let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+                gate_expiry_failure(&gate, op)
+            },
+            wait_once,
+            std::time::Instant::now,
+        )
+    }
+
+    /// `download_blocking` の待ち。番号ごとに fence を取り出して投入済みの表の錠を放して待つ。
+    ///
+    /// 表に無い番号は飛ばす（待った後の判定が値を決める）。待ちが印を付ける失敗を返したら、`wait_blocking` と同じく
+    /// その番号に印を付ける。通知先は呼ばない。
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_for_uses(&self, waits: &[u64]) -> Result<(), ContractError> {
+        let generation = self.current_generation();
+        for &sequence in waits {
+            // 錠の guard はこの文の終わりで放す。
+            let fence = self
+                .lock_submit()
+                .submissions
+                .pending
+                .get(&sequence)
+                .map(|submitted| submitted.fence);
+            let Some(fence) = fence else { continue };
+            let Some(device) = &self.native.device else {
+                return Err(ContractError::BackendFailure {
+                    op: "download_blocking",
+                    backend: BACKEND,
+                    detail: "device is not available".into(),
+                });
+            };
+            match self.wait_fence(device, fence, None, generation, "download_blocking") {
+                Ok(()) => {}
+                Err(WaitFailure::Marked(error)) => {
+                    self.lock_submit()
+                        .submissions
+                        .mark_wait_failure(sequence, error.clone());
+                    return Err(error);
+                }
+                Err(WaitFailure::Unmarked(error)) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     /// 投入済みの表の錠を握ったまま印の投入の完了を待つ。照らす順と結果は `wait_blocking` の説明のとおり。
     #[cfg(feature = "native-blocking-wait")]
     fn wait_on_token(
@@ -6720,27 +6790,7 @@ impl VulkanDevice {
                 detail: "device is not available".into(),
             });
         };
-        // SAFETY: `fence` はこの device から作り、投入済みの表が持つ fence。表から外して破棄するのは、同じ錠の中の回収と
-        // `&mut self` の `Drop` だけで、この呼び出しは錠（`state`）を握ったまま待つので、待つ間に破棄されない。device の中の
-        // スレッドは門の見張りだけで、門の錠しか取らない（錠の順は投入の表、次に門）。fence の配列は呼び出しの間だけ
-        // 生きる局所の値で、要素は 1 つ。待ちは fence を変えず、queue と command pool には触らない。
-        let wait_once = |nanos: u64| unsafe { device.wait_for_fences(&[fence], true, nanos) };
-        let wait_once = |nanos: u64| self.observe_wait(wait_once(nanos));
-        #[cfg(not(feature = "fault-injection"))]
-        let result = wait_fence_result(wait_once(wait_timeout_nanos(timeout)), generation);
-        #[cfg(feature = "fault-injection")]
-        let result = wait_in_slices(
-            timeout,
-            WAIT_SLICE,
-            generation,
-            || {
-                let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-                gate_expiry_failure(&gate, "wait_blocking")
-            },
-            wait_once,
-            std::time::Instant::now,
-        );
-        match result {
+        match self.wait_fence(device, fence, timeout, generation, "wait_blocking") {
             Ok(()) => {
                 self.reclaim_submitted(&mut state);
                 Ok(())
@@ -6753,6 +6803,16 @@ impl VulkanDevice {
         }
     }
 }
+
+// `VulkanDevice` が `Sync` になると、下の型の選び方が曖昧になりコンパイルが落ちる。`wait_fence` の SAFETY の前提を保つ。
+const _: fn() = || {
+    trait AmbiguousIfSync<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+    let _ = <VulkanDevice as AmbiguousIfSync<_>>::check;
+};
 
 #[cfg(test)]
 mod tests {
@@ -10340,9 +10400,9 @@ mod copy_clear_tests {
         assert_eq!(calls.get(), 1);
         assert_eq!(
             host_access_range(
-                "download_blocking",
-                UsageRole::ReadbackSource,
-                BufferUsage::DOWNLOAD,
+                "upload",
+                UsageRole::UploadDestination,
+                BufferUsage::UPLOAD,
                 || in_use(false),
                 8,
                 4,
@@ -10354,9 +10414,9 @@ mod copy_clear_tests {
         );
         assert_eq!(
             host_access_range(
-                "download_blocking",
-                UsageRole::ReadbackSource,
-                BufferUsage::DOWNLOAD,
+                "upload",
+                UsageRole::UploadDestination,
+                BufferUsage::UPLOAD,
                 || in_use(false),
                 8,
                 4,
@@ -12330,10 +12390,10 @@ mod in_flight_uses_tests {
                 &["|| self.loss_seen.load(Ordering::Acquire) || self.lost.is_lost()"][..],
             ),
             (
-                backend,
-                "fn download_blocking(",
+                readback,
+                "fn read_after_wait(",
                 &[
-                    "if start != end && entry.uses.newest().is_some() {",
+                    "if entry.uses.newest().is_some() {",
                     "blocking_read_refusal(",
                 ][..],
             ),
@@ -12832,6 +12892,63 @@ mod device_wide_device_tests {
         });
     }
 
+    /// `download_blocking` の待ちが失敗した投入にも印が付く。完了を確かめるまでは待たずに `InvalidArgument`、確かめた後は
+    /// `download_async` と同じ失敗。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_failed_wait_inside_a_blocking_read_marks_the_submission() {
+        within(|| {
+            let d = open();
+            let (src, dst) = (filled(&d, 7), filled(&d, 1));
+            keep_unfinished(&d);
+            let token = submit_copy(&d, &src, &dst);
+            inject(&d, "wait_for_fences", vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+            let failed = d.download_blocking(&dst, 0, 64);
+            d.injected_results.lock().unwrap().remove("wait_for_fences");
+            assert!(
+                matches!(failed, Err(ContractError::BackendFailure { .. })),
+                "{failed:?}"
+            );
+            assert!(d.lock().blocking_reads.is_empty());
+            assert_eq!(held_count(&d), 1);
+            assert_eq!(d.poll(token), CompletionState::Lost);
+            for buffer in [&src, &dst] {
+                assert!(matches!(
+                    d.download_blocking(buffer, 0, 64),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+                assert_eq!(d.download_blocking(buffer, 64, 0), Ok(Vec::new()));
+            }
+            wait_for_later(&d);
+            clear(&d);
+            assert_eq!(
+                d.download_blocking(&dst, 0, 64),
+                Err(unconfirmed("download_blocking"))
+            );
+        });
+    }
+
+    /// 待った後も fence の状態の取得が失敗して完了を確かめられない投入があれば、`download_blocking` は内容を渡さず
+    /// `BackendFailure`。確かめられるようになった後は読める。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_blocking_read_of_an_unconfirmed_use_gives_no_bytes() {
+        within(|| {
+            let d = open();
+            let (src, dst) = (filled(&d, 7), filled(&d, 1));
+            keep_unfinished(&d);
+            submit_copy(&d, &src, &dst);
+            assert_eq!(
+                d.download_blocking(&dst, 0, 64),
+                Err(unconfirmed("download_blocking"))
+            );
+            assert!(d.lock().blocking_reads.is_empty());
+            assert_eq!(held_count(&d), 0);
+            clear(&d);
+            assert_eq!(d.download_blocking(&dst, 0, 64), Ok(vec![7; 64]));
+        });
+    }
+
     /// 完了の後に状態の取得が `VK_ERROR_DEVICE_LOST` を返す投入は、破棄まで持つ。
     #[test]
     #[ignore = "requires a Vulkan device"]
@@ -12976,6 +13093,50 @@ mod device_wide_device_tests {
             submit_empty(&d);
             assert_eq!(d.wait_device(None), Ok(()));
             assert_eq!(d.poll_device(), CompletionStateEx::Complete);
+        });
+    }
+
+    /// ロストの世代の口は、ロストへ移した後だけ値を返す。失敗の印だけの間は `None` で、通知先も呼ばない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_lost_generation_is_given_only_after_the_device_moved_to_lost() {
+        within(|| {
+            let d = open();
+            let seen: Arc<Mutex<Vec<DeviceLostReason>>> = Arc::default();
+            let sink = Arc::clone(&seen);
+            d.lost
+                .set_callback(Box::new(move |reason| sink.lock().unwrap().push(reason)));
+            let before = d.generation();
+            assert_eq!(d.lost_generation(), None);
+            d.loss_seen.store(true, Ordering::Release);
+            assert_eq!(d.lost_generation(), None);
+            assert_eq!(d.generation(), before);
+            assert!(seen.lock().unwrap().is_empty());
+            assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+            assert!(d.generation() > before);
+            assert_eq!(d.lost_generation(), Some(d.generation()));
+            assert_eq!(*seen.lock().unwrap(), [DeviceLostReason::Unknown]);
+        });
+    }
+
+    /// 待ちの失敗の印が付くと `poll_device` は `Lost` を返すが、device は生きていて、ロストの世代の口は `None`。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_lost_generation_stays_none_after_a_failed_wait() {
+        within(|| {
+            let d = open();
+            let (src, dst) = (filled(&d, 7), filled(&d, 1));
+            keep_unfinished(&d);
+            let token = submit_copy(&d, &src, &dst);
+            assert!(fail_wait(&d, token).is_err());
+            clear(&d);
+            assert_eq!(d.poll_device(), CompletionStateEx::Lost);
+            assert_eq!(d.lost_generation(), None);
+            let later = submit_empty(&d);
+            assert_eq!(d.wait_blocking(later, None), Ok(()));
+            assert_eq!(d.lost_generation(), None);
+            d.free(src);
+            d.free(dst);
         });
     }
 }
