@@ -36,13 +36,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - `MslWithOptions` は特殊化しない関数、`MslSpecializedWithOptions` は function constant が空でも特殊化の API で関数を作る
 - 照らす順: 入力の分類、`compile_plan`、`layout.slots` の重複、function constant の検査、`compile_options`、ライブラリのコンパイル、入口の名前、関数の種類、以降は `Msl`・`MslSpecialized` と同じ
 - 設定の関数を持たない環境では、Metal の設定の API を呼ぶ前に `Unsupported { op: "create_pipeline", backend: Metal }`（既定のオプションで黙って作らない）
-- 受け付けない言語の成果物の理由の文は `accepted inputs are Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions`
+- 受け付けない言語の成果物の理由の文は、compute の作る操作が `accepted inputs are Msl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions and Metallib`、描画の入口が `accepted inputs are Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions`
 
 | 試験 | 内容 | 確かめ方 |
 | ---- | ---- | -------- |
 | `classify_accepts_option_variants_like_their_plain_forms` | 2 つの入力の取り出しと特殊化の印 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::precheck_tests` |
 | `compile_plan_sets_only_safe_math_and_precise_functions` | 入力 × 値ごとの計画の表 | 同上 |
-| `classify_marks_wgsl_unsupported`・`classify_rejects_other_languages_and_names_the_variant` | `Wgsl` の `Unsupported` と理由の文 | 同上 |
+| `classify_marks_wgsl_unsupported`・`classify_rejects_other_languages_and_names_the_variant`・`compute_accepts_the_listed_kinds_and_names_them_when_it_rejects` | `Wgsl` の `Unsupported` と理由の文 | 同上 |
 | `compile_options_tests`（2 本） | 計画がオプションに書かれ、言語版が変わらないこと。device に触らない。macOS だけ | macOS で `cargo test -p fandhe-silicon-contract --features backend-metal --lib compile_options_tests` |
 
 ## device の要る生成の試験（2/3）

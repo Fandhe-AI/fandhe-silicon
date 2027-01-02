@@ -25,7 +25,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## Metal のキャッシュキー（2/4）
 
-`crates/contract/src/backend_metal.rs` の `MetalDevice` が `pipeline_cache_key` を上書きする。MSL の 4 つの入力と `Wgsl`（TASK-1635 のポインタ）で `Some` を返し、ほかの入力（`WgslWithOptions` を含む）と、知らない値を含む入力では `None` を返す。パイプラインは作らない。欄は、device に触らない非公開の関数 `metal_cache_key` が組み立て、`Wgsl` の欄は `metal_wgsl_cache_key` が組み立てる。
+`crates/contract/src/backend_metal.rs` の `MetalDevice` が `pipeline_cache_key` を上書きする。MSL の 4 つの入力と `Wgsl`（TASK-1635 のポインタ）で `Some` を返し、ほかの入力（`WgslWithOptions`・`Metallib` を含む）と、知らない値を含む入力では `None` を返す。パイプラインは作らない。欄は、device に触らない非公開の関数 `metal_cache_key` が組み立て、`Wgsl` の欄は `metal_wgsl_cache_key` が組み立てる。
 
 | 入力 | `options_hash` の材料 | `specialization_hash` の材料 |
 | ---- | -------------------- | --------------------------- |

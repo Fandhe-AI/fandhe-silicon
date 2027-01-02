@@ -43,7 +43,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 `crates/contract/src/backend_metal.rs` の `translate_to_msl` が、受けた `bounds_checks` をそのまま渡して呼ぶ。単体試験のほかのビルドの変換の口（`wgsl_translator_of`）は、`Wgsl` だけにこの関数を返す。
 `bounds_checks` は、`WgslWithOptions` では [選択](./shader-runtime-checks.md) の範囲の検査の有無、`Wgsl` では `true`。単体試験のほかのビルドの compute の作る操作は、`Wgsl` を受け、`WgslWithOptions` を選択によらず `Unsupported` で断る。作ったパイプラインの投入は、ほかの入力から作ったものと同じく `Unsupported { op: "submit" }`。
-描画の作る操作は、どちらの入力も `Unsupported` で断る。ほかの言語の入力を断る理由の文は compute と描画で共通で、挙げる受け付ける入力は MSL の 4 つ（`Wgsl` は載らない）。
+描画の作る操作は、どちらの入力も `Unsupported` で断る。ほかの言語の入力を断る理由の文は、compute の作る操作が `accepted inputs are Msl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions and Metallib`、描画の作る操作が `accepted inputs are Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions`（どちらにも `Wgsl` は載らない）。
 作る操作の順と失敗の値は [Metal の WGSL の入力](./metal-wgsl-input.md) と同じ。
 
 | 名前 | 使う所 |

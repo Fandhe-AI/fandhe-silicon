@@ -146,7 +146,8 @@ fn table_values() {
             K::Wgsl,
             K::MslSpecialized,
             K::MslWithOptions,
-            K::MslSpecializedWithOptions
+            K::MslSpecializedWithOptions,
+            K::Metallib
         ]
     );
     assert_eq!(
@@ -168,7 +169,7 @@ fn table_is_const() {
 fn tail(backend: BackendKind) -> &'static str {
     match backend {
         BackendKind::Metal => {
-            "accepted inputs are Msl, Wgsl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions"
+            "accepted inputs are Msl, Wgsl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions, Metallib"
         }
         BackendKind::Cuda => "accepted inputs are CudaC, Ptx, Wgsl, CudaCWithOptions",
         _ => "it accepts no inputs",

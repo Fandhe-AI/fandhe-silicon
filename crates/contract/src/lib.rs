@@ -312,7 +312,12 @@ mod shared_device;
 #[cfg(feature = "cpu-ops")]
 pub mod cpu_ops;
 
-// パイプラインのキャッシュの中身を Metal とファイル越しに受け渡す一時の置き場（TASK-506 のポインタ）。
+// `metallib` のバイト列を Metal に渡す前の検査（TASK-1680 のポインタ）。
+#[cfg(feature = "backend-metal")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod metallib_check;
+
+// バイト列を Metal とファイル越しに受け渡す一時の置き場（TASK-506・TASK-1680 のポインタ）。
 #[cfg(all(feature = "backend-metal", any(target_os = "macos", all(test, unix))))]
 mod metal_cache_scratch;
 
