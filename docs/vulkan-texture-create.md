@@ -17,7 +17,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 作成と後始末 | 同じファイルの `check_texture_request`・`create_and_register`・`create_raw_texture`・`release_texture_parts` | 同ファイル |
 | 下位の呼び出し | 同じファイルの `TextureCalls` と、その実物の `VulkanTextureCalls`。`unsafe` はこの実物の中だけにある | 同ファイル |
 | 破棄で外すテクスチャの選び | 同じファイルの `take_texture` | 同ファイル |
-| テクスチャの表 | 同じファイルの `TextureTable`。バッファの表 `Buffers` の欄 `textures` に置く | `grep -n 'textures: texture::TextureTable' crates/contract/src/backend_vulkan.rs` |
+| テクスチャの表 | 同じファイルの `TextureTable`。バッファの表 `Buffers` の欄 `textures` に置く。1 件は、作成のときの記述子の値と `VkFormat` も持つ | `grep -n 'textures: texture::TextureTable' crates/contract/src/backend_vulkan.rs` |
 | 確保の数の照らし | `crates/contract/src/backend_vulkan.rs` の `admit_native_allocation`。使用中の数は `Buffers::in_use_allocations` がテクスチャも数える | 同ファイル |
 | `textures()` | 同じファイルの `impl Device for VulkanDevice` | 同ファイル |
 | 作成の鍵 | 同じファイルの `vulkan_capability_of` の先頭と、`texture::create_texture_query` | 同ファイル |
@@ -74,7 +74,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ### 破棄ほか
 
 - `destroy_texture`: この device の識別子で、払い出しの世代と識別子が表にある handle だけを外し、image・メモリの順に解放する。別の device の handle と表に無い handle は何もしない。ロストの後も解放する
-- `create_view`: `Unsupported { op: "create_view", backend: Vulkan }`
+- `create_view`: 引数を照らして断りを返し、通っても `Unsupported { op: "create_view", backend: Vulkan }`（[vulkan-texture-view](vulkan-texture-view.md)）
 - `destroy_view`: 何もしない
 - `create_sampler`: サンプラーを作る（[vulkan-sampler-create](vulkan-sampler-create.md)）
 - device の破棄: 表に残るテクスチャを、描画先と同じ位置で解放する。投入の資源を漏らすときは破棄しない

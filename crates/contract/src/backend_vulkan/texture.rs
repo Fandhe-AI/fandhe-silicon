@@ -5,20 +5,24 @@
 //! この背後実装が作る形か、形式と用途の組の上限（`vkGetPhysicalDeviceImageFormatProperties`）の順に照らす。
 //! 下位の呼び出しは `TextureCalls` の裏に置き、作成の順と途中の失敗の後始末は device に触らない試験で確かめる。
 //!
-//! spec との対応: TASK-400（ポインタ表記。説明は `docs/vulkan-texture-create.md`）。
+//! spec との対応: TASK-400（ポインタ表記。説明は `docs/vulkan-texture-create.md`）・
+//! TASK-401（view の引数の照らし。`docs/vulkan-texture-view.md`）。
 
 use std::collections::BTreeMap;
 
 use ash::vk;
-use fandhe_silicon_core::capability::FeatureId;
+use fandhe_silicon_core::capability::{
+    Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
     ResolvedTextureView, TextureAspect, TextureCopySpec, TextureDescriptor, TextureDimension,
     TextureHandle, TextureOps, TextureOrigin, TextureUsage, TextureView, TextureViewDescriptor,
-    TextureViewDimension, validate_texture_descriptor,
+    TextureViewDimension, resolve_texture_view, validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
 use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_DEPTH24_PLUS, TEXFORMAT_DEPTH24_PLUS_STENCIL8, TEXFORMAT_STENCIL8,
 };
@@ -54,6 +58,10 @@ struct TextureEntry {
     raw: RawTexture,
     /// 払い出したときの device の世代。
     generation: u64,
+    /// 作ったときの記述子の値。名前と `view_formats` は持たない。
+    source: TextureDescriptor<'static>,
+    /// image を作った `VkFormat`。
+    format: vk::Format,
 }
 
 /// device が持つテクスチャの表。識別子は 1 から払い出し、再利用しない。
@@ -72,9 +80,33 @@ impl TextureTable {
     /// 識別子と払い出しの世代が表の項目と一致するか。表は変えない。
     #[cfg_attr(not(test), allow(dead_code))]
     fn contains_issued(&self, id: u64, generation: u64) -> bool {
-        self.map
-            .get(&id)
-            .is_some_and(|e| e.generation == generation)
+        self.issued(id, generation).is_some()
+    }
+
+    /// 識別子と払い出しの世代が一致する項目。
+    fn issued(&self, id: u64, generation: u64) -> Option<&TextureEntry> {
+        self.map.get(&id).filter(|e| e.generation == generation)
+    }
+
+    /// view の元になるテクスチャの、作ったときの記述子と `VkFormat`。handle の持つ値は使わない。
+    ///
+    /// 別の device の handle は表を引かずに `DeviceMismatch`、表に無い・世代違いは `InvalidArgument`。
+    fn issued_source(
+        &self,
+        device_id: u64,
+        texture: &TextureHandle,
+    ) -> Result<(TextureDescriptor<'static>, vk::Format), ContractError> {
+        if texture.__backend_device_id() != device_id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let id = texture.__backend_id();
+        self.issued(id, texture.__backend_generation())
+            .map(|e| (e.source.clone(), e.format))
+            .ok_or_else(|| {
+                ContractError::InvalidArgument(format!(
+                    "{VIEW_OP}: texture {id} is not in the device table"
+                ))
+            })
     }
 
     /// 次に払い出す識別子。尽きていたら `None`。表は変えない。
@@ -176,8 +208,10 @@ fn texture_format_of(
 }
 
 /// 作る image の内容。`plan_texture` が作る。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct TextureSpec {
+    /// 元の記述子の値（名前と `view_formats` は除く）。表に記録する。
+    source: TextureDescriptor<'static>,
     format: vk::Format,
     image_type: vk::ImageType,
     extent: vk::Extent3D,
@@ -297,7 +331,11 @@ fn plan_texture(
         TextureDimension::D3 => (vk::ImageType::TYPE_3D, layers, 1),
         _ => return Err(unsupported(OP)),
     };
+    let mut source = TextureDescriptor::new(desc.dimension, desc.size, desc.format, desc.usage);
+    source.mip_level_count = desc.mip_level_count;
+    source.sample_count = desc.sample_count;
     Ok(TextureSpec {
+        source,
         format,
         image_type,
         extent: vk::Extent3D {
@@ -368,8 +406,6 @@ fn check_texture_limits(
 
 /// 作る image view の内容。`plan_view` が作る。
 #[derive(Clone, Copy, PartialEq, Eq)]
-// 非試験のビルドには呼ぶ側が無いので dead_code を許す。
-#[cfg_attr(not(test), allow(dead_code))]
 struct ViewSpec {
     view_type: vk::ImageViewType,
     format: vk::Format,
@@ -399,7 +435,6 @@ impl std::fmt::Debug for ViewSpec {
 /// `source` と `format` はテクスチャを作ったときの記述子と `VkFormat`、`view` は同じ記述子から解決した値。
 /// 次は `Unsupported`: 写せない用途を持つか標本化・storage・描画先のどの用途も持たないテクスチャ、写さない次元とサンプル数の組
 /// （`Cube`・`CubeArray`・4 サンプルの `D2Array` を含む）、元と違う形式、平面の面。
-#[cfg_attr(not(test), allow(dead_code))]
 fn plan_view(
     source: &TextureDescriptor<'_>,
     format: vk::Format,
@@ -461,6 +496,70 @@ fn plan_view(
         base_array_layer: view.base_array_layer(),
         layer_count: view.array_layer_count(),
     })
+}
+
+/// view の照らしで使う能力の答え。描画先と storage の用途の要素は、テクスチャの作成の用途に在る分を `S2` と答える
+/// （形式と用途の組は作成のときに照らし終えている）。ほかは中の device の答え。
+struct RecordedUsage<'a, C: ?Sized> {
+    device: &'a C,
+    usage: TextureUsage,
+}
+
+impl<C: Capabilities + ?Sized> Capabilities for RecordedUsage<'_, C> {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.device.query(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.device.limits()
+    }
+
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        self.device.query_ex(feature)
+    }
+
+    fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+        let supported = CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: None,
+        };
+        let entries: Vec<_> = [
+            (
+                TextureUsage::RENDER_ATTACHMENT,
+                TextureFormatFeature::UsageRenderAttachment,
+            ),
+            (
+                TextureUsage::STORAGE_BINDING,
+                TextureFormatFeature::UsageStorageBinding,
+            ),
+        ]
+        .into_iter()
+        .filter(|(usage, _)| self.usage.contains(*usage))
+        .map(|(_, feature)| (feature, supported))
+        .collect();
+        TextureFormatFeatures::new(supported, &entries)
+            .unwrap_or_else(|_| self.device.texture_format_features(format))
+    }
+}
+
+/// view の作成の前の照らし。下位の API を呼ばず、表も変えない。
+///
+/// 順は、`ensure_not_lost`、`issued_source`（device と表の照らし）、core の `resolve_texture_view`、`plan_view`。
+fn check_view_request<C: Capabilities + ?Sized>(
+    caps: &C,
+    desc: &TextureViewDescriptor,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    issued_source: impl FnOnce() -> Result<(TextureDescriptor<'static>, vk::Format), ContractError>,
+) -> Result<ViewSpec, ContractError> {
+    ensure_not_lost()?;
+    let (source, format) = issued_source()?;
+    let recorded = RecordedUsage {
+        device: caps,
+        usage: source.usage,
+    };
+    let view = resolve_texture_view(&source, desc, &recorded)?;
+    plan_view(&source, format, &view)
 }
 
 /// 照らし終えた内容の型の置き場。欄をこの module に閉じ、`CheckedTexture` の値を `new` だけが作れるようにする。
@@ -628,11 +727,17 @@ fn create_and_register(
             requested_bytes: bytes,
         })?;
     let raw = create_raw_texture(calls, memory, checked, bytes, || admit(buffers))?;
+    let spec = checked.spec();
     buffers.textures.last_id = id;
-    buffers
-        .textures
-        .map
-        .insert(id, TextureEntry { raw, generation });
+    buffers.textures.map.insert(
+        id,
+        TextureEntry {
+            raw,
+            generation,
+            source: spec.source.clone(),
+            format: spec.format,
+        },
+    );
     Ok(id)
 }
 
@@ -787,7 +892,7 @@ impl VulkanDevice {
     }
 }
 
-/// テクスチャの作成と破棄を行う。`create_view` は `Unsupported`、`destroy_view` は何もせず、
+/// テクスチャの作成と破棄を行う。`create_view` は引数を照らすだけで view を作らず、`destroy_view` は何もせず、
 /// `create_sampler` は `sampler` module へ渡す。
 impl TextureOps for VulkanDevice {
     /// ロストの照らし、記述子の検査、作る形の照らし、形式と用途の組の上限の順に照らしてから、テクスチャを 1 つ作る。
@@ -838,11 +943,25 @@ impl TextureOps for VulkanDevice {
         }
     }
 
+    /// 引数を照らし、最初に当たった 1 件を返す。どれにも当たらなくても view は作らず `Unsupported`。
+    ///
+    /// 順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い・世代違い（`InvalidArgument`）、
+    /// core の `resolve_texture_view`（そのエラーのまま）、image view へ写さない組（`Unsupported`）。判定は作成のときに
+    /// 記録した値で行う。実効の版が 1.3 未満の device は、照らさずに `Unsupported`。
     fn create_view<'t>(
         &self,
-        _texture: &'t TextureHandle,
-        _desc: &TextureViewDescriptor,
+        texture: &'t TextureHandle,
+        desc: &TextureViewDescriptor,
     ) -> Result<TextureView<'t>, ContractError> {
+        if !self.texture.version_supported {
+            return Err(unsupported(VIEW_OP));
+        }
+        check_view_request(
+            self,
+            desc,
+            || self.check_not_lost(),
+            || self.lock().textures.issued_source(self.id, texture),
+        )?;
         Err(unsupported(VIEW_OP))
     }
 
@@ -1221,7 +1340,7 @@ mod tests {
         request_with(calls, d, None)
     }
 
-    fn request_with(
+    pub(super) fn request_with(
         calls: &Recorder,
         d: &TextureDescriptor<'_>,
         depth_stencil: Option<&DepthStencilChoices>,
@@ -1230,7 +1349,7 @@ mod tests {
     }
 
     /// `holders` の形式だけが `DEPTH_STENCIL_ATTACHMENT` を持つと捕捉した記録。
-    fn choices(holders: &[vk::Format]) -> DepthStencilChoices {
+    pub(super) fn choices(holders: &[vk::Format]) -> DepthStencilChoices {
         format_query::capture_format_features(
             vk::API_VERSION_1_1,
             vk::API_VERSION_1_1,
@@ -3083,6 +3202,341 @@ mod texture_view_plan_tests {
                     (base, count)
                 )
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod texture_view_request_tests {
+    use std::cell::Cell;
+
+    use fandhe_silicon_core::texture::TextureExtent;
+
+    use super::tests::{Recorder, choices, d2, memory, request_with};
+    use super::*;
+
+    const DEVICE: u64 = 1;
+    const GENERATION: u64 = 7;
+
+    /// 形式の要素を持たない能力の答え。機能の段階はどれも `level`。
+    struct Bare {
+        level: CapabilityLevel,
+    }
+    impl Capabilities for Bare {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            self.level
+        }
+        fn limits(&self) -> &LimitsTable {
+            unreachable!()
+        }
+    }
+
+    const BARE: Bare = Bare {
+        level: CapabilityLevel::S2,
+    };
+
+    fn texture(
+        dimension: TextureDimension,
+        (width, height, depth_or_array_layers): (u32, u32, u32),
+        (mips, samples): (u32, u32),
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> TextureDescriptor<'static> {
+        let size = TextureExtent {
+            width,
+            height,
+            depth_or_array_layers,
+        };
+        let mut desc = TextureDescriptor::new(dimension, size, format, usage);
+        desc.mip_level_count = mips;
+        desc.sample_count = samples;
+        desc
+    }
+
+    fn layered(layers: u32, mips: u32) -> TextureDescriptor<'static> {
+        texture(
+            TextureDimension::D2,
+            (8, 8, layers),
+            (mips, 1),
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING,
+        )
+    }
+
+    /// 表に `desc` のテクスチャを入れ、その handle を返す。
+    fn register(
+        buffers: &mut Buffers,
+        desc: &TextureDescriptor<'_>,
+        depth_stencil: Option<&DepthStencilChoices>,
+    ) -> TextureHandle {
+        let calls = Recorder::new();
+        let (checked, bytes) = request_with(&calls, desc, depth_stencil).unwrap();
+        let id = create_and_register(
+            &calls,
+            memory(),
+            &checked,
+            bytes,
+            buffers,
+            GENERATION,
+            |_| true,
+        )
+        .unwrap();
+        TextureHandle::__backend_new(GENERATION, id, DEVICE, desc)
+    }
+
+    fn check(
+        buffers: &Buffers,
+        caps: &Bare,
+        handle: &TextureHandle,
+        desc: &TextureViewDescriptor,
+    ) -> Result<ViewSpec, ContractError> {
+        check_view_request(
+            caps,
+            desc,
+            || Ok(()),
+            || buffers.textures.issued_source(DEVICE, handle),
+        )
+    }
+
+    fn range(mips: (u32, Option<u32>), layers: (u32, Option<u32>)) -> TextureViewDescriptor {
+        let mut desc = TextureViewDescriptor::new();
+        (desc.base_mip_level, desc.mip_level_count) = mips;
+        (desc.base_array_layer, desc.array_layer_count) = layers;
+        desc
+    }
+
+    fn view_of(dimension: TextureViewDimension) -> TextureViewDescriptor {
+        let mut desc = TextureViewDescriptor::new();
+        desc.dimension = Some(dimension);
+        desc
+    }
+
+    /// どのテクスチャでも core の検査が断る記述子。
+    fn invalid_view() -> TextureViewDescriptor {
+        range((100, Some(1)), (0, None))
+    }
+
+    fn assert_invalid(err: ContractError, prefix: &str) {
+        assert!(
+            matches!(&err, ContractError::InvalidArgument(m) if m.starts_with(prefix)),
+            "{err:?}"
+        );
+    }
+
+    fn assert_view_unsupported(err: ContractError) {
+        assert!(
+            matches!(
+                err,
+                ContractError::Unsupported {
+                    op: "create_view",
+                    backend: BACKEND
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_lost_device_is_reported_before_the_handle_and_the_descriptor() {
+        let buffers = Buffers::default();
+        let foreign = TextureHandle::__backend_new(GENERATION, 1, DEVICE + 1, &layered(1, 1));
+        let looked_up = Cell::new(false);
+        let err = check_view_request(
+            &BARE,
+            &invalid_view(),
+            || Err(ContractError::DeviceLost { generation: 9 }),
+            || {
+                looked_up.set(true);
+                buffers.textures.issued_source(DEVICE, &foreign)
+            },
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(err, ContractError::DeviceLost { generation: 9 }),
+            "{err:?}"
+        );
+        assert!(!looked_up.get());
+    }
+
+    #[test]
+    fn a_foreign_handle_is_a_mismatch_before_the_descriptor() {
+        let mut buffers = Buffers::default();
+        let own = register(&mut buffers, &layered(1, 1), None);
+        let foreign = TextureHandle::__backend_new(
+            GENERATION,
+            own.__backend_id(),
+            DEVICE + 1,
+            &layered(1, 1),
+        );
+        let err = check(&buffers, &BARE, &foreign, &invalid_view())
+            .err()
+            .unwrap();
+        assert!(matches!(err, ContractError::DeviceMismatch), "{err:?}");
+        assert_eq!(buffers.textures.len(), 1);
+    }
+
+    #[test]
+    fn unknown_stale_and_destroyed_handles_are_rejected_before_the_descriptor() {
+        let desc = layered(1, 1);
+        let mut buffers = Buffers::default();
+        let own = register(&mut buffers, &desc, None);
+        let id = own.__backend_id();
+        let forged = [
+            TextureHandle::__backend_new(GENERATION, id + 1, DEVICE, &desc),
+            TextureHandle::__backend_new(GENERATION + 1, id, DEVICE, &desc),
+        ];
+        for handle in &forged {
+            let err = check(&buffers, &BARE, handle, &invalid_view())
+                .err()
+                .unwrap();
+            assert_invalid(err, "create_view:");
+            assert_eq!(buffers.textures.len(), 1);
+        }
+        assert!(take_texture(&mut buffers.textures, DEVICE, &own).is_some());
+        let err = check(&buffers, &BARE, &own, &invalid_view()).err().unwrap();
+        assert_invalid(err, "create_view:");
+        assert_eq!(buffers.textures.len(), 0);
+    }
+
+    #[test]
+    fn ranges_outside_the_texture_keep_the_core_error() {
+        let mut buffers = Buffers::default();
+        let handle = register(&mut buffers, &layered(4, 2), None);
+        for desc in [
+            range((2, Some(1)), (0, None)),
+            range((0, Some(3)), (0, None)),
+            range((0, None), (4, Some(1))),
+            range((0, None), (0, Some(5))),
+        ] {
+            let err = check(&buffers, &BARE, &handle, &desc).err().unwrap();
+            assert_invalid(err, "texture view [");
+        }
+        assert_eq!(buffers.textures.len(), 1);
+    }
+
+    #[test]
+    fn the_recorded_values_decide_the_range_not_the_handle() {
+        let mut buffers = Buffers::default();
+        let small = register(&mut buffers, &layered(2, 1), None);
+        let large = register(&mut buffers, &layered(4, 3), None);
+        let mut last = range((2, Some(1)), (3, Some(1)));
+        last.dimension = Some(TextureViewDimension::D2);
+
+        let inflated =
+            TextureHandle::__backend_new(GENERATION, small.__backend_id(), DEVICE, &layered(4, 3));
+        let err = check(&buffers, &BARE, &inflated, &last).err().unwrap();
+        assert_invalid(err, "texture view [");
+
+        let shrunk =
+            TextureHandle::__backend_new(GENERATION, large.__backend_id(), DEVICE, &layered(2, 1));
+        let got = check(&buffers, &BARE, &shrunk, &last).unwrap();
+        assert_eq!((got.base_mip_level, got.base_array_layer), (2, 3));
+    }
+
+    #[test]
+    fn a_cube_array_view_is_checked_for_the_capability_then_not_mapped() {
+        let mut buffers = Buffers::default();
+        let handle = register(&mut buffers, &layered(6, 1), None);
+        let cube_array = view_of(TextureViewDimension::CubeArray);
+        let lacking = Bare {
+            level: CapabilityLevel::Unsupported,
+        };
+        let err = check(&buffers, &lacking, &handle, &cube_array)
+            .err()
+            .unwrap();
+        assert!(
+            matches!(err, ContractError::CapabilityInsufficient { .. }),
+            "{err:?}"
+        );
+        let err = check(&buffers, &BARE, &handle, &cube_array).err().unwrap();
+        assert_view_unsupported(err);
+        let err = check(
+            &buffers,
+            &BARE,
+            &handle,
+            &view_of(TextureViewDimension::Cube),
+        )
+        .err()
+        .unwrap();
+        assert_view_unsupported(err);
+    }
+
+    #[test]
+    fn a_copy_only_texture_has_no_view() {
+        let mut buffers = Buffers::default();
+        let desc = d2(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DST);
+        let handle = register(&mut buffers, &desc, None);
+        let err = check(&buffers, &BARE, &handle, &TextureViewDescriptor::new())
+            .err()
+            .unwrap();
+        assert_view_unsupported(err);
+        assert_eq!(buffers.textures.len(), 1);
+    }
+
+    #[test]
+    fn attachment_and_storage_textures_pass_without_format_feature_answers() {
+        use TextureDimension as Dim;
+        use TextureFormat as F;
+        use TextureUsage as U;
+        let rgba = F::Rgba8Unorm;
+        let cases = [
+            texture(
+                Dim::D1,
+                (256, 1, 1),
+                (1, 1),
+                rgba,
+                U::TEXTURE_BINDING | U::COPY_DST,
+            ),
+            texture(
+                Dim::D2,
+                (64, 32, 1),
+                (7, 1),
+                rgba,
+                U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            ),
+            texture(
+                Dim::D2,
+                (16, 16, 6),
+                (1, 1),
+                F::R32Float,
+                U::STORAGE_BINDING | U::COPY_SRC,
+            ),
+            texture(Dim::D2, (64, 64, 1), (1, 4), rgba, U::RENDER_ATTACHMENT),
+            texture(
+                Dim::D3,
+                (16, 8, 4),
+                (3, 1),
+                F::Rgba16Float,
+                U::TEXTURE_BINDING,
+            ),
+            texture(
+                Dim::D2,
+                (128, 128, 1),
+                (1, 1),
+                F::Depth16Unorm,
+                U::RENDER_ATTACHMENT,
+            ),
+        ];
+        let mut buffers = Buffers::default();
+        for desc in &cases {
+            let handle = register(&mut buffers, desc, None);
+            let got = check(&buffers, &BARE, &handle, &TextureViewDescriptor::new());
+            assert!(got.is_ok(), "{desc:?}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn the_view_takes_the_format_selected_at_creation() {
+        for selected in [vk::Format::X8_D24_UNORM_PACK32, vk::Format::D32_SFLOAT] {
+            let recorded = choices(&[selected]);
+            let mut buffers = Buffers::default();
+            let desc = d2(TextureFormat::Depth24Plus, TextureUsage::TEXTURE_BINDING);
+            let handle = register(&mut buffers, &desc, Some(&recorded));
+            let (_, stored) = buffers.textures.issued_source(DEVICE, &handle).unwrap();
+            assert!(stored == selected);
+            let got = check(&buffers, &BARE, &handle, &TextureViewDescriptor::new()).unwrap();
+            assert!(got.format == selected, "{got:?}");
         }
     }
 }
