@@ -79,7 +79,7 @@ CUDA の同梱のカーネルと、記録先に積む口。この節の試験は
 | 項目 | 事実 | 試験（`backend_cuda::complex_ops::tests`） |
 | ---- | ---- | ------------------------------------------ |
 | 口 | `CudaDevice` の `Device::complex` は `Some`。`record_complex` は記録先に積むだけで、投入も待ちもしない | — |
-| 照らす順 | ロスト、提供しない組（`Unsupported`）、引数（`validate_complex_operands`）、段階の不足（`CapabilityInsufficient`）、記録先 | core の `admit_order_by_removing_one_cause_at_a_time`（`admit_entry` の順） |
+| 照らす順 | ロスト、提供しない組（`Unsupported`）、引数（`validate_complex_operands`）、段階の不足（`CapabilityInsufficient`）、記録先。記録先の手前までは `admit_complex` が照らす | `admit_complex_refuses_in_order`（下の節） |
 | 記録 | 全部の dispatch を内部の記録先に積めた後、`OpenEncoders::move_records` で利用者の記録先へまとめて移す。移せないときはどちらの列も変えない | `move_records_appends_in_order_and_changes_nothing_on_refusal` |
 | 起動の分け方 | 1 block 256 thread。block 数が `max_dispatch_dims[0]` を超えれば分ける。定数は `n`・`base_group` の 16 バイト | `launch_plan_covers_the_blocks_without_gaps`・`params_bytes_follow_the_declared_layout` |
 | パイプライン | （演算, 精度）ごとに `complex_pipelines` の表に 1 つ。`CudaCOptions::with_fmad(false)` で作り、出どころは `Bundled` | — |
@@ -105,6 +105,18 @@ CUDA の同梱のカーネルと、記録先に積む口。この節の試験は
 | `abs` | `a[2i+1]` まで読み、`out[i]` に書く | f16 の変換の繰り返しは 10 回以下。f32 は無し | 入力 1 | 同上 | 同上 |
 
 f16 の 2 つの変換の関数は、接頭辞を除いて `native_kernels.cu` と同じ（`conversion_functions_match_the_native_kernels_except_the_prefix`）。
+
+## 現状（4/6）
+
+`backend_cuda::complex_ops::tests` の試験。どれも CUDA の device を使わない。カーネルはソースの文字列を照らすだけなので、NVRTC でのコンパイルと device での結果はこれらの試験では分からない。
+
+| 項目 | 事実 | 試験 |
+| ---- | ---- | ---- |
+| 入口の表とソース | 12 演算 × f32・f16 の入口名は 24 個で互いに違い、ソースの入口の宣言と 1 対 1。`Read`・`Write` と bf16・f64 は入口が無い | `entry_table_and_source_are_one_to_one` |
+| ソースの字句と範囲 | `#include`・`float2`・`cuComplex`・`fma` が無い。1 block の thread 数と添字の式が口の値と合う。どの入口も、ポインタの引数は名前の直後が `[` の形でだけ使い、`[` は 1 つだけの `if (i < p.n)` の中にあり、添字は要素ごとの成分が 1 つの配列が `i`、複素数の配列が `2 * i`・`2 * i + 1` | `kernel_source_keeps_every_access_inside_the_element_count` |
+| 起動の分け方 | block の上限と要素数の境で、起動は 0 から隙間と重なりなく続き、block 数は 1 以上上限以下で、合計は要素数を 256 で割って切り上げた値 | `launch_plan_holds_at_the_boundary_sizes` |
+| 断る順と鍵 | ロスト、`Unsupported`、引数、段階の不足の順。鍵は演算の区分と精度の組。引数を 1 か所変えると `InvalidArgument` | `admit_complex_refuses_in_order`・`admit_complex_asks_the_key_of_the_class_and_precision`・`admit_complex_checks_the_operands_it_is_given` |
+| 能力の値 | 走らせられるビルドでは、f16 の鍵は `SHADER_F16` が `S2` 以上なら `S2`、ほかはその値のまま。ビルドの可否・f32 の値・f16 の値は、それぞれ対応する鍵の答えだけを変える | `complex_query_follows_every_shader_f16_level`・`each_complex_query_input_changes_only_its_own_keys` |
 
 ## 確かめ方
 
