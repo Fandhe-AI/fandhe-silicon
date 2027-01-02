@@ -53,8 +53,10 @@ mod memory_report_ops_stub;
         feature = "backend-metal",
         feature = "backend-cuda",
         all(
-            feature = "backend-vulkan",
-            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"),
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
             feature = "test-support",
             not(target_arch = "wasm32")
         ),
@@ -82,8 +84,10 @@ mod placement_ops;
             not(target_arch = "wasm32")
         ),
         all(
-            feature = "backend-vulkan",
-            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability"),
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
             feature = "native-blocking-wait",
             feature = "test-support",
             not(target_arch = "wasm32")
