@@ -32,6 +32,7 @@ device の取得に失敗したときは `run failed: step=request kind=…` の
 
 17 ケースを流す関数 `run_17_strict(device, route)` と行を作る部品は、`Route::Precompiled` を渡して呼ぶ。
 その動きと部品は [metal-checked-parity-run.md](metal-checked-parity-run.md) に置く。
+同じ 17 ケースを成果物のバイト列から流す試験（`Route::Bytes`）は [metal-metallib-input](metal-metallib-input.md) に置く。
 
 ## 完了の条件の確かめ
 

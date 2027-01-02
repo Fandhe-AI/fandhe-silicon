@@ -40522,6 +40522,262 @@ mod imp {
             }
         }
 
+        /// `metallib` のバイト列の入力の、パイプラインの表とキャッシュの中身の確認（TASK-1680 のポインタ）。
+        #[cfg(feature = "artifact-inspection")]
+        mod metallib_bytes {
+            use super::dispatch::metallib::{ScratchDir, build_metallib};
+            use super::*;
+            use fandhe_silicon_core::execution::DType;
+
+            const SOURCE: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                kernel void one(device uint* out [[buffer(0)]]) { out[0] = 1u; }\n\
+                kernel void two(device uint* out [[buffer(0)]]) { out[0] = 2u; }\n\
+                vertex float4 corner(uint id [[vertex_id]]) { return float4(float(id)); }\n";
+
+            /// 必須の function constant を使う入口。通るはずの入口と同じソースに置かない。
+            const NEEDS: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                constant uint N [[function_constant(0)]];\n\
+                kernel void needs(device uint* out [[buffer(0)]]) { out[0] = N; }\n";
+
+            /// `source` の `metallib` のバイト列。元のファイルは残さない。
+            fn library(source: &str) -> Vec<u8> {
+                let dir = ScratchDir::new("metallib-bytes");
+                std::fs::read(build_metallib(&dir, "bytes", source)).expect("read metallib")
+            }
+
+            fn spec(dtype: DType) -> OperandSpec<'static> {
+                OperandSpec {
+                    slot: 0,
+                    dtype,
+                    shape: &[1],
+                    stride: &[1],
+                    alignment: 4,
+                }
+            }
+
+            /// 読み込み・入口・関数の種類・必須の定数・宣言の照らしのどの拒否も、パイプラインの 3 つの表を変えない。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+            fn rejected_bytes_leave_the_tables_unchanged() {
+                let device = new_device();
+                let bytes = library(SOURCE);
+                let needs = library(NEEDS);
+                let layout = BindingLayout::new(vec![0]);
+                let sizes = || {
+                    let pipelines = device.lock_pipelines();
+                    (
+                        pipelines.map.len(),
+                        pipelines.entry_names.len(),
+                        pipelines.origins.len(),
+                    )
+                };
+                let before = sizes();
+                let metallib = |bytes, entry_point| PipelineInput::Metallib { bytes, entry_point };
+                for (bytes, entry_point) in [
+                    (&b"not a metallib"[..], "one"),
+                    (&bytes[..], "no_such_entry"),
+                    (&bytes[..], "corner"),
+                    (&needs[..], "needs"),
+                ] {
+                    for made in [
+                        device.create_pipeline(metallib(bytes, entry_point), &layout),
+                        device.create_pipeline_checked(
+                            metallib(bytes, entry_point),
+                            &layout,
+                            &[spec(DType::U32)],
+                        ),
+                    ] {
+                        assert!(
+                            matches!(
+                                made,
+                                Err(ContractError::ArtifactRejected {
+                                    kind: "metallib",
+                                    ..
+                                })
+                            ),
+                            "{entry_point}: {made:?}"
+                        );
+                        assert_eq!(sizes(), before, "{entry_point}");
+                    }
+                }
+                let wrong = device.create_pipeline_checked(
+                    metallib(&bytes, "one"),
+                    &layout,
+                    &[spec(DType::F32)],
+                );
+                assert!(
+                    matches!(&wrong, Err(ContractError::InvalidArgument(m)) if m.starts_with("C2:")),
+                    "{wrong:?}"
+                );
+                assert_eq!(sizes(), before);
+                device
+                    .create_pipeline(metallib(&bytes, "one"), &layout)
+                    .expect("create");
+                assert_eq!(sizes(), (before.0 + 1, before.1 + 1, before.2 + 1));
+            }
+
+            /// キャッシュを渡して作った入口は archive だけから作れ、渡さずに作った入口は作れない。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session without shader validation"]
+            fn only_the_entries_created_through_the_cache_are_in_the_archive() {
+                assert!(
+                    std::env::var_os("MTL_SHADER_VALIDATION").is_none(),
+                    "MTL_SHADER_VALIDATION must not be set for this test"
+                );
+                let device = new_device();
+                let layout = BindingLayout::new(vec![0]);
+                let input = |entry_point| PipelineInput::Msl {
+                    source: SOURCE,
+                    entry_point,
+                };
+                let cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let mut options = PipelineCreationOptions::new();
+                options.cache = Some(&cache);
+                device
+                    .create_pipeline_reported(input("one"), &layout, &options)
+                    .expect("create through the cache");
+                device
+                    .create_pipeline(input("two"), &layout)
+                    .expect("create without the cache");
+                let archive = &device.own_cache(&cache).expect("own_cache").archive;
+                let from_archive = |entry_point: &'static str| {
+                    let function = device
+                        .compile_function(&input(entry_point), &layout)
+                        .expect("the function");
+                    let descriptor = MTLComputePipelineDescriptor::new();
+                    descriptor.setComputeFunction(Some(&function));
+                    descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
+                        std::slice::from_ref(archive),
+                    )));
+                    device
+                        .device
+                        .newComputePipelineStateWithDescriptor_options_reflection_error(
+                            &descriptor,
+                            MTLPipelineOption::FailOnBinaryArchiveMiss,
+                            None,
+                        )
+                        .is_ok()
+                };
+                assert!(from_archive("one"));
+                assert!(!from_archive("two"));
+            }
+
+            /// 組を断る理由: ファイルから読んだ関数を archive に足して取り出すと、データに読み込みに使った
+            /// 一時ファイルの置き場とファイルの名前が入ることがある。公開の口は断るので、archive に直接足す。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+            fn a_metallib_function_added_to_an_archive_leaves_the_scratch_name_in_the_data() {
+                let device = new_device();
+                let bytes = library(SOURCE);
+                let function = device
+                    .compile_function(
+                        &PipelineInput::Metallib {
+                            bytes: &bytes,
+                            entry_point: "one",
+                        },
+                        &BindingLayout::new(vec![0]),
+                    )
+                    .expect("the function");
+                let mut cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let descriptor = MTLComputePipelineDescriptor::new();
+                descriptor.setComputeFunction(Some(&function));
+                device
+                    .own_cache(&cache)
+                    .expect("own_cache")
+                    .archive
+                    .addComputePipelineFunctionsWithDescriptor_error(&descriptor)
+                    .expect("add the function");
+                let data = device
+                    .pipeline_cache_data(&mut cache)
+                    .expect("pipeline_cache_data");
+                for name in ["fandhe-silicon-cache-", "library.metallib"] {
+                    assert!(
+                        data.windows(name.len()).any(|w| w == name.as_bytes()),
+                        "the cache data does not hold {name}"
+                    );
+                }
+            }
+
+            /// キャッシュと `Metallib` の組の拒否は、パイプラインの 3 つの表も、入れ物の中身も変えない。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session without shader validation"]
+            fn a_refused_cache_with_metallib_bytes_changes_neither_tables_nor_archive() {
+                assert!(
+                    std::env::var_os("MTL_SHADER_VALIDATION").is_none(),
+                    "MTL_SHADER_VALIDATION must not be set for this test"
+                );
+                let device = new_device();
+                let bytes = library(SOURCE);
+                let layout = BindingLayout::new(vec![0]);
+                let metallib = || PipelineInput::Metallib {
+                    bytes: &bytes,
+                    entry_point: "two",
+                };
+                let cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let mut options = PipelineCreationOptions::new();
+                options.cache = Some(&cache);
+                let source = |entry_point| PipelineInput::Msl {
+                    source: SOURCE,
+                    entry_point,
+                };
+                device
+                    .create_pipeline_reported(source("one"), &layout, &options)
+                    .expect("create through the cache");
+                let sizes = || {
+                    let pipelines = device.lock_pipelines();
+                    (
+                        pipelines.map.len(),
+                        pipelines.entry_names.len(),
+                        pipelines.origins.len(),
+                    )
+                };
+                let before = sizes();
+                assert_eq!(
+                    device
+                        .create_pipeline_reported(metallib(), &layout, &options)
+                        .map(drop),
+                    Err(ContractError::Unsupported {
+                        op: "create_pipeline_reported",
+                        backend: BackendKind::Metal,
+                    })
+                );
+                assert_eq!(sizes(), before);
+                // archive だけから作る。失敗は、Metal の失敗の領域の名前と番号で返す。
+                let archive = &device.own_cache(&cache).expect("own_cache").archive;
+                let from_archive = |input: PipelineInput<'_>| {
+                    let function = device
+                        .compile_function(&input, &layout)
+                        .expect("the function");
+                    let descriptor = MTLComputePipelineDescriptor::new();
+                    descriptor.setComputeFunction(Some(&function));
+                    descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
+                        std::slice::from_ref(archive),
+                    )));
+                    device
+                        .device
+                        .newComputePipelineStateWithDescriptor_options_reflection_error(
+                            &descriptor,
+                            MTLPipelineOption::FailOnBinaryArchiveMiss,
+                            None,
+                        )
+                        .map(drop)
+                        .map_err(|e| (e.domain().to_string(), e.code()))
+                };
+                // 対照: キャッシュに足した MSL の関数は作れる。足していない関数の失敗の値が、断った物の値の手本。
+                assert_eq!(from_archive(source("one")), Ok(()));
+                let miss = from_archive(source("two")).expect_err("not in the archive");
+                assert_eq!(from_archive(metallib()), Err(miss));
+            }
+        }
+
         /// metallib から取り出した関数の必須の function constant を、reflection の前に拒むことの確認。
         #[cfg(feature = "artifact-inspection")]
         mod required_constant_precheck {
