@@ -12,7 +12,8 @@ use super::check::{CheckedModule, OverrideIndex};
 use super::const_eval::ConstEvaluator;
 use super::entry_point::ComputeEntry;
 use super::override_values::{OverrideValue, resolve_overrides};
-use super::reachable::reachable_declarations;
+use super::reachable::{overrides_in, reachable_declarations};
+use super::render_entry::RenderEntry;
 use super::resolve::SemanticError;
 use super::span::Span;
 use super::typecheck::{Checker, LocalTypes};
@@ -119,6 +120,19 @@ pub fn resolve_override_expressions(
         arguments,
         constants,
     )
+}
+
+/// 描画の入口点の [`resolve_override_expressions`]。`entry` は `module` から選んだものを渡す。
+///
+/// `@workgroup_size` の引数は無く、結果の大きさは `[1, 1, 1]`。
+pub(super) fn resolve_render_override_expressions(
+    module: &CheckedModule,
+    entry: &RenderEntry,
+    constants: &[PipelineConstant<'_>],
+) -> Result<OverrideEvaluation, ContractError> {
+    let reached = reachable_declarations(module, entry.declaration());
+    let overrides = overrides_in(module, &reached);
+    evaluate_entry(module, entry.declaration(), &overrides, &[], constants)
 }
 
 /// 入口点の宣言の添字と、届く `override` の一覧から評価する。`arguments` は `@workgroup_size` の引数。

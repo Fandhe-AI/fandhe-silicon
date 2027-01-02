@@ -21,6 +21,7 @@
 //! [`ValidatedCompute::storage_buffers`] は届く storage のバッファごとの最小の大きさと整列（[`WgslBufferLayout`]）を返す。
 //! [`resolve_render_entry`] は段（[`RenderStage`]）ごとに描画の入口点を 1 つ選び、[`RenderEntry`] を返す。
 //! [`check_stage_interface`] は選んだ前段（頂点か mesh）の出力とフラグメントの入力を `@location` の番号ごとに突き合わせる。
+//! [`validate_render_stage`] は描画の入口点 1 つ分を検証し、通ったときだけ [`ValidatedRenderStage`] を返す（TASK-2975）。
 //! [`ValidatedCompute::immediate_size`] は届く `var<immediate>` の大きさ、[`check_immediate_size`] はそれを配置の大きさに照らす。
 //! [`compile_diagnostics`] は compute の入口点 1 つ分を検証し、拒否の診断の一覧を返す（通れば空）。
 //! `cuda_c`・`cuda_c_expr` は検証を通した compute の入口点を CUDA C の文字列にする（背後実装へは `__backend_translate_cuda_c_with_thread_bounds` だけを渡す。受けない文・式・型は断る）。
@@ -86,6 +87,7 @@ mod validate_flow;
 mod validate_index;
 #[cfg_attr(not(test), expect(dead_code))]
 mod validate_layout;
+mod validate_render;
 #[cfg(test)]
 mod validate_tests;
 mod validate_types;
@@ -134,4 +136,5 @@ pub use validate_compute::{
     ValidatedCompute, WgslBinding, WgslBufferLayout, WgslStorageBuffer, validate_compute,
     validate_compute_for_slots,
 };
+pub use validate_render::{ValidatedRenderStage, validate_render_stage};
 pub use workgroup_size::resolve_workgroup_size;
