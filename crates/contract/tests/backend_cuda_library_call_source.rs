@@ -515,7 +515,8 @@ fn each_declaration_takes_the_address_from_the_bound_library() {
 }
 
 /// 宣言の引数で、書き込み先にしてよい型。状態などの束縛の enum を足さない。
-const WRITTEN_TYPES: [&str; 12] = [
+const WRITTEN_TYPES: [&str; 13] = [
+    "cudarc::driver::sys::CUevent",
     "cudarc::driver::sys::CUcontext",
     "cudarc::driver::sys::CUuuid",
     "std::ffi::c_char",
@@ -1036,19 +1037,16 @@ const REMAINING: &[(&str, usize)] = &[
     ("memcpy_dtoh", 2),
     ("memcpy_htod", 2),
     ("memset_zeros", 3),
-    ("new_event", 2),
+    ("new_event", 1),
     ("new_stream", 3),
     ("num_regs", 1),
     ("occupancy_max_active_blocks_per_multiprocessor", 1),
     ("occupancy_max_potential_cluster_size", 1),
     ("ptx_version", 1),
-    ("record", 1),
-    ("record_event", 6),
     ("set_attribute", 1),
     ("shared_size_bytes", 2),
-    ("synchronize", 14),
+    ("synchronize", 10),
     ("sys::is_culib_present", 2),
-    ("try_is_complete", 2),
     ("wait", 1),
 ];
 
@@ -1331,16 +1329,13 @@ fn the_calls_that_skip_the_record_check_are_listed() {
 }
 
 /// 記録を見る口を通さない呼び出し。解放・終わりの確かめ・device を開く道と、固定した領域を持つ module の待ち。
-const UNGATED: [&str; 9] = [
-    // device を開く道の記録の作成と、`enqueue_zeroing`（解放の道）。
+const UNGATED: [&str; 6] = [
+    // `enqueue_zeroing`（解放の道）。
     "src/backend_cuda.rs memset_zeros 1",
-    "src/backend_cuda.rs new_event 1",
+    // device を開く道。
     "src/backend_cuda.rs new_stream 1",
-    "src/backend_cuda.rs record 1",
-    // `enqueue_zeroing` と `release_unpooled_block`。
-    "src/backend_cuda.rs record_event 2",
-    // device を開く道 1、終わりの確かめ 3、device を落とす道 3。
-    "src/backend_cuda.rs synchronize 7",
+    // 終わりの確かめ 2、device を落とす道 3。
+    "src/backend_cuda.rs synchronize 5",
     // `HostMemory` の破棄と、順序の印の待ち。
     "src/backend_cuda/host_memory.rs synchronize 1",
     "src/backend_cuda/host_memory.rs wait 1",

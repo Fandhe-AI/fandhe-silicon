@@ -34,7 +34,7 @@ fn a_new_block_is_zeroed_and_waited_for_before_it_is_recorded() {
 #[test]
 fn a_free_leaves_the_release_until_a_stream_mark_has_completed() {
     let body = body_of("fn release_unpooled_block(", "fn settle_retiring(");
-    assert!(body.contains("self.stream.record_event(None)"));
+    assert!(body.contains("DeviceEvent::mark_for_release(&self.context, &self.stream)"));
     let body = body_of("fn settle_retiring(", "fn release_unpooled_now(");
     let done = body.find("Ok(true) => finished.push(item)").expect("done");
     let drop = body

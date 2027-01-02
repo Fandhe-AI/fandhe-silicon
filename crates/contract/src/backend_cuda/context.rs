@@ -153,6 +153,11 @@ impl DeviceContext {
         self.set_current()
     }
 
+    /// 記録を取り出さずに context を今のスレッドに結ぶ。値を返せない所の破棄が使う。
+    pub(super) fn bind_without_taking(&self) -> Result<(), DriverFailure> {
+        self.set_current()
+    }
+
     fn set_current(&self) -> Result<(), DriverFailure> {
         let wanted = self.cudarc.cu_ctx();
         let mut current = std::ptr::null_mut();
