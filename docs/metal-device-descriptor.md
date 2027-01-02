@@ -8,7 +8,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 物 | 場所 |
 | -- | ---- |
-| `MetalDeviceProvider`・`request_inner`・`request_build` | `crates/contract/src/backend_metal.rs`（`cfg(target_os = "macos")` の内側） |
+| `MetalDeviceProvider`・`request_described`・`request_inner`・`request_build` | `crates/contract/src/backend_metal.rs`（`cfg(target_os = "macos")` の内側） |
+| `check_memory_hints`・`finish_request` | `crates/contract/src/backend_metal/device_request.rs`（macOS 以外でも組まれる） |
 | `shared_slot`・`upgrade_unless_lost`・`SizePool`・`retire`・`retire_disposition`・`take_cached` | 同じファイル（macOS 以外でも組まれる側） |
 | `DeviceProvider` | `crates/core/src/device.rs` |
 | `DeviceDescriptor` と検査 | `crates/core/src/device_descriptor.rs` |
@@ -18,12 +19,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ## device の作成
 
 `DeviceProvider` が持つ作成の口は、`request(DeviceRequest)` と、記述子を受ける `request_with_descriptor`（[device-descriptor](device-descriptor.md)）の 2 つ。
-`MetalDeviceProvider` は後者を上書きしないので、値の誤りは `InvalidArgument`、既定の記述子は `request` と同じ結果、ほかは `Unsupported` になる。
-`MetalDeviceProvider::request` は次のとおり動く。
+`MetalDeviceProvider` は両方を `request_described` へ渡す。`request` は既定の記述子を渡すので、結果は既定の記述子の `request_with_descriptor` と同じ。
+`request_described` は次のとおり動く。
 
 1. `note_request_call` を呼ぶ（feature `fault-injection` のビルドだけで回数を数える）
-2. `request_inner` を、差し込みなし（`Faults::default()`）、共有の表を使う指定、既定の閾値（`MemoryBudgetThresholds::default()`）で呼ぶ
-3. 成功した device を `__backend_scoped` で包んで返す
+2. `request_inner` を、差し込みなし（`Faults::default()`）、共有の表を使う指定、既定の閾値（`MemoryBudgetThresholds::default()`）と記述子で呼ぶ
+3. 成功した device を `finish_request` に渡す（申告を照らし、記録を始めて包む）
 
 `request_inner` は `request_build` を既定の `ShaderLogOptions` で呼ぶ。`request_build` の順は次のとおりで、最初に当たった拒否を返す。
 
@@ -33,22 +34,34 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 2 | 要求の背後実装がビルドに含まれるかを見る（`check_backend_in_build`） | 同関数が返す値 |
 | 3 | `profile` を見る（`Graphics` は contract の feature `graphics` が要る。`CpuOnly` と未知の値は拒む） | `InvalidCombination` |
 | 4 | 所有形態を見る（`Imported` は中身の型を照らす） | `InvalidCombination` |
-| 5 | ログの指定を照らす（`log_buffer_of`。`request` は既定の指定を渡す） | 同関数が返す値 |
-| 6 | `Shared` なら共有の表を見る。共有できる device があれば、ここで返す | なし |
-| 7 | device を得る（`Imported` は渡された device、ほかは `MTLCreateSystemDefaultDevice`） | `DeviceUnavailable` |
-| 8 | 閾値の値が読めるかを照らし（`check_thresholds_readable`）、ログを受ける指定があれば用意し、コマンドキューを作る | 各関数が返す値。キューが得られなければ `DeviceUnavailable` |
-| 9 | 識別子と世代を払い出し、上限の表を作り、`MetalDevice::new` で device を作る | 通し番号が尽きたら `DeviceUnavailable`。`maxThreadsPerThreadgroup` の値の変換（`workgroup_size_of`）の失敗は同関数が返す値 |
-| 10 | `Shared` なら共有の表に弱い参照を置く | なし |
+| 5 | 記述子の値を照らす（`check_values`） | `InvalidArgument` |
+| 6 | ヒントを照らす（`check_memory_hints`。扱うのは `Performance` だけ） | `Unsupported { op: "request(memory hints)" }` |
+| 7 | ログの指定を照らす（`log_buffer_of`。`request_described` は既定の指定を渡す） | 同関数が返す値 |
+| 8 | `Shared` なら共有の表を見る。共有できる device があれば、それを返す | なし |
+| 9 | device を得る（`Imported` は渡された device、ほかは `MTLCreateSystemDefaultDevice`） | `DeviceUnavailable` |
+| 10 | 閾値の値が読めるかを照らし（`check_thresholds_readable`）、ログを受ける指定があれば用意し、コマンドキューを作る | 各関数が返す値。キューが得られなければ `DeviceUnavailable` |
+| 11 | 識別子と世代を払い出し、上限の表を作り、`MetalDevice::new` で device を作って閾値と承諾を持たせる | 通し番号が尽きたら `DeviceUnavailable`。`maxThreadsPerThreadgroup` の値の変換（`workgroup_size_of`）の失敗は同関数が返す値 |
+| 12 | `Shared` なら共有の表に弱い参照を置く | なし |
+
+`finish_request` は、新しい device と共有の表から受け取った device の両方に、次の順で当たる。失敗したら device を手放してから返す（共有の device は参照を 1 つ手放すだけ）。
+
+| 順 | すること | 拒否 |
+| -- | -------- | ---- |
+| 1 | 機能・上限・ページ可能の申告を照らす（`check_requirements`） | `CapabilityInsufficient`・`LimitInsufficient`（値の形の誤りは `InvalidArgument`） |
+| 2 | 記録を始める（`__backend_begin_trace`。`Trace::Off` はファイルを作らない） | `DeviceUnavailable` |
+| 3 | `__backend_scoped_with_trace` で包んで返す | なし |
 
 ### `Shared` の共有
 
 - 表は thread local の `SHARED_DEVICES` で、`profile`（`ComputeOnly`・`Graphics`）ごとに弱い参照を 1 つ持つ（番号は `shared_slot`）
 - `upgrade_unless_lost` は、持ち主が全部落ちた参照とロスト済みの device を返さない。その場合は新しく作る
-- 共有した device は `SharedMetalDevice` で包んで返し、その外側を `__backend_scoped` が包む
+- 共有した device は `SharedMetalDevice` で包んで返し、その外側を `__backend_scoped_with_trace` が包む
+- `use_table` は、閾値が既定でないか、記述子に実験機能の承諾があると偽になる。偽の要求は共有の表を読み書きせず、新しい device を作る
+- 機能・上限・ページ可能の申告と `trace` は `use_table` に関わらず、`finish_request` が要求ごとに受けた記述子で当たる
 
 ## 再利用の一覧
 
-`MetalDevice` は、解放したバッファを再利用の一覧（`SizePool`）に置く。作成の要求の側に、この動きを切り替える指定は無い。
+`MetalDevice` は、解放したバッファを再利用の一覧（`SizePool`）に置く。作成の要求の側に、この動きを切り替える指定は無い（`Performance` 以外のヒントは作成を断る）。
 
 | 段 | 関数 | 動き |
 | -- | ---- | ---- |
@@ -66,22 +79,20 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### 作成のとき
 
-- `request` が照らすのは、上の表の `DeviceRequest` の組と、device を得るまでの失敗
-- Metal の背後実装は `request_with_descriptor` を上書きしないので、既定でない `DeviceDescriptor`（必要な機能・上限の申告、実験機能の承諾、`MemoryHints`、`Trace`、`pageable_device_memory`）では device を作らない
-- Metal の背後実装のコードは `check_values`・`check_requirements` を呼ばない（`check_values` は core の既定の中身が呼ぶ）
-- `request` は `__backend_begin_trace` を呼ばず、記録なしの `__backend_scoped` で包むので、呼び出しの記録のファイルは作られない
-- 記録の書き込みの失敗は `Device::trace_status` で読める。Metal の device は記録を付けないので `NotRecording` を返す
+- `DeviceRequest` の組の次に、記述子の値とヒントを Metal の API より前に照らす（上の表の 5・6）
+- 機能・上限・ページ可能の申告は、device を作った後に adapter の能力の問合せに当てる。申告は `query` と `limits()` の値を変えない
+- `trace` が `Directory` なら記録を始めて包む。`Device::trace_status` は、記録つきなら `Recording`（書き込みが失敗して止まれば `Stopped`）、記録なしなら `NotRecording`
 
 ### パイプラインを作るとき
 
-| 口 | 能力の照らし |
-| -- | ------------ |
-| `create_pipeline_with_requirements` | `accept_compute_request` の中の `check_requirements`（Metal の API を呼ぶ前） |
-| `new_render_pipeline_requiring` | `check_requirements`（`new_render_pipeline` を呼ぶ前） |
+| 口 | 照らし |
+| -- | ------ |
+| `create_pipeline_with_requirements` | `check_experimental_use` の後、`accept_compute_request` の中の `check_requirements`（どちらも Metal の API を呼ぶ前） |
+| `new_render_pipeline_requiring` | `check_experimental_use` の後、`check_requirements`（どちらも `new_render_pipeline` を呼ぶ前） |
 
-- どちらも、実験機能の承諾（`check_experimental_use`）は照らさない。`feature:EXPERIMENTAL_` の鍵の要求も、能力の照らしだけを通る
-- `FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX` の行は、Apple の family が 7 以上なら満たす側になる（`METAL_FEATURE_TABLE`）
-- `PAGEABLE_DEVICE_MEMORY` の問合せは、捕捉の値に依らず `Unsupported`（理由 `NoApi`。`metal_residency_query`）
+- 承諾の無い device（`request` で作った device を含む）は、`feature:EXPERIMENTAL_` の鍵の要求を宣言した作成を、能力を照らす前に `InvalidArgument` で返す。宣言しない作成は承諾を見ない
+- 承諾は能力の照らしを緩めない。`FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX` の行は、Apple の family が 7 以上なら満たす側になる（`METAL_FEATURE_TABLE`）
+- `PAGEABLE_DEVICE_MEMORY` の問合せは、捕捉の値に依らず `Unsupported`（理由 `NoApi`。`metal_residency_query`）なので、`pageable_device_memory` を指定した作成は `CapabilityInsufficient`
 
 ## 公開の試験
 
@@ -92,6 +103,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 要求の組の拒否と照らす順 | `request_rejects_other_backends_as_invalid_combination`・`request_rejects_cpu_only_as_invalid_combination`・`request_rejects_graphics_without_the_graphics_feature`・`request_rejects_imported_with_a_mismatched_payload_as_invalid_combination`・`request_checks_backend_and_profile_before_the_imported_payload`・`request_checks_profile_before_ownership` | `crates/contract/tests/backend_metal_request.rs`（macOS） | 要らない |
 | ほかの背後実装の provider を呼ばない | `metal_request_failures_call_no_other_backend_provider` | `crates/contract/tests/backend_metal_request_no_other_provider.rs`（macOS） | 要らない |
 | 戻りが 1 か所で包まれる | `each_provider_wraps_the_device_it_returns` | `crates/contract/tests/scoped_provider_wiring.rs` | 要らない |
+| 値の誤り・扱わないヒントの拒否と、背後実装の違いが先に当たること | `a_descriptor_with_a_wrong_value_is_an_invalid_argument`・`hints_other_than_performance_are_unsupported`・`the_backend_mismatch_comes_before_the_descriptor_values` | `crates/contract/tests/backend_metal_request.rs`（macOS） | 要らない |
+| 値とヒントは device の取得の前、ほかの指定は取得まで進むこと | `values_and_hints_are_refused_before_the_device_is_taken`・`other_settings_reach_the_device` | `backend_metal.rs` の `described_request_tests`（macOS） | 要らない |
+| 申告の照らし・記録の開始・拒否で device が手放されること | `only_the_performance_hint_is_served`・`no_claim_wraps_without_a_recording`・`a_met_claim_changes_neither_the_query_nor_the_limits`・`claims_are_checked_before_the_recording_and_refusals_drop_the_device`・`a_recording_is_made_only_for_an_accepted_device_that_asks_for_it` | `backend_metal/device_request.rs`（試験用の device。feature `test-support`） | 要らない |
+| 照らす順（ソースの字句） | `values_and_hints_are_checked_before_the_shared_table_and_metal`・`claims_are_checked_after_the_device_and_before_the_recording`・`consent_is_checked_before_the_capabilities_and_the_compile` | `crates/contract/tests/backend_metal_descriptor_source.rs` | 要らない |
 | 共有の表の場所と、取り出しの条件 | `slots_differ_for_compute_and_graphics_only`・`empty_or_dropped_slots_give_none`・`live_slot_gives_the_same_value_unless_lost` | `backend_metal.rs` の `shared_table_tests` | 要らない |
 | `Shared` の共有と作り直し | `two_shared_requests_share_one_device_and_its_buffers`・`a_loss_on_one_shared_device_reaches_the_other_and_the_next_request_is_new`・`a_shared_request_on_another_thread_gets_a_different_device` | `crates/contract/tests/backend_metal_shared.rs`（macOS） | 要る |
 | 解放の行き先 | `retire_disposition_follows_the_origin_and_the_request`・`retire_disposition_keeps_gpu_only_buffers_out_of_the_pool` | `backend_metal.rs` | 要らない |
@@ -103,10 +118,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 記述子の値の検査と申告の照らし（core の型） | `the_first_mistake_is_consent_then_level_then_range`・`features_come_before_limits_and_the_first_failure_stops`・`pageable_memory_is_checked_after_the_features_and_the_limits` | `crates/core/tests/device_descriptor_values.rs`・`device_descriptor_requirements.rs` | 要らない |
 | 記録の開始（core） | `off_begins_nothing`・`a_missing_directory_a_file_and_an_empty_path_are_refused_without_a_path` | `crates/core/tests/device_trace_file.rs` | 要らない |
 
-- `DeviceDescriptor` と記録の試験は core の型と関数を確かめる物で、Metal の `request` は通らない
-- `request` が記述子を受けないこと、記録を始めないこと、承諾を照らさないことを直接確かめる試験は無い（上の記述はソースによる）
+- `device_descriptor_values.rs` などの core の試験は core の型と関数を確かめる物で、Metal の口は通らない
+- Metal の device を作り終えた後の申告・記録・承諾の動きを、Metal の device で確かめる試験は無い（試験用の device とソースの字句の試験による）
 
 ## 確かめ方
 
-- device に触らない試験: `cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait`（macOS 向けの試験は macOS で走る）
+- device に触らない試験: `cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait,test-support`（macOS 向けの試験は macOS で走る）
 - device の要る試験の手順: [metal-run-procedure](metal-run-procedure.md)
