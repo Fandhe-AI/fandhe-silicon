@@ -8,6 +8,8 @@
 //! 判定は純粋関数 `violations` に分け、実物の features を 1 か所だけ変えた入力を渡す陽性対照を常設する。
 //! 想定外の形は黙って通さず panic で止める。
 //! feature `vulkan-shader-arith`（TASK-942）は既定で無効で、`backend-vulkan` を含意し、足した組がテスト・診断専用に届かないことも確かめる。
+//! feature `backend-vulkan-portability`（TASK-1514）は中身が `backend-vulkan` だけで、既定と本番の組から届かず、
+//! 足した組がテスト・診断専用に届かないことと、`build-profiles.sh` の native・wasm32 の組にあることも確かめる。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
@@ -16,9 +18,10 @@ type Features = BTreeMap<String, Vec<String>>;
 
 const PACKAGE: &str = "fandhe-silicon-contract";
 const DEFAULT_EXPECTED: [&str; 3] = ["contract-core", "cpu-isa", "cpu-ops"];
-const OFF_BY_DEFAULT: [&str; 10] = [
+const OFF_BY_DEFAULT: [&str; 11] = [
     "backend-metal",
     "backend-vulkan",
+    "backend-vulkan-portability",
     "backend-cuda",
     "backend-gl",
     "graphics",
@@ -48,6 +51,11 @@ const PRODUCTION_SETS: [&str; 4] = [
 /// `scripts/build-profiles.sh` の `NATIVE_SETS` にある `vulkan-shader-arith` の組（TASK-942）の写し。
 const SHADER_ARITH_SET: &str =
     "contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith";
+
+/// `scripts/build-profiles.sh` の `NATIVE_SETS` にある `backend-vulkan-portability` の組（TASK-1514）の写し。
+const PORTABILITY_NATIVE_SET: &str = "backend-vulkan-portability";
+/// 同じく `WASM_SETS` にある組の写し。
+const PORTABILITY_WASM_SET: &str = "contract-core,cpu-isa,cpu-ops,backend-vulkan-portability";
 
 // ---- 起動 ----
 
@@ -367,12 +375,29 @@ fn violations(map: &Features) -> Vec<String> {
         Some(l) if l.iter().any(|i| i == "backend-vulkan") => {}
         _ => v.push("vulkan-shader-arith must require backend-vulkan".into()),
     }
-    for (label, roots) in &scopes {
-        if closure(map, roots, &mut Vec::new()).contains("vulkan-shader-arith") {
-            v.push(format!("vulkan-shader-arith is reachable from {label}"));
+    // backend-vulkan-portability は backend-vulkan の有効化だけで依存を足さず、足した組はテスト・診断専用に届かない。
+    match map.get("backend-vulkan-portability") {
+        Some(l) if l == &["backend-vulkan"] => {}
+        _ => v.push(r#"backend-vulkan-portability must be exactly ["backend-vulkan"]"#.into()),
+    }
+    let reach = closure(map, &split_set(PORTABILITY_WASM_SET), &mut v);
+    for f in TEST_ONLY {
+        if reach.contains(f) {
+            v.push(format!(
+                "{f} is reachable from the backend-vulkan-portability set"
+            ));
         }
-        if closure(map, roots, &mut Vec::new()).contains("native-handles") {
-            v.push(format!("native-handles is reachable from {label}"));
+    }
+    for (label, roots) in &scopes {
+        let reach = closure(map, roots, &mut Vec::new());
+        for f in [
+            "vulkan-shader-arith",
+            "native-handles",
+            "backend-vulkan-portability",
+        ] {
+            if reach.contains(f) {
+                v.push(format!("{f} is reachable from {label}"));
+            }
         }
     }
     // 背後実装の feature は sync-request に届き、CPU だけの本番の組（PRODUCTION_SETS の先頭）は届かない。
@@ -392,6 +417,51 @@ fn violations(map: &Features) -> Vec<String> {
     match map.get("pvrtc-probe") {
         Some(l) if l.iter().any(|i| i == "backend-metal") => {}
         _ => v.push("pvrtc-probe must require backend-metal".into()),
+    }
+    v
+}
+
+/// `name=(` から `)` までの行の、引用符の中身を返す。開始行が 1 つでない・閉じていない・引用符が無い行は失敗。
+fn script_array<'a>(text: &'a str, name: &str) -> Result<Vec<&'a str>, String> {
+    let open = format!("{name}=(");
+    let mut lines = text.lines().map(str::trim);
+    if lines.clone().filter(|l| *l == open).count() != 1 {
+        return Err(format!("expected exactly one {open} line"));
+    }
+    lines.find(|l| *l == open);
+    let mut sets = Vec::new();
+    for line in lines {
+        if line == ")" {
+            return Ok(sets);
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let set = line
+            .strip_prefix('"')
+            .and_then(|rest| rest.split_once('"'))
+            .ok_or_else(|| format!("no quoted set in line: {line}"))?;
+        sets.push(set.0);
+    }
+    Err(format!("{name} is not closed"))
+}
+
+/// `backend-vulkan-portability` の組が、各区画にちょうど 1 行あるかの違反。
+fn portability_set_problems(script: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    for (name, want) in [
+        ("NATIVE_SETS", PORTABILITY_NATIVE_SET),
+        ("WASM_SETS", PORTABILITY_WASM_SET),
+    ] {
+        match script_array(script, name) {
+            Ok(sets) => {
+                let n = sets.iter().filter(|s| **s == want).count();
+                if n != 1 {
+                    v.push(format!("{want} appears {n} times in {name}"));
+                }
+            }
+            Err(e) => v.push(e),
+        }
     }
     v
 }
@@ -447,6 +517,62 @@ fn build_profiles_script_has_one_shader_arith_set() {
         "exactly one TASK-220 shader-arith line expected"
     );
     assert_eq!(lines[0].split('"').nth(1), Some(SHADER_ARITH_SET));
+}
+
+fn real_script() -> String {
+    std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/build-profiles.sh"
+    ))
+    .expect("build-profiles.sh must be readable")
+}
+
+#[test]
+fn build_profiles_script_has_portability_sets() {
+    let v = portability_set_problems(&real_script());
+    assert!(v.is_empty(), "violations: {v:#?}");
+}
+
+#[test]
+fn script_array_rejects_malformed_inputs() {
+    for bad in [
+        "nothing\n",
+        "A=(\nA=(\n)\n",
+        "A=(\n  \"a\"\n",
+        "A=(\n  bare\n)\n",
+    ] {
+        assert!(script_array(bad, "A").is_err(), "must reject: {bad}");
+    }
+    assert_eq!(
+        script_array("x\nA=(\n  # c\n\n  \"a,b\"  # note\n)\n", "A"),
+        Ok(vec!["a,b"])
+    );
+}
+
+#[test]
+fn control_portability_set_removed_or_moved_in_script() {
+    let script = real_script();
+    for (name, set, other) in [
+        ("NATIVE_SETS", PORTABILITY_NATIVE_SET, "WASM_SETS"),
+        ("WASM_SETS", PORTABILITY_WASM_SET, "NATIVE_SETS"),
+    ] {
+        let line = script
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("\"{set}\"")))
+            .unwrap_or_else(|| panic!("{name} row must exist"));
+        let row = format!("{line}\n");
+        let removed = script.replacen(&row, "", 1);
+        assert_ne!(removed, script, "mutation must change the text");
+        let open = format!("{other}=(\n");
+        let moved = removed.replacen(&open, &format!("{open}{row}"), 1);
+        assert_ne!(moved, removed, "mutation must change the text");
+        let duplicated = script.replacen(&row, &row.repeat(2), 1);
+        assert_ne!(duplicated, script, "mutation must change the text");
+        for (text, n) in [(removed, 0), (moved, 0), (duplicated, 2)] {
+            let want = format!("{set} appears {n} times in {name}");
+            assert!(portability_set_problems(&text).contains(&want), "{want}");
+        }
+    }
 }
 
 #[test]
@@ -527,6 +653,17 @@ fn assert_caught(mutate: impl FnOnce(&mut Features), what: &str) {
     let mut m = real();
     mutate(&mut m);
     assert!(!violations(&m).is_empty(), "not caught: {what}");
+}
+
+/// 違反の中に `expected` で始まるものがあることを確かめる（別の判定だけで通らないようにする）。
+fn assert_reports(mutate: impl FnOnce(&mut Features), expected: &str) {
+    let mut m = real();
+    mutate(&mut m);
+    let v = violations(&m);
+    assert!(
+        v.iter().any(|s| s.starts_with(expected)),
+        "not reported: {expected}: {v:#?}"
+    );
 }
 
 #[test]
@@ -697,5 +834,58 @@ fn control_sync_request_implied_by_cpu_only_set() {
     assert!(
         violations(&m)
             .contains(&"sync-request is reachable from the CPU-only production set".to_string())
+    );
+}
+
+#[test]
+fn control_portability_feature_is_not_exactly_backend_vulkan() {
+    let want = r#"backend-vulkan-portability must be exactly ["backend-vulkan"]"#;
+    assert_reports(
+        |m| {
+            m.get_mut("backend-vulkan-portability")
+                .unwrap()
+                .push("dep:libloading".into())
+        },
+        want,
+    );
+    assert_reports(
+        |m| m.get_mut("backend-vulkan-portability").unwrap().clear(),
+        want,
+    );
+}
+
+#[test]
+fn control_portability_implied_by_production_set_member() {
+    assert_reports(
+        |m| {
+            m.get_mut("backend-vulkan")
+                .unwrap()
+                .push("backend-vulkan-portability".into())
+        },
+        "backend-vulkan-portability is reachable from production set",
+    );
+}
+
+#[test]
+fn control_portability_implied_through_default() {
+    assert_reports(
+        |m| {
+            m.get_mut("cpu-ops")
+                .unwrap()
+                .push("backend-vulkan-portability".into())
+        },
+        "backend-vulkan-portability is reachable from default",
+    );
+}
+
+#[test]
+fn control_portability_reaches_test_only_feature() {
+    assert_reports(
+        |m| {
+            m.get_mut("backend-vulkan-portability")
+                .unwrap()
+                .push("test-support".into())
+        },
+        "test-support is reachable from the backend-vulkan-portability set",
     );
 }
