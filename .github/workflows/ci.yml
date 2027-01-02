@@ -554,6 +554,10 @@ jobs:
         # 公開しない crate の設定と、公開する crate の依存の向き・名前を照らす。公開はせず、crates.io の索引を読むだけ
         run: make publish-config-check
 
+      - name: make test-publish-config-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        run: make test-publish-config-check
+
       - name: make upper-source-check
         # 上の層のソースを字句で走査する。ソースは変更せず、cargo もネットワークも使わない
         run: make upper-source-check

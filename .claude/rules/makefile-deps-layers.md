@@ -24,6 +24,7 @@ paths:
   - "scripts/upper-source-check.sh"
   - "scripts/test-upper-source-check.sh"
   - "scripts/publish-config-check.sh"
+  - "scripts/test-publish-config-check.sh"
   - "scripts/build-profiles.sh"
   - "scripts/public-api-check.sh"
 description: >
@@ -61,3 +62,4 @@ description: >
 | `upper-source-check` | `scripts/upper-source-check.sh`（TASK-2387 のポインタ）。上の層（`crates/upper`）の `src/` と `build.rs` に、グローバルな状態と環境変数・ファイルの読み取りの字句の走査と、関数ごとの契約の呼び出しと失敗の構築の走査を当てる。`--crate-dir <dir>` で走査する crate を、`--queue-trait-file <path>` で契約の操作の名前を読む trait のファイルを差し替えられる。終了コードは 0 合格・1 違反・2 誤用や前提の不足。標準出力の `record:` の行に件数を残し、合格時は `ok:` の行。python3 未導入は失敗（skip しない）。cargo を呼ばない・ソースを変更しない・ネットワーク不要。`make deny` には含めない。CI の `deny` ジョブが呼ぶ |
 | `test-upper-source-check` | `scripts/upper-source-check.sh` の回帰テスト。実物の `crates/upper` を一時ディレクトリへ写した変異体と陰性の対照・誤用の入力（契約の呼び出しと失敗の構築を含む）・実物のリポジトリの合格を確かめる。python3 未導入は失敗（skip しない）・ネットワーク不要・リポジトリのファイルを変更しない。CI の `deny` ジョブが呼ぶ |
 | `publish-config-check` | `scripts/publish-config-check.sh`（TASK-1517 のポインタ）。4 つの workspace の member の数え漏れ、公開しない crate の `publish = false` と `cargo publish --dry-run` がその設定を理由に断ること、公開する crate の通常・build の依存の向き、公開する名前が crates.io の索引に無いことを照らす。`--part config` はネットワーク不要、`--part names` は索引の読み取りだけ。差し替えの口（`--metadata-dir`・`--dry-run-dir`・`--index-dir`）は script の先頭を参照。公開はせず（cargo には常に `--dry-run` と `--offline`）、認証の情報を使わない。終了コード 0 合格・1 違反・2 誤用か前提の不足（索引が読めないことを含む）。CI の `deny` ジョブが呼ぶ |
+| `test-publish-config-check` | `scripts/publish-config-check.sh` の回帰テスト。合成の入力で合格・違反の種類ごと・索引の「在る」「無い」「読めない」を、偽の cargo / git で公開の操作に渡る引数と環境を、script の字面で引数の並びを確かめる。python3 が要る（無ければ失敗）。実物の cargo とネットワークは使わない。一時フォルダは `target/publish-config-check/` の下に作り、消さない（`cargo clean` で消える）。CI の `deny` ジョブが呼ぶ |
