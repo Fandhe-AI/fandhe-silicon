@@ -41,11 +41,12 @@ use objc2::{msg_send, sel};
 use objc2_core_graphics as _;
 #[cfg(feature = "gemm-gate")]
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLClearColor, MTLDataType, MTLFunctionConstantValues, MTLLoadAction,
-    MTLMathFloatingPointFunctions, MTLMathMode, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
-    MTLTextureUsage,
+    MTLBlitCommandEncoder, MTLClearColor, MTLDataType, MTLFunctionConstantValues, MTLGPUFamily,
+    MTLIndirectCommandBuffer, MTLIndirectCommandBufferDescriptor, MTLIndirectCommandType,
+    MTLIndirectRenderCommand, MTLLoadAction, MTLMathFloatingPointFunctions, MTLMathMode, MTLOrigin,
+    MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLRenderStages, MTLResourceUsage,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_metal::{
     MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
@@ -58,9 +59,10 @@ use crate::ArmError;
 use crate::coopmat::{CoopmatLaunch, coopmat_launch_for};
 #[cfg(feature = "gemm-gate")]
 use crate::draw_gate::{
-    DRAW_GATE_FRAGMENT_ENTRY, DRAW_GATE_INDIRECT_STRIDE, DRAW_GATE_MSL, DRAW_GATE_VERTEX_COUNT,
-    MetalDrawArm, PlannedDraw, check_indirect_range, check_readback_range, check_vertex_range,
-    constant_entries, indirect_argument_bytes, planned_draws,
+    DRAW_GATE_COMMAND_VERTEX_BINDINGS, DRAW_GATE_FRAGMENT_ENTRY, DRAW_GATE_INDIRECT_STRIDE,
+    DRAW_GATE_MSL, DRAW_GATE_VERTEX_COUNT, MetalDrawArm, PlannedCommand, PlannedDraw,
+    check_command_range, check_indirect_range, check_readback_range, check_vertex_range,
+    constant_entries, execution_ranges, indirect_argument_bytes, planned_commands, planned_draws,
 };
 #[cfg(feature = "gemm-gate")]
 use crate::external::{
@@ -1145,6 +1147,11 @@ enum DrawData {
         data: Retained<ProtocolObject<dyn MTLBuffer>>,
         arguments: Retained<ProtocolObject<dyn MTLBuffer>>,
     },
+    /// 全件のデータのバッファと、行の頭で 1 回だけ記録した間接コマンドバッファ。
+    Commands {
+        data: Retained<ProtocolObject<dyn MTLBuffer>>,
+        commands: Retained<ProtocolObject<dyn MTLIndirectCommandBuffer>>,
+    },
 }
 
 /// 1 フレームで積む描画の渡し方。
@@ -1157,12 +1164,24 @@ enum DrawFrame<'a> {
         data: &'a ProtocolObject<dyn MTLBuffer>,
         arguments: &'a ProtocolObject<dyn MTLBuffer>,
     },
+    /// 全件のデータのバッファと、記録済みの間接コマンドバッファ。
+    Commands {
+        data: &'a ProtocolObject<dyn MTLBuffer>,
+        commands: &'a ProtocolObject<dyn MTLIndirectCommandBuffer>,
+    },
 }
 
 /// device・パイプライン・バッファ・描画先を作り、範囲を照らしてから全フレームを描く。
 #[cfg(feature = "gemm-gate")]
 fn draw_row(arm: MetalDrawArm, row: DrawGateRow) -> Result<Vec<Vec<u8>>, ArmError> {
     let device = MTLCreateSystemDefaultDevice().ok_or(ArmError::NoDevice)?;
+    // 描画の間接コマンドバッファは、Apple3 か Mac2 の族の device で使える。
+    if arm.supports_indirect_commands()
+        && !(device.supportsFamily(MTLGPUFamily::Apple3)
+            || device.supportsFamily(MTLGPUFamily::Mac2))
+    {
+        return Err(ArmError::DeviceUnsupported);
+    }
     let targets = new_draw_targets(&device, arm)?;
     let draws = planned_draws(row)?;
     for vertex_buffer in &targets.vertices {
@@ -1196,6 +1215,17 @@ fn draw_row(arm: MetalDrawArm, row: DrawGateRow) -> Result<Vec<Vec<u8>>, ArmErro
             )?;
             DrawData::Indirect { data, arguments }
         }
+        MetalDrawArm::CommandBuffer => {
+            let planned = planned_commands(&draws)?;
+            let data = new_shared_buffer(&device, initial.len(), 1)?;
+            write_buffer(&data, &initial)?;
+            let vertex_len = targets.vertices[0]
+                .length()
+                .min(targets.vertices[1].length());
+            check_command_range(&planned, row.draws(), vertex_len, data.length())?;
+            let commands = record_commands(&device, &targets, &data, &planned)?;
+            DrawData::Commands { data, commands }
+        }
     };
 
     let queue = device.newCommandQueue().ok_or(ArmError::AllocationFailed)?;
@@ -1214,6 +1244,10 @@ fn draw_row(arm: MetalDrawArm, row: DrawGateRow) -> Result<Vec<Vec<u8>>, ArmErro
             DrawData::Indirect { data, arguments } => {
                 write_buffer(data, &head)?;
                 DrawFrame::Indirect { data, arguments }
+            }
+            DrawData::Commands { data, commands } => {
+                write_buffer(data, &head)?;
+                DrawFrame::Commands { data, commands }
             }
         };
         let image = autoreleasepool(|_| draw_frame(&queue, &targets, &draws, &commands))?;
@@ -1248,7 +1282,7 @@ fn new_draw_targets(
     let pipeline = |entry: &str| {
         let name = make_nsstring(entry)?;
         let vertex = new_function_by_name(&library, &name)?;
-        new_draw_pipeline(device, &vertex, &fragment)
+        new_draw_pipeline(device, &vertex, &fragment, arm.supports_indirect_commands())
     };
     let [first, second] = arm.vertex_entries();
     let pipelines = [pipeline(first)?, pipeline(second)?];
@@ -1278,8 +1312,12 @@ fn new_draw_pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     vertex: &ProtocolObject<dyn MTLFunction>,
     fragment: &ProtocolObject<dyn MTLFunction>,
+    indirect_commands: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, ArmError> {
     let descriptor = MTLRenderPipelineDescriptor::new();
+    if indirect_commands {
+        descriptor.setSupportIndirectCommandBuffers(true);
+    }
     descriptor.setVertexFunction(Some(vertex));
     descriptor.setFragmentFunction(Some(fragment));
     let attachments = descriptor.colorAttachments();
@@ -1360,9 +1398,11 @@ fn draw_frame(
     read_buffer::<u8>(&targets.readback, DRAW_IMAGE_BYTES)
 }
 
-/// 描画の順に全部の描画を積む。パイプラインと頂点バッファは、組が変わる描画の前でだけ設定する。
+/// 描画の順に全部の描画を積む。直に呼ぶ描画と間接描画では、パイプラインと頂点バッファを、組が変わる
+/// 描画の前でだけ encoder に設定する。間接コマンドバッファでは命令が自分で持つので設定せず、命令が使う
+/// バッファを知らせてから、全部の命令を上限以下の範囲に分けて順に実行する。
 ///
-/// 呼び出し側（`draw_row`）が、頂点の範囲と、間接描画なら引数とデータの範囲を照らしてから呼ぶ。
+/// 呼び出し側（`draw_row`）が、頂点の範囲と、間接描画の引数か命令が読む範囲を照らしてから呼ぶ。
 #[cfg(feature = "gemm-gate")]
 fn encode_draws(
     encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
@@ -1398,6 +1438,17 @@ fn encode_draws(
                 // `index < draws.len()` で、引数のバッファは全件ぶんの長さを照らしてある。
                 draw_triangle_indirect(encoder, arguments, index * DRAW_GATE_INDIRECT_STRIDE);
             }
+        }
+        DrawFrame::Commands { data, commands } => {
+            // 命令の中のバッファは encoder に束縛しないので、実行の前に使い方を知らせる。
+            for buffer in [&*targets.vertices[0], &*targets.vertices[1], *data] {
+                encoder.useResource_usage_stages(
+                    ProtocolObject::from_ref(buffer),
+                    MTLResourceUsage::Read,
+                    MTLRenderStages::Vertex,
+                );
+            }
+            execute_commands(encoder, commands, draws.len());
         }
     }
 }
@@ -1466,6 +1517,107 @@ fn draw_triangle_indirect(
             arguments,
             offset,
         );
+    }
+}
+
+/// 描画の順に 1 命令ずつ記録した間接コマンドバッファを作る。行の頭で 1 回だけ呼ぶ。
+///
+/// 命令はパイプラインと頂点の段の 2 つのバッファを自分で持つ（encoder から継がない）。呼び出し側
+/// （`draw_row`）が `check_command_range` で命令の件数と範囲を照らしてから呼ぶ。
+#[cfg(feature = "gemm-gate")]
+fn record_commands(
+    device: &ProtocolObject<dyn MTLDevice>,
+    targets: &DrawTargets,
+    data: &ProtocolObject<dyn MTLBuffer>,
+    planned: &[PlannedCommand],
+) -> Result<Retained<ProtocolObject<dyn MTLIndirectCommandBuffer>>, ArmError> {
+    let descriptor = MTLIndirectCommandBufferDescriptor::new();
+    descriptor.setCommandTypes(MTLIndirectCommandType::Draw);
+    descriptor.setInheritPipelineState(false);
+    descriptor.setInheritBuffers(false);
+    descriptor.setMaxVertexBufferBindCount(DRAW_GATE_COMMAND_VERTEX_BINDINGS);
+    descriptor.setMaxFragmentBufferBindCount(0);
+    // SAFETY: 件数は `planned.len()` で、`draw_row` の `check_command_range` が行の描画の数（0 でなく、
+    // 多くて 100,000）と同じことを照らしてある。置き場は、CPU から記録するので共有のストレージ。
+    // 確保できなければ nil が返り、`Option` で受ける。
+    let commands = unsafe {
+        device.newIndirectCommandBufferWithDescriptor_maxCommandCount_options(
+            &descriptor,
+            planned.len(),
+            MTLResourceOptions::StorageModeShared,
+        )
+    }
+    .ok_or(ArmError::AllocationFailed)?;
+    for (index, planned_command) in planned.iter().enumerate() {
+        // SAFETY: `index < planned.len()` で、それは直前に確保した命令の件数。この間接コマンドバッファは
+        // まだどの command buffer にも積んでいないので、GPU は使っていない。
+        let command = unsafe { commands.indirectRenderCommandAtIndex(index) };
+        command.setRenderPipelineState(&targets.pipelines[usize::from(planned_command.pipeline)]);
+        set_command_vertex_buffer(
+            &command,
+            &targets.vertices[usize::from(planned_command.vertex_buffer)],
+            DRAW_VERTEX_INDEX,
+        );
+        set_command_vertex_buffer(&command, data, DRAW_DATA_INDEX);
+        record_draw(&command, planned_command);
+    }
+    Ok(commands)
+}
+
+/// 命令の、頂点の段の buffer `index` に、バッファを offset 0 で記録する。
+#[cfg(feature = "gemm-gate")]
+fn set_command_vertex_buffer(
+    command: &ProtocolObject<dyn MTLIndirectRenderCommand>,
+    buffer: &ProtocolObject<dyn MTLBuffer>,
+    index: usize,
+) {
+    // SAFETY: 呼び出し元は `record_commands` だけで、`index` は定数 `DRAW_VERTEX_INDEX`（0）か
+    // `DRAW_DATA_INDEX`（1）。どちらも記述子に設定した `DRAW_GATE_COMMAND_VERTEX_BINDINGS`（2）未満。
+    // offset 0 はどのバッファの範囲にも収まる。間接コマンドバッファはバッファを保持しないので、
+    // `draw_row` の `targets` と `data` が最後のフレームの完了の待ちまで持つ。長さは `draw_row` が
+    // `check_command_range` で照らしてある。型は、頂点が MSL の `Vertex` と同じ 16 バイトの要素、
+    // データが `uint2` と同じ 8 バイトの要素。
+    unsafe {
+        command.setVertexBuffer_offset_atIndex(buffer, 0, index);
+    }
+}
+
+/// 命令に、三角形の描画を記録する。
+#[cfg(feature = "gemm-gate")]
+fn record_draw(command: &ProtocolObject<dyn MTLIndirectRenderCommand>, planned: &PlannedCommand) {
+    // SAFETY: 値は `draw_row` の `check_command_range` が照らした `planned` の欄をそのまま渡す。頂点の
+    // 範囲は頂点バッファの中、instance の数は 1、開始の instance は描画の数より小さくデータの
+    // バッファの中。この命令は、まだ GPU に投入していない。
+    unsafe {
+        command.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+            MTLPrimitiveType::Triangle,
+            planned.vertex_start as usize,
+            planned.vertex_count as usize,
+            planned.instance_count as usize,
+            planned.first_instance as usize,
+        );
+    }
+}
+
+/// 間接コマンドバッファの命令 0 から `count` 件を、順に実行する命令を積む。1 つの命令の範囲は
+/// `execution_ranges` が分ける上限以下。
+#[cfg(feature = "gemm-gate")]
+fn execute_commands(
+    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    commands: &ProtocolObject<dyn MTLIndirectCommandBuffer>,
+    count: usize,
+) {
+    for range in execution_ranges(count) {
+        // SAFETY: 呼び出し元は `encode_draws` だけで、`count` は描画の数。`range` は `execution_ranges` が
+        // 分けた空でない範囲で、終わりは `count` 以下、長さは Metal の条件の 0x4000（16,384）以下。
+        // `record_commands` が `count` 件で確保し、全件を記録してある（件数は `check_command_range` が
+        // 照らした）。命令が参照するパイプラインは `targets.pipelines` が、使うバッファは `targets` と
+        // `data` が完了の待ちの後まで持つ。バッファは `encode_draws` が直前に同じ encoder へ
+        // `useResource` で知らせてある。間接コマンドバッファも `draw_row` の `data` が持ち、記録した後は
+        // 書き直さない。データのバッファへの CPU の書き込みは、前のフレームの完了を確かめた後だけ。
+        unsafe {
+            encoder.executeCommandsInBuffer_withRange(commands, range.into());
+        }
     }
 }
 

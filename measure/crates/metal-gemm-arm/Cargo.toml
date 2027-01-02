@@ -56,6 +56,10 @@ name = "draw_gate"
 required-features = ["gemm-gate"]
 
 [[test]]
+name = "draw_gate_macos"
+required-features = ["gemm-gate"]
+
+[[test]]
 name = "external"
 required-features = ["gemm-gate"]
 
@@ -93,5 +97,5 @@ required-features = ["gemm-gate"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "=0.6.5" }
-objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDataType", "MTLDevice", "MTLFunctionConstantValues", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes", "objc2-core-foundation"] }
+objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDataType", "MTLDevice", "MTLFunctionConstantValues", "MTLIndirectCommandBuffer", "MTLIndirectCommandEncoder", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false }

@@ -10,9 +10,10 @@ use fandhe_silicon_core::parity::draw_gate_inputs::{
 };
 use measure_metal_gemm_arm::ArmError;
 use measure_metal_gemm_arm::draw_gate::{
-    DRAW_GATE_FRAGMENT_ENTRY, DRAW_GATE_INDIRECT_STRIDE, DRAW_GATE_MSL, MetalDrawArm, PlannedDraw,
-    check_indirect_range, check_readback_range, check_vertex_range, constant_entries,
-    indirect_argument_bytes, planned_draws,
+    DRAW_GATE_COMMAND_VERTEX_BINDINGS, DRAW_GATE_FRAGMENT_ENTRY, DRAW_GATE_INDIRECT_STRIDE,
+    DRAW_GATE_MAX_EXECUTION_RANGE, DRAW_GATE_MSL, MetalDrawArm, PlannedCommand, PlannedDraw,
+    check_command_range, check_indirect_range, check_readback_range, check_vertex_range,
+    constant_entries, execution_ranges, indirect_argument_bytes, planned_commands, planned_draws,
 };
 
 #[test]
@@ -30,6 +31,15 @@ fn msl_defines_each_entry_once_and_uses_the_target_size() {
     assert_eq!(
         MetalDrawArm::Indirect.vertex_entries(),
         ["vs_instance_pipeline0", "vs_instance_pipeline1"]
+    );
+    assert_eq!(
+        MetalDrawArm::CommandBuffer.vertex_entries(),
+        ["vs_instance_pipeline0", "vs_instance_pipeline1"]
+    );
+    // 間接コマンドバッファ用のパイプラインを作るのは、その腕だけ。
+    assert_eq!(
+        MetalDrawArm::ALL.map(MetalDrawArm::supports_indirect_commands),
+        [false, false, true]
     );
     let definition = format!("fragment float4 {DRAW_GATE_FRAGMENT_ENTRY}(");
     assert_eq!(DRAW_GATE_MSL.matches(&definition).count(), 1);
@@ -64,6 +74,11 @@ fn msl_entries_pass_their_pipeline_number_and_data() {
         ),
         (
             MetalDrawArm::Indirect,
+            "const device uint2* data [[buffer(1)]]",
+            "data[instance]",
+        ),
+        (
+            MetalDrawArm::CommandBuffer,
             "const device uint2* data [[buffer(1)]]",
             "data[instance]",
         ),
@@ -126,9 +141,14 @@ fn arm_names_resolve_to_the_direct_arms_only() {
         MetalDrawArm::from_name("D-ind"),
         Some(MetalDrawArm::Indirect)
     );
+    assert_eq!(
+        MetalDrawArm::from_name("D-icb"),
+        Some(MetalDrawArm::CommandBuffer)
+    );
     assert_eq!(MetalDrawArm::Plain.arm(), DrawGateArm::DPlain);
     assert_eq!(MetalDrawArm::Indirect.arm(), DrawGateArm::DInd);
-    for other in ["B", "W1", "D-icb", "d-plain", ""] {
+    assert_eq!(MetalDrawArm::CommandBuffer.arm(), DrawGateArm::DIcb);
+    for other in ["B", "W1", "d-icb", "d-plain", ""] {
         assert_eq!(MetalDrawArm::from_name(other), None, "{other}");
     }
 }
@@ -246,6 +266,135 @@ fn indirect_range_refuses_every_read_outside_the_buffers() {
     }
 }
 
+/// 命令は描画の順で、描画の組・頂点 0〜2・instance 1 つ・データの位置を持つ。
+#[test]
+fn commands_record_the_state_and_data_position_of_each_draw() {
+    for row in DrawGateRow::ALL {
+        let commands = planned_commands(&planned_draws(row).expect("plan")).expect("commands");
+        assert_eq!(commands.len(), row.draws() as usize);
+        for (index, command) in (0..).zip(&commands) {
+            let expected = PlannedCommand {
+                pipeline: row.pipeline_index(index),
+                vertex_buffer: row.vertex_buffer_index(index),
+                vertex_start: 0,
+                vertex_count: 3,
+                instance_count: 1,
+                first_instance: row.data_position(index).expect("position"),
+            };
+            assert_eq!(*command, expected, "{} {index}", row.name());
+        }
+    }
+    // 頂点の段の番号 0 と 1 を束縛する。
+    assert_eq!(DRAW_GATE_COMMAND_VERTEX_BINDINGS, 2);
+}
+
+#[test]
+fn command_range_refuses_wrong_counts_and_every_read_outside_the_buffers() {
+    const DRAWS: u32 = 2;
+    let command = |first_instance| PlannedCommand {
+        pipeline: 0,
+        vertex_buffer: 0,
+        vertex_start: 0,
+        vertex_count: 3,
+        instance_count: 1,
+        first_instance,
+    };
+    let data = 2 * DRAW_GATE_DATA_STRIDE;
+    let check = |commands: &[PlannedCommand], vertex_len, data_len| {
+        check_command_range(commands, DRAWS, vertex_len, data_len)
+    };
+    let refused = Err(ArmError::LengthMismatch);
+    let good = [command(0), command(1)];
+
+    assert_eq!(check(&good, DRAW_GATE_VERTEX_BYTES, data), Ok(()));
+    assert_eq!(check(&good[..1], DRAW_GATE_VERTEX_BYTES, data), refused);
+    assert_eq!(
+        check(&[command(0); 3], DRAW_GATE_VERTEX_BYTES, data),
+        refused
+    );
+    assert_eq!(
+        check_command_range(&[], 0, DRAW_GATE_VERTEX_BYTES, data),
+        refused
+    );
+    assert_eq!(check(&good, DRAW_GATE_VERTEX_BYTES - 1, data), refused);
+    assert_eq!(check(&good, DRAW_GATE_VERTEX_BYTES, data - 1), refused);
+    let ok = command(1);
+    for bad in [
+        PlannedCommand { pipeline: 2, ..ok },
+        PlannedCommand {
+            vertex_buffer: 2,
+            ..ok
+        },
+        PlannedCommand {
+            vertex_start: 1,
+            ..ok
+        },
+        PlannedCommand {
+            vertex_count: 4,
+            ..ok
+        },
+        PlannedCommand {
+            instance_count: 2,
+            ..ok
+        },
+        command(2),
+    ] {
+        assert_eq!(
+            check(&[command(0), bad], DRAW_GATE_VERTEX_BYTES, usize::MAX),
+            refused,
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn execution_ranges_cover_every_command_once_within_the_limit() {
+    assert_eq!(DRAW_GATE_MAX_EXECUTION_RANGE, 16_384);
+    for count in [0, 1, 1_000, 10_000, 16_383, 16_384, 16_385, 100_000] {
+        let mut next = 0;
+        for range in execution_ranges(count) {
+            assert_eq!(range.start, next, "{count}");
+            assert!(!range.is_empty() && range.len() <= 16_384, "{count}");
+            next = range.end;
+        }
+        assert_eq!(next, count);
+    }
+    let ranges = |count| execution_ranges(count).collect::<Vec<_>>();
+    let full = ranges(16_384);
+    assert_eq!((full.len(), full[0].clone()), (1, 0..16_384));
+    assert_eq!(ranges(16_385), [0..16_384, 16_384..16_385]);
+    let large = ranges(100_000);
+    assert_eq!(large.len(), 7);
+    assert_eq!(large[6], 98_304..100_000);
+}
+
+/// 橋の module のソース。macOS の外ではコンパイルされないので、呼び出しを文字列で固定する。
+const BRIDGE: &str = include_str!("../src/metal.rs");
+
+/// 橋の module の関数 `name` の、宣言から本体の終わりまで。
+fn bridge_function(name: &str) -> &'static str {
+    let start = BRIDGE.find(&format!("\nfn {name}(")).expect("function");
+    let rest = &BRIDGE[start..];
+    &rest[..rest.find("\n}\n").expect("end of function")]
+}
+
+#[test]
+fn bridge_marks_the_pipeline_and_executes_the_commands_by_ranges() {
+    assert!(bridge_function("new_draw_pipeline").contains(
+        "if indirect_commands {\n        descriptor.setSupportIndirectCommandBuffers(true);\n    }"
+    ));
+    assert!(BRIDGE.contains(
+        "new_draw_pipeline(device, &vertex, &fragment, arm.supports_indirect_commands())"
+    ));
+    let execute = bridge_function("execute_commands");
+    assert!(execute.contains("for range in execution_ranges(count) {"));
+    assert!(execute.contains("executeCommandsInBuffer_withRange(commands, range.into());"));
+    assert_eq!(
+        BRIDGE.matches("executeCommandsInBuffer_withRange(").count(),
+        1
+    );
+}
+
 #[test]
 fn readback_layout_must_fit_the_buffer() {
     let (width, height) = (DRAW_GATE_WIDTH as usize, DRAW_GATE_HEIGHT as usize);
@@ -293,10 +442,10 @@ fn assert_refused(output: &Output, message: &str) {
 /// 引数と検証の指定の誤りは、device に触れる前に終了コード 2 で断る。
 #[test]
 fn bin_refuses_wrong_arguments_and_mixed_validation() {
-    for args in [&[][..], &["B"], &["D-icb"], &["D-plain", "D-ind"]] {
+    for args in [&[][..], &["B"], &["d-icb"], &["D-plain", "D-ind"]] {
         assert_refused(
             &run_bin(args, &[]),
-            "usage: draw-gate-metal <D-plain|D-ind>",
+            "usage: draw-gate-metal <D-plain|D-ind|D-icb>",
         );
     }
     assert_refused(

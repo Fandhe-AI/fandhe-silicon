@@ -105,6 +105,8 @@ pub enum ArmError {
     AllocationFailed,
     /// 投入が完了しなかった。
     SubmitFailed,
+    /// device が、腕の要る機能を持たない。
+    DeviceUnsupported,
     /// 寸法の計算があふれた。
     Overflow,
     /// カーネルのソースが固定のハッシュと一致しない。
@@ -140,6 +142,7 @@ impl fmt::Display for ArmError {
             ArmError::ThreadsExceeded => "thread count exceeds the pipeline limit",
             ArmError::AllocationFailed => "allocation failed",
             ArmError::SubmitFailed => "command buffer did not complete",
+            ArmError::DeviceUnsupported => "the device lacks a feature this arm needs",
             ArmError::SourceMismatch => "kernel source differs from the pinned digest",
             ArmError::Overflow => "size computation overflowed",
             ArmError::ToolFailed => "offline shader compiler failed",
