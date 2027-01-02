@@ -235,8 +235,15 @@ fn gpu_emulated_is_judged_through_stub_kernels() {
                 vec![request(op, NativeKernelRoute::GpuEmulated)]
             );
         }
-        assert_unsupported(call_entry(&exec, op), name(op));
-        assert_eq!(inner.native_kernel_requests().len(), 1);
+        // 本体は同じ口に届く。`StubDevice` の口は印を書かないので、結果を返さない。
+        match call_entry(&exec, op) {
+            Err(ContractError::BackendFailure { op: got, .. }) => assert_eq!(got, name(op)),
+            other => panic!("expected BackendFailure, got {other:?}"),
+        }
+        assert_eq!(
+            inner.native_kernel_requests(),
+            vec![request(op, NativeKernelRoute::GpuEmulated); 2]
+        );
     }
 }
 

@@ -137,7 +137,7 @@ impl<'d> Columns<'d> {
 }
 
 /// `len` 要素ぶんの空の列を確保する。確保できなければ `AllocationFailed`。
-fn reserve<T>(len: usize) -> Result<Vec<T>, ContractError> {
+pub(crate) fn reserve<T>(len: usize) -> Result<Vec<T>, ContractError> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(len)
