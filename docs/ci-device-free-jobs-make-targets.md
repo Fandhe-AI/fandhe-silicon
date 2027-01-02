@@ -20,9 +20,9 @@
 | `verify` | `make build-profiles-shard-check` | `scripts/build-profiles-shard-check.sh` | `build-profiles` の分担に漏れ・重複・空が無く `ci.yml` が ubuntu と macOS の両方で全部を呼ぶことの検査（偽の cargo。何もビルドしない） |
 | `verify` | `make test-build-profiles-shard-check` | `scripts/test-build-profiles-shard-check.sh` | 上の回帰テスト（合成の木と偽の cargo） |
 | `verify` | `make darwin-clippy` | `scripts/darwin-clippy.sh` | macOS 向け（`aarch64-apple-darwin`）の clippy（`-D warnings`）を Linux で流す型検査。workspace の `--all-features`、契約の crate の `backend-metal` だけの組、契約の crate の `backend-vulkan` を含む 3 組の計 5 回 |
-| `verify` | `make gl-target-check` | `scripts/gl-target-check.sh` | GL の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに出す（リンクしない） |
+| `verify` | `make gl-target-check` | `scripts/gl-target-check.sh` | GL と DX12 の compute の背後実装のモジュールの型検査を Linux と Windows の 2 つの target で流し、期待する子だけがコンパイルされることを行ごとに出す（リンクしない） |
 | `verify` | `make test-gl-target-check` | `scripts/test-gl-target-check.sh` | 上の回帰テスト（偽の cargo と、一時 workspace の実物の cargo・陽性対照） |
-| `verify` | `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | Windows 向け（`x86_64-pc-windows-msvc`）の clippy（`-D warnings`）を、契約の crate の `backend-gl` だけの組と共通の crate の `ext-interop` だけの組で Linux で流す型検査（リンクしない） |
+| `verify` | `make gl-windows-clippy` | `scripts/gl-windows-clippy.sh` | Windows 向け（`x86_64-pc-windows-msvc`）の clippy（`-D warnings`）を、契約の crate の `backend-gl` だけの組、共通の crate の `ext-interop` だけの組、契約の crate の `backend-dx12-compute` を含む組の 3 組で Linux で流す型検査（リンクしない） |
 | `verify` | `make test-gl-windows-clippy` | `scripts/test-gl-windows-clippy.sh` | 上の回帰テスト（偽の cargo・rustup と、一時 workspace の実物の cargo・陽性対照） |
 | `verify` | `make profile-test-count-check` | `scripts/profile-test-count-check.sh` | 契約の crate の試験 `stub_device_profiles` を、`build-profiles.sh` の 3 つのプロファイルの組に `test-support` を足した組で流し、通った本数と `graphics_` の試験の本数を期待と照らす（`record:` の行がログに残る。[profile-switch-check](./profile-switch-check.md)） |
 | `verify` | `make test-profile-test-count-check` | `scripts/test-profile-test-count-check.sh` | 上の回帰テスト（合成の `build-profiles.sh` と偽の cargo）。本体と同じジョブで流す |

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# gl-windows-clippy.sh の回帰テスト（TASK-2584・TASK-2129 のポインタ）。
+# gl-windows-clippy.sh の回帰テスト（TASK-2584・TASK-2129・TASK-234 のポインタ）。
 #
 # PATH の先頭に置く偽の cargo・rustup で引数・終了コード・前提の不足を確かめ、次に一時 workspace（本体と lib.sh と
-# `crates/` の写し）で実物の cargo を通し、Windows でだけコンパイルされる子と欄に違反を足す陽性対照を通す。
+# `crates/` の写し）で実物の cargo を通し、Windows でだけコンパイルされる子・欄・モジュールに違反を足す陽性対照を通す。
 # 呼び出し元: `make test-gl-windows-clippy`（直接実行も可）、CI の `verify` ジョブ。
 # 要るもの: bash・cargo・rustup と x86_64-pc-windows-msvc の target（未導入は失敗にし、skip しない。target は導入しない）。
 #   ネットワーク不要（実物の cargo は CARGO_NET_OFFLINE=true で流す）・リポジトリのファイルは変更しない。
@@ -106,17 +106,22 @@ expect_log() {
 WINDOWS="x86_64-pc-windows-msvc"
 ARGS="ARGS: clippy -p fandhe-silicon-contract --target ${WINDOWS} --all-targets --no-default-features --features backend-gl -- -D warnings"
 CORE_ARGS="ARGS: clippy -p fandhe-silicon-core --target ${WINDOWS} --all-targets --no-default-features --features ext-interop -- -D warnings"
+DX12_ARGS="ARGS: clippy -p fandhe-silicon-contract --target ${WINDOWS} --all-targets --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-dx12-compute -- -D warnings"
 
 # 1. 偽の cargo・rustup: 合格・失敗・前提の不足・誤用。
 run_fake "x86_64-unknown-linux-gnu ${WINDOWS}" 0
 expect "good" 0 "gl-windows-clippy: passed"
-expect_log "good-args" "${ARGS}" "PWD: ${ROOT_DIR}" "${CORE_ARGS}" "PWD: ${ROOT_DIR}"
+expect_log "good-args" "${ARGS}" "PWD: ${ROOT_DIR}" "${CORE_ARGS}" "PWD: ${ROOT_DIR}" "${DX12_ARGS}" "PWD: ${ROOT_DIR}"
 run_fake "${WINDOWS}" 101
 expect "clippy-fails" 1 "!gl-windows-clippy: passed"
 # 2 組目だけの失敗も、終了コード 1 にする。
 FAKE_CARGO_FAIL_ON="fandhe-silicon-core" run_fake "${WINDOWS}" 0
 expect "core-clippy-fails" 1 "!gl-windows-clippy: passed"
 expect_log "core-clippy-fails-args" "${ARGS}" "PWD: ${ROOT_DIR}" "${CORE_ARGS}" "PWD: ${ROOT_DIR}"
+# 3 組目だけの失敗も、終了コード 1 にする。
+FAKE_CARGO_FAIL_ON="backend-dx12-compute" run_fake "${WINDOWS}" 0
+expect "dx12-clippy-fails" 1 "!gl-windows-clippy: passed"
+expect_log "dx12-clippy-fails-args" "${ARGS}" "PWD: ${ROOT_DIR}" "${CORE_ARGS}" "PWD: ${ROOT_DIR}" "${DX12_ARGS}" "PWD: ${ROOT_DIR}"
 run_fake "x86_64-unknown-linux-gnu" 0
 expect "no-target" 2 "rustup target not installed: ${WINDOWS}" "!gl-windows-clippy: passed"
 expect_log "no-target-no-cargo"
@@ -159,6 +164,12 @@ CORE_SRC="crates/core/src/interop.rs"
 sed 's/OwnedHandle)>,$/OwnedHandle, GlWindowsClippyProbe)>,/' "${ROOT_DIR}/${CORE_SRC}" >"${S}/${CORE_SRC}"
 run_real
 expect "real-core-windows-field" 1 "GlWindowsClippyProbe" "!gl-windows-clippy: passed"
+# 3 組目の陽性対照: DX12 の compute のモジュールに、使われない関数を足すと失敗する（前の 2 組は通る形に戻してから）。
+cat "${ROOT_DIR}/${CORE_SRC}" >"${S}/${CORE_SRC}"
+DX12_SRC="crates/contract/src/backend_dx12_compute.rs"
+printf '\nfn dx12_windows_clippy_probe() {}\n' >>"${S}/${DX12_SRC}"
+run_real
+expect "real-dx12-dead-code" 1 "dx12_windows_clippy_probe" "!gl-windows-clippy: passed"
 
 echo "test-gl-windows-clippy: ${passed} passed, ${failed} failed"
 if [ "${failed}" -ne 0 ]; then
