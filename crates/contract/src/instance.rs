@@ -40,6 +40,10 @@ use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
 use fandhe_silicon_core::value_key::ValueKey;
 
 use crate::build_backends::enabled_backends;
+#[cfg(feature = "graphics")]
+use crate::surface::{__BackendSurface, Surface, SurfaceSource};
+#[cfg(feature = "graphics")]
+use crate::surface_handles::{RawDisplay, RawWindow};
 use part::{AdapterPart, BackendPart, PartContext, PartCtor, PartList};
 
 /// `new` と `request_with` が渡す、背後実装ごとの部品を作る関数の表。表に無い種類は `NOT_PROVIDED` になる。
@@ -205,6 +209,70 @@ impl BundledInstance {
         })
     }
 
+    /// `source` のウィンドウに表示先を作る。束ねた背後実装ごとに、束ねた順で下位の表示先を作る。
+    ///
+    /// - 1 つでも作れれば `Ok`。作れなかった背後実装と理由は [`Surface::backend_errors`] で読める。
+    /// - 返した表示先は instance の中身を共有所有で持つので、instance の値を先に落としてよい。
+    /// - 表示先を作れる背後実装が 1 つも無いときは、ハンドルを取り出さない。
+    ///
+    /// # Errors
+    ///
+    /// - 表示先を作れる背後実装が 1 つも無い: `ContractError::Unsupported`
+    /// - ハンドルを取り出せない・null・ディスプレイの不足や食い違い: `ContractError::InvalidArgument`
+    /// - 1 つも作れない: 束ねた順で最初の `Unsupported` でない失敗。無ければ最初の `Unsupported`
+    #[cfg(feature = "graphics")]
+    pub fn create_surface<'w>(
+        &self,
+        source: SurfaceSource<'w>,
+    ) -> Result<Surface<'w>, ContractError> {
+        if self
+            .shared
+            .parts
+            .iter()
+            .all(|(_, part)| part.surfaces().is_none())
+        {
+            // `from_parts` は部品が 1 つも無い instance を作らない。
+            return Err(surface_unsupported(self.shared.parts[0].0));
+        }
+        // 取り出しは利用者のコードなので 1 回だけにし、どの部品にも同じ値を渡す。
+        let (window, display) = source.__resolve(None)?;
+        self.create_surface_from_raw(source, window, display)
+    }
+
+    /// `create_surface` のうち、照らし終えた生の値を部品へ渡す所。
+    #[cfg(feature = "graphics")]
+    fn create_surface_from_raw<'w>(
+        &self,
+        source: SurfaceSource<'w>,
+        window: RawWindow,
+        display: Option<RawDisplay>,
+    ) -> Result<Surface<'w>, ContractError> {
+        // `source` より後に置き、途中で巻き戻るときも下位の表示先が作成元より先に落ちるようにする。
+        let mut surfaces: Vec<(BackendKind, Box<dyn __BackendSurface>)> = Vec::new();
+        let mut failures: Vec<BackendError> = Vec::new();
+        for (kind, part) in &self.shared.parts {
+            let created = match part.surfaces() {
+                Some(maker) => maker.create_surface(window, display),
+                None => Err(surface_unsupported(*kind)),
+            };
+            match created {
+                Ok(surface) => surfaces.push((*kind, surface)),
+                Err(error) => failures.push(BackendError::new(*kind, error)),
+            }
+        }
+        if surfaces.is_empty() {
+            let unsupported =
+                |failure: &BackendError| matches!(failure.error, ContractError::Unsupported { .. });
+            let chosen = failures
+                .iter()
+                .position(|failure| !unsupported(failure))
+                .unwrap_or(0);
+            return Err(failures.swap_remove(chosen).error);
+        }
+        let instance = Arc::clone(&self.shared);
+        Ok(Surface::__backend_new(surfaces, failures, source, instance))
+    }
+
     /// 部品ごとに 1 回ずつ列挙し、束ねた順の 1 つの列にする。
     ///
     /// 列挙できた部品の警告は、束ねた順に `on_warnings` へ渡す。
@@ -261,6 +329,15 @@ impl BundledInstance {
             }
             other => other,
         }
+    }
+}
+
+/// 表示先を作れない背後実装の失敗の値。
+#[cfg(feature = "graphics")]
+fn surface_unsupported(backend: BackendKind) -> ContractError {
+    ContractError::Unsupported {
+        op: "create_surface",
+        backend,
     }
 }
 

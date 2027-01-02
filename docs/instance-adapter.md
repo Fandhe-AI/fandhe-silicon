@@ -9,6 +9,7 @@
 - 試験: `crates/core/tests/instance_descriptor.rs`・`crates/core/tests/instance_traits.rs`
 - 背後実装を束ねる型 `BundledInstance`（`contract-core` の裏）: `crates/contract/src/instance.rs`・`crates/contract/src/instance/part.rs`・`crates/contract/src/instance/select.rs`。公開のパスは `fandhe_silicon_contract::instance`
 - 記述子を受ける device の要求 `request_with`（feature `sync-request` の裏）: `crates/contract/src/instance.rs`。公開のパスは `fandhe_silicon_contract::instance`
+- `BundledInstance` から表示先を作る操作（`graphics` の裏）: [surface-handles](surface-handles.md)
 - `BundledInstance` と `request_with` の試験: `crates/contract/src/instance/tests.rs`・`crates/contract/tests/bundled_instance.rs`
 - 頁が参照する、ほかの module の型: `BackendSet`（`fandhe_silicon_core::backend_set`）・`InstanceFlags`（`fandhe_silicon_core::instance_flags`）・`BackendKind`・`Capabilities`（`fandhe_silicon_core::capability`）・`ContractError`（`fandhe_silicon_core::error`）・`AdapterInfo`・`AdapterOptions`・`FeatureLevel`・`FeatureLevelSupport`・`NoSurface`（`fandhe_silicon_core::adapter`）・`Device`・`DeviceRequest`（`fandhe_silicon_core::device`）
 

@@ -1895,3 +1895,263 @@ fn the_product_parts_hold_gl_wherever_it_is_counted() {
         assert_eq!(rows, 1);
     }
 }
+
+// 表示先を作る入口。借りたハンドルはこの crate の `surface_handles.rs` の外で作れないので、取り出しから先は
+// `create_surface_from_raw` を直に呼ぶ。
+#[cfg(feature = "graphics")]
+mod surfaces {
+    use core::ptr::without_provenance_mut;
+
+    use super::*;
+    use crate::instance::part::SurfacePart;
+    use crate::surface::{__BackendSurface, HasWindowHandle, Surface, SurfaceSource};
+    use crate::surface_handles::{RawDisplay, RawWindow, WindowHandle};
+
+    /// 呼び出しと落ちた順の記録。
+    type Events = Arc<Mutex<Vec<String>>>;
+
+    /// 落ちたときに名前を記録する値。
+    struct Recorder(Events, String);
+
+    impl Drop for Recorder {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().push(format!("drop {}", self.1));
+        }
+    }
+
+    impl __BackendSurface for Recorder {}
+
+    /// 取り出しに必ず失敗し、呼ばれた回数を記録するウィンドウ。
+    struct Closed(Recorder);
+
+    impl HasWindowHandle for Closed {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, ContractError> {
+            self.0.0.lock().unwrap().push("window_handle".to_owned());
+            Err(ContractError::Timeout)
+        }
+    }
+
+    fn source(events: &Events) -> SurfaceSource<'static> {
+        SurfaceSource::from_window_without_display(Closed(Recorder(
+            Arc::clone(events),
+            "window".to_owned(),
+        )))
+    }
+
+    /// 部品の表示先の答え。
+    #[derive(Clone)]
+    enum Answer {
+        /// 表示先を作る口を持たない。
+        NoMaker,
+        Create,
+        Fail(ContractError),
+    }
+
+    struct Part {
+        answer: Answer,
+        record: Recorder,
+        kind: BackendKind,
+    }
+
+    impl BackendPart for Part {
+        fn adapters(self: Arc<Self>) -> Result<PartList, String> {
+            Ok(PartList::default())
+        }
+
+        fn surfaces(&self) -> Option<&dyn SurfacePart> {
+            match self.answer {
+                Answer::NoMaker => None,
+                _ => Some(self),
+            }
+        }
+    }
+
+    impl SurfacePart for Part {
+        fn create_surface(
+            &self,
+            window: RawWindow,
+            display: Option<RawDisplay>,
+        ) -> Result<Box<dyn __BackendSurface>, ContractError> {
+            assert!(window == raw_window() && display.is_none());
+            let name = format!("{:?}", self.kind);
+            self.record.0.lock().unwrap().push(format!("create {name}"));
+            match &self.answer {
+                Answer::Fail(error) => Err(error.clone()),
+                _ => Ok(Box::new(Recorder(
+                    Arc::clone(&self.record.0),
+                    format!("surface {name}"),
+                ))),
+            }
+        }
+    }
+
+    fn with_parts(events: &Events, parts: &[(BackendKind, Answer)]) -> BundledInstance {
+        let mut enabled = BackendSet::empty();
+        let ctors: Vec<(BackendKind, Box<PartCtor>)> = parts
+            .iter()
+            .map(|(kind, answer)| {
+                enabled.insert(BackendSet::from_kind(*kind));
+                let (events, kind, answer) = (Arc::clone(events), *kind, answer.clone());
+                let ctor: Box<PartCtor> = Box::new(move |_| {
+                    Ok(Arc::new(Part {
+                        answer: answer.clone(),
+                        record: Recorder(Arc::clone(&events), format!("part {kind:?}")),
+                        kind,
+                    }) as Arc<dyn BackendPart>)
+                });
+                (kind, ctor)
+            })
+            .collect();
+        let parts: Vec<(BackendKind, &PartCtor)> =
+            ctors.iter().map(|(kind, ctor)| (*kind, &**ctor)).collect();
+        BundledInstance::from_parts(&descriptor(enabled), enabled, &parts).unwrap()
+    }
+
+    fn raw_window() -> RawWindow {
+        RawWindow::AppKit {
+            ns_view: without_provenance_mut(1),
+        }
+    }
+
+    fn from_raw(
+        instance: &BundledInstance,
+        events: &Events,
+    ) -> Result<Surface<'static>, ContractError> {
+        instance.create_surface_from_raw(source(events), raw_window(), None)
+    }
+
+    fn recorded(events: &Events) -> Vec<String> {
+        events.lock().unwrap().clone()
+    }
+
+    fn unsupported(backend: BackendKind) -> ContractError {
+        ContractError::Unsupported {
+            op: "create_surface",
+            backend,
+        }
+    }
+
+    fn failure(detail: &str) -> ContractError {
+        ContractError::InvalidArgument(detail.to_owned())
+    }
+
+    #[test]
+    fn without_a_maker_the_handles_are_not_taken() {
+        let events = Events::default();
+        let instance = with_parts(
+            &events,
+            &[
+                (BackendKind::Vulkan, Answer::NoMaker),
+                (BackendKind::Gl, Answer::NoMaker),
+            ],
+        );
+        let result = instance.create_surface(source(&events));
+        assert_eq!(result.unwrap_err(), unsupported(BackendKind::Vulkan));
+        assert_eq!(recorded(&events), ["drop window"]);
+    }
+
+    #[test]
+    fn unavailable_handle_takes_once_and_calls_no_part() {
+        let events = Events::default();
+        let instance = with_parts(
+            &events,
+            &[
+                (BackendKind::Metal, Answer::NoMaker),
+                (BackendKind::Vulkan, Answer::Create),
+            ],
+        );
+        let result = instance.create_surface(source(&events));
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(recorded(&events), ["window_handle", "drop window"]);
+    }
+
+    #[test]
+    fn parts_are_called_in_order_and_failures_are_readable() {
+        let events = Events::default();
+        let instance = with_parts(
+            &events,
+            &[
+                (BackendKind::Metal, Answer::NoMaker),
+                (BackendKind::Vulkan, Answer::Create),
+                (BackendKind::Cuda, Answer::Fail(failure("cuda"))),
+                (BackendKind::Gl, Answer::Create),
+            ],
+        );
+        let surface = from_raw(&instance, &events).unwrap();
+        assert_eq!(
+            surface.backend_errors(),
+            [
+                BackendError::new(BackendKind::Metal, unsupported(BackendKind::Metal)),
+                BackendError::new(BackendKind::Cuda, failure("cuda")),
+            ]
+        );
+        assert_eq!(
+            recorded(&events),
+            ["create Vulkan", "create Cuda", "create Gl"]
+        );
+    }
+
+    #[test]
+    fn all_unsupported_returns_the_first() {
+        let events = Events::default();
+        let instance = with_parts(
+            &events,
+            &[
+                (BackendKind::Metal, Answer::NoMaker),
+                (
+                    BackendKind::Vulkan,
+                    Answer::Fail(unsupported(BackendKind::Vulkan)),
+                ),
+            ],
+        );
+        assert_eq!(
+            from_raw(&instance, &events).unwrap_err(),
+            unsupported(BackendKind::Metal)
+        );
+        assert_eq!(recorded(&events), ["create Vulkan", "drop window"]);
+    }
+
+    #[test]
+    fn the_first_failure_other_than_unsupported_wins() {
+        let events = Events::default();
+        let instance = with_parts(
+            &events,
+            &[
+                (BackendKind::Metal, Answer::NoMaker),
+                (BackendKind::Vulkan, Answer::Fail(failure("vulkan"))),
+                (BackendKind::Gl, Answer::Fail(failure("gl"))),
+            ],
+        );
+        assert_eq!(from_raw(&instance, &events).unwrap_err(), failure("vulkan"));
+        assert_eq!(
+            recorded(&events),
+            ["create Vulkan", "create Gl", "drop window"]
+        );
+    }
+
+    #[test]
+    fn surface_keeps_the_parts_and_drops_before_the_source_and_the_instance() {
+        let events = Events::default();
+        let instance = with_parts(
+            &events,
+            &[
+                (BackendKind::Vulkan, Answer::Create),
+                (BackendKind::Gl, Answer::Create),
+            ],
+        );
+        let surface = from_raw(&instance, &events).unwrap();
+        drop(instance);
+        assert_eq!(recorded(&events), ["create Vulkan", "create Gl"]);
+        drop(surface);
+        assert_eq!(
+            recorded(&events)[2..],
+            [
+                "drop surface Vulkan",
+                "drop surface Gl",
+                "drop window",
+                "drop part Vulkan",
+                "drop part Gl",
+            ]
+        );
+    }
+}

@@ -1,14 +1,16 @@
 //! 表示先の作成元と表示先の型（TASK-654）。
 //!
 //! 作成元はハンドルを取り出す trait を実装した値を持ち、下位の API を呼ぶ前にハンドルを照らす。
-//! 表示先を作る操作はこの module に無い。型の関係は `docs/surface-handles.md`。
+//! 表示先を作る操作はこの module に無く、`instance::BundledInstance::create_surface` が呼ぶ。型の関係は `docs/surface-handles.md`。
 
 #![forbid(unsafe_code)]
 
 use std::fmt;
 use std::sync::Arc;
 
+use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::instance::BackendError;
 
 use crate::surface_handles::{DisplayHandle, RawDisplay, RawWindow, WindowHandle};
 
@@ -278,24 +280,33 @@ pub trait __BackendSurface: Send + Sync {}
 /// ```
 pub struct Surface<'w> {
     // 欄の並びが落ちる順になるので、並べ替えない。
-    _backend: Box<dyn __BackendSurface>,
+    /// 背後実装ごとの下位の表示先。束ねた順。
+    _backends: Vec<(BackendKind, Box<dyn __BackendSurface>)>,
     _source: SurfaceSource<'w>,
     _instance: Arc<dyn Send + Sync>,
+    errors: Vec<BackendError>,
 }
 
 impl<'w> Surface<'w> {
     /// 背後実装向けの組み立ての口。契約の利用側は使わない。
     #[doc(hidden)]
     pub fn __backend_new(
-        backend: Box<dyn __BackendSurface>,
+        backends: Vec<(BackendKind, Box<dyn __BackendSurface>)>,
+        errors: Vec<BackendError>,
         source: SurfaceSource<'w>,
         instance: Arc<dyn Send + Sync>,
     ) -> Self {
         Self {
-            _backend: backend,
+            _backends: backends,
             _source: source,
             _instance: instance,
+            errors,
         }
+    }
+
+    /// 表示先を作れなかった背後実装と理由。束ねた順で、全部で作れたときは空。
+    pub fn backend_errors(&self) -> &[BackendError] {
+        &self.errors
     }
 }
 
@@ -523,7 +534,11 @@ mod tests {
         let source = SurfaceSource::from_window_without_display(Recorder(log.clone(), "window"));
         assert_eq!(format!("{source:?}"), "SurfaceSource { .. }");
         let surface = Surface::__backend_new(
-            Box::new(Recorder(log.clone(), "backend")),
+            vec![(
+                BackendKind::Metal,
+                Box::new(Recorder(log.clone(), "backend")) as Box<dyn __BackendSurface>,
+            )],
+            Vec::new(),
             source,
             Arc::new(Recorder(log.clone(), "instance")),
         );
