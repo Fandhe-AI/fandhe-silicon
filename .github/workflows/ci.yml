@@ -496,7 +496,7 @@ jobs:
       # test-hooks ジョブと同じ判定。依存の監査（`make deny`・`make deps-check`）・
       # 依存の向きと公開面の検査と `make doctest-error-code-check` の本体・CI の枠の検査と、依存の監査・依存グラフの検査と
       # CI の枠の検査の回帰テスト（test-deps-check・test-dep-graph-wgpu-check・test-core-deps-check・test-exec-deps-check・
-      # test-ci-frame-check）は省かない。省くのは別 workspace のビルド・試験と、それ以外の回帰テストだけ
+      # test-publish-config-check・test-ci-frame-check）は省かない。省くのは別 workspace のビルド・試験と、それ以外の回帰テストだけ
       - name: Detect changed paths
         id: paths
         uses: Fandhe-AI/actions/changed-paths@latest
@@ -555,7 +555,6 @@ jobs:
         run: make publish-config-check
 
       - name: make test-publish-config-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-publish-config-check
 
       - name: make upper-source-check

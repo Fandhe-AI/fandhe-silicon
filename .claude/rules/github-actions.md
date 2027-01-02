@@ -102,7 +102,7 @@ description: >
   - 省かない step: ツールの導入と版の確かめ、依存の監査（`make deny`・`make deps-check`、`deny-wasm` ジョブの `make measure-verify`〔`measure/` の
     deps-check と、`test-support` が通常の依存に入らないことの検査はこの中だけで流れる〕）、依存の向き・公開面の検査と
     `make doctest-error-code-check` の本体、CI の枠の検査（`make ci-frame-check`）、依存の監査・依存グラフの検査と CI の枠の検査の回帰テスト
-    （`make test-deps-check`・`make test-dep-graph-wgpu-check`・`make test-core-deps-check`・`make test-exec-deps-check`・`make test-ci-frame-check`）。
+    （`make test-deps-check`・`make test-dep-graph-wgpu-check`・`make test-core-deps-check`・`make test-exec-deps-check`・`make test-publish-config-check`・`make test-ci-frame-check`）。
     それ以外の回帰テストと、別 workspace のビルド・試験は省く。`make wasm-backend-check` と `make build-profiles-shard-check`・`make test-build-profiles-shard-check` も省かない。上の 7 ジョブに step を足すときは、
     この区分で `if` を付けるかを決める（迷ったら付けない）
   - ruleset の strict は無効なので、skip した PR の後で base に入った変更との組み合わせは PR では検査されない。
