@@ -3477,8 +3477,10 @@ mod tests {
     #[test]
     fn rejected_sampler_does_not_advance_the_counter() {
         let textures = StubTextures::new(BackendKind::Vulkan, 5);
-        let mut desc = SamplerDescriptor::default();
-        desc.anisotropy_clamp = 0;
+        let desc = SamplerDescriptor {
+            anisotropy_clamp: 0,
+            ..SamplerDescriptor::default()
+        };
         assert!(textures.create_sampler(&desc).is_err());
         assert_eq!(textures.next_sampler.load(Ordering::Relaxed), 1);
     }

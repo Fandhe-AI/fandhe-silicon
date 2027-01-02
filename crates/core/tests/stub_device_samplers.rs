@@ -3,9 +3,7 @@
 //! 公開のパス（`fandhe_silicon_core::stub_device` と `device`・`sampler`）だけを使う。
 //! `backend` は `BackendKind::Vulkan` に固定し、`Imported` は `NativeDeviceHandle::new(7u32)` を包む。
 
-use fandhe_silicon_core::capability::{
-    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId,
-};
+use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, CapabilityQuery, FeatureId};
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, NativeDeviceHandle, Profile,
 };
