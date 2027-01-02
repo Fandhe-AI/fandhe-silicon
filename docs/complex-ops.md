@@ -141,7 +141,7 @@ CUDA の device が要る試験。`backend_cuda::complex_ops_device_tests`（`cr
 - f16: `d <= (32 * 2^-24 + 2 * 2^-11) * r`
 - どちらも、`d` がその型の最小の正規化数より小さければ通る。
 
-式の対象外は、入力か CPU 参照の出力に無限大・NaN がある要素（あふれを含む）と、除算で除数が 0 か式の分母が f32 であふれる要素。比べる試験は、比べた要素・ビット列で違った要素・式の対象外の要素の数を印字する。
+式の対象外は、入力か CPU 参照の出力に無限大・NaN がある要素（あふれを含む）と、除算で除数が 0 か式の分母が f32 であふれる要素。取り出しと符号・比較・許容の範囲・特別な値の 4 本（上の表の 2〜5 行目）は、比べた要素・ビット列で違った要素・式の対象外の要素の数を印字する。
 
 判定の関数と入力の生成は、device の要らない 5 本（`the_tolerance_accepts_the_boundary_and_rejects_beyond`・`the_judges_reject_one_changed_element`・`generated_inputs_stay_inside_the_formula`・`the_formula_excludes_non_finite_zero_divisor_and_overflow`・`differences_are_counted_in_elements`）が確かめる。
 

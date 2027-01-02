@@ -618,10 +618,44 @@ fn judges_reject<E: Element>() {
     assert!(judge_bits::<E>(&good[size..], &good).is_err());
 }
 
+/// `judge_math` が要素ごとに式と値の別を使い分け、外れた要素の番号と対象外の数を返すこと。
+fn math_judge_splits<E: Element>() {
+    let of = |re: f32, im: f32| E::from_real_imag(E::from_f32(re), E::from_f32(im));
+    let formula = [true, false, true, true, false];
+    let values = [
+        of(1.0, 2.0),
+        of(1.0, 2.0),
+        of(3.0, 4.0),
+        of(1.0, 1.0),
+        of(0.0, f32::INFINITY),
+    ];
+    let expected = complex_bytes(&values);
+    let judged = |at: usize, value: E| {
+        let mut actual = values;
+        actual[at] = value;
+        judge_math::<E>(&complex_bytes(&actual), &expected, 2, &formula)
+    };
+    // 式の外の要素は、値の別が同じなら許容の範囲を超えても通る。
+    assert_eq!(judged(1, of(5.0, -7.0)), Ok(2));
+    // 式の内の要素は、値の別が同じでも許容の範囲を超えれば外れる。
+    assert_eq!(judged(2, of(3.5, 4.0)), Err(2));
+    assert_eq!(judged(3, of(1.0, 1.5)), Err(3));
+    // 式の外の要素は、虚部の値の別が違えば外れる。返すのは成分でなく要素の番号。
+    assert_eq!(judged(4, of(0.0, f32::NEG_INFINITY)), Err(4));
+
+    let reals = |v: [f32; 2]| real_bytes::<E>(&v.map(E::from_f32));
+    let magnitude = reals([1.0, 2.0]);
+    let judged = |v| judge_math::<E>(&reals(v), &magnitude, 1, &[false, true]);
+    assert_eq!(judged([5.0, 2.0]), Ok(1));
+    assert_eq!(judged([1.0, 2.5]), Err(1));
+}
+
 #[test]
 fn the_judges_reject_one_changed_element() {
     judges_reject::<Complex32>();
     judges_reject::<ComplexBinary16>();
+    math_judge_splits::<Complex32>();
+    math_judge_splits::<ComplexBinary16>();
 
     let mut all = vec![GUARD; 12];
     all[3..7].copy_from_slice(&[1, 2, 3, 4]);
