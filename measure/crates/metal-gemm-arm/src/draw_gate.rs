@@ -1,8 +1,11 @@
 //! 描画の比較の、Metal を直に呼ぶ腕のうち device に触れない部分（TASK-855 のポインタ）。
 //!
-//! 固定の MSL・腕の名前・行から作る描画の並びと間接描画の引数・GPU が読む範囲の照らしを持つ。
+//! 固定の MSL・腕の名前・行から作る描画の並び・間接描画の引数・間接コマンドバッファに記録する命令・
+//! GPU が読む範囲の照らしを持つ。
 //! macOS 向けの橋の module が `run_draw_gate_row` の中でここを使い、投入の前に範囲を照らす。
 //! 試験 `tests/draw_gate.rs` はどの OS でも流れる。描き方と流し方は `docs/draw-gate.md`。
+
+use std::ops::Range;
 
 use fandhe_silicon_core::parity::draw_gate_inputs::{
     DRAW_GATE_DATA_STRIDE, DRAW_GATE_VERTEX_STRIDE, DrawGateArm, DrawGateRow,
@@ -62,6 +65,12 @@ fragment float4 fs_main(VertexOutput in [[stage_in]]) {
 pub const DRAW_GATE_FRAGMENT_ENTRY: &str = "fs_main";
 /// 描画 1 件の頂点の数。開始の頂点は 0。
 pub const DRAW_GATE_VERTEX_COUNT: u32 = 3;
+/// 間接コマンドバッファの命令 1 件が束縛できる、頂点の段の buffer の数（番号は 0 と 1）。
+pub const DRAW_GATE_COMMAND_VERTEX_BINDINGS: usize = 2;
+/// 間接コマンドバッファの実行の命令 1 つで指定できる、命令の数の上限。
+///
+/// Metal の `executeCommandsInBuffer:withRange:` の条件（0x4000 以下）。
+pub const DRAW_GATE_MAX_EXECUTION_RANGE: usize = 0x4000;
 /// 間接描画の引数 1 件のバイト数（`u32` 4 個）。
 pub const DRAW_GATE_INDIRECT_STRIDE: usize = 16;
 
@@ -72,17 +81,20 @@ pub enum MetalDrawArm {
     Plain,
     /// 描画ごとに間接描画を呼ぶ。
     Indirect,
+    /// 全部の描画を間接コマンドバッファに 1 回記録し、フレームごとに実行する。
+    CommandBuffer,
 }
 
 impl MetalDrawArm {
     /// この型が持つ全部の腕。並びは固定。
-    pub const ALL: [Self; 2] = [Self::Plain, Self::Indirect];
+    pub const ALL: [Self; 3] = [Self::Plain, Self::Indirect, Self::CommandBuffer];
 
     /// 記録の行に書く腕。
     pub const fn arm(self) -> DrawGateArm {
         match self {
             Self::Plain => DrawGateArm::DPlain,
             Self::Indirect => DrawGateArm::DInd,
+            Self::CommandBuffer => DrawGateArm::DIcb,
         }
     }
 
@@ -95,8 +107,15 @@ impl MetalDrawArm {
     pub const fn vertex_entries(self) -> [&'static str; 2] {
         match self {
             Self::Plain => ["vs_constant_pipeline0", "vs_constant_pipeline1"],
-            Self::Indirect => ["vs_instance_pipeline0", "vs_instance_pipeline1"],
+            Self::Indirect | Self::CommandBuffer => {
+                ["vs_instance_pipeline0", "vs_instance_pipeline1"]
+            }
         }
+    }
+
+    /// パイプラインを、間接コマンドバッファの命令から使える形で作るか。
+    pub const fn supports_indirect_commands(self) -> bool {
+        matches!(self, Self::CommandBuffer)
     }
 }
 
@@ -145,6 +164,83 @@ pub fn indirect_argument_bytes(draws: &[PlannedDraw]) -> Result<Vec<u8>, ArmErro
         }
     }
     Ok(out)
+}
+
+/// 間接コマンドバッファの命令 1 件に記録する値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlannedCommand {
+    /// パイプラインの番号（0 か 1）。
+    pub pipeline: u8,
+    /// 頂点バッファの番号（0 か 1）。
+    pub vertex_buffer: u8,
+    /// 開始の頂点。
+    pub vertex_start: u32,
+    /// 頂点の数。
+    pub vertex_count: u32,
+    /// instance の数。
+    pub instance_count: u32,
+    /// 開始の instance（描画ごとのデータの位置）。
+    pub first_instance: u32,
+}
+
+/// 描画の順に、命令に記録する値を作る。命令の番号は描画の番号と同じ。エラー: 確保に失敗。
+pub fn planned_commands(draws: &[PlannedDraw]) -> Result<Vec<PlannedCommand>, ArmError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(draws.len())
+        .map_err(|_| ArmError::AllocationFailed)?;
+    out.extend(draws.iter().map(|draw| PlannedCommand {
+        pipeline: draw.pipeline,
+        vertex_buffer: draw.vertex_buffer,
+        vertex_start: 0,
+        vertex_count: DRAW_GATE_VERTEX_COUNT,
+        instance_count: 1,
+        first_instance: draw.data_position,
+    }));
+    Ok(out)
+}
+
+/// 間接コマンドバッファの命令の件数と、各命令で GPU が読む範囲を照らす。
+///
+/// 命令は `draws` 件ちょうど（0 件は不可）で、どの命令もパイプラインと頂点バッファの番号が 0 か 1、
+/// instance の数が 1、頂点の範囲が頂点バッファ（`vertex_len`）の中、開始の instance が `draws` 未満で
+/// データのバッファ（`data_len`）の中でなければならない。
+pub fn check_command_range(
+    commands: &[PlannedCommand],
+    draws: u32,
+    vertex_len: usize,
+    data_len: usize,
+) -> Result<(), ArmError> {
+    let expected = usize::try_from(draws).map_err(|_| ArmError::Overflow)?;
+    if expected == 0 || commands.len() != expected {
+        return Err(ArmError::LengthMismatch);
+    }
+    for command in commands {
+        if command.pipeline > 1
+            || command.vertex_buffer > 1
+            || command.instance_count != 1
+            || command.first_instance >= draws
+        {
+            return Err(ArmError::LengthMismatch);
+        }
+        check_vertex_range(command.vertex_start, command.vertex_count, vertex_len)?;
+        // `first_instance < draws` なので、1 を足してもあふれない。
+        check_elements(command.first_instance + 1, DRAW_GATE_DATA_STRIDE, data_len)?;
+    }
+    Ok(())
+}
+
+/// 命令 0 から `count` 件を、[`DRAW_GATE_MAX_EXECUTION_RANGE`] 以下の範囲に順に分ける。
+///
+/// どの範囲も空でなく、隙間と重なりはない。`count` が 0 なら範囲は無い。
+pub fn execution_ranges(count: usize) -> impl Iterator<Item = Range<usize>> {
+    (0..count)
+        .step_by(DRAW_GATE_MAX_EXECUTION_RANGE)
+        .map(move |start| {
+            start
+                ..start
+                    .saturating_add(DRAW_GATE_MAX_EXECUTION_RANGE)
+                    .min(count)
+        })
 }
 
 /// 描画の順に、各描画の定数（`data` の中の、データの位置の 8 バイト）を写して返す。

@@ -1,7 +1,7 @@
 //! 描画の比較の全部の行を Metal を直に呼ぶ腕で描き、1 フレーム 1 行の記録を標準出力に出す bin
 //! （TASK-855 のポインタ）。
 //!
-//! 使い方: `draw-gate-metal <D-plain|D-ind>`。終了コードは、全部が正解と一致すれば 0、行を全部出して
+//! 使い方: `draw-gate-metal <D-plain|D-ind|D-icb>`。終了コードは、全部が正解と一致すれば 0、行を全部出して
 //! 不一致があれば 1、使い方・検証の指定・実行の失敗と macOS の外は 2。出力は記録の行と固定の英語の文だけ。
 
 use std::io::Write;
@@ -12,7 +12,7 @@ use fandhe_silicon_core::parity::draw_gate_inputs::{
 };
 use measure_metal_gemm_arm::draw_gate::MetalDrawArm;
 
-const USAGE: &str = "usage: draw-gate-metal <D-plain|D-ind>";
+const USAGE: &str = "usage: draw-gate-metal <D-plain|D-ind|D-icb>";
 
 fn main() -> ExitCode {
     match run() {
