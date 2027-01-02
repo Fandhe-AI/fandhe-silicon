@@ -14,7 +14,7 @@ use crate::capability::{
 use crate::capability_entries::CapabilityEntries;
 use crate::compute_extension::SyncCombination;
 use crate::cuda_tile::TileEntry;
-use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId};
+use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId, TraceStatus};
 use crate::device_fingerprint::DeviceFingerprint;
 use crate::error::CompletionStateEx;
 use crate::error::ContractError;
@@ -365,6 +365,10 @@ impl Device for ValidationLayer {
     #[cfg(feature = "artifact-inspection")]
     fn artifact_hooks(&self) -> Option<&dyn crate::artifact::ArtifactHooks> {
         self.inner.artifact_hooks()
+    }
+
+    fn trace_status(&self) -> TraceStatus {
+        self.inner.trace_status()
     }
 
     fn poll_device(&self) -> CompletionStateEx {

@@ -17,7 +17,9 @@ use crate::capture::{CaptureDestination, CaptureRegion, DeviceCapture};
 use crate::compute_extension::SyncCombination;
 use crate::cuda_tile::TileEntry;
 use crate::debug_capability_key::{CAPTURE_DEVICE, CAPTURE_REGION};
-use crate::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId, as_custom};
+use crate::device::{
+    Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId, TraceStatus, as_custom,
+};
 use crate::device_fingerprint::DeviceFingerprint;
 use crate::device_trace::{Fields, TraceRecording};
 use crate::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
@@ -2176,6 +2178,16 @@ impl Device for ScopedDevice {
         self.inner.artifact_hooks()
     }
 
+    /// 記録の無い包みは中の値を返す（2 重に包んでも状態を失わない）。
+    fn trace_status(&self) -> TraceStatus {
+        match &self.trace {
+            Some(trace) => trace
+                .write_error()
+                .map_or(TraceStatus::Recording, TraceStatus::Stopped),
+            None => self.inner.trace_status(),
+        }
+    }
+
     fn destroy(self: Box<Self>) {
         let Self { inner, trace, .. } = *self;
         inner.destroy();
@@ -2189,7 +2201,45 @@ impl Device for ScopedDevice {
 mod tests {
     use super::*;
     use crate::device::{DeviceRequest, Profile};
+    use crate::device_trace::unwritable_recording;
     use crate::stub_device::StubDevice;
+
+    fn stub() -> Box<dyn Device> {
+        Box::new(StubDevice::new(DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::Shared,
+        }))
+    }
+
+    // TASK-1423 のポインタ
+    #[test]
+    fn a_stopped_recording_does_not_change_the_results() {
+        let device = __backend_scoped_with_trace(stub(), Some(unwritable_recording()));
+        assert_eq!(device.trace_status(), TraceStatus::Recording);
+
+        let memory = device.memory();
+        let buffer = memory
+            .allocate(8, BufferUsage::STORAGE)
+            .expect("the first allocation");
+        let stopped = device.trace_status();
+        assert!(matches!(stopped, TraceStatus::Stopped(_)), "{stopped:?}");
+
+        assert_eq!(memory.upload(&buffer, 0, &[1; 8]), Ok(()));
+        assert!(memory.allocate(8, BufferUsage::STORAGE).is_ok());
+        let unrecorded = __backend_scoped(stub());
+        let failures = |memory: &dyn MemoryOps| {
+            let buffer = memory.allocate(8, BufferUsage::STORAGE).expect("allocate");
+            [
+                memory.allocate(u64::MAX, BufferUsage::STORAGE).err(),
+                memory.upload(&buffer, 4, &[1; 8]).err(),
+            ]
+        };
+        let want = failures(unrecorded.memory());
+        assert!(want.iter().all(Option::is_some), "{want:?}");
+        assert_eq!(failures(memory), want);
+        assert_eq!(device.trace_status(), stopped);
+    }
 
     #[test]
     fn fields_are_not_built_without_a_recording() {

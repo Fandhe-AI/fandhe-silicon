@@ -28,7 +28,9 @@ use fandhe_silicon_core::capability::{
 };
 use fandhe_silicon_core::capability_entries::CapabilityEntries;
 use fandhe_silicon_core::cuda_tile::TileEntry;
-use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId};
+use fandhe_silicon_core::device::{
+    Device, DeviceDiagnostics, DeviceOwnership, RegistryEntryId, TraceStatus,
+};
 use fandhe_silicon_core::device_fingerprint::DeviceFingerprint;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
 use fandhe_silicon_core::execution::{
@@ -417,6 +419,10 @@ impl Device for CallProbe {
 
     fn compute(&self) -> Option<&dyn ComputeOps> {
         self.inner.compute()
+    }
+
+    fn trace_status(&self) -> TraceStatus {
+        self.inner.trace_status()
     }
 
     fn poll_device(&self) -> CompletionStateEx {
