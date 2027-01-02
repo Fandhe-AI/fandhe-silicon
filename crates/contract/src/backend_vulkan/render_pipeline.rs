@@ -907,11 +907,11 @@ mod tests {
         }
     }
 
-    /// `SpirV` のほかの 10 種の入力と、拒否の理由の variant の部分（`None` は `Unsupported`）。
+    /// `SpirV` のほかの 11 種の入力と、拒否の理由の variant の部分（`None` は `Unsupported`）。
     fn non_spirv_inputs<'a>(
         constants: &'a [FunctionConstant],
         bytes: &'a [u8],
-    ) -> [(PipelineInput<'a>, Option<&'static str>); 10] {
+    ) -> [(PipelineInput<'a>, Option<&'static str>); 11] {
         [
             (msl(), Some("Msl")),
             (
@@ -934,6 +934,13 @@ mod tests {
                     entry_point: MARK,
                 },
                 Some("Dxil"),
+            ),
+            (
+                PipelineInput::Metallib {
+                    bytes,
+                    entry_point: MARK,
+                },
+                Some("Metallib"),
             ),
             (wgsl(), None),
             (

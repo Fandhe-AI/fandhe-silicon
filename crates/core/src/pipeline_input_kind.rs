@@ -33,11 +33,13 @@ pub enum PipelineInputKind {
     CudaCWithOptions,
     /// `PipelineInput::WgslWithOptions`。
     WgslWithOptions,
+    /// `PipelineInput::Metallib`。
+    Metallib,
 }
 
 impl PipelineInputKind {
     /// 宣言の順の全種類。
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Msl,
         Self::SpirV,
         Self::CudaC,
@@ -49,16 +51,17 @@ impl PipelineInputKind {
         Self::MslSpecializedWithOptions,
         Self::CudaCWithOptions,
         Self::WgslWithOptions,
+        Self::Metallib,
     ];
 
-    /// 集合の中のビット。11 種で `u32` の幅に収まる。
+    /// 集合の中のビット。12 種で `u32` の幅に収まる。
     const fn bit(self) -> u32 {
         1 << (self as u32)
     }
 }
 
 impl PipelineInput<'_> {
-    /// 入力の種類を返す。ソース・語の列・入口名は読まない。
+    /// 入力の種類を返す。ソース・語の列・バイト列・入口名は読まない。
     ///
     /// ```
     /// use fandhe_silicon_core::execution::PipelineInput;
@@ -82,6 +85,7 @@ impl PipelineInput<'_> {
             }
             PipelineInput::CudaCWithOptions { .. } => PipelineInputKind::CudaCWithOptions,
             PipelineInput::WgslWithOptions { .. } => PipelineInputKind::WgslWithOptions,
+            PipelineInput::Metallib { .. } => PipelineInputKind::Metallib,
         }
     }
 }
@@ -159,7 +163,8 @@ pub const fn accepted_pipeline_inputs(backend: BackendKind) -> PipelineInputKind
             .with(PipelineInputKind::Wgsl)
             .with(PipelineInputKind::MslSpecialized)
             .with(PipelineInputKind::MslWithOptions)
-            .with(PipelineInputKind::MslSpecializedWithOptions),
+            .with(PipelineInputKind::MslSpecializedWithOptions)
+            .with(PipelineInputKind::Metallib),
         BackendKind::Cuda => PipelineInputKinds::new()
             .with(PipelineInputKind::CudaC)
             .with(PipelineInputKind::Ptx)
@@ -171,7 +176,7 @@ pub const fn accepted_pipeline_inputs(backend: BackendKind) -> PipelineInputKind
     }
 }
 
-/// 表に無い種類の入力を拒む関門。ソース・語の列・入口名は読まない。
+/// 表に無い種類の入力を拒む関門。ソース・語の列・バイト列・入口名は読まない。
 ///
 /// 表が含む種類は `Ok(())`。含まない `Wgsl`・`WgslWithOptions` は `Unsupported`、ほかは `ArtifactRejected`
 /// （`kind` は `"unsupported-input"`）。`reason` に種類と背後実装の名前だけを載せる。

@@ -117,7 +117,7 @@ fn unsupported(op: &'static str) -> ContractError {
     }
 }
 
-/// 11 種類の入力。
+/// 12 種類の入力。
 fn inputs() -> Vec<PipelineInput<'static>> {
     vec![
         PipelineInput::Msl {
@@ -170,6 +170,10 @@ fn inputs() -> Vec<PipelineInput<'static>> {
             source: "s",
             entry_point: "main",
             options: WgslOptions::new(),
+        },
+        PipelineInput::Metallib {
+            bytes: b"MTLB",
+            entry_point: "main",
         },
     ]
 }

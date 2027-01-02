@@ -375,6 +375,7 @@ pub(super) fn classify_pipeline_input<'a>(
         | PipelineInput::CudaCWithOptions { .. }
         | PipelineInput::Ptx { .. }
         | PipelineInput::Dxil { .. }
+        | PipelineInput::Metallib { .. }
         | PipelineInput::MslSpecialized { .. }
         | PipelineInput::MslWithOptions { .. } => "",
         PipelineInput::MslSpecializedWithOptions { .. } => " is Metal-only and",
@@ -1686,11 +1687,11 @@ pub(super) mod tests {
         }
     }
 
-    /// `SpirV` のほかの 9 種の入力と、拒否の理由の variant の部分（`None` は `Unsupported`）。
+    /// `SpirV` のほかの 10 種の入力と、拒否の理由の variant の部分（`None` は `Unsupported`）。
     pub(super) fn non_spirv_inputs<'a>(
         constants: &'a [FunctionConstant],
         bytes: &'a [u8],
-    ) -> [(PipelineInput<'a>, Option<&'static str>); 9] {
+    ) -> [(PipelineInput<'a>, Option<&'static str>); 10] {
         [
             (msl(), Some("Msl")),
             (
@@ -1713,6 +1714,13 @@ pub(super) mod tests {
                     entry_point: MARK,
                 },
                 Some("Dxil"),
+            ),
+            (
+                PipelineInput::Metallib {
+                    bytes,
+                    entry_point: MARK,
+                },
+                Some("Metallib"),
             ),
             (
                 PipelineInput::Wgsl {
@@ -3785,6 +3793,86 @@ pub(super) mod dispatch_device_tests {
             expected[..written].copy_from_slice(&scaled(&input[..written], mul, add));
             assert_eq!(read(&d, &dst), expected, "{groups}");
             assert_eq!(read(&d, &src), input, "{groups}");
+        }
+    }
+
+    // TASK-2061 のポインタ。
+    /// 起動の属性を付けた記録の断りは記録先の件数を変えず、共有メモリの上限の宣言の断りはパイプラインの表を変えない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn refused_extension_calls_change_neither_the_record_nor_the_table() {
+        use std::sync::mpsc;
+
+        use fandhe_silicon_core::capability::{Capabilities, CapabilityLevel};
+        use fandhe_silicon_core::compute_extension::DYNAMIC_SHARED_MEMORY_OPT_IN;
+        use fandhe_silicon_core::launch_attributes::LaunchAttributes;
+
+        use super::pipeline_device_tests::table_state;
+
+        let (sender, receiver) = mpsc::channel();
+        let body = std::thread::spawn(move || {
+            let d = open();
+            let p = increment(&d);
+            let src = buffer_of(&d, &[1, 2]);
+            let dst = buffer_of(&d, &[0, 0]);
+            let mut encoder = d.create_encoder();
+            assert_eq!(
+                record_increment(&d, &mut encoder, &p, [&src, &dst], 2),
+                Ok(())
+            );
+            assert_eq!(dispatches(&d, &p), 1);
+
+            // 属性の無い記録なら通る引数。
+            let bindings = [Binding::new(0, &src, 0), Binding::new(1, &dst, 0)];
+            let none = LaunchAttributes::new();
+            for attributes in [none.with_cluster_size([1, 1, 1]), none.with_cooperative()] {
+                assert_eq!(
+                    d.dispatch_with_attributes(
+                        &mut encoder,
+                        &p,
+                        &bindings,
+                        &[],
+                        [2, 1, 1],
+                        [1, 1, 1],
+                        &[],
+                        &attributes,
+                    ),
+                    Err(ContractError::Unsupported {
+                        op: "dispatch_with_attributes",
+                        backend: BackendKind::Vulkan,
+                    }),
+                    "{attributes:?}"
+                );
+                assert_eq!(dispatches(&d, &p), 1, "{attributes:?}");
+            }
+
+            let before = table_state(&d);
+            let made = d.create_pipeline_with_group_memory(
+                PipelineInput::SpirV {
+                    words: &INCREMENT_WORDS,
+                    entry_point: "main",
+                },
+                &BindingLayout::new(vec![0, 1]),
+                &[],
+                0,
+            );
+            assert_eq!(
+                made.err(),
+                Some(ContractError::CapabilityInsufficient {
+                    feature: DYNAMIC_SHARED_MEMORY_OPT_IN,
+                    required: CapabilityLevel::S1,
+                    actual: d.query(DYNAMIC_SHARED_MEMORY_OPT_IN),
+                })
+            );
+            assert_eq!(table_state(&d), before);
+            let _ = sender.send(());
+        });
+        if let Err(mpsc::RecvTimeoutError::Timeout) = receiver.recv_timeout(Duration::from_secs(30))
+        {
+            panic!("the test body did not end within 30 seconds");
+        }
+        if let Err(payload) = body.join() {
+            std::panic::resume_unwind(payload);
         }
     }
 

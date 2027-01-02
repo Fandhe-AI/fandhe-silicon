@@ -220,25 +220,19 @@ fn a_descriptor_with_a_wrong_value_is_an_invalid_argument() {
 }
 
 #[test]
-fn hints_other_than_performance_are_unsupported() {
-    for hints in [
-        MemoryHints::MemoryUsage,
-        MemoryHints::Manual {
-            min_block_bytes: 1,
-            max_block_bytes: 2,
-        },
-    ] {
-        let mut descriptor = DeviceDescriptor::default();
-        descriptor.memory_hints = hints;
-        assert_eq!(
-            described(BackendKind::Metal, &descriptor),
-            ContractError::Unsupported {
-                op: "request(memory hints)",
-                backend: BackendKind::Metal,
-            },
-            "{hints:?}"
-        );
-    }
+fn manual_hints_are_unsupported() {
+    let mut descriptor = DeviceDescriptor::default();
+    descriptor.memory_hints = MemoryHints::Manual {
+        min_block_bytes: 1,
+        max_block_bytes: 2,
+    };
+    assert_eq!(
+        described(BackendKind::Metal, &descriptor),
+        ContractError::Unsupported {
+            op: "request(memory hints)",
+            backend: BackendKind::Metal,
+        }
+    );
 }
 
 #[test]

@@ -13,7 +13,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | device と queue の関数 | `UpperDevice::create_buffer`・`Queue::write_buffer`・`Queue::write_buffer_with`（`crates/upper/src/device.rs`） |
 | 公開のパス | `fandhe_silicon_upper::Buffer`・`fandhe_silicon_upper::UpperDevice`・`fandhe_silicon_upper::Queue` |
 | doctest | `Buffer` の型の rustdoc の例、`destroy`・`read_async`・`map_write_async`・`mapped_range_mut`・`unmap`、`Queue::write_buffer_with` の rustdoc の例 |
-| 統合テスト | `crates/upper/tests/` の `upper_buffer.rs`・`upper_buffer_read.rs`・`upper_buffer_read_blocking.rs`・`upper_buffer_write.rs`。補助は `buffer_read/mod.rs` |
+| 統合テスト | `crates/upper/tests/` の `upper_buffer.rs`・`upper_buffer_read.rs`・`upper_buffer_read_blocking.rs`・`upper_buffer_write.rs`・`upper_buffer_write_submit.rs`。補助は `buffer_read/mod.rs` |
 
 包みの関数（`from_handle`・`handle`・`handle_mut`・`into_handle`）は [upper-compute-path](upper-compute-path.md) の「バッファの包み（3/5）」にある。
 
@@ -39,6 +39,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - `read_async`・`map_write_async` はコールバックを `FnOnce` で受ける。wasm32 の版の署名は `Send` を求めない（`make wasm-verify` の型検査だけで、実行はしない）。
 - `map_write_async`・`write_buffer` の範囲の超過（終端が `u64` であふれる場合を含む）は、契約の `InvalidArgument` がそのまま届く。読み戻しの 2 つは、終端が大きさを超える範囲で同じことを試験する。
 - 別の device のバッファの `unmap` は、契約の `DeviceMismatch` がそのまま届く。
+- 終わっていない投入が使うバッファへの `write_buffer` は、失敗を返すことがある。上の層は下の層の失敗をそのまま返すので、その投入の完了を待ってから呼び直す。
 
 ## feature
 
@@ -95,6 +96,15 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `write_buffer_with_on_another_device_returns_the_contract_error_as_is` | 別の device の `DeviceMismatch` が、直に呼んだ値と等しい |
 | `finish_returns_the_contract_error_when_the_buffer_is_mapped_in_between` | 値を作った後に対応付けると、`finish` の失敗が直に得た値の失敗と等しく、内容は変わらない |
 
+### `crates/upper/tests/upper_buffer_write_submit.rs`
+
+`StubDevice` を包み、記録したコピーを `submit` の中で実行する device で流す。
+
+| 試験 | 確かめる事 |
+| ---- | ---------- |
+| `a_copy_submitted_after_write_buffer_reads_the_written_bytes` | `write_buffer` の後に投入したコピーは書いた内容を読み、書く前に投入したコピーの結果は前の内容のまま |
+| `a_copy_submitted_after_finish_reads_the_written_bytes` | `write_buffer_with` の値の `finish` についても同じ |
+
 ## 確かめ方
 
 ```text
@@ -102,6 +112,7 @@ cargo test -p fandhe-silicon-upper --locked --test upper_buffer
 cargo test -p fandhe-silicon-upper --locked --test upper_buffer_read
 cargo test -p fandhe-silicon-upper --locked --features native-blocking-wait --test upper_buffer_read_blocking
 cargo test -p fandhe-silicon-upper --locked --test upper_buffer_write
+cargo test -p fandhe-silicon-upper --locked --test upper_buffer_write_submit
 RUSTC_BOOTSTRAP=1 cargo test -p fandhe-silicon-upper --locked --doc
 RUSTC_BOOTSTRAP=1 cargo test -p fandhe-silicon-upper --locked --features native-blocking-wait --doc
 cargo clippy -p fandhe-silicon-upper --locked --all-targets -- -D warnings

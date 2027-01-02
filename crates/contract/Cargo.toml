@@ -618,6 +618,10 @@ name = "backend_vulkan_capability_list"
 required-features = ["backend-vulkan", "test-support"]
 
 [[test]]
+name = "backend_vulkan_compute_extension_query"
+required-features = ["backend-vulkan"]
+
+[[test]]
 name = "backend_vulkan_texture_format_query"
 required-features = ["backend-vulkan", "test-support"]
 

@@ -19,7 +19,7 @@ use fandhe_silicon_core::execution::PipelineHandle;
 
 /// 成果物のバイト列の壊し方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Breakage {
+pub(crate) enum Breakage {
     FlipSparse,
     FlipHead,
     TruncateHalf,
@@ -29,7 +29,7 @@ enum Breakage {
 
 impl Breakage {
     /// 固定の順の全件。
-    const ALL: [Breakage; 5] = [
+    pub(crate) const ALL: [Breakage; 5] = [
         Breakage::FlipSparse,
         Breakage::FlipHead,
         Breakage::TruncateHalf,
@@ -37,7 +37,7 @@ impl Breakage {
         Breakage::Empty,
     ];
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Breakage::FlipSparse => "flip-sparse",
             Breakage::FlipHead => "flip-head",
@@ -49,7 +49,7 @@ impl Breakage {
 }
 
 /// `bytes` を壊した列。入力が空、または元と同じ列にしかならないときは `None`。
-fn break_with(b: Breakage, bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn break_with(b: Breakage, bytes: &[u8]) -> Option<Vec<u8>> {
     let len = bytes.len();
     if len == 0 {
         return None;
@@ -117,7 +117,7 @@ impl Variant {
 
 /// 子に渡す検査の設定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Setting {
+pub(crate) enum Setting {
     Normal,
     Validation,
 }
@@ -499,11 +499,11 @@ const ROLE_ENV: &str = "FANDHE_BROKEN_ARTIFACT_ROLE";
 /// 子が読み込む成果物の絶対パスを渡す環境変数。
 const PATH_ENV: &str = "FANDHE_BROKEN_ARTIFACT_PATH";
 /// 通常の設定で動かすために、親で検査し子ごとに外すか渡す環境変数。
-const SHADER_VALIDATION_ENV: &str = "MTL_SHADER_VALIDATION";
+pub(crate) const SHADER_VALIDATION_ENV: &str = "MTL_SHADER_VALIDATION";
 /// 子として起こす試験の名前（`--list` の表記）。
 const CHILD_TEST_NAME: &str = "metal_broken_artifact_device_tests::device::broken_artifact_child";
 /// 子 1 つの待ちの上限。
-const CHILD_LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const CHILD_LIMIT: Duration = Duration::from_secs(120);
 /// 子の終了を見る間隔。
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// 子の標準出力を取り込む上限のバイト数。
@@ -557,7 +557,7 @@ fn parse_role(value: Option<&str>) -> Result<Option<Role>, RoleError> {
 }
 
 /// 親の環境の `MTL_SHADER_VALIDATION`（無ければ `None`）を検査する。あれば固定の文言で失敗（値は含めない）。
-fn require_no_shader_validation(value: Option<&OsStr>) -> Result<(), &'static str> {
+pub(crate) fn require_no_shader_validation(value: Option<&OsStr>) -> Result<(), &'static str> {
     match value {
         None => Ok(()),
         Some(_) => Err("MTL_SHADER_VALIDATION must not be set for this test"),
@@ -566,7 +566,7 @@ fn require_no_shader_validation(value: Option<&OsStr>) -> Result<(), &'static st
 
 /// 試験のバイナリ自身を、名前が `test_name` の試験だけを流す子として組み立てる。環境は引き継ぎ、
 /// `envs` を足し、`MTL_SHADER_VALIDATION` は設定に従って外すか渡す。
-fn child_command(
+pub(crate) fn child_command(
     exe: &Path,
     test_name: &str,
     ignored: bool,
@@ -637,7 +637,7 @@ impl Drop for ChildGuard {
 
 /// 1 つの子の実行の失敗。
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum RunError {
+pub(crate) enum RunError {
     Spawn,
     Wait,
     /// 打ち切りを過ぎた。子は止めて wait してある。
@@ -673,7 +673,7 @@ fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
 }
 
 /// 子を 1 つ起こして終わるまで待ち、標準出力を返す。`limit` を過ぎたら kill して wait してから失敗を返す。
-fn run_child(command: Command, limit: Duration) -> Result<String, RunError> {
+pub(crate) fn run_child(command: Command, limit: Duration) -> Result<String, RunError> {
     let mut guard = ChildGuard::spawn(command).map_err(|_| RunError::Spawn)?;
     let deadline = Instant::now() + limit;
     let status = loop {
@@ -819,7 +819,7 @@ fn observe_metallibs(
 }
 
 /// 一時ディレクトリ。作ったものだけを `Drop` で消す。
-struct ScratchDir {
+pub(crate) struct ScratchDir {
     path: PathBuf,
 }
 
@@ -827,7 +827,7 @@ static SCRATCH_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 impl ScratchDir {
     /// `temp_dir()` の下に PID と連番を含む名前で作る。既にあれば失敗。
-    fn new(tag: &str) -> io::Result<Self> {
+    pub(crate) fn new(tag: &str) -> io::Result<Self> {
         let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
         let name = format!(
             "fandhe-silicon-broken-artifact-{}-{seq}-{tag}",
@@ -838,7 +838,7 @@ impl ScratchDir {
         Ok(Self { path })
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -865,7 +865,7 @@ fn metallib_file_name(variant: Variant) -> String {
 }
 
 /// `.metal` から `.air` を作る `xcrun` の引数。この後に `.air` と `.metal` を足す。
-const METAL_COMPILE_ARGS: [&str; 6] = [
+pub(crate) const METAL_COMPILE_ARGS: [&str; 6] = [
     "-sdk",
     "macosx",
     "metal",
@@ -875,10 +875,10 @@ const METAL_COMPILE_ARGS: [&str; 6] = [
 ];
 
 /// `.air` から metallib を作る `xcrun` の引数。この後に出力先と `.air` を足す。
-const METALLIB_LINK_ARGS: [&str; 4] = ["-sdk", "macosx", "metallib", "-o"];
+pub(crate) const METALLIB_LINK_ARGS: [&str; 4] = ["-sdk", "macosx", "metallib", "-o"];
 
 /// 失敗の文言から一時ディレクトリのパスを除く。
-fn without_dir(text: &str, dir: &str) -> String {
+pub(crate) fn without_dir(text: &str, dir: &str) -> String {
     if dir.is_empty() {
         return text.to_owned();
     }

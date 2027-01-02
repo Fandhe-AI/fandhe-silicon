@@ -28,7 +28,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `CudaC` | 通る（`AcceptedInput::CudaC`） | `cuda_c_and_ptx_are_accepted_and_other_inputs_are_classified` |
 | `Ptx` | 通る（`AcceptedInput::Ptx`） | 同上 |
 | `Wgsl` | `Unsupported { op: "create_pipeline", backend: Cuda }` | 同上 |
-| `Msl`・`SpirV`・`Dxil`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` | `ArtifactRejected { kind: "unsupported-input" }` | 同上 |
+| `Msl`・`SpirV`・`Dxil`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`・`Metallib` | `ArtifactRejected { kind: "unsupported-input" }` | 同上 |
 
 `Msl` と `MslSpecializedWithOptions` の理由の文は `pipeline input <variant> is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx`（`<variant>` は受けた variant の名前）。試験は `cuda_c_and_ptx_are_accepted_and_other_inputs_are_classified`。
 

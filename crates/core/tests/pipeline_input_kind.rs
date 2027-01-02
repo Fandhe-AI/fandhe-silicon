@@ -17,8 +17,8 @@ const BACKENDS: [BackendKind; 5] = [
     BackendKind::Gl,
 ];
 
-/// 宣言の順の 11 種。
-const ALL: [K; 11] = [
+/// 宣言の順の 12 種。
+const ALL: [K; 12] = [
     K::Msl,
     K::SpirV,
     K::CudaC,
@@ -30,10 +30,11 @@ const ALL: [K; 11] = [
     K::MslSpecializedWithOptions,
     K::CudaCWithOptions,
     K::WgslWithOptions,
+    K::Metallib,
 ];
 
-/// 宣言の順の 11 入力。ソースと入口名は `src`・`entry` を使う。
-fn inputs<'a>(src: &'a str, entry: &'a str) -> [PipelineInput<'a>; 11] {
+/// 宣言の順の 12 入力。ソースと入口名は `src`・`entry` を使う。
+fn inputs<'a>(src: &'a str, entry: &'a str) -> [PipelineInput<'a>; 12] {
     [
         PipelineInput::Msl {
             source: src,
@@ -85,6 +86,10 @@ fn inputs<'a>(src: &'a str, entry: &'a str) -> [PipelineInput<'a>; 11] {
             source: src,
             entry_point: entry,
             options: WgslOptions::new(),
+        },
+        PipelineInput::Metallib {
+            bytes: &[],
+            entry_point: entry,
         },
     ]
 }
@@ -141,7 +146,8 @@ fn table_values() {
             K::Wgsl,
             K::MslSpecialized,
             K::MslWithOptions,
-            K::MslSpecializedWithOptions
+            K::MslSpecializedWithOptions,
+            K::Metallib
         ]
     );
     assert_eq!(
@@ -163,7 +169,7 @@ fn table_is_const() {
 fn tail(backend: BackendKind) -> &'static str {
     match backend {
         BackendKind::Metal => {
-            "accepted inputs are Msl, Wgsl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions"
+            "accepted inputs are Msl, Wgsl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions, Metallib"
         }
         BackendKind::Cuda => "accepted inputs are CudaC, Ptx, Wgsl, CudaCWithOptions",
         _ => "it accepts no inputs",

@@ -186,3 +186,7 @@ device の要る 1 本を流すコマンド。
 ```bash
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-vulkan --lib limits_of_an_opened_device_follow_an_independent_query -- --ignored
 ```
+
+## 今の値の補い（TASK-2061）
+
+compute の拡張の鍵は、能力の表・表示先の表とは別の表 `VULKAN_COMPUTE_EXTENSION_TABLE` で答える（TASK-2061。[vulkan-compute-extension-capability](vulkan-compute-extension-capability.md)）。`FEATURE_QUERY_KEYS` の鍵の値は変わらない。

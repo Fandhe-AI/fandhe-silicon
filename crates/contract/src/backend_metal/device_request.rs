@@ -8,14 +8,24 @@ use fandhe_silicon_core::device_descriptor::{DeviceDescriptor, MemoryHints};
 use fandhe_silicon_core::device_trace::__backend_begin_trace;
 use fandhe_silicon_core::error::ContractError;
 
-/// 扱えるヒントか。`Performance` 以外は、device を作らずに断る。
+/// device が、使い終えたバッファと空の一時資源の領域を再利用に残すか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReleasedMemory {
+    /// 再利用の一覧と、空の領域 1 つを残す。
+    Keep,
+    /// `let_go` は `Pool` を `Native` と読み替え、`finish_transient` は空の領域を全部手放す。
+    Return,
+}
+
+/// ヒントを device の動きに写す。扱えないヒントは、device を作らずに断る。
 ///
 /// # Errors
 ///
-/// `Performance` 以外は `ContractError::Unsupported`。
-pub(super) fn check_memory_hints(hints: MemoryHints) -> Result<(), ContractError> {
+/// `Performance`・`MemoryUsage` 以外は `ContractError::Unsupported`。
+pub(super) fn check_memory_hints(hints: MemoryHints) -> Result<ReleasedMemory, ContractError> {
     match hints {
-        MemoryHints::Performance => Ok(()),
+        MemoryHints::Performance => Ok(ReleasedMemory::Keep),
+        MemoryHints::MemoryUsage => Ok(ReleasedMemory::Return),
         _ => Err(ContractError::Unsupported {
             op: "request(memory hints)",
             backend: BackendKind::Metal,
@@ -114,24 +124,25 @@ mod tests {
     }
 
     #[test]
-    fn only_the_performance_hint_is_served() {
-        assert_eq!(check_memory_hints(MemoryHints::Performance), Ok(()));
-        for hints in [
-            MemoryHints::MemoryUsage,
-            MemoryHints::Manual {
+    fn performance_keeps_memory_usage_returns_and_manual_is_refused() {
+        assert_eq!(
+            check_memory_hints(MemoryHints::Performance),
+            Ok(ReleasedMemory::Keep)
+        );
+        assert_eq!(
+            check_memory_hints(MemoryHints::MemoryUsage),
+            Ok(ReleasedMemory::Return)
+        );
+        assert_eq!(
+            check_memory_hints(MemoryHints::Manual {
                 min_block_bytes: 1,
                 max_block_bytes: 2,
-            },
-        ] {
-            assert_eq!(
-                check_memory_hints(hints),
-                Err(ContractError::Unsupported {
-                    op: "request(memory hints)",
-                    backend: BackendKind::Metal,
-                }),
-                "{hints:?}"
-            );
-        }
+            }),
+            Err(ContractError::Unsupported {
+                op: "request(memory hints)",
+                backend: BackendKind::Metal,
+            })
+        );
     }
 
     #[test]

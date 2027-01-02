@@ -76,6 +76,8 @@
 //! 領域に置いた一時資源は pool へ回さず、全バイトを 0 にしてから領域の空きへ戻す。
 //! pool に入ったバッファは、`release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
 //! 一時資源の空の領域は 1 つだけ残し、これも `release_cached_memory` で手放す。
+//! ヒントが `MemoryUsage` の device は、`let_go` で `ReleaseTo::Pool` を `Native` と読み替え（pool へ回さない）、
+//! `finish_transient` で空の領域を全部手放す。どちらも、使った投入が終わった後の手放しで通る。
 //! 保留の一覧のバッファは、device の Drop ではゼロ化せずに落とす。
 //!
 //! `MemoryOps::pending_release_count` は、解放の保留の一覧にあるバッファの数を `Some` で返す。1 つの投入が参照する
@@ -118,6 +120,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::object_label::{check_label, label_for_native};
 use crate::transient_region::{TransientRange, TransientRegions};
+use device_request::ReleasedMemory;
 use fandhe_silicon_core::capability::Capabilities;
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::capability::LimitsTable;
@@ -363,18 +366,98 @@ fn take_next(counter: &AtomicU64) -> Option<u64> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 type AcceptedPipelineInput<'a> = (&'a str, &'a str, &'a [FunctionConstant], bool);
 
-/// `create_pipeline` の入力を分類する。device にも Metal の API にも触らない。
+/// 描画の段が受け付ける variant の列（拒否の理由に載せる英語）。
+#[cfg_attr(
+    any(not(target_os = "macos"), not(feature = "graphics")),
+    allow(dead_code)
+)]
+const RENDER_INPUTS: &str = "Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions";
+
+/// compute の作る操作が受け付ける variant の列（拒否の理由に載せる英語）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const COMPUTE_INPUTS: &str =
+    "Msl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions and Metallib";
+
+/// 描画の段の入力を分類する。受け付けるのは MSL の 4 つだけ（分類は [`classify_msl_input`]）。
+#[cfg_attr(
+    any(not(target_os = "macos"), not(feature = "graphics")),
+    allow(dead_code)
+)]
+fn classify_pipeline_input<'a>(
+    input: &PipelineInput<'a>,
+) -> Result<AcceptedPipelineInput<'a>, ContractError> {
+    classify_msl_input(input, RENDER_INPUTS)
+}
+
+/// compute の作る操作が受け付ける入力から取り出したもの。
+#[derive(Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum ComputeInput<'a> {
+    /// MSL のソース。
+    Msl(AcceptedPipelineInput<'a>),
+    /// コンパイル済みの `metallib` のバイト列と入口名。
+    Metallib {
+        bytes: &'a [u8],
+        entry_point: &'a str,
+    },
+}
+
+/// compute の作る操作の入力を分類する。device にも Metal の API にも触らず、`metallib` の中身も読まない。
+///
+/// `Metallib` はそのまま取り出し、ほかは [`classify_msl_input`] に通す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn classify_compute_input<'a>(
+    input: &PipelineInput<'a>,
+) -> Result<ComputeInput<'a>, ContractError> {
+    match input {
+        PipelineInput::Metallib { bytes, entry_point } => {
+            Ok(ComputeInput::Metallib { bytes, entry_point })
+        }
+        _ => classify_msl_input(input, COMPUTE_INPUTS).map(ComputeInput::Msl),
+    }
+}
+
+/// キャッシュの入れ物を渡した作成が受けない入力を断る。device にも Metal の API にもファイルにも触らない。
+///
+/// `Metallib` は `Unsupported` にする。読み込み元のファイルから取り出した関数を binary archive に足すと、
+/// 取り出すキャッシュのデータに読み込み元のパスが入ることがある。
+/// 通すのはソースの入力と、作る側が自分の値で断る種類だけで、知らない種類も `Unsupported` にする（fail-closed）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn refuse_cached_metallib(input: &PipelineInput<'_>) -> Result<(), ContractError> {
+    match input {
+        // ソースから作る種類。キャッシュと組にできる。
+        PipelineInput::Msl { .. }
+        | PipelineInput::MslSpecialized { .. }
+        | PipelineInput::MslWithOptions { .. }
+        | PipelineInput::MslSpecializedWithOptions { .. }
+        | PipelineInput::Wgsl { .. } => Ok(()),
+        // 作る側が断る種類。エラーの値を変えないために通す。
+        PipelineInput::WgslWithOptions { .. }
+        | PipelineInput::SpirV { .. }
+        | PipelineInput::CudaC { .. }
+        | PipelineInput::CudaCWithOptions { .. }
+        | PipelineInput::Ptx { .. }
+        | PipelineInput::Dxil { .. } => Ok(()),
+        _ => Err(ContractError::Unsupported {
+            op: "create_pipeline_reported",
+            backend: BackendKind::Metal,
+        }),
+    }
+}
+
+/// MSL の入力を分類する。device にも Metal の API にも触らない。
 ///
 /// `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` は取り出して返す
 /// （`Msl`・`MslWithOptions` の function constant は空の並びで、末尾は `false`。
 /// `MslSpecialized`・`MslSpecializedWithOptions` は並びが空でも末尾が `true`）。
 /// WGSL は `Unsupported` にする（compute の作る操作の `Wgsl` は、`with_msl_input` が変換した MSL の入力で届く）。
 /// ほかの言語の成果物は `ArtifactRejected { kind: "unsupported-input", .. }` にし、理由に受け取った
-/// variant 名と受け付ける variant（描画の段と共通の、上の 4 つ）を英語で載せる。`PipelineInput` は `#[non_exhaustive]` なので、
+/// variant 名と、受け付ける variant の列 `accepted` を英語で載せる。`PipelineInput` は `#[non_exhaustive]` なので、
 /// 知らない variant も `Unsupported` にする（fail-closed）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn classify_pipeline_input<'a>(
+fn classify_msl_input<'a>(
     input: &PipelineInput<'a>,
+    accepted: &str,
 ) -> Result<AcceptedPipelineInput<'a>, ContractError> {
     let unsupported = || ContractError::Unsupported {
         op: "create_pipeline",
@@ -383,7 +466,7 @@ fn classify_pipeline_input<'a>(
     let rejected = |variant: &str| ContractError::ArtifactRejected {
         kind: "unsupported-input",
         reason: format!(
-            "pipeline input {variant} is not accepted by the Metal backend; accepted inputs are Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions"
+            "pipeline input {variant} is not accepted by the Metal backend; accepted inputs are {accepted}"
         ),
     };
     match input {
@@ -413,6 +496,7 @@ fn classify_pipeline_input<'a>(
         PipelineInput::Ptx { .. } => Err(rejected("Ptx")),
         PipelineInput::Dxil { .. } => Err(rejected("Dxil")),
         PipelineInput::CudaCWithOptions { .. } => Err(rejected("CudaCWithOptions")),
+        PipelineInput::Metallib { .. } => Err(rejected("Metallib")),
         _ => Err(unsupported()),
     }
 }
@@ -1960,12 +2044,14 @@ fn accept_compute_request<'a, C: Capabilities + ?Sized>(
     input: &PipelineInput<'a>,
     layout: &BindingLayout,
     requirements: &[Requirement],
-) -> Result<(AcceptedPipelineInput<'a>, Vec<Requirement>), ContractError> {
+) -> Result<(ComputeInput<'a>, Vec<Requirement>), ContractError> {
     let merged = merge_requirements(&[], requirements)?;
-    let accepted = classify_pipeline_input(input)?;
+    let accepted = classify_compute_input(input)?;
     compile_plan(input)?;
     check_unique_slots(&layout.slots)?;
-    prepare_constants(accepted.2)?;
+    if let ComputeInput::Msl((_, _, constants, _)) = &accepted {
+        prepare_constants(constants)?;
+    }
     check_requirements(caps, &merged)?;
     Ok((accepted, merged))
 }
@@ -2366,7 +2452,7 @@ fn not_a_kernel(kind: &'static str, entry_point: &str) -> ContractError {
 /// 宣言の（番号, 必須か）の並びと渡した番号から、足りない必須の定数があれば
 /// `ArtifactRejected { kind, reason }` を返す。Metal にも device にも触らない。
 ///
-/// 呼び手は `compile_function_of`（kind は `"msl"`）と `create_pipeline_checked_from_metallib`（kind は `"metallib"`）。
+/// 呼び手は `compile_function_of`（kind は `"msl"`）と `metallib_function`（kind は `"metallib"`）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_required_function_constants(
     kind: &'static str,
@@ -4270,6 +4356,22 @@ fn take_cached<G, H>(
         buffers,
         heaps,
     }
+}
+
+/// 0 で埋め終えた一時資源の場所を空きへ戻し、手放す領域を番号と一緒に返す（呼び出し側が錠の外で手放す）。
+///
+/// `Keep` は余った空の領域だけ、`Return` は空の領域を全部返す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn finish_region<H>(
+    regions: &mut TransientRegions<H>,
+    range: TransientRange,
+    released: ReleasedMemory,
+) -> Vec<(u64, H)> {
+    let mut gone: Vec<(u64, H)> = regions.finish(range).into_iter().collect();
+    if released == ReleasedMemory::Return {
+        gone.extend(std::iter::from_fn(|| regions.take_empty()));
+    }
+    gone
 }
 
 /// バッファ 1 本を使っている投入の通し番号の組。使ったことが無ければ空。
@@ -8723,6 +8825,13 @@ mod render_pipeline_input_tests {
                     entry_point: "main_fn",
                 },
                 "Dxil",
+            ),
+            (
+                PipelineInput::Metallib {
+                    bytes: &[0],
+                    entry_point: "main_fn",
+                },
+                "Metallib",
             ),
             (
                 PipelineInput::CudaCWithOptions {
@@ -19305,6 +19414,15 @@ mod compute_extension_tests {
         for s in captures() {
             let caps = FakeCaps::new(s);
             assert!(accept_compute_request(&caps, &input, &layout, &[]).is_ok());
+            let metallib = PipelineInput::Metallib {
+                bytes: &[],
+                entry_point: "k",
+            };
+            assert!(accept_compute_request(&caps, &metallib, &layout, &[]).is_ok());
+            assert!(matches!(
+                accept_compute_request(&caps, &metallib, &BindingLayout::new(vec![0, 0]), &[]),
+                Err(ContractError::InvalidArgument(_))
+            ));
             for feature in queried_keys() {
                 let requirements = [Requirement {
                     feature,
@@ -23640,7 +23758,7 @@ mod native_kernel_tests {
 /// コンパイルの診断の一覧を返す口（`compile_diagnostics`。TASK-504 のポインタ）の、device に触らない部品。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod compile_diagnostics_parts {
-    use super::{check_unique_slots, classify_pipeline_input};
+    use super::{ComputeInput, check_unique_slots, classify_compute_input};
     use fandhe_silicon_core::capability::{BackendKind, Capabilities};
     use fandhe_silicon_core::compile_diagnostic::{
         CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity, offset_of_line_column,
@@ -23655,14 +23773,16 @@ mod compile_diagnostics_parts {
 
     /// MSL の入力から `(source, entry_point)` を取り出す。
     ///
-    /// `Wgsl`（呼び出し元が先に `wgsl_diagnostics` へ分ける）と知らない variant は `Unsupported { op: "compile_diagnostics" }`、
+    /// `Wgsl`（呼び出し元が先に `wgsl_diagnostics` へ分ける）・診断を作るソースの無い `Metallib`・知らない variant は
+    /// `Unsupported { op: "compile_diagnostics" }`、
     /// ほかの言語は `create_pipeline` と同じ `ArtifactRejected` を返す。
     pub(super) fn classify_for_diagnostics<'a>(
         input: &PipelineInput<'a>,
     ) -> Result<(&'a str, &'a str), ContractError> {
-        match classify_pipeline_input(input) {
-            Ok((source, entry_point, _, _)) => Ok((source, entry_point)),
-            Err(ContractError::Unsupported {
+        match classify_compute_input(input) {
+            Ok(ComputeInput::Msl((source, entry_point, _, _))) => Ok((source, entry_point)),
+            Ok(ComputeInput::Metallib { .. })
+            | Err(ContractError::Unsupported {
                 op: "create_pipeline",
                 ..
             }) => Err(ContractError::Unsupported {
@@ -24143,6 +24263,21 @@ mod compile_diagnostics_parts_tests {
     }
 
     #[test]
+    fn a_metallib_is_unsupported_for_compile_diagnostics() {
+        let input = PipelineInput::Metallib {
+            bytes: &[],
+            entry_point: "e",
+        };
+        assert_eq!(
+            classify_for_diagnostics(&input),
+            Err(ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BackendKind::Metal
+            })
+        );
+    }
+
+    #[test]
     fn other_languages_keep_the_create_pipeline_rejection() {
         let words = [0u32; 1];
         let inputs = [
@@ -24169,7 +24304,7 @@ mod compile_diagnostics_parts_tests {
             },
         ];
         for input in &inputs {
-            let want = classify_pipeline_input(input).map(|_| ());
+            let want = classify_compute_input(input).map(|_| ());
             assert_eq!(classify_for_diagnostics(input).map(|_| ()), want);
             assert!(matches!(
                 want,
@@ -24532,7 +24667,7 @@ enum BufferOrigin {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseTo {
-    /// 0 埋めして再利用の一覧へ回す（`free`。`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）。一時資源と明示のヒープに置いたバッファは、0 埋めして場所を空きへ戻す。
+    /// 0 埋めして再利用の一覧へ回す（`free`。`GpuOnly` のバッファと `MemoryUsage` の device を除き、そちらはネイティブの資源を手放す）。一時資源と明示のヒープに置いたバッファは、0 埋めして場所を空きへ戻す。
     Pool,
     /// 再利用の一覧へ回さず、ネイティブの資源を手放す（`destroy`）。一時資源と明示のヒープに置いたバッファは、`Pool` と同じく場所を空きへ戻す。
     Native,
@@ -24570,6 +24705,17 @@ fn retire_disposition(
         (BufferOrigin::Transient(_) | BufferOrigin::Placed(_), _) => {
             RetireDisposition::ZeroAndReturnPlace
         }
+    }
+}
+
+/// 手放し方を device の動きに合わせる。`Return` の device は `Pool` を `Native` として扱う。
+///
+/// 呼ぶのは、使った投入の完了を確かめた後だけ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn release_to_for(released: ReleasedMemory, to: ReleaseTo) -> ReleaseTo {
+    match (released, to) {
+        (ReleasedMemory::Return, ReleaseTo::Pool) => ReleaseTo::Native,
+        _ => to,
     }
 }
 
@@ -24996,6 +25142,7 @@ mod imp {
     use super::IdMap;
     use super::PendingReads;
     use super::ReadOutcome;
+    use super::ReleasedMemory;
     use super::accept_compute_request;
     use super::check_requirements;
     use super::compile_diagnostics_parts::{
@@ -25011,6 +25158,7 @@ mod imp {
         precheck_native_run,
     };
     use super::pending_deps_to_wait;
+    use super::refuse_cached_metallib;
     use super::residency::{NativeSet, ResidencyTable};
     use super::shader_log::{check_shader_log_support, log_buffer_of, logging_cache_key};
     #[cfg(feature = "native-blocking-wait")]
@@ -25021,14 +25169,14 @@ mod imp {
     use super::with_msl_input;
     use super::{ArgList, BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
     use super::{
-        BufState, BufferOrigin, Callback, CompilePlan, ConstantKind, DispatchRecord, EncoderRecord,
-        GroupState, OpenEncoders, PendingReleases, PipelineReflection, RecordSegment,
-        RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions, TransferEntry,
-        TransferOperand, TransferRecord, check_clear_record, check_copy_record,
+        BufState, BufferOrigin, Callback, CompilePlan, ComputeInput, ConstantKind, DispatchRecord,
+        EncoderRecord, GroupState, OpenEncoders, PendingReleases, PipelineReflection,
+        RecordSegment, RecordedBuffer, ReflectedDataType, ReleaseTo, SizePool, Submissions,
+        TransferEntry, TransferOperand, TransferRecord, check_clear_record, check_copy_record,
         check_declared_operands, check_dispatch_args, check_handle_record,
         check_layout_matches_declared, check_prechecked_record, check_recorded_buffers,
         check_recorded_transfers, check_reflected_operands, check_required_function_constants,
-        check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
+        check_token_owner, check_unique_slots, classify_compute_input, classify_reflected_buffer,
         compile_plan, declared_for_kernel, drive_table_with, driven_generation, encode_plan,
         finish_all, needs_specialization, observe_buffer, passed_bindings, precheck_submit,
         precheck_submit_many, prepare_constants, record_arguments, reflection_without_lengths,
@@ -25130,7 +25278,7 @@ mod imp {
     #[cfg(feature = "artifact-inspection")]
     use super::artifact_path_str;
     use super::{ARTIFACT_READ_LIMIT, read_written_artifact};
-    use crate::metal_cache_scratch::CacheScratch;
+    use crate::metal_cache_scratch::{CacheScratch, hide_scratch_name};
     use core::mem::MaybeUninit;
     #[cfg(feature = "artifact-inspection")]
     use fandhe_silicon_core::artifact::ArtifactHooks;
@@ -25176,7 +25324,6 @@ mod imp {
     // Core Graphics がリンクされている必要がある。参照を置いてリンクを確実にする（シンボルは使わない）。
     use objc2_core_graphics as _;
     use objc2_foundation::{NSArray, NSProcessInfo, NSRange, NSString, NSURL};
-    use objc2_metal::MTLFunctionType;
     #[cfg(feature = "graphics")]
     use objc2_metal::MTLRenderCommandEncoder;
     use objc2_metal::{
@@ -25184,9 +25331,9 @@ mod imp {
         MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
         MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineDescriptor,
         MTLComputePipelineReflection, MTLComputePipelineState, MTLCreateSystemDefaultDevice,
-        MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary,
-        MTLMathFloatingPointFunctions, MTLMathMode, MTLPipelineOption, MTLResidencySet,
-        MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
+        MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues, MTLFunctionType,
+        MTLGPUFamily, MTLLibrary, MTLMathFloatingPointFunctions, MTLMathMode, MTLPipelineOption,
+        MTLResidencySet, MTLResidencySetDescriptor, MTLResourceOptions, MTLSize,
     };
     #[cfg(feature = "graphics")]
     use objc2_metal::{
@@ -25357,7 +25504,8 @@ mod imp {
         )
     }
 
-    /// `request_with` の本体。`use_table` が真で、閾値の指定も実験機能の承諾も無いときだけ、`Shared` で共有の表を読み書きする。
+    /// `request_with` の本体。`use_table` が真で、閾値の指定も実験機能の承諾も無く、ヒントが `Performance` のときだけ、
+    /// `Shared` で共有の表を読み書きする。
     fn request_inner(
         req: DeviceRequest,
         faults: Faults,
@@ -25462,7 +25610,7 @@ mod imp {
         };
 
         descriptor.check_values()?;
-        super::device_request::check_memory_hints(descriptor.memory_hints)?;
+        let released_memory = super::device_request::check_memory_hints(descriptor.memory_hints)?;
 
         let shared = matches!(req.ownership, DeviceOwnership::Shared);
         let log_buffer = log_buffer_of(&logs, shared)?;
@@ -25471,6 +25619,8 @@ mod imp {
         let use_table = use_table && thresholds == MemoryBudgetThresholds::default();
         // 承諾は device ごとなので、承諾のある要求も表を読み書きしない。
         let use_table = use_table && !descriptor.experimental_features.is_enabled();
+        // 解放の動きも device ごとなので、返す指定の要求も表を読み書きしない。
+        let use_table = use_table && released_memory == ReleasedMemory::Keep;
         if shared && use_table {
             // 借用は弱い参照の複製だけの間で、upgrade と破棄は借用の外で行う。
             let weak = slot.and_then(|i| SHARED_DEVICES.with(|t| t.borrow()[i].clone()));
@@ -25547,6 +25697,7 @@ mod imp {
         created.ownership = req.ownership;
         created.thresholds = thresholds;
         created.experimental = descriptor.experimental_features;
+        created.released_memory = released_memory;
         created.workgroup_size = Some(workgroup_size);
         created.shader_log = shader_log;
         if let Some(ceiling) = faults.apple_family_no_above {
@@ -26046,11 +26197,13 @@ mod imp {
 
         /// 要求と記述子から device を作る（TASK-1423 のポインタ）。
         ///
-        /// 順は、要求の組、記述子の値（`InvalidArgument`）、ヒント（`Performance` 以外は `Unsupported`）、
+        /// 順は、要求の組、記述子の値（`InvalidArgument`）、ヒント（`Manual` は `Unsupported`）、
         /// device の作成、機能・上限・ページ可能の申告（`CapabilityInsufficient`・`LimitInsufficient`）、
         /// 記録の開始（`DeviceUnavailable`）。申告か記録で断るときは、device を返さず手放す。
         /// 承諾の無い device は、`create_pipeline_with_requirements` と描画の要求つきの作成で、実験機能の宣言を `InvalidArgument` で断る。
-        /// 承諾がある `Shared` の要求は新しい device を作り、ほかの `Shared` の要求とバッファも `errors()` も共有しない。
+        /// ヒントが `MemoryUsage` の device は、`free` したバッファを再利用の一覧へ回さず、空になった一時資源の領域も持ち続けない。
+        /// 手放すのは、そのバッファを使った投入が終わった後。
+        /// 承諾か `MemoryUsage` がある `Shared` の要求は新しい device を作り、ほかの `Shared` の要求とバッファも `errors()` も共有しない。
         fn request_with_descriptor(
             req: DeviceRequest,
             descriptor: &DeviceDescriptor,
@@ -26121,7 +26274,10 @@ mod imp {
             let e = refused(&descriptor);
             assert!(matches!(e, ContractError::InvalidArgument(_)), "{e:?}");
             let mut descriptor = DeviceDescriptor::default();
-            descriptor.memory_hints = MemoryHints::MemoryUsage;
+            descriptor.memory_hints = MemoryHints::Manual {
+                min_block_bytes: 1,
+                max_block_bytes: 2,
+            };
             assert!(matches!(
                 refused(&descriptor),
                 ContractError::Unsupported {
@@ -26144,7 +26300,9 @@ mod imp {
             trace.trace = Trace::Directory(PathBuf::from("unused"));
             let mut pageable = DeviceDescriptor::default();
             pageable.pageable_device_memory = true;
-            for descriptor in [claim, consent, trace, pageable] {
+            let mut memory_usage = DeviceDescriptor::default();
+            memory_usage.memory_hints = MemoryHints::MemoryUsage;
+            for descriptor in [claim, consent, trace, pageable, memory_usage] {
                 let e = refused(&descriptor);
                 assert!(injected(&e), "{descriptor:?}: {e:?}");
             }
@@ -27592,7 +27750,7 @@ mod imp {
         /// 解放されたバッファの再利用の一覧。入っているのは全バイトが 0 のバッファだけ。
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
         /// 表から外したが、使った投入が終わっていないバッファの一覧。手放し方（`ReleaseTo`）と組で持ち、ゼロ化も再利用の一覧への回しもまだしていない。
-        /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`Native` ならゼロ化せずネイティブの資源を手放す。
+        /// 終わったものは回収の点で外し、`Pool` ならゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファと `MemoryUsage` の device を除き、そちらはネイティブの資源を手放す）、`Native` ならゼロ化せずネイティブの資源を手放す。
         /// 一時資源と明示のヒープに置いたバッファは、どちらでもゼロ化して場所を空きへ戻す。device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<(BufferEntry, ReleaseTo)>,
         /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
@@ -27779,6 +27937,8 @@ mod imp {
         thresholds: MemoryBudgetThresholds,
         /// 作るときに指定された実験機能の承諾。既定は承諾なし。
         experimental: ExperimentalFeatures,
+        /// 作るときのヒントから決まる、使い終えたメモリを再利用に残すか。既定は残す。
+        released_memory: ReleasedMemory,
         /// 試験専用。閾値の照らしに使う予算を差し替える。製品のビルドには存在しない。
         #[cfg(test)]
         budget_override: Option<u64>,
@@ -30434,6 +30594,7 @@ mod imp {
                 ownership: DeviceOwnership::ProductIndependent,
                 thresholds: MemoryBudgetThresholds::default(),
                 experimental: ExperimentalFeatures::disabled(),
+                released_memory: ReleasedMemory::Keep,
                 #[cfg(test)]
                 budget_override: None,
                 adapter_name,
@@ -30920,7 +31081,10 @@ mod imp {
         }
 
         /// 表から外したバッファを、出どころと手放し方のとおりに手放す。どの錠も持たない所から呼ぶ。
+        ///
+        /// 呼ぶのは、使った投入の完了とビューの返却を確かめた後だけ。手放し方は `release_to_for` で device の動きに合わせる。
         fn let_go(&self, entry: BufferEntry, to: ReleaseTo) {
+            let to = super::release_to_for(self.released_memory, to);
             match super::retire_disposition(&entry.origin, entry.class, to) {
                 super::RetireDisposition::DropReference => drop(entry),
                 super::RetireDisposition::ZeroAndPool => self.retire_entry(entry),
@@ -30987,7 +31151,7 @@ mod imp {
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外す。問合せの組と描画先の保留と、捨てられた描画の記録先も同じ点で回収する。
         /// ビューを貸しているバッファは、使った投入が終わっていても残し、ビューが戻った後の回収で外す。
-        /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファを除き、そちらはネイティブの資源を手放す）、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
+        /// `ReleaseTo::Pool` はゼロ化して再利用の一覧へ回し（`GpuOnly` のバッファと `MemoryUsage` の device を除き、そちらはネイティブの資源を手放す）、`ReleaseTo::Native` はゼロ化せずネイティブの資源を手放す。
         /// 一時資源は、どちらでもゼロ化して領域の空きへ戻す。
         /// feature `hot-reload` のビルドでは、最後に `release_artifacts` を呼ぶ。
         ///
@@ -33250,13 +33414,21 @@ mod imp {
         /// `compile_function` の、関数の種類の照らし方を受ける形。描画の段（`render_function`）と分け合う。
         ///
         /// `accept` は、MSL のソースから取り出した関数で 1 回だけ、必須の定数の照らしの前に呼ぶ。
+        /// `Metallib` は `function_from_metallib` に渡し、`accept` は呼ばない。
         fn compile_function_of(
             &self,
             input: &PipelineInput<'_>,
             layout: &BindingLayout,
             accept: impl FnOnce(&str, &ProtocolObject<dyn MTLFunction>) -> Result<(), ContractError>,
         ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
-            let (source, entry_point, constants, specialized) = classify_pipeline_input(input)?;
+            let (source, entry_point, constants, specialized) = match classify_compute_input(input)?
+            {
+                ComputeInput::Msl(accepted) => accepted,
+                ComputeInput::Metallib { bytes, entry_point } => {
+                    check_unique_slots(&layout.slots)?;
+                    return self.function_from_metallib(bytes, entry_point);
+                }
+            };
             let plan = CompilePlan {
                 logging: self.shader_log.is_some(),
                 ..compile_plan(input)?
@@ -33583,7 +33755,10 @@ mod imp {
                 )
                 .map_err(|e| ContractError::ArtifactRejected {
                     kind: "compute-pipeline",
-                    reason: format!("pipeline state creation failed: {}", describe(&e)),
+                    reason: format!(
+                        "pipeline state creation failed: {}",
+                        describe_artifact_error(&e)
+                    ),
                 })?;
             on_created(&state)?;
             let reflection = reflection.ok_or_else(|| ContractError::BackendFailure {
@@ -33615,7 +33790,7 @@ mod imp {
                     kind: "binary-archive",
                     reason: format!(
                         "adding the pipeline to the binary archive failed: {}",
-                        describe(&e)
+                        describe_artifact_error(&e)
                     ),
                 })?;
             descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
@@ -33628,6 +33803,14 @@ mod imp {
     /// ファイルを扱う Metal の失敗を、領域の名前と番号だけの文字列にする。説明文はパスを含み得るので載せない。
     fn error_number(error: &objc2_foundation::NSError) -> String {
         format!("{} {}", error.domain(), error.code())
+    }
+
+    /// 関数からパイプラインを作るときの Metal の失敗の説明文。
+    ///
+    /// `metallib` の関数は、読み込みに使った一時ファイルを消した後もそのパスを覚えている。説明文に置き場の名前があるときだけ、
+    /// `error_number` の文に替える。
+    fn describe_artifact_error(error: &objc2_foundation::NSError) -> String {
+        hide_scratch_name(describe(error), || error_number(error))
     }
 
     impl MetalDevice {
@@ -33678,7 +33861,10 @@ mod imp {
             }
             .map_err(|e| ContractError::ArtifactRejected {
                 kind: "compute-pipeline",
-                reason: format!("pipeline state creation failed: {}", describe(&e)),
+                reason: format!(
+                    "pipeline state creation failed: {}",
+                    describe_artifact_error(&e)
+                ),
             })
         }
 
@@ -33788,9 +33974,13 @@ mod imp {
             })
         }
 
-        /// MSL のソースから compute パイプラインを作り、表に登録して返す。
+        /// MSL のソースか `metallib` から compute パイプラインを作り、表に登録して返す。
         ///
-        /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` と、MSL に変換してから同じ経路に入る `Wgsl`。
+        /// 受け付けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` と、MSL に変換してから同じ経路に入る `Wgsl` と、
+        /// コンパイル済みの `Metallib`。
+        /// `Metallib` のバイト列は、この呼び出しの中で一時ファイルに書いて読み込み、戻る前に消す（`function_from_metallib`）。
+        /// 中身の拒否・入口の関数の不足・必須の function constant は `ArtifactRejected { kind: "metallib" }`、一時ファイルの失敗は `BackendFailure`。
+        /// `create_pipeline_reported` にキャッシュの入れ物と一緒に渡すと `Unsupported`。
         /// `WgslWithOptions` は `Unsupported`。
         /// オプション付きの入力は、`Safe` なら数学モードを設定し、`Fast` と `MslFloatFunctions::Fast` は
         /// 何も設定せず、`Precise` なら関数の精度を設定する。言語版は設定しない。設定の関数を持たない
@@ -33816,7 +34006,8 @@ mod imp {
         ///
         /// 入れ物が無ければ `create_pipeline` と同じ。あれば、順は `check_cache_operation`、別の device の入れ物
         /// （`DeviceMismatch`）、`create_pipeline` と同じ照らしとコンパイル、入れ物へ足す（失敗は `ArtifactRejected { kind: "binary-archive" }`）、入れ物を渡した状態の作成、表への登録。
-        /// 拒否では表を変えない。
+        /// `cache` と `Metallib` の組は、ロストと入れ物の照らしの後、ほかの照らしより前に `Unsupported`（`refuse_cached_metallib`）。
+        /// 拒否では表も入れ物も変えない。
         fn create_pipeline_reported(
             &self,
             input: PipelineInput<'_>,
@@ -33826,7 +34017,10 @@ mod imp {
             let cache = match options.cache {
                 Some(cache) => {
                     self.check_cache_operation("create_pipeline_reported")?;
-                    Some(self.own_cache(cache)?)
+                    let contents = self.own_cache(cache)?;
+                    // 一時ファイルを書く前に断る。`cache` を使わずに作る形にはしない。
+                    refuse_cached_metallib(&input)?;
+                    Some(contents)
                 }
                 None => None,
             };
@@ -33880,7 +34074,10 @@ mod imp {
                         .newComputePipelineStateWithFunction_error(&function)
                         .map_err(|e| ContractError::ArtifactRejected {
                             kind: "compute-pipeline",
-                            reason: format!("pipeline state creation failed: {}", describe(&e)),
+                            reason: format!(
+                                "pipeline state creation failed: {}",
+                                describe_artifact_error(&e)
+                            ),
                         })?;
                     self.register_pipeline_requiring(state, &function, layout, merged, wgsl)
                 },
@@ -34280,7 +34477,7 @@ mod imp {
         /// `metallib_path` の metallib から `entry_point` の関数を読み、`declared` の slot の並びの layout で表に置いて handle を返す。
         ///
         /// slot の重複と宣言の次元数の検査、`metallib_path`（絶対パス）の検査は device とファイルに触る前に行う。
-        /// MSL のソースからはコンパイルしない。読み込みの失敗と入口の名前が無いときは `ArtifactRejected { kind: "metallib" }`。
+        /// MSL のソースからはコンパイルしない。読み込みの失敗と、入口の名前が無いか compute の関数でないときは `ArtifactRejected { kind: "metallib" }`。
         /// 取り出した関数が必須の function constant を宣言していれば、reflection の前に
         /// `ArtifactRejected { kind: "metallib" }` で拒み、handle を発行せず表を変えない。
         /// 作った状態の reflection を宣言と照らし、違えば `InvalidArgument` で返して表を変えない。
@@ -34296,38 +34493,8 @@ mod imp {
             check_unique_slots(&layout.slots)?;
             validate_declared_operands(declared, &layout)?;
             let path_str = artifact_path_str(metallib_path)?;
-            let library = self
-                .device
-                .newLibraryWithURL_error(&NSURL::fileURLWithPath(&NSString::from_str(path_str)))
-                .map_err(|e| ContractError::ArtifactRejected {
-                    kind: "metallib",
-                    reason: format!("metallib loading failed: {}", describe(&e)),
-                })?;
-            let function = library
-                .newFunctionWithName(&NSString::from_str(entry_point))
-                .ok_or_else(|| ContractError::ArtifactRejected {
-                    kind: "metallib",
-                    reason: format!("entry point `{entry_point}` was not found in the metallib"),
-                })?;
-            let declared_constants = declared_function_constants(&function);
-            check_required_function_constants("metallib", &declared_constants, &[])?;
-            // 宣言があれば（省略可能だけでも）空の値で特殊化した関数でないとパイプライン状態を作れない。
-            let function = if needs_specialization(false, &declared_constants) {
-                library
-                    .newFunctionWithName_constantValues_error(
-                        &NSString::from_str(entry_point),
-                        &MTLFunctionConstantValues::new(),
-                    )
-                    .map_err(|e| ContractError::ArtifactRejected {
-                        kind: "metallib",
-                        reason: format!(
-                            "metallib function specialization failed: {}",
-                            describe(&e)
-                        ),
-                    })?
-            } else {
-                function
-            };
+            let library = self.load_metallib(path_str, describe)?;
+            let function = metallib_function(&library, entry_point)?;
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
             self.register_pipeline(state, &function, &layout, None, false)
@@ -34414,7 +34581,7 @@ mod imp {
         /// 1 つの段の関数を作り、関数の種類が段と合うことを照らす。`new_render_pipeline` が使う。
         ///
         /// コンパイル・必須の定数の確かめ・特殊化は `compile_function_of`（compute と同じ手順。compute の関数かどうかは照らさない）。入力は `check_render_inputs` で
-        /// 照らし済みで、`compile_function_of` の中の入力の検査は同じ結果をやり直すだけ。種類の合わない関数は記述子に渡す前に拒む。
+        /// 照らし済みで、compute だけが受ける `Metallib` はここに届かない。`compile_function_of` の中の入力の検査は同じ結果をやり直すだけ。種類の合わない関数は記述子に渡す前に拒む。
         fn render_function(
             &self,
             op: &'static str,
@@ -36332,7 +36499,7 @@ mod imp {
     impl GraphicsOps for MetalDevice {
         /// 頂点とフラグメントの MSL から、色の添え物 0 が `RGBA8Unorm`・深度なしの描画のパイプラインを作る（TASK-842 のポインタ）。
         ///
-        /// 受け付ける入力は `create_pipeline` と同じ MSL の 4 つで、2 つの段で variant が違ってもよい。入力の分類・`layout.slots` と
+        /// 受け付ける入力は MSL の 4 つ（`create_pipeline` が受ける `Metallib` は受けない）で、2 つの段で variant が違ってもよい。入力の分類・`layout.slots` と
         /// function constant の重複の検査は、両方の段とも Metal の API を呼ぶ前に行う。MSL の失敗と、段と種類の合わない関数は
         /// `ArtifactRejected { kind: "msl" }`、状態の作成の失敗は `ArtifactRejected { kind: "render-pipeline" }`。
         /// `layout` は検査したうえで写しを表に持つだけで、シェーダーの引数とは突き合わせない。
@@ -37189,8 +37356,9 @@ mod imp {
         /// この device のハンドルなら、表から外す。使った投入が全部終わっていれば（使った投入が無い場合を含む）、
         /// 全バイトを 0 にしてから再利用の一覧へ回す。終わっていなければ、解放の保留の一覧に置き、ゼロ化も一覧への回しもしない。
         /// `GpuOnly` のバッファは、ゼロ化せず一覧へも回さず、ネイティブの資源を手放す。
+        /// ヒントが `MemoryUsage` の device は、`allocate` の系で確保したほかのバッファもゼロ化せず一覧へも回さず、投入が終わった後に手放す。
         ///
-        /// 保留のバッファは、投入が終わった後の回収で、同じ流れ（ゼロ化してから一覧へ回す）に乗る。
+        /// 保留のバッファは、投入が終わった後の回収で、上と同じ行き先になる（一覧へ回す物は、ゼロ化してから回す）。
         /// 一覧が上限（件数・大きさの合計）に達していれば、ゼロ化せずに解放する。ゼロ化に失敗したバッファも
         /// 一覧に入れず解放する（以前の内容を次の `allocate` の利用者に見せない側に倒す）。
         /// 一覧に入ったバッファは `release_cached_memory` で手放すか、device の Drop まで保持される（合計の上限は 64 MiB）。
@@ -37981,6 +38149,11 @@ mod imp {
     // 検証の有無で時間を測る、device の要る試験（TASK-1571 のポインタ）。
     #[cfg(all(test, feature = "shader-validation", feature = "native-blocking-wait"))]
     mod pipeline_validation_cost;
+
+    // コンパイル済みの metallib から関数を作る（TASK-1680 のポインタ）。
+    mod metallib_input;
+    #[cfg(feature = "artifact-inspection")]
+    use self::metallib_input::metallib_function;
 
     mod transient_heap;
 
@@ -40346,6 +40519,262 @@ mod imp {
                     }
                 }
                 assert_eq!(device.lock_pipelines().map.len(), before);
+            }
+        }
+
+        /// `metallib` のバイト列の入力の、パイプラインの表とキャッシュの中身の確認（TASK-1680 のポインタ）。
+        #[cfg(feature = "artifact-inspection")]
+        mod metallib_bytes {
+            use super::dispatch::metallib::{ScratchDir, build_metallib};
+            use super::*;
+            use fandhe_silicon_core::execution::DType;
+
+            const SOURCE: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                kernel void one(device uint* out [[buffer(0)]]) { out[0] = 1u; }\n\
+                kernel void two(device uint* out [[buffer(0)]]) { out[0] = 2u; }\n\
+                vertex float4 corner(uint id [[vertex_id]]) { return float4(float(id)); }\n";
+
+            /// 必須の function constant を使う入口。通るはずの入口と同じソースに置かない。
+            const NEEDS: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                constant uint N [[function_constant(0)]];\n\
+                kernel void needs(device uint* out [[buffer(0)]]) { out[0] = N; }\n";
+
+            /// `source` の `metallib` のバイト列。元のファイルは残さない。
+            fn library(source: &str) -> Vec<u8> {
+                let dir = ScratchDir::new("metallib-bytes");
+                std::fs::read(build_metallib(&dir, "bytes", source)).expect("read metallib")
+            }
+
+            fn spec(dtype: DType) -> OperandSpec<'static> {
+                OperandSpec {
+                    slot: 0,
+                    dtype,
+                    shape: &[1],
+                    stride: &[1],
+                    alignment: 4,
+                }
+            }
+
+            /// 読み込み・入口・関数の種類・必須の定数・宣言の照らしのどの拒否も、パイプラインの 3 つの表を変えない。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+            fn rejected_bytes_leave_the_tables_unchanged() {
+                let device = new_device();
+                let bytes = library(SOURCE);
+                let needs = library(NEEDS);
+                let layout = BindingLayout::new(vec![0]);
+                let sizes = || {
+                    let pipelines = device.lock_pipelines();
+                    (
+                        pipelines.map.len(),
+                        pipelines.entry_names.len(),
+                        pipelines.origins.len(),
+                    )
+                };
+                let before = sizes();
+                let metallib = |bytes, entry_point| PipelineInput::Metallib { bytes, entry_point };
+                for (bytes, entry_point) in [
+                    (&b"not a metallib"[..], "one"),
+                    (&bytes[..], "no_such_entry"),
+                    (&bytes[..], "corner"),
+                    (&needs[..], "needs"),
+                ] {
+                    for made in [
+                        device.create_pipeline(metallib(bytes, entry_point), &layout),
+                        device.create_pipeline_checked(
+                            metallib(bytes, entry_point),
+                            &layout,
+                            &[spec(DType::U32)],
+                        ),
+                    ] {
+                        assert!(
+                            matches!(
+                                made,
+                                Err(ContractError::ArtifactRejected {
+                                    kind: "metallib",
+                                    ..
+                                })
+                            ),
+                            "{entry_point}: {made:?}"
+                        );
+                        assert_eq!(sizes(), before, "{entry_point}");
+                    }
+                }
+                let wrong = device.create_pipeline_checked(
+                    metallib(&bytes, "one"),
+                    &layout,
+                    &[spec(DType::F32)],
+                );
+                assert!(
+                    matches!(&wrong, Err(ContractError::InvalidArgument(m)) if m.starts_with("C2:")),
+                    "{wrong:?}"
+                );
+                assert_eq!(sizes(), before);
+                device
+                    .create_pipeline(metallib(&bytes, "one"), &layout)
+                    .expect("create");
+                assert_eq!(sizes(), (before.0 + 1, before.1 + 1, before.2 + 1));
+            }
+
+            /// キャッシュを渡して作った入口は archive だけから作れ、渡さずに作った入口は作れない。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session without shader validation"]
+            fn only_the_entries_created_through_the_cache_are_in_the_archive() {
+                assert!(
+                    std::env::var_os("MTL_SHADER_VALIDATION").is_none(),
+                    "MTL_SHADER_VALIDATION must not be set for this test"
+                );
+                let device = new_device();
+                let layout = BindingLayout::new(vec![0]);
+                let input = |entry_point| PipelineInput::Msl {
+                    source: SOURCE,
+                    entry_point,
+                };
+                let cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let mut options = PipelineCreationOptions::new();
+                options.cache = Some(&cache);
+                device
+                    .create_pipeline_reported(input("one"), &layout, &options)
+                    .expect("create through the cache");
+                device
+                    .create_pipeline(input("two"), &layout)
+                    .expect("create without the cache");
+                let archive = &device.own_cache(&cache).expect("own_cache").archive;
+                let from_archive = |entry_point: &'static str| {
+                    let function = device
+                        .compile_function(&input(entry_point), &layout)
+                        .expect("the function");
+                    let descriptor = MTLComputePipelineDescriptor::new();
+                    descriptor.setComputeFunction(Some(&function));
+                    descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
+                        std::slice::from_ref(archive),
+                    )));
+                    device
+                        .device
+                        .newComputePipelineStateWithDescriptor_options_reflection_error(
+                            &descriptor,
+                            MTLPipelineOption::FailOnBinaryArchiveMiss,
+                            None,
+                        )
+                        .is_ok()
+                };
+                assert!(from_archive("one"));
+                assert!(!from_archive("two"));
+            }
+
+            /// 組を断る理由: ファイルから読んだ関数を archive に足して取り出すと、データに読み込みに使った
+            /// 一時ファイルの置き場とファイルの名前が入ることがある。公開の口は断るので、archive に直接足す。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+            fn a_metallib_function_added_to_an_archive_leaves_the_scratch_name_in_the_data() {
+                let device = new_device();
+                let bytes = library(SOURCE);
+                let function = device
+                    .compile_function(
+                        &PipelineInput::Metallib {
+                            bytes: &bytes,
+                            entry_point: "one",
+                        },
+                        &BindingLayout::new(vec![0]),
+                    )
+                    .expect("the function");
+                let mut cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let descriptor = MTLComputePipelineDescriptor::new();
+                descriptor.setComputeFunction(Some(&function));
+                device
+                    .own_cache(&cache)
+                    .expect("own_cache")
+                    .archive
+                    .addComputePipelineFunctionsWithDescriptor_error(&descriptor)
+                    .expect("add the function");
+                let data = device
+                    .pipeline_cache_data(&mut cache)
+                    .expect("pipeline_cache_data");
+                for name in ["fandhe-silicon-cache-", "library.metallib"] {
+                    assert!(
+                        data.windows(name.len()).any(|w| w == name.as_bytes()),
+                        "the cache data does not hold {name}"
+                    );
+                }
+            }
+
+            /// キャッシュと `Metallib` の組の拒否は、パイプラインの 3 つの表も、入れ物の中身も変えない。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session without shader validation"]
+            fn a_refused_cache_with_metallib_bytes_changes_neither_tables_nor_archive() {
+                assert!(
+                    std::env::var_os("MTL_SHADER_VALIDATION").is_none(),
+                    "MTL_SHADER_VALIDATION must not be set for this test"
+                );
+                let device = new_device();
+                let bytes = library(SOURCE);
+                let layout = BindingLayout::new(vec![0]);
+                let metallib = || PipelineInput::Metallib {
+                    bytes: &bytes,
+                    entry_point: "two",
+                };
+                let cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let mut options = PipelineCreationOptions::new();
+                options.cache = Some(&cache);
+                let source = |entry_point| PipelineInput::Msl {
+                    source: SOURCE,
+                    entry_point,
+                };
+                device
+                    .create_pipeline_reported(source("one"), &layout, &options)
+                    .expect("create through the cache");
+                let sizes = || {
+                    let pipelines = device.lock_pipelines();
+                    (
+                        pipelines.map.len(),
+                        pipelines.entry_names.len(),
+                        pipelines.origins.len(),
+                    )
+                };
+                let before = sizes();
+                assert_eq!(
+                    device
+                        .create_pipeline_reported(metallib(), &layout, &options)
+                        .map(drop),
+                    Err(ContractError::Unsupported {
+                        op: "create_pipeline_reported",
+                        backend: BackendKind::Metal,
+                    })
+                );
+                assert_eq!(sizes(), before);
+                // archive だけから作る。失敗は、Metal の失敗の領域の名前と番号で返す。
+                let archive = &device.own_cache(&cache).expect("own_cache").archive;
+                let from_archive = |input: PipelineInput<'_>| {
+                    let function = device
+                        .compile_function(&input, &layout)
+                        .expect("the function");
+                    let descriptor = MTLComputePipelineDescriptor::new();
+                    descriptor.setComputeFunction(Some(&function));
+                    descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
+                        std::slice::from_ref(archive),
+                    )));
+                    device
+                        .device
+                        .newComputePipelineStateWithDescriptor_options_reflection_error(
+                            &descriptor,
+                            MTLPipelineOption::FailOnBinaryArchiveMiss,
+                            None,
+                        )
+                        .map(drop)
+                        .map_err(|e| (e.domain().to_string(), e.code()))
+                };
+                // 対照: キャッシュに足した MSL の関数は作れる。足していない関数の失敗の値が、断った物の値の手本。
+                assert_eq!(from_archive(source("one")), Ok(()));
+                let miss = from_archive(source("two")).expect_err("not in the archive");
+                assert_eq!(from_archive(metallib()), Err(miss));
             }
         }
 
@@ -59391,6 +59820,169 @@ pub use imp::{buffer_from_native, native_device_objects};
 pub use imp::{MetalCommandQueueNoneProvider, MetalDefaultDeviceNoneProvider, request_call_count};
 
 #[cfg(test)]
+mod released_memory_tests {
+    use super::{
+        BufferClass, BufferOrigin, InFlightUses, PendingReleases, ReleaseTo, ReleasedMemory,
+        RetireDisposition, finish_region, heap_places, release_to_for, retire_disposition,
+    };
+    use crate::transient_region::{TransientRange, TransientRegions};
+    use fandhe_silicon_core::memory::{BufferUsage, MemoryPlacement};
+
+    const MEMORY: [ReleasedMemory; 2] = [ReleasedMemory::Keep, ReleasedMemory::Return];
+
+    fn disposition(
+        released: ReleasedMemory,
+        origin: &BufferOrigin,
+        class: BufferClass,
+        to: ReleaseTo,
+    ) -> RetireDisposition {
+        retire_disposition(origin, class, release_to_for(released, to))
+    }
+
+    /// 出どころ・置き場・write-combined・手放し方・device の動きの全部の組の行き先。
+    #[test]
+    fn every_combination_has_the_expected_disposition() {
+        use {BufferOrigin as O, ReleaseTo as To, RetireDisposition as D};
+        let mut regions = TransientRegions::new(64);
+        regions.add(1, ()).expect("add");
+        let (range, ()) = regions.place(64, 1).expect("valid").expect("free");
+        let mut heaps = heap_places::HeapList::new();
+        heaps.add(1, (), 64, 1, BufferUsage::STORAGE).expect("add");
+        let (place, ()) = heaps.take_at(1, 1, 0, 64, 1).expect("free");
+        let origins = [
+            O::Allocated,
+            O::Imported,
+            O::Transient(range),
+            O::Placed(place),
+        ];
+        for origin in &origins {
+            for placement in [
+                None,
+                Some(MemoryPlacement::CpuVisible),
+                Some(MemoryPlacement::GpuOnly),
+                Some(MemoryPlacement::Unified),
+            ] {
+                for write_combined in [false, true] {
+                    let class = BufferClass {
+                        placement,
+                        write_combined,
+                    };
+                    let gpu_only = placement == Some(MemoryPlacement::GpuOnly);
+                    for to in [To::Pool, To::Native] {
+                        for released in MEMORY {
+                            let pooled =
+                                to == To::Pool && released == ReleasedMemory::Keep && !gpu_only;
+                            let expected = match origin {
+                                O::Imported => D::DropReference,
+                                O::Transient(_) | O::Placed(_) => D::ZeroAndReturnPlace,
+                                O::Allocated if pooled => D::ZeroAndPool,
+                                O::Allocated => D::DropNative,
+                            };
+                            let actual = disposition(released, origin, class, to);
+                            assert_eq!(
+                                actual, expected,
+                                "{origin:?} {class:?} {to:?} {released:?}"
+                            );
+                            match released {
+                                ReleasedMemory::Keep => {
+                                    assert_eq!(actual, retire_disposition(origin, class, to));
+                                }
+                                ReleasedMemory::Return => assert_ne!(actual, D::ZeroAndPool),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 返す指定でも、使った投入が終わるまで保留から出ない。
+    #[test]
+    fn a_release_waits_for_its_submission_before_it_is_rerouted() {
+        for (released, expected) in [
+            (ReleasedMemory::Keep, RetireDisposition::ZeroAndPool),
+            (ReleasedMemory::Return, RetireDisposition::DropNative),
+        ] {
+            let mut uses = InFlightUses::default();
+            uses.add(1, |_| false);
+            let mut pending = PendingReleases::new();
+            pending.push(uses, ReleaseTo::Pool);
+            assert!(pending.take_finished(|_| false).is_empty());
+            assert_eq!(pending.len(), 1);
+            let routed: Vec<RetireDisposition> = pending
+                .take_finished(|_| true)
+                .into_iter()
+                .map(|to| {
+                    disposition(
+                        released,
+                        &BufferOrigin::Allocated,
+                        BufferClass::default(),
+                        to,
+                    )
+                })
+                .collect();
+            assert_eq!(routed, [expected], "{released:?}");
+        }
+    }
+
+    fn zeroing(regions: &mut TransientRegions<u64>) -> TransientRange {
+        let (range, _) = regions.place(64, 1).expect("valid").expect("free");
+        let released = regions.release(range);
+        regions.begin_zeroing(released)
+    }
+
+    /// 全長ぶんの場所が 1 つずつ入る領域を `count` 個。
+    fn regions(count: u64) -> TransientRegions<u64> {
+        let mut regions = TransientRegions::new(64);
+        for number in 0..count {
+            regions.add(number, number * 100).expect("add");
+        }
+        regions
+    }
+
+    #[test]
+    fn only_a_returning_device_gives_back_every_empty_region() {
+        let mut kept = regions(1);
+        let range = zeroing(&mut kept);
+        assert!(finish_region(&mut kept, range, ReleasedMemory::Keep).is_empty());
+        assert_eq!((kept.len(), kept.empty_bytes()), (1, 64));
+
+        let mut returned = regions(1);
+        let range = zeroing(&mut returned);
+        let gone = finish_region(&mut returned, range, ReleasedMemory::Return);
+        assert_eq!(gone, [(0, 0)]);
+        assert_eq!((returned.len(), returned.empty_bytes()), (0, 0));
+
+        // すでに空の領域があるとき、`Keep` は余りの 1 つだけ、`Return` は全部を返す。
+        for (released, left) in [(ReleasedMemory::Keep, 1), (ReleasedMemory::Return, 0)] {
+            let mut two = regions(2);
+            let range = zeroing(&mut two);
+            let gone = finish_region(&mut two, range, released);
+            assert_eq!(gone.len(), 2 - left, "{released:?}");
+            assert_eq!(two.len(), left, "{released:?}");
+        }
+    }
+
+    /// 生きている場所・解放待ちの場所・空きに戻さず落とした場所のある領域は返さない。
+    #[test]
+    fn a_region_with_a_held_place_is_not_given_back() {
+        for released in MEMORY {
+            let mut regions = regions(4);
+            let (_live, _) = regions.place(64, 1).expect("valid").expect("free");
+            let (waiting, _) = regions.place(64, 1).expect("valid").expect("free");
+            let _waiting = regions.release(waiting);
+            // 場所を受け取ってすぐ捨て、空きに戻らない場所を残す。
+            let _ = zeroing(&mut regions);
+            let range = zeroing(&mut regions);
+            let gone = finish_region(&mut regions, range, released);
+            let returned = usize::from(released == ReleasedMemory::Return);
+            assert_eq!(gone.len(), returned, "{released:?}");
+            assert_eq!(regions.len(), 4 - returned, "{released:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod pending_release_tests {
     use super::BufState::{Done, Failed, Running};
     use super::{
@@ -62957,6 +63549,13 @@ mod precheck_tests {
                 "Dxil",
             ),
             (
+                PipelineInput::Metallib {
+                    bytes: &bytes,
+                    entry_point: "k",
+                },
+                "Metallib",
+            ),
+            (
                 PipelineInput::CudaCWithOptions {
                     source: "s",
                     entry_point: "k",
@@ -62988,6 +63587,115 @@ mod precheck_tests {
                     );
                 }
                 other => panic!("{name}: {other:?}"),
+            }
+        }
+    }
+
+    /// compute の作る操作が受ける種類は、`Wgsl`（変換した MSL で届く）を除いて受け付けの表と同じ。断る理由は受ける種類を並べる。
+    #[test]
+    fn compute_accepts_the_listed_kinds_and_names_them_when_it_rejects() {
+        let bytes = [7_u8, 8];
+        let inputs = [
+            PipelineInput::Msl {
+                source: "s",
+                entry_point: "k",
+            },
+            PipelineInput::SpirV {
+                words: &[],
+                entry_point: "k",
+            },
+            PipelineInput::CudaC {
+                source: "s",
+                entry_point: "k",
+            },
+            PipelineInput::Ptx {
+                source: "s",
+                entry_point: "k",
+            },
+            PipelineInput::Dxil {
+                bytes: &bytes,
+                entry_point: "k",
+            },
+            PipelineInput::Wgsl {
+                source: "s",
+                entry_point: "k",
+            },
+            PipelineInput::MslSpecialized {
+                source: "s",
+                entry_point: "k",
+                function_constants: &[],
+            },
+            PipelineInput::MslWithOptions {
+                source: "s",
+                entry_point: "k",
+                math_mode: MslMathMode::Safe,
+            },
+            PipelineInput::MslSpecializedWithOptions {
+                source: "s",
+                entry_point: "k",
+                function_constants: &[],
+                math_mode: MslMathMode::Safe,
+                float_functions: MslFloatFunctions::Fast,
+            },
+            PipelineInput::CudaCWithOptions {
+                source: "s",
+                entry_point: "k",
+                options: fandhe_silicon_core::execution::CudaCOptions::new(),
+            },
+            PipelineInput::WgslWithOptions {
+                source: "s",
+                entry_point: "k",
+                options: Default::default(),
+            },
+            PipelineInput::Metallib {
+                bytes: &bytes,
+                entry_point: "k",
+            },
+        ];
+        let accepted =
+            fandhe_silicon_core::pipeline_input_kind::accepted_pipeline_inputs(BackendKind::Metal);
+        // 表にある種類は、どれもここで試す。
+        for kind in accepted.iter() {
+            assert!(inputs.iter().any(|i| i.kind() == kind), "{kind:?}");
+        }
+        for input in &inputs {
+            let kind = input.kind();
+            let wgsl = matches!(
+                kind,
+                PipelineInputKind::Wgsl | PipelineInputKind::WgslWithOptions
+            );
+            match classify_compute_input(input) {
+                Ok(ComputeInput::Msl((source, entry_point, _, _))) => {
+                    assert!(accepted.contains(kind), "{kind:?}");
+                    assert_eq!((source, entry_point), ("s", "k"));
+                }
+                Ok(ComputeInput::Metallib {
+                    bytes: taken,
+                    entry_point,
+                }) => {
+                    assert!(accepted.contains(kind), "{kind:?}");
+                    assert_eq!(kind, PipelineInputKind::Metallib);
+                    assert_eq!((taken, entry_point), (&bytes[..], "k"));
+                }
+                Err(error) if wgsl => assert_eq!(
+                    error,
+                    ContractError::Unsupported {
+                        op: "create_pipeline",
+                        backend: BackendKind::Metal,
+                    }
+                ),
+                Err(error) => {
+                    assert!(!accepted.contains(kind), "{kind:?}");
+                    assert_eq!(
+                        error,
+                        ContractError::ArtifactRejected {
+                            kind: "unsupported-input",
+                            reason: format!(
+                                "pipeline input {kind:?} is not accepted by the Metal backend; accepted inputs are Msl, MslSpecialized, MslWithOptions, MslSpecializedWithOptions and Metallib"
+                            ),
+                        }
+                    );
+                }
             }
         }
     }
@@ -63525,6 +64233,10 @@ mod precheck_tests {
                 entry_point: "k",
             },
             PipelineInput::Dxil {
+                bytes: &[],
+                entry_point: "k",
+            },
+            PipelineInput::Metallib {
                 bytes: &[],
                 entry_point: "k",
             },
@@ -69794,6 +70506,135 @@ mod added_queue_order_tests {
         assert!(body("fn render_function(").contains(".compile_function_of("));
         let calls = concat!(".compile_", "function_of(");
         assert_eq!(whole.matches(calls).count(), 3);
+    }
+
+    /// キャッシュを渡した作成が断るのは `Metallib` だけで、`create_pipeline_reported` は入れ物の持ち主を照らした後、
+    /// 作成（一時ファイルを書き、Metal を呼ぶ所）の前にそれを呼ぶ。
+    #[test]
+    fn a_cache_refuses_only_metallib_bytes_and_before_the_creation() {
+        use super::{BackendKind, PipelineInput, refuse_cached_metallib};
+        use fandhe_silicon_core::execution::{CudaCOptions, MslFloatFunctions, MslMathMode};
+        use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
+
+        let metallib = PipelineInput::Metallib {
+            bytes: &[],
+            entry_point: "k",
+        };
+        assert_eq!(
+            refuse_cached_metallib(&metallib),
+            Err(ContractError::Unsupported {
+                op: "create_pipeline_reported",
+                backend: BackendKind::Metal,
+            })
+        );
+        let source = "s";
+        let entry_point = "k";
+        for input in [
+            PipelineInput::Msl {
+                source,
+                entry_point,
+            },
+            PipelineInput::MslSpecialized {
+                source,
+                entry_point,
+                function_constants: &[],
+            },
+            PipelineInput::MslWithOptions {
+                source,
+                entry_point,
+                math_mode: MslMathMode::Safe,
+            },
+            PipelineInput::MslSpecializedWithOptions {
+                source,
+                entry_point,
+                function_constants: &[],
+                math_mode: MslMathMode::Safe,
+                float_functions: MslFloatFunctions::Fast,
+            },
+            PipelineInput::Wgsl {
+                source,
+                entry_point,
+            },
+            PipelineInput::WgslWithOptions {
+                source,
+                entry_point,
+                options: WgslOptions::default(),
+            },
+            PipelineInput::SpirV {
+                words: &[],
+                entry_point,
+            },
+            PipelineInput::CudaC {
+                source,
+                entry_point,
+            },
+            PipelineInput::CudaCWithOptions {
+                source,
+                entry_point,
+                options: CudaCOptions::new(),
+            },
+            PipelineInput::Ptx {
+                source,
+                entry_point,
+            },
+            PipelineInput::Dxil {
+                bytes: &[],
+                entry_point,
+            },
+        ] {
+            assert_eq!(refuse_cached_metallib(&input), Ok(()), "{input:?}");
+        }
+        // 知らない種類はこの crate の外で作れないので、残りの腕が断ることを字句で照らす。
+        let whole = include_str!("backend_metal.rs");
+        let text = &whole[whole
+            .find("\nfn refuse_cached_metallib(")
+            .expect("the function")..];
+        let text = &text[..text.find("\n}\n").expect("end")];
+        assert!(text.contains("_ => Err(ContractError::Unsupported {"));
+        assert!(!text.contains("_ => Ok("));
+        let head = "        fn create_pipeline_reported(";
+        let text = &whole[whole
+            .find("\n    impl ComputeOps for MetalDevice {\n")
+            .expect("impl")..];
+        let text = &text[text.find(head).expect(head)..];
+        let text = &text[..text.find("\n        }\n").expect("end")];
+        let at = |part: &str| text.find(part).expect(part);
+        let own = at("self.own_cache(cache)?");
+        let refuse = at("refuse_cached_metallib(&input)?;");
+        assert!(at("self.check_cache_operation(") < own && own < refuse);
+        assert!(refuse < at("self.create_pipeline_of("));
+    }
+
+    /// `metallib` の関数が届く作成の口は、どれも一時の置き場の名前を隠す説明文を使う。
+    #[test]
+    fn pipeline_creation_failures_hide_the_scratch_name() {
+        let whole = include_str!("backend_metal.rs");
+        let validation = include_str!("backend_metal/imp/pipeline_validation.rs");
+        let bytes = include_str!("backend_metal/imp/metallib_input.rs");
+        // 最初の 1 つ。この試験の文にも同じ字句がある。
+        let first = |text: &str, part: &str| text.find(part).expect(part);
+        let compute = first(whole, "\n    impl ComputeOps for MetalDevice {\n");
+        for (source, name, end) in [
+            (whole, "fn reflect_descriptor(", "\n        }\n"),
+            (whole, "fn descriptor_with(", "\n        }\n"),
+            (whole, "fn pipeline_state(", "\n        }\n"),
+            (
+                &whole[compute..],
+                "fn create_pipeline_with_requirements(",
+                "\n        }\n",
+            ),
+            (validation, "fn create_read_back_state(", "\n    }\n"),
+            (bytes, "pub(super) fn metallib_function(", "\n}\n"),
+        ] {
+            let text = &source[first(source, name)..];
+            let text = &text[..first(text, end)];
+            assert_eq!(
+                text.matches("describe_artifact_error(&e)").count(),
+                1,
+                "{name}"
+            );
+            assert!(!text.contains("describe(&e)"), "{name}");
+        }
     }
 
     /// `imp/pipeline_replace.rs` の 3 つの関数の字句。錠の区間、照らしと作成の順、表に書く順を照らす。

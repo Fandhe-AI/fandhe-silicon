@@ -98,8 +98,8 @@ fn wgsl() -> PipelineInput<'static> {
     }
 }
 
-/// `SpirV`・`Wgsl`・`WgslWithOptions` のほかの 8 種。
-fn other_inputs() -> [PipelineInput<'static>; 8] {
+/// `SpirV`・`Wgsl`・`WgslWithOptions` のほかの 9 種。
+fn other_inputs() -> [PipelineInput<'static>; 9] {
     [
         PipelineInput::Msl {
             source: "s",
@@ -138,6 +138,10 @@ fn other_inputs() -> [PipelineInput<'static>; 8] {
             source: "s",
             entry_point: "k",
             options: CudaCOptions::new(),
+        },
+        PipelineInput::Metallib {
+            bytes: b"MTLB",
+            entry_point: "k",
         },
     ]
 }
