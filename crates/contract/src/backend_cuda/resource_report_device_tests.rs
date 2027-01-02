@@ -646,7 +646,7 @@ fn a_lost_device_keeps_only_its_own_amounts() {
 // TASK-1816 のポインタ。
 #[test]
 #[ignore = "requires a CUDA device"]
-fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
+fn a_gpu_only_allocation_is_accepted_and_a_tile_only_one_is_refused() {
     use fandhe_silicon_core::capability::CapabilityLevel;
     use fandhe_silicon_core::memory::{
         AllocationDescriptor, MEMORY_PLACEMENT, MemoryAdvice, MemoryLocation, MemoryPlacement,
@@ -662,15 +662,14 @@ fn a_gpu_only_allocation_is_accepted_and_the_other_placements_are_refused() {
         device.is_write_combined(&buffer),
         Err(ContractError::InvalidArgument(_))
     ));
-    for placement in [MemoryPlacement::CpuVisible, MemoryPlacement::TileOnly] {
-        assert_eq!(
-            device.allocate_placed(&of(placement)).map(drop),
-            Err(ContractError::Unsupported {
-                op: "allocate_placed",
-                backend: BACKEND,
-            })
-        );
-    }
+    let tile_only = of(MemoryPlacement::TileOnly);
+    assert_eq!(
+        device.allocate_placed(&tile_only).map(drop),
+        Err(ContractError::Unsupported {
+            op: "allocate_placed",
+            backend: BACKEND,
+        })
+    );
     // 組の誤りは、置き場を扱うかより先に断る。
     let bad_pair = of(MemoryPlacement::TileOnly).with_write_combined(true);
     assert!(matches!(
@@ -858,7 +857,9 @@ fn a_lost_device_refuses_placed_allocations() {
         Ok(())
     );
     // 組の誤りよりも先に断る。
-    for desc in [desc, desc.with_write_combined(true)] {
+    let cpu_visible =
+        AllocationDescriptor::new(64, BufferUsage::STORAGE, MemoryPlacement::CpuVisible);
+    for desc in [desc, desc.with_write_combined(true), cpu_visible] {
         assert!(matches!(
             device.allocate_placed(&desc),
             Err(ContractError::DeviceLost { .. })

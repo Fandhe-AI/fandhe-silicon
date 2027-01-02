@@ -2343,10 +2343,21 @@ fn missing_required_reason(missing: &[usize]) -> String {
     format!("required function constant at index {list} was not provided")
 }
 
+/// compute の関数でない入口 `entry_point` の拒否の値。`kind` は成果物の種類。Metal にも device にも触らない。
+///
+/// 呼び手は `check_kernel_function`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn not_a_kernel(kind: &'static str, entry_point: &str) -> ContractError {
+    ContractError::ArtifactRejected {
+        kind,
+        reason: format!("entry point `{entry_point}` is not a kernel function"),
+    }
+}
+
 /// 宣言の（番号, 必須か）の並びと渡した番号から、足りない必須の定数があれば
 /// `ArtifactRejected { kind, reason }` を返す。Metal にも device にも触らない。
 ///
-/// 呼び手は `compile_function`（kind は `"msl"`）と `create_pipeline_checked_from_metallib`（kind は `"metallib"`）。
+/// 呼び手は `compile_function_of`（kind は `"msl"`）と `create_pipeline_checked_from_metallib`（kind は `"metallib"`）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_required_function_constants(
     kind: &'static str,
@@ -5845,7 +5856,7 @@ impl RenderStage {
         }
     }
 
-    /// compute と分け合う部品（入力の分類・定数の検査・`compile_function`）のエラーを、描画の入口のエラーに写す。
+    /// compute と分け合う部品（入力の分類・定数の検査・`compile_function_of`）のエラーを、描画の入口のエラーに写す。
     ///
     /// 部品は `op` に `create_pipeline` を載せるので、`Unsupported`・`BackendFailure` の `op` を呼ばれた操作の名前に替える。
     /// `ArtifactRejected` の理由・`BackendFailure` の詳細・`InvalidArgument` の文は、頭に段の名前を付ける（`kind` は変えない）。ほかの値はそのまま返す。
@@ -24584,6 +24595,7 @@ mod imp {
     // Core Graphics がリンクされている必要がある。参照を置いてリンクを確実にする（シンボルは使わない）。
     use objc2_core_graphics as _;
     use objc2_foundation::{NSArray, NSProcessInfo, NSRange, NSString, NSURL};
+    use objc2_metal::MTLFunctionType;
     #[cfg(feature = "graphics")]
     use objc2_metal::MTLRenderCommandEncoder;
     use objc2_metal::{
@@ -24608,11 +24620,11 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
     #[cfg(feature = "graphics")]
-    use objc2_metal::{MTLFunctionType, MTLRenderPipelineDescriptor, MTLRenderPipelineState};
-    #[cfg(feature = "graphics")]
     use objc2_metal::{
         MTLPixelFormat, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
     };
+    #[cfg(feature = "graphics")]
+    use objc2_metal::{MTLRenderPipelineDescriptor, MTLRenderPipelineState};
 
     /// Metal のバッファの参照。
     type NativeBuffer = Retained<ProtocolObject<dyn MTLBuffer>>;
@@ -32435,6 +32447,21 @@ mod imp {
         error.localizedDescription().to_string()
     }
 
+    /// `function` が compute の関数でなければ、`kind` の `ArtifactRejected` で断る。
+    ///
+    /// 種類の合わない関数をパイプライン状態の作成に渡さないために、その前に呼ぶ。
+    fn check_kernel_function(
+        kind: &'static str,
+        entry_point: &str,
+        function: &ProtocolObject<dyn MTLFunction>,
+    ) -> Result<(), ContractError> {
+        if function.functionType() == MTLFunctionType::Kernel {
+            Ok(())
+        } else {
+            Err(super::not_a_kernel(kind, entry_point))
+        }
+    }
+
     /// 関数が宣言する function constant を（番号, 必須か）の並びにする。読み取りだけ。
     fn declared_function_constants(
         function: &ProtocolObject<dyn MTLFunction>,
@@ -32462,11 +32489,27 @@ mod imp {
             }
         }
 
-        /// `create_pipeline` と同じ入力の分類・検査・コンパイル・特殊化で関数を作る。
+        /// `create_pipeline` と同じ入力の分類・検査・コンパイル・特殊化で、compute の関数を作る。
+        ///
+        /// compute の関数でない入口は、取り出した直後、必須の定数の照らしと特殊化の前に `ArtifactRejected` で断る。
         fn compile_function(
             &self,
             input: &PipelineInput<'_>,
             layout: &BindingLayout,
+        ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
+            self.compile_function_of(input, layout, |entry_point, function| {
+                check_kernel_function("msl", entry_point, function)
+            })
+        }
+
+        /// `compile_function` の、関数の種類の照らし方を受ける形。描画の段（`render_function`）と分け合う。
+        ///
+        /// `accept` は、MSL のソースから取り出した関数で 1 回だけ、必須の定数の照らしの前に呼ぶ。
+        fn compile_function_of(
+            &self,
+            input: &PipelineInput<'_>,
+            layout: &BindingLayout,
+            accept: impl FnOnce(&str, &ProtocolObject<dyn MTLFunction>) -> Result<(), ContractError>,
         ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
             let (source, entry_point, constants, specialized) = classify_pipeline_input(input)?;
             let plan = CompilePlan {
@@ -32504,6 +32547,7 @@ mod imp {
                     reason: format!("entry point `{entry_point}` was not found in the MSL source"),
                 }
             })?;
+            accept(entry_point, &base)?;
             let provided: Vec<u32> = prepared.iter().map(|(index, _, _)| *index).collect();
             let declared_constants = declared_function_constants(&base);
             check_required_function_constants("msl", &declared_constants, &provided)?;
@@ -33623,8 +33667,8 @@ mod imp {
     impl MetalDevice {
         /// 1 つの段の関数を作り、関数の種類が段と合うことを照らす。`new_render_pipeline` が使う。
         ///
-        /// コンパイル・必須の定数の確かめ・特殊化は `compile_function`（compute と同じ手順）。入力は `check_render_inputs` で
-        /// 照らし済みで、`compile_function` の中の入力の検査は同じ結果をやり直すだけ。種類の合わない関数は記述子に渡す前に拒む。
+        /// コンパイル・必須の定数の確かめ・特殊化は `compile_function_of`（compute と同じ手順。compute の関数かどうかは照らさない）。入力は `check_render_inputs` で
+        /// 照らし済みで、`compile_function_of` の中の入力の検査は同じ結果をやり直すだけ。種類の合わない関数は記述子に渡す前に拒む。
         fn render_function(
             &self,
             op: &'static str,
@@ -33633,7 +33677,7 @@ mod imp {
             layout: &BindingLayout,
         ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
             let function = self
-                .compile_function(input, layout)
+                .compile_function_of(input, layout, |_, _| Ok(()))
                 .map_err(|e| stage.map_error(op, e))?;
             let expected = match stage {
                 RenderStage::Vertex => MTLFunctionType::Vertex,
@@ -39398,6 +39442,133 @@ mod imp {
                         ..
                     })
                 ));
+                assert_eq!(device.lock_pipelines().map.len(), before);
+            }
+        }
+
+        /// compute の関数でない MSL の入口を、差し替えと binary archive の口も断ることの確認（TASK-773 のポインタ）。
+        #[cfg(any(feature = "hot-reload", feature = "artifact-inspection"))]
+        mod function_kind {
+            use super::*;
+
+            const SOURCE: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                kernel void one(device uint* out [[buffer(0)]]) { out[0] = 1u; }\n\
+                fragment float4 shade() { return float4(1.0f); }\n";
+
+            /// 必須の定数を使う頂点の関数。種類の照らしが先なら、定数が足りないことは理由に出ない。
+            const CORNER: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                constant uint N [[function_constant(0)]];\n\
+                vertex float4 corner(uint id [[vertex_id]]) { return float4(float(id + N)); }\n";
+
+            /// compute の関数でない入口と、それを持つソース。
+            const OTHER_KINDS: [(&str, &str); 2] = [("corner", CORNER), ("shade", SOURCE)];
+
+            /// `OTHER_KINDS` の入口の拒否の値。
+            fn refused(entry_point: &str) -> ContractError {
+                ContractError::ArtifactRejected {
+                    kind: "msl",
+                    reason: format!("entry point `{entry_point}` is not a kernel function"),
+                }
+            }
+
+            /// 2 つの差し替えの口は断り、表のパイプライン状態は差し替えの前と同じ物のまま。
+            #[cfg(feature = "hot-reload")]
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_replacement_with_another_kind_of_function_keeps_the_contents() {
+                let device = new_device();
+                let layout = BindingLayout::new(vec![0]);
+                let input = |entry_point, source| PipelineInput::Msl {
+                    source,
+                    entry_point,
+                };
+                let mut pipeline = device
+                    .create_pipeline(input("one", SOURCE), &layout)
+                    .expect("create");
+                let state = |pipeline: &PipelineHandle| {
+                    let pipelines = device.lock_pipelines();
+                    Retained::as_ptr(&pipelines.map[&pipeline.__backend_id()].0)
+                };
+                let before = state(&pipeline);
+                let declared = [OperandSpec {
+                    slot: 0,
+                    dtype: fandhe_silicon_core::execution::DType::U32,
+                    shape: &[1],
+                    stride: &[1],
+                    alignment: 4,
+                }];
+                for (entry_point, source) in OTHER_KINDS {
+                    assert_eq!(
+                        device.replace_pipeline(&mut pipeline, input(entry_point, source)),
+                        Err(refused(entry_point))
+                    );
+                    assert_eq!(
+                        device.replace_pipeline_checked(
+                            &mut pipeline,
+                            input(entry_point, source),
+                            &declared
+                        ),
+                        Err(refused(entry_point))
+                    );
+                    assert!(std::ptr::eq(state(&pipeline), before), "{entry_point}");
+                }
+                device
+                    .replace_pipeline(&mut pipeline, input("one", SOURCE))
+                    .expect("replace");
+            }
+
+            /// binary archive を書く口と読む 2 つの口は、ファイルに触る前に断る。
+            #[cfg(feature = "artifact-inspection")]
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn the_archive_entries_reject_another_kind_of_function() {
+                let device = new_device();
+                let hooks = device.artifact_hooks().expect("artifact hooks");
+                let dir = super::dispatch::metallib::ScratchDir::new("function-kind");
+                let path = dir.path().join("unwritten.bin");
+                let before = device.lock_pipelines().map.len();
+                for (entry_point, source) in OTHER_KINDS {
+                    let refused = refused(entry_point);
+                    assert_eq!(
+                        hooks.compile_and_write_binary_archive(
+                            source,
+                            entry_point,
+                            MslMathMode::Safe,
+                            &path
+                        ),
+                        Err(refused.clone())
+                    );
+                    assert!(!path.exists());
+                    for miss in [true, false] {
+                        assert_eq!(
+                            hooks
+                                .create_pipeline_from_archive_path(
+                                    source,
+                                    entry_point,
+                                    MslMathMode::Safe,
+                                    &path,
+                                    miss
+                                )
+                                .map(drop),
+                            Err(refused.clone())
+                        );
+                        assert_eq!(
+                            hooks
+                                .create_pipeline_checked_from_archive_path(
+                                    source,
+                                    entry_point,
+                                    MslMathMode::Safe,
+                                    &path,
+                                    miss,
+                                    &[]
+                                )
+                                .map(drop),
+                            Err(refused.clone())
+                        );
+                    }
+                }
                 assert_eq!(device.lock_pipelines().map.len(), before);
             }
         }
@@ -68773,6 +68944,35 @@ mod added_queue_order_tests {
         let emptied = at(&text, ".artifacts.release_all(all_finished);");
         assert!(waited < judged && judged < emptied);
         assert!(text[emptied..].contains("drop(artifacts);"));
+    }
+
+    /// compute の関数の種類は、取り出した直後に照らす。描画の段だけが、照らさない形を呼ぶ。
+    #[test]
+    fn the_kernel_check_comes_before_the_constants_and_only_rendering_skips_it() {
+        assert_eq!(
+            super::not_a_kernel("msl", "v"),
+            ContractError::ArtifactRejected {
+                kind: "msl",
+                reason: "entry point `v` is not a kernel function".into(),
+            }
+        );
+        let whole = include_str!("backend_metal.rs");
+        // 最初の 1 つ。この試験の文にも同じ字句がある。
+        let body = |name: &str| {
+            let text = &whole[whole.find(name).expect(name)..];
+            &text[..text.find("\n        }\n").expect("the end")]
+        };
+        assert!(
+            body("fn compile_function(")
+                .contains("check_kernel_function(\"msl\", entry_point, function)")
+        );
+        let shared = body("fn compile_function_of(");
+        let accepted = at(shared, "accept(entry_point, &base)?;");
+        assert!(at(shared, "library.newFunctionWithName(&name)") < accepted);
+        assert!(accepted < at(shared, "check_required_function_constants("));
+        assert!(body("fn render_function(").contains(".compile_function_of("));
+        let calls = concat!(".compile_", "function_of(");
+        assert_eq!(whole.matches(calls).count(), 3);
     }
 
     /// `imp/pipeline_replace.rs` の 3 つの関数の字句。錠の区間、照らしと作成の順、表に書く順を照らす。

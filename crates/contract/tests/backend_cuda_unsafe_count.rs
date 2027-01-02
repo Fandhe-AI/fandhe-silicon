@@ -62,6 +62,19 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_cuda/host_memory.rs",
+        source: include_str!("../src/backend_cuda/host_memory.rs"),
+        expected: UnsafeCounts {
+            block: 3,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/host_memory_device_tests.rs",
+        source: include_str!("../src/backend_cuda/host_memory_device_tests.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/unnumbered_work.rs",
         source: include_str!("../src/backend_cuda/unnumbered_work.rs"),
         expected: UnsafeCounts::ZERO,

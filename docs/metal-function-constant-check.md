@@ -15,7 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 足りない番号の算出 | `missing_required_constants`（小さい順・重複なし） | `grep -n 'fn missing_required_constants' crates/contract/src/backend_metal.rs` |
 | 理由の文 | `missing_required_reason` | `grep -n 'fn missing_required_reason' crates/contract/src/backend_metal.rs` |
 | 宣言の読み出し | `imp` の `declared_function_constants`。関数の `functionConstantsDictionary` を（番号, 必須か）の並びにする読み取りだけの関数 | `grep -n 'fn declared_function_constants' crates/contract/src/backend_metal.rs` |
-| MSL の経路 | `compile_function` が kind `"msl"` で部品を呼ぶ（特殊化の前） | `grep -n 'fn compile_function' crates/contract/src/backend_metal.rs` |
+| MSL の経路 | `compile_function_of` が kind `"msl"` で部品を呼ぶ（関数の種類の照らしの後、特殊化の前） | `grep -n 'fn compile_function_of' crates/contract/src/backend_metal.rs` |
 | metallib の経路 | feature `artifact-inspection` の `create_pipeline_checked_from_metallib` が kind `"metallib"` で部品を呼ぶ（reflection の前） | `grep -n 'fn create_pipeline_checked_from_metallib' crates/contract/src/backend_metal.rs` |
 | Linux の試験の module | `precheck_tests`（どの OS でも流れる） | `grep -n 'mod precheck_tests' crates/contract/src/backend_metal.rs` |
 | device の要る試験 | `imp::device_tests::required_constant_precheck` | `grep -n 'mod required_constant_precheck' crates/contract/src/backend_metal.rs` |
@@ -24,6 +24,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - 必須（`required` が真）の定数の番号が渡されていなければ拒む。必須でない宣言と、宣言に無い番号の指定は咎めない。
 - 拒否は `ContractError::ArtifactRejected`。kind は MSL の入力が `msl`、metallib の入力が `metallib`。reason は `required function constant at index N was not provided`（複数なら `index 0, 3` のように小さい順・重複なし）。
+- MSL の compute の経路の順は、入力の検査 → コンパイル → 入口名 → 関数の種類（compute の関数でなければ kind `msl`）→ 必須の定数の検査 → 特殊化 → パイプライン状態の作成。描画の経路は、関数の種類を特殊化の後に段の種類と照らす。
 - metallib の経路の順は、ロスト → slot・宣言・パスの検査 → 読み込み → 入口名 → 必須の定数の検査 → reflection → 宣言との照らし → 表へ置く。この入口は定数を受けないので、渡した番号は空として照らす。
 - 拒んだ呼び出しは handle を発行せず、パイプラインの表を変えない。同じ引数で呼び直しても同じ値を返す。
 

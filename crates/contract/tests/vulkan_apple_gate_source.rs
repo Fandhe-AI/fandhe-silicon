@@ -1,6 +1,6 @@
 //! Apple の target で Vulkan の module を含める条件の抜けを、ソースの文字列で見る試験（TASK-1514 のポインタ）。
 //!
-//! `src/` と `tests/` 直下の `.rs` を読むだけで、feature と target の条件を付けず、どの feature の組でも流す。
+//! `src/` と `tests/` の下の `.rs`（下位のディレクトリを含む）を読むだけで、feature と target の条件を付けず、どの feature の組でも流す。
 //! `backend-vulkan` を見る条件は、Apple の条件を重ねた形だけを通す。
 
 #[allow(dead_code)]
@@ -90,7 +90,7 @@ fn source_problems(name: &str, text: &str) -> Vec<String> {
     problems
 }
 
-/// `tests/` の 1 ファイルの問題。頭の 1 行を持つか、すべての条件が Apple の条件を重ねていれば通る。
+/// `tests/` の下の 1 ファイルの問題。頭の 1 行を持つか、すべての条件が Apple の条件を重ねていれば通る。
 fn test_problems(name: &str, text: &str, uses_module: bool) -> Vec<String> {
     let relevant = uses_module || text.contains(LEXEME);
     if !relevant || text.contains(FILE_HEAD) {
@@ -110,29 +110,27 @@ fn problems(name: &str, body: &str) -> Vec<String> {
     }
 }
 
-/// `dir` の下の `.rs` を集める。`recurse` が偽なら直下だけ。読めないものは失敗にする。
-fn rust_files(dir: &Path, recurse: bool, out: &mut Vec<PathBuf>) {
+/// `dir` の下の `.rs` を、下位のディレクトリまで集める。読めないものは失敗にする。
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     for entry in entries {
         let path = entry
             .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
             .path();
         if path.is_dir() {
-            if recurse {
-                rust_files(&path, recurse, out);
-            }
+            rust_files(&path, out);
         } else if path.extension().is_some_and(|x| x == "rs") {
             out.push(path);
         }
     }
 }
 
-/// crate の中の相対の名前と本文の組。
+/// crate の `src/` と `tests/` の下の、crate の中の相対の名前と本文の組。
 fn sources() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut paths = Vec::new();
-    rust_files(&root.join("src"), true, &mut paths);
-    rust_files(&root.join("tests"), false, &mut paths);
+    rust_files(&root.join("src"), &mut paths);
+    rust_files(&root.join("tests"), &mut paths);
     paths.sort();
     paths
         .iter()
@@ -181,6 +179,7 @@ fn every_vulkan_condition_has_the_apple_term() {
         "src/lib.rs",
         "tests/backend_vulkan_device.rs",
         "tests/backend_cfg_gate.rs",
+        "tests/common/mod.rs",
     ] {
         body_of(&files, name);
     }
@@ -243,4 +242,18 @@ fn a_new_test_without_a_condition_is_found() {
     assert!(!problems("tests/sample.rs", sample).is_empty());
     let gated = format!("{FILE_HEAD}\n{sample}");
     assert!(problems("tests/sample.rs", &gated).is_empty());
+}
+
+/// 下位のディレクトリのファイルの対照。走査が下位まで見ることは、
+/// [`every_vulkan_condition_has_the_apple_term`] が `tests/common/mod.rs` で見る。
+#[test]
+fn a_nested_test_without_a_condition_is_found() {
+    let files = sources();
+    let name = "tests/common/mod.rs";
+    let sample = "use fandhe_silicon_contract::backend_vulkan;\n";
+    let copy = format!("{}\n{sample}", body_of(&files, name));
+    assert_eq!(
+        problems(name, &copy),
+        ["tests/common/mod.rs: Vulkan test code without the Apple term"]
+    );
 }

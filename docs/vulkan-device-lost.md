@@ -199,7 +199,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 
 ## ロストの後の free の遅延解放の試験（TASK-335 の 2/4）
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-335。ポインタのみ）。前の節は書き換えない。試験は `crates/contract/tests/backend_vulkan_lost_release.rs` に置く（feature `backend-vulkan`・`fault-injection`・`native-blocking-wait` の下）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-335。ポインタのみ）。前の節は書き換えない。試験は `crates/contract/tests/backend_vulkan_lost_release.rs` に置く（feature `backend-vulkan`・`fault-injection`・`native-blocking-wait` の下。Apple の target では `backend-vulkan-portability` も要る。[vulkan-apple-build](vulkan-apple-build.md)）。
 
 | 試験 | 内容 |
 | ---- | ---- |
