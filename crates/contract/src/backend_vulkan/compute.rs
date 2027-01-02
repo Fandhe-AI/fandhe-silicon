@@ -268,6 +268,7 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             threadgroup_memory_bytes: 0,
             write_axes: WriteAxes::Unchecked,
             required_bytes: None,
+            access: None,
         },
         requires_api_1_3: false,
     },
@@ -281,6 +282,7 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             threadgroup_memory_bytes: 0,
             write_axes: WriteAxes::X,
             required_bytes: None,
+            access: None,
         },
         requires_api_1_3: false,
     },
@@ -294,6 +296,7 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             threadgroup_memory_bytes: 0,
             write_axes: WriteAxes::X,
             required_bytes: None,
+            access: None,
         },
         requires_api_1_3: false,
     },
@@ -831,7 +834,8 @@ impl DescriptorSetCalls for VulkanPipelineCalls<'_> {
         // 前の dispatch・描画にも使われていない（`DescriptorSets::take`・`RenderPipelineObjects::take_target` が照らす）。
         // 外部同期は表の錠が担う。番号は set layout にある（compute は記録の時点の照らし、描画は番号 0 だけで、生成の門が照らす）。
         // バッファは呼ぶ側がバッファの表の錠を握る間の生きているバッファで `STORAGE` の用途を持つ。
-        // offset は長さより小さく整列の倍数、range は offset から末尾までの長さ（1 以上）で、`maxStorageBufferRange` 以下
+        // offset は長さより小さく整列の倍数、range は offset から末尾までの長さか、それより短い 1 以上の長さ
+        // （compute の触る範囲を持つ行。`binding_writes` が照らす）で、`maxStorageBufferRange` 以下
         // （`max_buffer_bytes` がその値以下）。配列は呼び出しの間だけ生きる局所の値。
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
     }
@@ -1456,6 +1460,30 @@ impl ComputeOps for VulkanDevice {
         Err(super::unsupported("pipeline_max_threads"))
     }
 
+    /// 作成の時に表へ置いた `slots` の写しから `BindingLayout` を返す（TASK-778）。
+    ///
+    /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。
+    /// ロストは記録済みの状態だけを読み（`lost_generation` と同じ）、投入の状態を取りに行かない。下位の API は呼ばない。
+    fn pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        super::lost_result(self.lost.is_lost(), self.current_generation())?;
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        self.pipelines
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .dispatch_info(pipeline.__backend_id())
+            .map(|(_, slots, _)| BindingLayout::new(slots))
+            .ok_or_else(|| {
+                ContractError::InvalidArgument(
+                    "pipeline_binding_layout: unknown pipeline".to_string(),
+                )
+            })
+    }
+
     /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
     #[cfg(feature = "shader-validation")]
     fn create_pipeline_with_validation(
@@ -1623,7 +1651,7 @@ pub(super) mod tests {
         plan_error_with(input, slots, count_limit(limit), enabled)
     }
 
-    /// カーネルが束縛の外に触れないことを、行がどう守るか。
+    /// カーネルが束縛の外に触れないことを、行がどう守るか。`access` の有無は、表の別の欄で固定する。
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum LengthGuard {
         /// storage buffer を使わない。
@@ -1649,26 +1677,233 @@ pub(super) mod tests {
         count
     }
 
+    const OP_TYPE_STRUCT: u32 = 30;
+    const OP_TYPE_POINTER: u32 = 32;
+    const OP_VARIABLE: u32 = 59;
+    const OP_DECORATE: u32 = 71;
+    const OP_MEMBER_DECORATE: u32 = 72;
+    const ALIASED: u32 = 20;
+    const NON_WRITABLE: u32 = 24;
+    const BINDING: u32 = 33;
+
+    /// SPIR-V の語の列の命令を、(opcode, 後ろの語) の列にする。
+    fn instructions(words: &[u32]) -> impl Iterator<Item = (u32, &[u32])> {
+        let mut rest = words.get(5..).unwrap_or_default();
+        std::iter::from_fn(move || {
+            let head = *rest.first()?;
+            let len = usize::try_from(head >> 16).expect("fits in usize").max(1);
+            let operands = rest.get(1..len).unwrap_or_default();
+            rest = rest.get(len..).unwrap_or_default();
+            Some((head & 0xffff, operands))
+        })
+    }
+
+    /// `Binding` の飾りを持つ (変数, 番号) の列。
+    fn bound_variables(words: &[u32]) -> Vec<(u32, u32)> {
+        instructions(words)
+            .filter_map(|(opcode, operands)| match (opcode, operands) {
+                (OP_DECORATE, &[target, BINDING, slot]) => Some((target, slot)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 番号のうち、その番号の変数の全部が `accepts` を満たすもの。
+    fn bindings_where(words: &[u32], accepts: impl Fn(u32) -> bool) -> BTreeSet<u32> {
+        let bound = bound_variables(words);
+        bound
+            .iter()
+            .map(|&(_, slot)| slot)
+            .filter(|slot| {
+                bound
+                    .iter()
+                    .filter(|(_, other)| other == slot)
+                    .all(|&(target, _)| accepts(target))
+            })
+            .collect()
+    }
+
+    /// `target` に飾り `decoration` が付いているか。
+    fn decorated(words: &[u32], target: u32, decoration: u32) -> bool {
+        instructions(words).any(|(opcode, operands)| {
+            opcode == OP_DECORATE && operands == [target, decoration].as_slice()
+        })
+    }
+
+    /// 変数が `NonWritable` か。変数の飾りか、指す block の member の全部の飾り。辿れなければ偽。
+    fn non_writable(words: &[u32], variable: u32) -> bool {
+        if decorated(words, variable, NON_WRITABLE) {
+            return true;
+        }
+        let pointer = instructions(words).find_map(|(opcode, operands)| match operands {
+            &[pointer, result, ..] if opcode == OP_VARIABLE && result == variable => Some(pointer),
+            _ => None,
+        });
+        let pointee = instructions(words).find_map(|(opcode, operands)| match operands {
+            &[result, _, pointee] if opcode == OP_TYPE_POINTER && Some(result) == pointer => {
+                Some(pointee)
+            }
+            _ => None,
+        });
+        let block = instructions(words).find_map(|(opcode, operands)| match operands {
+            [result, members @ ..] if opcode == OP_TYPE_STRUCT && Some(*result) == pointee => {
+                Some((*result, members.len()))
+            }
+            _ => None,
+        });
+        block.is_some_and(|(block, members)| {
+            members > 0
+                && (0..members).all(|member| {
+                    instructions(words).any(|(opcode, operands)| {
+                        opcode == OP_MEMBER_DECORATE
+                            && matches!(operands, &[of, at, NON_WRITABLE]
+                                if of == block && usize::try_from(at) == Ok(member))
+                    })
+                })
+        })
+    }
+
+    /// 触る範囲を持つ行の語の列と番号が、満たさない条件の 1 つ目。
+    fn ranged_row_problem(
+        words: &[u32],
+        storage_slots: &[u32],
+        written_slots: &[u32],
+    ) -> Option<&'static str> {
+        // `OpDecorationGroup`・`OpGroupDecorate`・`OpGroupMemberDecorate`。下の読み取りは辿らない。
+        if instructions(words).any(|(opcode, _)| (73..=75).contains(&opcode)) {
+            return Some("group decoration");
+        }
+        let slots: BTreeSet<u32> = storage_slots.iter().copied().collect();
+        if bindings_where(words, |_| true) != slots {
+            return Some("binding set");
+        }
+        if bindings_where(words, |variable| decorated(words, variable, ALIASED)) != slots {
+            return Some("not aliased");
+        }
+        if !written_slots.iter().all(|slot| slots.contains(slot)) {
+            return Some("written slot");
+        }
+        let read_only = bindings_where(words, |variable| non_writable(words, variable));
+        if slots
+            .iter()
+            .any(|slot| !written_slots.contains(slot) && !read_only.contains(slot))
+        {
+            return Some("writable");
+        }
+        None
+    }
+
+    /// 触る範囲を持つ行は、番号の集合、`Aliased`、読むだけの番号の `NonWritable` が、行の事実と合う。
+    #[test]
+    fn every_row_with_ranges_declares_its_buffers_as_checked() {
+        for row in admitted_rows() {
+            let Some(access) = row.facts.access else {
+                continue;
+            };
+            let problem =
+                ranged_row_problem(row.words, row.facts.storage_slots, access.written_slots);
+            assert_eq!(problem, None);
+        }
+    }
+
+    /// 上の試験が使う読み取りは、条件を欠いた語の列を落とす。
+    #[test]
+    fn the_ranged_row_reading_rejects_each_missing_condition() {
+        fn module(parts: &[&[(u32, &[u32])]]) -> Vec<u32> {
+            let mut words = vec![0_u32; 5];
+            for &(opcode, operands) in parts.iter().copied().flatten() {
+                let len = u32::try_from(operands.len() + 1).expect("short");
+                words.push(len << 16 | opcode);
+                words.extend_from_slice(operands);
+            }
+            words
+        }
+        // 番号 0 の変数 10 と番号 1 の変数 11。block 100 は member が 2 つ。
+        let base: &[(u32, &[u32])] = &[
+            (OP_DECORATE, &[10, BINDING, 0]),
+            (OP_DECORATE, &[11, BINDING, 1]),
+            (OP_DECORATE, &[10, ALIASED]),
+            (OP_DECORATE, &[11, ALIASED]),
+            (OP_TYPE_STRUCT, &[100, 50, 50]),
+            (OP_TYPE_POINTER, &[200, 12, 100]),
+            (OP_VARIABLE, &[200, 10, 12]),
+        ];
+        let read_only: &[(u32, &[u32])] = &[(OP_DECORATE, &[10, NON_WRITABLE])];
+        let check = |parts: &[&[(u32, &[u32])]]| ranged_row_problem(&module(parts), &[0, 1], &[1]);
+        assert_eq!(check(&[base, read_only]), None);
+        assert_eq!(check(&[base]), Some("writable"));
+        let first: &[(u32, &[u32])] = &[(OP_MEMBER_DECORATE, &[100, 0, NON_WRITABLE])];
+        let second: &[(u32, &[u32])] = &[(OP_MEMBER_DECORATE, &[100, 1, NON_WRITABLE])];
+        assert_eq!(check(&[base, first, second]), None);
+        assert_eq!(check(&[base, first]), Some("writable"));
+        assert_eq!(check(&[base, second]), Some("writable"));
+        // 番号 0 の変数が 2 つあり、片方だけが読むだけ。
+        let twin: &[(u32, &[u32])] = &[
+            (OP_DECORATE, &[13, BINDING, 0]),
+            (OP_DECORATE, &[13, ALIASED]),
+        ];
+        assert_eq!(check(&[base, read_only, twin]), Some("writable"));
+        let unaliased: &[(u32, &[u32])] = &[(OP_DECORATE, &[13, BINDING, 0])];
+        assert_eq!(check(&[base, read_only, unaliased]), Some("not aliased"));
+        let extra: &[(u32, &[u32])] = &[
+            (OP_DECORATE, &[14, BINDING, 2]),
+            (OP_DECORATE, &[14, ALIASED]),
+            (OP_DECORATE, &[14, NON_WRITABLE]),
+        ];
+        assert_eq!(check(&[base, read_only, extra]), Some("binding set"));
+        let words = module(&[base, read_only]);
+        assert_eq!(
+            ranged_row_problem(&words, &[0, 1, 2], &[1]),
+            Some("binding set")
+        );
+        assert_eq!(
+            ranged_row_problem(&words, &[0, 1], &[1, 5]),
+            Some("written slot")
+        );
+        for opcode in [73, 74, 75] {
+            let group: &[(u32, &[u32])] = &[(opcode, &[300, 10])];
+            assert_eq!(check(&[base, read_only, group]), Some("group decoration"));
+        }
+        // 実物の行の語の列は `Aliased` を持たない。
+        assert_eq!(
+            ranged_row_problem(&INCREMENT_WORDS, &[0, 1], &[0, 1]),
+            Some("not aliased")
+        );
+    }
+
+    /// `write_axes` の照らしが番号のバッファの重なりを見ない行は、番号が 1 つ以下（`cmd_dispatch` の `// SAFETY:`
+    /// が依る）。触る範囲を持つ行は、範囲で照らすので除く。
+    #[test]
+    fn rows_without_a_write_axis_check_bind_at_most_one_buffer() {
+        for row in admitted_rows() {
+            if row.facts.write_axes == WriteAxes::Unchecked && row.facts.access.is_none() {
+                assert!(row.facts.storage_slots.len() <= 1);
+            }
+        }
+    }
+
     /// 門の表の全部の行が、`cmd_dispatch` の `// SAFETY:` が依る守り方のどれかに当たることを、行の名前の表で固定する。
     /// 行を足すと、この表に足すまで失敗する。
     #[test]
     fn every_admitted_row_has_a_named_length_guard() {
         use super::super::test_kernels::TEST_KERNELS;
         use LengthGuard::{BindsNothing, Both, GateChecks, KernelChecks};
-        let table: [(&str, &[u32], LengthGuard); 9] = [
-            ("no-op", &ADMITTED_WORDS, BindsNothing),
-            ("scale-add", &SCALE_ADD_WORDS, KernelChecks),
-            ("increment", &INCREMENT_WORDS, KernelChecks),
-            ("gemm", TEST_KERNELS[0].words, GateChecks),
-            ("topk", TEST_KERNELS[1].words, GateChecks),
-            ("relu", TEST_KERNELS[2].words, GateChecks),
-            ("add", TEST_KERNELS[3].words, Both),
-            ("batch-scores", TEST_KERNELS[4].words, Both),
-            ("batch-topk", TEST_KERNELS[5].words, Both),
+        // 3 つ目の欄は、行が `access` を持つか。
+        let table: [(&str, &[u32], bool, LengthGuard); 9] = [
+            ("no-op", &ADMITTED_WORDS, false, BindsNothing),
+            ("scale-add", &SCALE_ADD_WORDS, false, KernelChecks),
+            ("increment", &INCREMENT_WORDS, false, KernelChecks),
+            ("gemm", TEST_KERNELS[0].words, false, GateChecks),
+            ("topk", TEST_KERNELS[1].words, false, GateChecks),
+            ("relu", TEST_KERNELS[2].words, false, GateChecks),
+            ("add", TEST_KERNELS[3].words, false, Both),
+            ("batch-scores", TEST_KERNELS[4].words, false, Both),
+            ("batch-topk", TEST_KERNELS[5].words, false, Both),
         ];
         assert_eq!(admitted_rows().count(), table.len());
-        for (row, (name, words, guard)) in admitted_rows().zip(table) {
+        for (row, (name, words, ranged, guard)) in admitted_rows().zip(table) {
             assert_eq!(row.words, words, "{name}");
+            assert_eq!(row.facts.access.is_some(), ranged, "{name}");
             let slots = row.facts.storage_slots.len();
             let (required, kernel_checks) = match guard {
                 BindsNothing => {

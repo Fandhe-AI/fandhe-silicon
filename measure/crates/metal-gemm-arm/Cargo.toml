@@ -3,7 +3,7 @@
 [package]
 name = "measure-metal-gemm-arm"
 version = "0.0.0"
-description = "固定の rev のカーネルのソースを sha256 で照らす道具と Metal 直接の GEMM の腕"
+description = "固定の rev のカーネルのソースを sha256 で照らす道具と Metal 直接の GEMM と描画の腕"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -12,6 +12,11 @@ publish.workspace = true
 [[bin]]
 name = "fetch-kernel-source"
 path = "src/bin/fetch-kernel-source.rs"
+
+[[bin]]
+name = "draw-gate-metal"
+path = "src/bin/draw-gate-metal.rs"
+required-features = ["gemm-gate"]
 
 [lints.rust]
 unsafe_code = "deny"
@@ -26,6 +31,7 @@ missing_safety_doc = "deny"
 # 核の試験専用の feature `test-support`（門の入力と枠）を要るので、この feature の裏に置く。既定で有効にし、
 # 単要素の加算とソースの検査だけを使う crate（`measure-clock-resolution`）は `default-features = false` で外す
 # （その crate の通常のビルドに `test-support` を持ち込まない）。
+# 描画の比較の腕（`draw_gate` と bin `draw-gate-metal`。TASK-855 のポインタ）も、入力が `test-support` の裏にあるので同じ扱い。
 [features]
 default = ["gemm-gate"]
 gemm-gate = ["fandhe-silicon-core/test-support"]
@@ -43,6 +49,14 @@ required-features = ["gemm-gate"]
 
 [[test]]
 name = "device"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "draw_gate"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "draw_gate_macos"
 required-features = ["gemm-gate"]
 
 [[test]]
@@ -83,5 +97,5 @@ required-features = ["gemm-gate"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "=0.6.5" }
-objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDataType", "MTLDevice", "MTLFunctionConstantValues", "MTLLibrary", "MTLResource", "MTLTypes", "objc2-core-foundation"] }
+objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDataType", "MTLDevice", "MTLFunctionConstantValues", "MTLIndirectCommandBuffer", "MTLIndirectCommandEncoder", "MTLLibrary", "MTLPixelFormat", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline", "MTLResource", "MTLTexture", "MTLTypes", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "=0.3.2", default-features = false }

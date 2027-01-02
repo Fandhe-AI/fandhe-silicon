@@ -2,9 +2,15 @@
 //! 使い終えるまで外さないこと（TASK-1774 のポインタ）を、ソースの字句で照らす。
 //! device は開かないので、どの OS でも流れる。
 
+#[allow(dead_code)]
+mod common;
+
+use common::strip_comments_and_literals;
+
 const SOURCE: &str = include_str!("../src/backend_cuda.rs");
 const REPLACE: &str = include_str!("../src/backend_cuda/pipeline_replace.rs");
 const CONTEXT: &str = include_str!("../src/backend_cuda/context.rs");
+const EVENT: &str = include_str!("../src/backend_cuda/event.rs");
 const TABLE: &str = include_str!("../src/backend_cuda/pipeline_table.rs");
 
 fn between(from: &str, to: &str) -> &'static str {
@@ -218,7 +224,7 @@ fn the_unload_keeps_the_earlier_record_and_reports_its_own_failure() {
 #[test]
 fn a_completion_query_does_not_take_the_recorded_failures() {
     let classify = between("fn classify_event<", "\n    }\n");
-    assert!(classify.contains("event.try_is_complete()"));
+    assert!(classify.contains("event.query_complete()"));
     assert!(!classify.contains("after_record") && !classify.contains("check_err"));
     let timing = between("fn gpu_timing(", "\n    }\n");
     assert!(timing.contains("event_state,"));
@@ -260,4 +266,67 @@ fn a_function_attribute_is_read_after_the_records() {
 fn a_pinned_read_leaves_the_device_record() {
     let end = between("impl TransferEnd for PinnedRead {", "fn wait_event");
     assert!(end.contains("self.context.take_given()") && !end.contains("check_err"));
+}
+
+/// event の問い合わせは記録を見ず、破棄は記録を取り出さずに失敗を device の記録に残す。解放の道の口は
+/// `cudarc` の記録だけを見る。
+#[test]
+fn an_event_keeps_the_record_on_the_query_release_and_drop_paths() {
+    let method = |head: &str| between_in(EVENT, head, "\n    }\n");
+    let query = method("pub(super) fn query_complete(");
+    for word in ["bind_", "check_err", "after_record"] {
+        assert!(!query.contains(word), "{word}");
+    }
+    let drop = between_in(EVENT, "impl Drop for DeviceEvent {", "\n}\n");
+    assert!(drop.contains(".leave_failure(self.context.bind_without_taking());"));
+    assert!(drop.contains(".leave_failure(DriverFailure::check(\"cuEventDestroy_v2\", status));"));
+    assert!(!drop.contains("check_err") && !drop.contains("bind_current_thread"));
+    for head in [
+        "pub(super) fn mark_for_release(",
+        "pub(super) fn wait_complete_for_release(",
+    ] {
+        assert!(
+            method(head).contains("self.context.bind_for_release()?;")
+                || method(head).contains("context.bind_for_release()?;")
+        );
+        assert!(!method(head).contains("bind_current_thread"), "{head}");
+    }
+    for head in [
+        "pub(super) fn unrecorded(",
+        "pub(super) fn record_on(",
+        "pub(super) fn wait_complete(",
+    ] {
+        assert!(method(head).contains("bind_current_thread()?;"), "{head}");
+    }
+    // `mark` は両方の記録を見る口を通り、自分では作らない。
+    let mark = method("pub(super) fn mark(");
+    assert!(mark.contains("Self::unrecorded(context, timed)?;"));
+    assert!(!mark.contains("Self::create"));
+    // 破棄が使う結び付けは、記録を取り出さない。
+    let bind = between_in(CONTEXT, "pub(super) fn bind_without_taking(", "\n    }\n");
+    let body = bind.split_once('{').map(|(_, body)| body.trim());
+    assert_eq!(body, Some("self.set_current()"));
+    let set = between_in(CONTEXT, "fn set_current(", "\n    }\n");
+    for word in ["check_err", "take", "discard_all", "after_record", ".own"] {
+        assert!(!set.contains(word), "{word}");
+    }
+    // 解放の道の口を使う所。定義の 1 件と合わせて、背後実装の全部のファイルで数える。
+    let sources = backend_sources();
+    let count = |word: &str| -> usize { sources.iter().map(|s| s.matches(word).count()).sum() };
+    assert_eq!(count("mark_for_release"), 1 + 2);
+    assert_eq!(count("wait_complete_for_release"), 1 + 1);
+}
+
+/// `backend_cuda.rs` と `backend_cuda/` の全部のファイルの、コメントと文字列を除いた本文。
+fn backend_sources() -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/backend_cuda");
+    let mut sources = vec![strip_comments_and_literals(SOURCE)];
+    for entry in std::fs::read_dir(dir).expect("backend_cuda directory") {
+        let path = entry.expect("directory entry").path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let source = std::fs::read_to_string(path).expect("source file");
+            sources.push(strip_comments_and_literals(&source));
+        }
+    }
+    sources
 }

@@ -1396,6 +1396,8 @@ struct StubCompute {
     next_pipeline: Arc<AtomicU64>,
     extension_values: ComputeExtensionValues,
     pipeline_extension_values: Option<PipelineExtensionValues>,
+    /// compute のパイプラインの番号から、作ったときの配置の写しへの表。
+    binding_layouts: Mutex<HashMap<u64, BindingLayout>>,
 }
 
 impl StubCompute {
@@ -1406,6 +1408,7 @@ impl StubCompute {
             next_pipeline: Arc::new(AtomicU64::new(1)),
             extension_values: ComputeExtensionValues::new(),
             pipeline_extension_values: None,
+            binding_layouts: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -1439,10 +1442,30 @@ impl ComputeOps for StubCompute {
     fn create_pipeline(
         &self,
         input: PipelineInput<'_>,
-        _layout: &BindingLayout,
+        layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
         check_wgsl_options(&input)?;
-        Ok(PipelineHandle::__backend_new(self.next_serial()?, self.id))
+        let serial = self.next_serial()?;
+        lock(&self.binding_layouts).insert(serial, layout.clone());
+        Ok(PipelineHandle::__backend_new(serial, self.id))
+    }
+
+    /// 作成の時に表へ置いた配置の写しを返す。この device はロストの状態を持たない。
+    fn pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        lock(&self.binding_layouts)
+            .get(&pipeline.__backend_id())
+            .cloned()
+            .ok_or_else(|| {
+                ContractError::InvalidArgument(
+                    "pipeline_binding_layout: unknown pipeline".to_string(),
+                )
+            })
     }
 
     /// 設定された値（既定は全欄が値なしで集合が空）をそのまま返す。
@@ -1477,19 +1500,19 @@ impl ComputeOps for StubCompute {
     }
 
     /// 宣言を照らし（`InvalidArgument`）、`StubCaps` に当て（`CapabilityInsufficient`）、通れば通し番号を払い出して
-    /// 要求の列を持つ印を返す。拒否では通し番号は進まない。成果物と slot の並びは、`WgslWithOptions` の選択のほかは読まない。
+    /// 要求の列を持つ印を返す。拒否では通し番号は進まない。成果物は `WgslWithOptions` の選択のほかは読まず、配置は写しを表に置く。
     fn create_pipeline_with_requirements(
         &self,
         input: PipelineInput<'_>,
-        _layout: &BindingLayout,
+        layout: &BindingLayout,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
         check_wgsl_options(&input)?;
         let merged = checked_requirements(requirements)?;
+        let serial = self.next_serial()?;
+        lock(&self.binding_layouts).insert(serial, layout.clone());
         Ok(PipelineHandle::__backend_new_with_requirements(
-            self.next_serial()?,
-            self.id,
-            merged,
+            serial, self.id, merged,
         ))
     }
 }

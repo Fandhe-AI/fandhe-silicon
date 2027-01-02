@@ -400,6 +400,19 @@ mod pipeline_artifacts;
 ))]
 mod dispatch_call_probe;
 
+// compute のパイプラインの束縛の配置を取り出す口の、背後実装に依らない確かめの本体と、試験用の device の試験（TASK-778）。
+#[cfg(all(test, feature = "test-support"))]
+mod binding_layout_cases;
+
+// 同じ口を Metal の device で確かめる試験（TASK-778）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "test-support",
+    target_os = "macos"
+))]
+mod metal_binding_layout_device_tests;
+
 // 2 つのフローの試験が背後実装をまたいで使う入力・CPU の参照・起動の形・判定（TASK-433 のポインタ）。
 #[cfg(all(
     test,

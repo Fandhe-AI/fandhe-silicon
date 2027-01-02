@@ -1551,6 +1551,15 @@ impl ComputeOps for Counted {
         self.result(896)
     }
 
+    fn pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        self.op("pipeline_binding_layout");
+        self.args.borrow_mut().push(pipeline.__backend_id());
+        self.result(BindingLayout::new(vec![3, 1, 1]))
+    }
+
     fn begin_create_pipeline(
         &self,
         input: PipelineInput<'_>,
@@ -3034,6 +3043,12 @@ pub fn port_failable() -> Vec<Failable> {
             d.compute()
                 .unwrap()
                 .pipeline_max_threads(&pipeline())
+                .map(drop)
+        }),
+        ("pipeline_binding_layout", |d| {
+            d.compute()
+                .unwrap()
+                .pipeline_binding_layout(&pipeline())
                 .map(drop)
         }),
         ("begin_create_pipeline", |d| {

@@ -115,6 +115,7 @@ mod heap_places;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -19764,6 +19765,101 @@ mod sync_combination_tests {
     }
 }
 
+/// device の作成で、口の有無を見ずに `MTLDevice` へ必ず送る selector。条件つきで送る物は入れない。
+///
+/// 1 つでも無い device は作らない。呼び出しを足すか外すときは本表も直す（`tests/backend_metal_required_selectors.rs` が
+/// 呼び出しの字句と照らす）。次は入れない。
+/// - `counterSets`・`supportsCounterSampling:`: 無ければ問合せの組を「使えない」にして device は作る。
+/// - `newComputePipelineStateWithFunction:error:`: probe の library のコンパイルが通ったときだけ送る。
+/// - `newCommandQueueWithDescriptor:`・`newLogStateWithDescriptor:error:`: シェーダーのログを受ける指定のときだけ送り、
+///   provider の要求は指定しない。
+/// - `newComputePipelineStateWithDescriptor:options:reflection:error:`: feature `shader-validation` で、OS の版と
+///   GPU family の規則を通った device だけが送る。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const REQUIRED_DEVICE_SELECTORS: [&CStr; 10] = [
+    c"recommendedMaxWorkingSetSize",
+    c"newCommandQueue",
+    c"maxBufferLength",
+    c"maxThreadsPerThreadgroup",
+    c"name",
+    c"registryID",
+    c"supportsFamily:",
+    c"supportsBCTextureCompression",
+    c"hasUnifiedMemory",
+    c"newLibraryWithSource:options:error:",
+];
+
+/// `REQUIRED_DEVICE_SELECTORS` を `responds` に順に問い、最初に無いもので断る。device の作成は、ほかのメッセージを
+/// 送る前にこれを通す。
+///
+/// # Errors
+///
+/// - 無い selector がある: `ContractError::DeviceUnavailable`（文は selector の名前を含む）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_required_selectors(mut responds: impl FnMut(&CStr) -> bool) -> Result<(), ContractError> {
+    match REQUIRED_DEVICE_SELECTORS
+        .iter()
+        .find(|selector| !responds(selector))
+    {
+        Some(selector) => Err(ContractError::DeviceUnavailable(format!(
+            "MTLDevice does not respond to required selector `{}`",
+            selector.to_string_lossy()
+        ))),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod required_selector_tests {
+    use super::*;
+
+    const EXPECTED: [&str; 10] = [
+        "recommendedMaxWorkingSetSize",
+        "newCommandQueue",
+        "maxBufferLength",
+        "maxThreadsPerThreadgroup",
+        "name",
+        "registryID",
+        "supportsFamily:",
+        "supportsBCTextureCompression",
+        "hasUnifiedMemory",
+        "newLibraryWithSource:options:error:",
+    ];
+
+    /// `missing` だけが無い下位に照らし、結果と問われた selector を返す。
+    fn check(missing: Option<&str>) -> (Result<(), ContractError>, Vec<String>) {
+        let mut asked = Vec::new();
+        let result = check_required_selectors(|selector| {
+            let name = selector.to_str().expect("ascii").to_owned();
+            let responds = missing != Some(name.as_str());
+            asked.push(name);
+            responds
+        });
+        (result, asked)
+    }
+
+    #[test]
+    fn a_device_with_every_selector_passes() {
+        let (result, asked) = check(None);
+        assert_eq!(result, Ok(()));
+        assert_eq!(asked, EXPECTED);
+    }
+
+    #[test]
+    fn each_missing_selector_is_refused_and_stops_the_questions() {
+        for (index, missing) in EXPECTED.iter().enumerate() {
+            let (result, asked) = check(Some(missing));
+            assert_eq!(
+                result,
+                Err(ContractError::DeviceUnavailable(format!(
+                    "MTLDevice does not respond to required selector `{missing}`"
+                )))
+            );
+            assert_eq!(asked, EXPECTED[..=index]);
+        }
+    }
+}
+
 /// 問合せの組の使えるかの捕捉が下位に問う 4 つ。実物は `MetalQueryProbe`、試験は偽の値を使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 trait QuerySetProbe {
@@ -25386,7 +25482,7 @@ mod imp {
         ValidationCallback, ValidationIntake, ValidationReporter,
     };
     use objc2::rc::{Retained, autoreleasepool};
-    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject, Sel};
     use objc2::sel;
     // コマンドラインのプログラムで `MTLCreateSystemDefaultDevice` が既定の device を返すには、
     // Core Graphics がリンクされている必要がある。参照を置いてリンクを確実にする（シンボルは使わない）。
@@ -25717,6 +25813,11 @@ mod imp {
                 })?
             }
         };
+
+        // 既定の device も取り込んだ device も、ここより前にはメッセージを送らない。無い selector を送ると例外になる。
+        super::check_required_selectors(|selector| {
+            device.respondsToSelector(Sel::register(selector))
+        })?;
 
         super::check_thresholds_readable(thresholds, device.recommendedMaxWorkingSetSize())?;
         // 旗を立てたのに受け取れない device は、キューを作る前に断る。
@@ -26263,6 +26364,7 @@ mod imp {
         ///   無ければ（ロスト済み・全部落ちた後を含む）新しく作る。`ProductIndependent`・`Imported` とは共有しない。
         /// - `Imported` の中身が Metal の device への参照を保持する値でない: `InvalidCombination`（device を作る前）。
         ///   合う中身なら、既定の device は取らず渡された device を使い、その上にコマンドキューを作る。
+        /// - 得た device（`Imported` を含む）が、作成で必ず送る selector のどれかに応えない: `DeviceUnavailable`。
         /// - 既定の device またはコマンドキューが得られない: `DeviceUnavailable`。
         ///
         /// 別の背後実装へは切り替えない。返す device は、操作が返した `Err` の複製を `errors()` の範囲へ入れる型で包まれている。
@@ -27871,6 +27973,9 @@ mod imp {
         /// 識別子から、パイプラインの中身の出どころへの表。`map` と同じ錠の下で同時に入れ、投入の時の照らしが読む。
         /// 破棄の口も上限も無いのは `map` と同じ。
         origins: HashMap<u64, PipelineOrigin>,
+        /// 呼び手の `BindingLayout` を受けずに作ったパイプラインの識別子。`pipeline_binding_layout` が拒む。
+        #[cfg(feature = "artifact-inspection")]
+        without_caller_layout: HashSet<u64>,
         /// 検証を有効にして作ったパイプラインの識別子。これを使う投入だけ、完了の後にログを読む（TASK-1570 のポインタ）。
         /// feature `hot-reload` のビルドでは `PipelineArtifact::validated`。
         #[cfg(all(feature = "shader-validation", not(feature = "hot-reload")))]
@@ -30703,6 +30808,8 @@ mod imp {
                     map: IdMap::default(),
                     entry_names: HashMap::new(),
                     origins: HashMap::new(),
+                    #[cfg(feature = "artifact-inspection")]
+                    without_caller_layout: HashSet::new(),
                     #[cfg(all(feature = "shader-validation", not(feature = "hot-reload")))]
                     validated: HashSet::new(),
                     #[cfg(feature = "hot-reload")]
@@ -33691,6 +33798,24 @@ mod imp {
             wgsl: Option<WgslDispatch>,
             validated: bool,
         ) -> Result<PipelineHandle, ContractError> {
+            self.insert_pipeline(state, function, layout, origin, wgsl, validated, true)
+        }
+
+        /// `register_pipeline_entry` の本体。`caller_layout` が偽（`layout` が呼び手の配置でない）なら、
+        /// その印も表の登録と同じ錠の区間で入れる。偽を渡すのは artifact を読む入口だけ。
+        #[allow(clippy::too_many_arguments)]
+        fn insert_pipeline(
+            &self,
+            state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+            function: &ProtocolObject<dyn MTLFunction>,
+            layout: &BindingLayout,
+            origin: PipelineOrigin,
+            wgsl: Option<WgslDispatch>,
+            validated: bool,
+            caller_layout: bool,
+        ) -> Result<PipelineHandle, ContractError> {
+            #[cfg(not(feature = "artifact-inspection"))]
+            let _ = caller_layout;
             #[cfg(not(feature = "hot-reload"))]
             let _ = validated;
             let entry_name = Self::entry_name_of(function, wgsl.as_ref());
@@ -33714,6 +33839,10 @@ mod imp {
             pipelines.map.insert(id, entry);
             pipelines.entry_names.insert(id, entry_name);
             pipelines.origins.insert(id, origin);
+            #[cfg(feature = "artifact-inspection")]
+            if !caller_layout {
+                pipelines.without_caller_layout.insert(id);
+            }
             Ok(PipelineHandle::__backend_new(id, self.id))
         }
 
@@ -34048,6 +34177,37 @@ mod imp {
                 op: "pipeline_max_threads",
                 backend: fandhe_silicon_core::capability::BackendKind::Metal,
             })
+        }
+
+        /// 作成の時に表へ置いた `BindingLayout` の写しを返す（TASK-778）。
+        ///
+        /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。
+        /// 描画のパイプラインは compute の表に無い。呼び手の配置を受けない入口（feature `artifact-inspection`）で
+        /// 作ったものも `InvalidArgument`。ロストは記録済みの状態だけを読み（`lost_generation` と同じ）、
+        /// command buffer の状態と使用量は取りに行かない。Metal の API は呼ばない。
+        fn pipeline_binding_layout(
+            &self,
+            pipeline: &PipelineHandle,
+        ) -> Result<BindingLayout, ContractError> {
+            super::lost_result(self.lost.is_lost(), self.current_generation())?;
+            if pipeline.__backend_device_id() != self.id {
+                return Err(ContractError::DeviceMismatch);
+            }
+            let pipelines = self.lock_pipelines();
+            let id = pipeline.__backend_id();
+            #[cfg(feature = "artifact-inspection")]
+            if pipelines.without_caller_layout.contains(&id) {
+                return Err(ContractError::InvalidArgument(
+                    "pipeline_binding_layout: the pipeline was created without a caller-provided binding layout"
+                        .into(),
+                ));
+            }
+            let Some((_, layout, _)) = pipelines.map.get(&id) else {
+                return Err(ContractError::InvalidArgument(
+                    "pipeline_binding_layout: unknown pipeline".into(),
+                ));
+            };
+            Ok(BindingLayout::clone(layout))
         }
 
         /// MSL のソースか `metallib` から compute パイプラインを作り、表に登録して返す。
@@ -34446,7 +34606,15 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
-            self.register_pipeline(state, &function, layout, None, false)
+            self.insert_pipeline(
+                state,
+                &function,
+                layout,
+                PipelineOrigin::Caller,
+                None,
+                false,
+                false,
+            )
         }
     }
 
@@ -34573,7 +34741,15 @@ mod imp {
             let function = metallib_function(&library, entry_point)?;
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
-            self.register_pipeline(state, &function, &layout, None, false)
+            self.insert_pipeline(
+                state,
+                &function,
+                &layout,
+                PipelineOrigin::Caller,
+                None,
+                false,
+                false,
+            )
         }
     }
 
@@ -36019,6 +36195,34 @@ mod imp {
             supports(MTLCounterSamplingPoint::AtDispatchBoundary),
             supports(MTLCounterSamplingPoint::AtTileDispatchBoundary),
         ))
+    }
+
+    /// 既定の device が持つ計数器の組の有無を、1 行の文字列にする診断。行の組み立ては `counter_sets_report`。
+    ///
+    /// 名前を読むだけで、device の状態は変えない。`counterSets` が OS に無ければ呼ばない。device を取れなければ `None`。
+    #[cfg(all(
+        test,
+        target_os = "macos",
+        feature = "native-blocking-wait",
+        feature = "test-support"
+    ))]
+    pub(crate) fn counter_sets_line() -> Option<String> {
+        use objc2_metal::MTLCounter;
+        let device = MTLCreateSystemDefaultDevice()?;
+        let sets = device.respondsToSelector(sel!(counterSets)).then(|| {
+            let sets = device.counterSets().map(|sets| sets.to_vec());
+            sets.unwrap_or_default()
+                .iter()
+                .map(|set| {
+                    let counters = set.counters().to_vec();
+                    super::counter_sets_report::CounterSetNames {
+                        name: set.name().to_string(),
+                        counters: counters.iter().map(|c| c.name().to_string()).collect(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        Some(super::counter_sets_report::line(sets.as_deref()))
     }
 
     /// 診断の試験が解決先の bytes を読む、little-endian の `u64` の列。
@@ -59871,6 +60075,141 @@ mod imp {
     }
 }
 
+/// 計数器の組の名前の列から、診断の 1 行を組み立てる（TASK-1881 のポインタ）。
+///
+/// device の要る診断 `counter_sets_line` が呼ぶ。行に出すのは真偽と数だけで、受けた名前は出さない。
+#[cfg(test)]
+mod counter_sets_report {
+    /// 1 つの計数器の組の名前と、組が持つ計数器の名前の列。
+    pub(super) struct CounterSetNames {
+        pub(super) name: String,
+        pub(super) counters: Vec<String>,
+    }
+
+    /// `sets` が `None` のときは一覧の口が OS に無い（`api=false`）。名前は大文字と小文字を区別せずに比べる。
+    ///
+    /// `others` は時刻・段の利用・統計のどれでもない組の数、`statistic_counters` は統計の組の計数器の数。
+    pub(super) fn line(sets: Option<&[CounterSetNames]>) -> String {
+        let all = sets.unwrap_or_default();
+        let is = |set: &CounterSetNames, name: &str| set.name.eq_ignore_ascii_case(name);
+        let has = |name: &str| all.iter().any(|set| is(set, name));
+        let others = all
+            .iter()
+            .filter(|set| {
+                !["timestamp", "stageutilization", "statistic"]
+                    .iter()
+                    .any(|name| is(set, name))
+            })
+            .count();
+        let counters: Vec<&String> = all
+            .iter()
+            .filter(|set| is(set, "statistic"))
+            .flat_map(|set| &set.counters)
+            .collect();
+        let counter = |name: &str| counters.iter().any(|c| c.eq_ignore_ascii_case(name));
+        format!(
+            "counter-sets api={} timestamp={} stage_utilization={} statistic={} others={others} \
+                statistic_counters={} vertex={} clipper_in={} clipper_out={} fragment={} compute={}",
+            sets.is_some(),
+            has("timestamp"),
+            has("stageutilization"),
+            has("statistic"),
+            counters.len(),
+            counter("VertexInvocations"),
+            counter("ClipperInvocations"),
+            counter("ClipperPrimitivesOut"),
+            counter("FragmentInvocations"),
+            counter("ComputeKernelInvocations"),
+        )
+    }
+
+    fn set(name: &str, counters: &[&str]) -> CounterSetNames {
+        CounterSetNames {
+            name: name.to_string(),
+            counters: counters.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    const STATISTICS: [&str; 5] = [
+        "VertexInvocations",
+        "ClipperInvocations",
+        "ClipperPrimitivesOut",
+        "FragmentInvocations",
+        "ComputeKernelInvocations",
+    ];
+
+    #[test]
+    fn a_missing_list_api_is_reported_as_absent() {
+        assert_eq!(
+            line(None),
+            "counter-sets api=false timestamp=false stage_utilization=false statistic=false \
+                others=0 statistic_counters=0 vertex=false clipper_in=false clipper_out=false \
+                fragment=false compute=false"
+        );
+    }
+
+    #[test]
+    fn counters_outside_the_statistic_set_are_not_counted() {
+        let sets = [
+            set("timestamp", &["GPUTimestamp"]),
+            set("stageutilization", &STATISTICS),
+        ];
+        assert_eq!(
+            line(Some(&sets)),
+            "counter-sets api=true timestamp=true stage_utilization=true statistic=false \
+                others=0 statistic_counters=0 vertex=false clipper_in=false clipper_out=false \
+                fragment=false compute=false"
+        );
+    }
+
+    #[test]
+    fn every_set_and_counter_is_reported() {
+        let sets = [
+            set("timestamp", &[]),
+            set("stageutilization", &[]),
+            set("statistic", &STATISTICS),
+        ];
+        assert_eq!(
+            line(Some(&sets)),
+            "counter-sets api=true timestamp=true stage_utilization=true statistic=true \
+                others=0 statistic_counters=5 vertex=true clipper_in=true clipper_out=true \
+                fragment=true compute=true"
+        );
+    }
+
+    #[test]
+    fn unknown_names_are_counted_but_never_printed() {
+        let sets = [
+            set("secret-set", &["VertexInvocations"]),
+            set("statistic", &["FragmentInvocations", "secret-counter"]),
+            set("another-secret", &[]),
+        ];
+        assert_eq!(
+            line(Some(&sets)),
+            "counter-sets api=true timestamp=false stage_utilization=false statistic=true \
+                others=2 statistic_counters=2 vertex=false clipper_in=false clipper_out=false \
+                fragment=true compute=false"
+        );
+    }
+
+    #[test]
+    fn names_are_compared_ignoring_ascii_case() {
+        let upper: Vec<String> = STATISTICS.iter().map(|c| c.to_ascii_uppercase()).collect();
+        let upper: Vec<&str> = upper.iter().map(String::as_str).collect();
+        let sets = [
+            set("TIMESTAMP", &[]),
+            set("StageUtilization", &[]),
+            set("Statistic", &upper),
+        ];
+        assert_eq!(
+            line(Some(&sets)),
+            "counter-sets api=true timestamp=true stage_utilization=true statistic=true \
+                others=0 statistic_counters=5 vertex=true clipper_in=true clipper_out=true \
+                fragment=true compute=true"
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub use imp::MetalDeviceProvider;
 
@@ -59880,7 +60219,7 @@ pub use imp::MetalDeviceProvider;
     feature = "native-blocking-wait",
     feature = "test-support"
 ))]
-pub(crate) use imp::counter_sampling_support_line;
+pub(crate) use imp::{counter_sampling_support_line, counter_sets_line};
 
 #[cfg(all(
     test,

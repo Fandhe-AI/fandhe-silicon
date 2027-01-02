@@ -221,6 +221,53 @@ library_function!(
 
 library_function!(
     #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuEventCreate(
+        phEvent: *mut cudarc::driver::sys::CUevent,
+        Flags: std::ffi::c_uint
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuEventRecord(
+        hEvent: cudarc::driver::sys::CUevent,
+        hStream: cudarc::driver::sys::CUstream
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuEventSynchronize(
+        hEvent: cudarc::driver::sys::CUevent
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuEventQuery(
+        hEvent: cudarc::driver::sys::CUevent
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
+    pub(super) fn cuEventDestroy_v2(
+        hEvent: cudarc::driver::sys::CUevent
+    ) -> cudarc::driver::sys::CUresult;
+    address: driver_address,
+    binding: cudarc::driver::sys
+);
+
+library_function!(
+    #[allow(non_snake_case, reason = "the name of the C function")]
     pub(super) fn cuArray3DCreate_v2(
         pHandle: *mut cudarc::driver::sys::CUarray,
         pAllocateArray: *const cudarc::driver::sys::CUDA_ARRAY3D_DESCRIPTOR

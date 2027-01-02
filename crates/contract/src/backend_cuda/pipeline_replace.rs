@@ -14,7 +14,7 @@ use fandhe_silicon_core::execution::{
 use super::context::Taken;
 use super::pipeline_table::{PipelineTable, UnloadCalls};
 use super::{
-    BACKEND, C2_OP_REPLACE_CHECKED, CudaDevice, CudaEvent, DriverFailure, PipelineEntry,
+    BACKEND, C2_OP_REPLACE_CHECKED, CudaDevice, DeviceEvent, DriverFailure, PipelineEntry,
     PipelineOrigin, SubmissionSpan, Submissions, backend_failure, discard_panic,
     guard_memory_panic, sticky_lost_reason,
 };
@@ -102,7 +102,7 @@ impl CudaDevice {
         self.check_not_lost()?;
         let generation = self.current_generation();
         let (origin, layout, group_memory) = self.with_pipeline_entry(op, pipeline, |entry| {
-            (entry.origin, entry._layout.clone(), entry.group_memory)
+            (entry.origin, entry.layout.clone(), entry.group_memory)
         })?;
         check_replaceable(origin)?;
         if let Some(declared) = declared {
@@ -165,7 +165,7 @@ impl CudaDevice {
     fn release_artifacts(
         &self,
         pipelines: &mut MutexGuard<'_, PipelineTable<PipelineEntry>>,
-        subs: &Submissions<SubmissionSpan<CudaEvent>>,
+        subs: &Submissions<SubmissionSpan<DeviceEvent>>,
     ) {
         pipelines.collect(self.open.closed.take(), |sequence| {
             subs.artifact_state(sequence)

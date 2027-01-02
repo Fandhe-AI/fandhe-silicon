@@ -32,8 +32,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 6 | `Imported` の中身が Metal の device への参照を保持する値でない | `InvalidCombination`（取り込む型を名指す。device を作る前） |
 | 7 | ログの指定の照らし（`log_buffer_of`。`request` は既定の指定を渡す） | 同関数が返す値 |
 | 8 | 既定の device が得られない（合う `Imported` では既定の device を取らないので、この行は当たらない） | `DeviceUnavailable` |
-| 9 | 閾値の値を読めるかの照らし（`check_thresholds_readable`） | 同関数が返す値 |
-| 10 | コマンドキューが得られない | `DeviceUnavailable` |
+| 9 | 得た device（`Imported` を含む）が、作成で必ず送る selector（`REQUIRED_DEVICE_SELECTORS`）のどれかに `respondsToSelector:` で応えない。ほかのメッセージを送る前に照らす | `DeviceUnavailable`（selector の名前を含む） |
+| 10 | 閾値の値を読めるかの照らし（`check_thresholds_readable`） | 同関数が返す値 |
+| 11 | コマンドキューが得られない | `DeviceUnavailable` |
 
 - `ProductIndependent` は呼ぶたびに新しい device とコマンドキューを作り、共有しない
 - device の識別子はプロセスの中で device ごとに別の値、世代は Metal の背後実装の中で後に作った device ほど大きい値（1 以上）

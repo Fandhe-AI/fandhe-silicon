@@ -2504,8 +2504,13 @@ fn record_transfer_command(
             // 軸ごとに 1 以上で `maxComputeWorkGroupCount` 以下（記録の時点の照らし）。カーネルが使う番号の記述子と定数は
             // 全部書いてある（記録の時点の `check_kernel_facts`）。指すバッファは、この投入が終わるまで解放も使い回しも
             // しない（投入の後に使った投入として登録する）。カーネルは束縛の外に触れない。自分で長さを照らす行か、
-            // `required_bytes` の行で、後者は記録の時点に `check_kernel_facts` が `offset` より後ろの長さを要る長さ以上と
-            // 照らし、記述子の `range` は同じ `buffer_id` の同じ長さから作る。書き込みの競合は `write_axes` の照らしが防ぐ。
+            // `required_bytes` の行か、`access` の行で、後の 2 つは記録の時点に `offset` より後ろの長さを要る長さか
+            // 範囲の終わり以上と照らし、記述子の `range` は同じ `buffer_id` の同じ長さから作る（`access` の行は範囲の
+            // 終わりまでで、行の範囲の関数はカーネルの読み書きを全部含む）。書き込みの競合は、
+            // 呼び出しどうしでは `write_axes` の照らしが防ぐ。番号どうしでは、`access` の有る行は書く範囲がほかの範囲と
+            // 重ならないことの照らし（語の列は storage buffer の変数に `Aliased` を持つ）、`access` が無く `write_axes` が
+            // `Unchecked` でない行は番号のバッファが互いに別であることの照らしが防ぐ。`access` が無い `Unchecked` の行は番号が 1 つ以下で
+            // （`rows_without_a_write_axis_check_bind_at_most_one_buffer` が固定する）、番号どうしの組が無い。
             unsafe { device.cmd_dispatch(command_buffer, x, y, z) };
         }
         TransferCommand::TransferBarrier | TransferCommand::HostBarrier => {
@@ -6483,11 +6488,11 @@ impl CommandQueue for VulkanDevice {
         }
         dispatch::check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
         let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
-        let record =
+        let mut record =
             dispatch::check_dispatch_record(key, &slots, &buffer_args, &const_args, dispatch_dims)?;
         dispatch::check_binding_offsets(&buffer_args, self.min_storage_buffer_offset_alignment)?;
         let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
-        dispatch::check_kernel_facts(
+        record.narrowed = dispatch::check_kernel_facts(
             facts,
             &record,
             &buffer_args,
@@ -14771,6 +14776,7 @@ mod dispatch_plan_tests {
                 len: 0,
             },
             dims: [2, 3, 4],
+            narrowed: Vec::new(),
         }
     }
 

@@ -184,6 +184,7 @@ mod complex_ops;
 mod complex_ops_device_tests;
 mod compute_extension;
 mod context;
+mod event;
 mod host_memory;
 mod library_call;
 // cuBLAS のライブラリが要る試験（TASK-2882 のポインタ）。
@@ -248,6 +249,7 @@ use self::buffer_memory::{BufferMemory, Region};
 use self::context::DeviceContext;
 #[cfg(feature = "hot-reload")]
 use self::context::Taken;
+use self::event::DeviceEvent;
 use self::indirect_dispatch::{DispatchSize, LaunchGrid, check_indirect_dispatch_front};
 use self::managed_memory::ManagedSlice;
 #[cfg(test)]
@@ -275,8 +277,8 @@ use std::time::Duration;
 
 use self::status::{DriverFailure, NvrtcFailure};
 use cudarc::driver::{
-    CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream, DevicePtrMut,
-    DriverError, PinnedHostSlice,
+    CudaContext, CudaFunction, CudaModule, CudaSlice, CudaStream, DevicePtrMut, DriverError,
+    PinnedHostSlice,
 };
 use cudarc::nvrtc::{CompileError, CompileOptions, Ptx};
 use fandhe_silicon_core::allocator_report::{AllocatorReport, InternalCounters};
@@ -1250,12 +1252,9 @@ fn open_device_with(
             ContractError::DeviceUnavailable(format!("CudaContext::new_stream: {e:?}"))
         })?;
         let base_event = query::record_base_event(
-            || {
-                ctx.new_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))
-                    .map_err(DriverFailure::from)
-            },
-            |e| e.record(&stream).map_err(DriverFailure::from),
-            |e| e.synchronize().map_err(DriverFailure::from),
+            || DeviceEvent::unrecorded(&context, true),
+            |e| e.record_on(&stream),
+            DeviceEvent::wait_complete,
         )?;
         let exhausted =
             || ContractError::DeviceUnavailable("device counter space is exhausted".into());
@@ -3001,9 +3000,9 @@ enum GroupState {
 ///
 /// 投入済みの表は event を `Arc` で持ち、再利用の一覧は値で持つので、どちらからも呼べる形にする。
 /// device の `Drop` と `gpu_timing` が使う。ほかの device の操作は sticky error を見る `CudaDevice::classify_event` を使う。
-fn event_state<E: std::borrow::Borrow<CudaEvent>>(event: &E) -> GroupState {
-    let event: &CudaEvent = event.borrow();
-    match catch_unwind(AssertUnwindSafe(|| event.try_is_complete())) {
+fn event_state<E: std::borrow::Borrow<DeviceEvent>>(event: &E) -> GroupState {
+    let event: &DeviceEvent = event.borrow();
+    match catch_unwind(AssertUnwindSafe(|| event.query_complete())) {
         Ok(Ok(true)) => GroupState::Completed,
         Ok(Ok(false)) => GroupState::Pending,
         Ok(Err(_)) | Err(_) => GroupState::Failed,
@@ -3012,7 +3011,7 @@ fn event_state<E: std::borrow::Borrow<CudaEvent>>(event: &E) -> GroupState {
 
 /// 1 回の投入の開始と終了の event。どちらも時刻つきで同じ stream に記録する。
 ///
-/// 完了の判定は終了の event で行い（`Borrow<CudaEvent>`）、開始の event は表から外れるのと同時に手放す。
+/// 完了の判定は終了の event で行い（`Borrow<DeviceEvent>`）、開始の event は表から外れるのと同時に手放す。
 struct SubmissionSpan<E> {
     /// 積み込みの前に記録した event。
     #[cfg_attr(not(any(test, feature = "native-blocking-wait")), allow(dead_code))]
@@ -3030,8 +3029,8 @@ impl<E> Clone for SubmissionSpan<E> {
     }
 }
 
-impl std::borrow::Borrow<CudaEvent> for SubmissionSpan<CudaEvent> {
-    fn borrow(&self) -> &CudaEvent {
+impl std::borrow::Borrow<DeviceEvent> for SubmissionSpan<DeviceEvent> {
+    fn borrow(&self) -> &DeviceEvent {
         &self.end
     }
 }
@@ -3273,7 +3272,7 @@ impl TransferEnd for PinnedRead {
 struct DeviceTransferEnd<'a> {
     device: &'a CudaDevice,
     /// 転送の後の記録に成功した完了の印。積む途中の失敗では `None`。
-    event: Option<&'a CudaEvent>,
+    event: Option<&'a DeviceEvent>,
     /// 転送を積んだ stream。
     stream: &'a CudaStream,
 }
@@ -3287,12 +3286,9 @@ impl TransferEnd for DeviceTransferEnd<'_> {
 
     fn wait_event(&self) -> Option<Result<(), DriverFailure>> {
         self.event.map(|event| {
-            event
-                .synchronize()
-                .map_err(DriverFailure::from)
-                .inspect_err(|e| {
-                    let _ = self.device.enter_lost_if_sticky("transfer_synchronize", *e);
-                })
+            event.wait_complete_for_release().inspect_err(|e| {
+                let _ = self.device.enter_lost_if_sticky("transfer_synchronize", *e);
+            })
         })
     }
 
@@ -3336,7 +3332,7 @@ fn get_or_create<T: Clone, E>(
 }
 
 /// `enqueue_transfer` が積み終えた転送。固定した領域と転送に使った stream・完了の印。
-type EnqueuedTransfer = (SettledOnDrop<PinnedRead>, CudaEvent);
+type EnqueuedTransfer = (SettledOnDrop<PinnedRead>, DeviceEvent);
 
 /// 配達へ取り出した読み戻しの callback の共有の置き場。配達する側と `free` のどちらか早い方が取り出し、1 回だけ呼ぶ。
 struct DeliveringRead {
@@ -3362,7 +3358,7 @@ struct InFlightRead {
     /// 転送の書き込み先と、転送に使った stream。
     pinned: SettledOnDrop<PinnedRead>,
     /// 転送の後の記録に成功した完了の印。転送の終わりは、この印で確かめる。
-    event: CudaEvent,
+    event: DeviceEvent,
     /// 読み戻すバッファの識別子。印を外すときに使う。
     buffer_id: u64,
     /// 転送を積んだ時点の device の世代。
@@ -5462,7 +5458,7 @@ struct Zeroing<B, E> {
 /// 再利用の一覧。`CudaDevice::free` が入れ、`allocate` の入口（`settle_pool`）が完了を確かめて
 /// 使える側へ移し、`allocate` が `take` で取り出す。
 ///
-/// `B` はバッファ、`E` は完了の印。本物では `CudaSlice<u8>` と `CudaEvent`、試験では素の値。
+/// `B` はバッファ、`E` は完了の印。本物では `CudaSlice<u8>` と `DeviceEvent`、試験では素の値。
 struct ReusePool<B, E> {
     zeroing: Vec<Zeroing<B, E>>,
     ready: BTreeMap<PoolKey, Vec<(u64, B)>>,
@@ -5900,7 +5896,7 @@ struct Buffers {
     next_id: u64,
     next_slot: u64,
     map: BTreeMap<u64, BufferEntry>,
-    pool: ReusePool<CudaSlice<u8>, CudaEvent>,
+    pool: ReusePool<CudaSlice<u8>, DeviceEvent>,
     /// 表から外したが、使った投入の完了を確かめられていないバッファ。破棄が手放しを遅らせた項目も積む。
     pending: PendingReleases<Held<BufferEntry>>,
     /// 解決先のバッファごとの、解決の投入の完了を確かめたかの台帳。
@@ -5908,14 +5904,14 @@ struct Buffers {
     /// `alloc_zeros` で確保して、まだ GPU に返していないバッファの台帳。鍵は `BufferEntry::slot`。
     blocks: BlockLedger,
     /// 投入の通し番号ごとの、ホストが解決先へ書く値の元。完了を最初に観測した呼び出しの中で書いて外す。
-    resolve_writes: BTreeMap<u64, Vec<query::ResolveWrite<CudaEvent>>>,
+    resolve_writes: BTreeMap<u64, Vec<query::ResolveWrite<DeviceEvent>>>,
     /// 投入の通し番号ごとの、積んだが終わりを確かめていない解決の転送。写しは終わるまで持つ。
     resolve_inflight: BTreeMap<u64, ResolveInflight>,
     /// 終わりを確かめられないまま手放した解決の転送がある。立てたら下ろさない。
     /// 転送先のバッファを `Drop` で解放してよいかの判定に使う。
     unconfirmed_resolve_transfer: bool,
     /// 一時資源の領域と、0 で埋めている場所（TASK-352 のポインタ）。
-    transients: TransientPlaces<Region, CudaEvent>,
+    transients: TransientPlaces<Region, DeviceEvent>,
     /// 手放した managed とホストの確保のうち、stream の印の完了を待っている物。
     retiring: Vec<RetiringBlock>,
 }
@@ -5925,7 +5921,7 @@ struct RetiringBlock {
     /// `BlockLedger` の鍵。
     slot: u64,
     /// 手放した時点の stream の印。完了すれば、先に積んだ命令はこの確保に触らない。
-    done: CudaEvent,
+    done: DeviceEvent,
     /// `Managed` か `Host`。
     memory: BufferMemory,
 }
@@ -5976,7 +5972,7 @@ fn transfer_left(buffers: &Buffers) -> bool {
 /// 専用の stream に積んだ解決の転送。`event` は積み終えた後に記録する。
 struct ResolveInflight {
     stream: Arc<CudaStream>,
-    event: Option<CudaEvent>,
+    event: Option<DeviceEvent>,
     stagings: Vec<UploadStaging>,
 }
 
@@ -6140,7 +6136,7 @@ fn hold_or_release<B>(
 /// 入口の名前は `pipeline_compile_info` が返す。
 struct PipelineEntry {
     _function: CudaFunction,
-    _layout: BindingLayout,
+    layout: BindingLayout,
     _module: Arc<CudaModule>,
     entry_point: String,
     /// 中身の出どころ。投入の時の照らしが読む。
@@ -6264,9 +6260,9 @@ struct CudaDevice {
     /// テクスチャ（CUDA array）の表。バッファの表の錠と同時に持たない。
     textures: Mutex<texture::TextureTable>,
     /// device の作成で stream に記録し、同期した時刻つきの event。
-    base_event: Arc<CudaEvent>,
+    base_event: Arc<DeviceEvent>,
     /// 問合せの組の表。錠は葉で、バッファの表と投入済みの表の錠の後に取り、持ったまま別の錠を取らない。
-    query_sets: Mutex<query::QuerySetTable<CudaEvent>>,
+    query_sets: Mutex<query::QuerySetTable<DeviceEvent>>,
     /// `compile_with_nvrtc` に入った回数。試験のビルドだけで数える。
     #[cfg(test)]
     nvrtc_calls: AtomicU64,
@@ -6297,7 +6293,7 @@ struct CudaDevice {
     #[cfg(test)]
     transfer_confirmations: Mutex<Vec<bool>>,
     open: Arc<OpenEncoders>,
-    submissions: Mutex<Submissions<SubmissionSpan<CudaEvent>>>,
+    submissions: Mutex<Submissions<SubmissionSpan<DeviceEvent>>>,
     /// 検証の報告の受け口の登録を置く部品。この背後実装は報告を出さない（TASK-607）。
     validation: ValidationReporter,
     /// 範囲の開始・口の登録・取り出しの部品。
@@ -6931,7 +6927,7 @@ impl CudaDevice {
     }
 
     /// 投入済みの表の錠を取る。poison されていても中身を使う。
-    fn lock_submissions(&self) -> MutexGuard<'_, Submissions<SubmissionSpan<CudaEvent>>> {
+    fn lock_submissions(&self) -> MutexGuard<'_, Submissions<SubmissionSpan<DeviceEvent>>> {
         self.submissions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -6993,11 +6989,11 @@ impl CudaDevice {
 
     /// 投入済みの表と再利用の一覧の event を、待たずに問い合わせる。問合せの失敗と panic は `Failed`。
     /// 失敗が sticky error なら `enter_lost_if_sticky` で device をロストへ移す。試験のビルドでは `cuEventQuery` の差し替えを当てる。
-    fn classify_event<E: std::borrow::Borrow<CudaEvent>>(&self, event: &E) -> GroupState {
-        let event: &CudaEvent = event.borrow();
+    fn classify_event<E: std::borrow::Borrow<DeviceEvent>>(&self, event: &E) -> GroupState {
+        let event: &DeviceEvent = event.borrow();
         let queried = catch_unwind(AssertUnwindSafe(|| {
-            // `cudarc` の問合せは失敗の記録を見ないので、記録は取り出さない。残った失敗で投入を失敗にしないため。
-            let result = event.try_is_complete().map_err(DriverFailure::from);
+            // 問い合わせは失敗の記録を見ないので、記録は取り出さない。残った失敗で投入を失敗にしないため。
+            let result = event.query_complete();
             #[cfg(test)]
             let result = self.injection.apply("cuEventQuery", result);
             result
@@ -7193,14 +7189,14 @@ impl CudaDevice {
     fn wait_issued(
         &self,
         sequence: u64,
-        event: Option<Arc<CudaEvent>>,
+        event: Option<Arc<DeviceEvent>>,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
         let state = match timeout {
             None => {
                 if let Some(event) = event {
                     let synced = guard_memory_panic("event_synchronize", || {
-                        let waited = self.context.after_record(|| event.synchronize());
+                        let waited = event.wait_complete();
                         self.driver_result("event_synchronize", waited, |e| {
                             backend_failure("event_synchronize", e)
                         })
@@ -7251,8 +7247,8 @@ impl CudaDevice {
     ///
     /// 読めない値・外れた値は残さない（待ちの結果は変えない）。
     #[cfg(feature = "native-blocking-wait")]
-    fn record_wait_timing(&self, sequence: u64, span: &SubmissionSpan<CudaEvent>) {
-        let elapsed = |event: &CudaEvent| {
+    fn record_wait_timing(&self, sequence: u64, span: &SubmissionSpan<DeviceEvent>) {
+        let elapsed = |event: &DeviceEvent| {
             self.driver_result(
                 "event_elapsed",
                 query::event_elapsed(&self.context, &self.base_event, event),
@@ -7271,7 +7267,7 @@ impl CudaDevice {
         &self,
     ) -> (
         MutexGuard<'_, Buffers>,
-        MutexGuard<'_, Submissions<SubmissionSpan<CudaEvent>>>,
+        MutexGuard<'_, Submissions<SubmissionSpan<DeviceEvent>>>,
     ) {
         lock_observed(
             || self.lock(),
@@ -7286,7 +7282,7 @@ impl CudaDevice {
     fn observe_completions(
         &self,
         buffers: &mut Buffers,
-        subs: &mut Submissions<SubmissionSpan<CudaEvent>>,
+        subs: &mut Submissions<SubmissionSpan<DeviceEvent>>,
     ) {
         subs.reclaim(|e| self.classify_event(e));
         if subs.host_writes_due.is_empty() {
@@ -7346,9 +7342,7 @@ impl CudaDevice {
             return WriteStep::Done;
         }
         let recorded = guard_memory_panic("record_event", || {
-            let recorded = self
-                .context
-                .after_record(|| inflight.stream.record_event(None));
+            let recorded = DeviceEvent::mark(&self.context, &inflight.stream, false);
             self.driver_result("record_event", recorded, |e| {
                 backend_failure("record_event", e)
             })
@@ -7383,7 +7377,7 @@ impl CudaDevice {
     fn enqueue_resolves(
         &self,
         buffers: &mut Buffers,
-        writes: &[query::ResolveWrite<CudaEvent>],
+        writes: &[query::ResolveWrite<DeviceEvent>],
         inflight: &mut ResolveInflight,
     ) -> Result<(), ContractError> {
         for resolve in writes {
@@ -7575,14 +7569,11 @@ impl CudaDevice {
     }
 
     /// 時刻つきの event を stream に記録する。`name` は故障の差し込みの名前で、失敗の `op` は `record_event`。
-    fn record_timed_event(&self, name: &'static str) -> Result<CudaEvent, ContractError> {
+    fn record_timed_event(&self, name: &'static str) -> Result<DeviceEvent, ContractError> {
         guard_memory_panic("record_event", || {
             self.driver_result(
                 name,
-                self.context.after_record(|| {
-                    self.stream
-                        .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))
-                }),
+                DeviceEvent::mark(&self.context, &self.stream, true),
                 |e| backend_failure("record_event", e),
             )
         })
@@ -7603,7 +7594,7 @@ impl CudaDevice {
     /// （`op` は `launch_host_function`。sticky error は `DeviceLost`）で仕込みを残す。門を積んだ後に event の記録が失敗したら、門は積んだまま残り `open_gate` で開く。
     fn issue_event(
         &self,
-        subs: &mut Submissions<SubmissionSpan<CudaEvent>>,
+        subs: &mut Submissions<SubmissionSpan<DeviceEvent>>,
         generation: u64,
         buffers: &mut Buffers,
         jobs: &[TransferJob],
@@ -7686,8 +7677,8 @@ impl CudaDevice {
         map: &mut BTreeMap<u64, BufferEntry>,
         jobs: &[TransferJob],
         launches: &mut std::vec::IntoIter<PreparedLaunch<'_>>,
-        staged: &mut Vec<query::StagedTimestamp<CudaEvent>>,
-        resolves: &mut Vec<query::ResolveWrite<CudaEvent>>,
+        staged: &mut Vec<query::StagedTimestamp<DeviceEvent>>,
+        resolves: &mut Vec<query::ResolveWrite<DeviceEvent>>,
     ) -> Result<(), ContractError> {
         let unknown = || ContractError::InvalidArgument("unknown buffer handle".into());
         for job in jobs {
@@ -7762,11 +7753,7 @@ impl CudaDevice {
                     let event = guard_memory_panic("record_event", || {
                         self.driver_result(
                             "record_event",
-                            self.context.after_record(|| {
-                                self.stream.record_event(Some(
-                                    cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT,
-                                ))
-                            }),
+                            DeviceEvent::mark(&self.context, &self.stream, true),
                             |e| backend_failure("record_event", e),
                         )
                     })?;
@@ -8209,7 +8196,7 @@ impl CudaDevice {
     fn enqueue_zeroing(
         &self,
         target: &mut impl DevicePtrMut<u8>,
-    ) -> Result<CudaEvent, DriverFailure> {
+    ) -> Result<DeviceEvent, DriverFailure> {
         let observe = |op: &'static str| {
             move |e: &DriverFailure| {
                 let _ = self.enter_lost_if_sticky(op, *e);
@@ -8222,14 +8209,14 @@ impl CudaDevice {
         #[cfg(test)]
         let zeroed = self.injection.apply("memset_zeros", zeroed);
         zeroed.inspect_err(observe("memset_zeros"))?;
-        let recorded = self.stream.record_event(None).map_err(DriverFailure::from);
+        let recorded = DeviceEvent::mark_for_release(&self.context, &self.stream);
         #[cfg(test)]
         let recorded = self.injection.apply("record_event", recorded);
         recorded.inspect_err(observe("record_event"))
     }
 
     /// 0 で埋める仕事の完了の印を、待たずに照らす。未完了は `Ok(false)`、確かめられなければ `Err`。
-    fn zeroing_done(&self, event: &CudaEvent) -> Result<bool, ()> {
+    fn zeroing_done(&self, event: &DeviceEvent) -> Result<bool, ()> {
         match self.classify_event(event) {
             GroupState::Completed => Ok(true),
             GroupState::Pending => Ok(false),
@@ -8479,7 +8466,8 @@ impl CudaDevice {
     /// device の stream に印を積み、完了を確かめてから `settle_retiring` が解放する。印を積めなければ、その場で同期する。
     fn release_unpooled_block(&self, slot: u64, memory: BufferMemory) {
         let recorded = catch_unwind(AssertUnwindSafe(|| {
-            self.driver_result("record_event", self.stream.record_event(None), |e| {
+            let recorded = DeviceEvent::mark_for_release(&self.context, &self.stream);
+            self.driver_result("record_event", recorded, |e| {
                 backend_failure("record_event", e)
             })
         }));
@@ -9358,7 +9346,7 @@ impl CudaDevice {
                     self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
                 })
                 .and_then(|()| {
-                    let recorded = self.context.after_record(|| stream.record_event(None));
+                    let recorded = DeviceEvent::mark(&self.context, &stream, false);
                     self.driver_result("record_event", recorded, |e| {
                         backend_failure("record_event", e)
                     })
@@ -9457,9 +9445,7 @@ impl CudaDevice {
                 } else {
                     // 完了を待つ同期の失敗・panic は、この読み戻しの失敗として配達する。
                     let sync_failure = if block {
-                        match catch_unwind(AssertUnwindSafe(|| {
-                            self.context.after_record(|| item.event.synchronize())
-                        })) {
+                        match catch_unwind(AssertUnwindSafe(|| item.event.wait_complete())) {
                             Ok(result) => self
                                 .driver_result("synchronize", result, |e| {
                                     backend_failure("synchronize", e)
@@ -11031,6 +11017,19 @@ impl ComputeOps for CudaDevice {
         self.with_pipeline_entry("pipeline_max_threads", pipeline, |entry| entry.max_threads)
     }
 
+    /// 作成の時に表へ置いた `BindingLayout` の写しを返す（TASK-778）。
+    ///
+    /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。driver は呼ばない。
+    fn pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        self.check_not_lost()?;
+        self.with_pipeline_entry("pipeline_binding_layout", pipeline, |entry| {
+            entry.layout.clone()
+        })
+    }
+
     /// パイプラインのコンパイル結果の情報を、実行単位 1 つで返す（TASK-1690）。
     ///
     /// - 照らす順: ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。
@@ -11516,7 +11515,7 @@ impl CudaDevice {
         )?;
         Ok(PipelineEntry {
             _function: function,
-            _layout: layout.clone(),
+            layout: layout.clone(),
             _module: module,
             entry_point: wgsl.map_or(entry_point, |w| &w.entry_point).to_owned(),
             origin,
@@ -11715,7 +11714,7 @@ impl CudaDevice {
                     (
                         key,
                         entry.requirements.clone(),
-                        entry._layout.slots.clone(),
+                        entry.layout.slots.clone(),
                         entry.wgsl.clone(),
                         entry.dynamic_memory_limit,
                         entry.max_threads,
@@ -11833,7 +11832,7 @@ impl CudaDevice {
     /// 取り出した記録先は、この関数が戻る時に、もう投入されない物として控える。`issue_event` が先に付け替えた分は、控えても外れない。
     fn submit_claimed(
         &self,
-        subs: &mut Submissions<SubmissionSpan<CudaEvent>>,
+        subs: &mut Submissions<SubmissionSpan<DeviceEvent>>,
         generation: u64,
         buffers: &mut Buffers,
         commands: &mut [CommandEncoder],
@@ -16372,7 +16371,7 @@ mod device_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (_, entry) = pipelines.current(h.__backend_id()).expect("entry");
-        assert_eq!(entry._layout, BindingLayout::new(vec![4, 5]));
+        assert_eq!(entry.layout, BindingLayout::new(vec![4, 5]));
     }
 
     /// 重複した `slots` は `InvalidArgument` で、表の件数は増えない。

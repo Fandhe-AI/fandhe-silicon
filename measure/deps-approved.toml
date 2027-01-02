@@ -16,7 +16,7 @@ version = "=0.3.2"
 used_by = ["measure-metal-gemm-arm"]
 approved_on = "2026-11-08"
 approval_ref = "#923"
-purpose = "Metal 直接の GEMM の腕の Metal の FFI（macOS 向けだけ）"
+purpose = "Metal 直接の GEMM の腕と描画の腕の Metal の FFI（macOS 向けだけ）"
 
 [[approval]]
 name = "objc2-core-graphics"

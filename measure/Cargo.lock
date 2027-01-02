@@ -133,6 +133,7 @@ dependencies = [
  "fandhe-silicon-contract",
  "fandhe-silicon-core",
  "fandhe-silicon-exec",
+ "fandhe-silicon-upper",
 ]
 
 [[package]]
