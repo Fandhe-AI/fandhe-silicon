@@ -108,6 +108,10 @@ struct Script {
     acquire: Result<CurrentSurfaceTexture<()>, u64>,
     lost: Option<u64>,
     configured: Option<SurfaceConfiguration>,
+    /// `configure` が受けた device の世代と識別子。
+    device: Option<(u64, u64)>,
+    /// `acquire` が受けた表示先の枠の識別子と取得の番号。
+    acquired: Option<(u64, u64)>,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -165,17 +169,24 @@ impl __BackendSurface for Lower {
 
     fn configure(
         &mut self,
-        _: &dyn Device,
+        device: &dyn Device,
         config: &SurfaceConfiguration,
     ) -> Result<(), ContractError> {
         self.record("configure");
+        let id = self.accept_device(device)?;
         let mut script = self.0.lock().unwrap();
+        script.device = Some((device.generation(), id));
         script.configured = Some(config.clone());
         script.configure.clone()
     }
 
-    fn acquire(&mut self, acquisition: u64) -> Result<CurrentSurfaceTexture<()>, u64> {
+    fn acquire(
+        &mut self,
+        surface_id: u64,
+        acquisition: u64,
+    ) -> Result<CurrentSurfaceTexture<()>, u64> {
         self.record(format!("acquire {acquisition}"));
+        self.0.lock().unwrap().acquired = Some((surface_id, acquisition));
         match &self.0.lock().unwrap().acquire {
             Ok(CurrentSurfaceTexture::Success(())) => Ok(CurrentSurfaceTexture::Success(())),
             Ok(CurrentSurfaceTexture::Suboptimal(())) => Ok(CurrentSurfaceTexture::Suboptimal(())),
@@ -219,6 +230,8 @@ fn surface() -> (Surface<'static>, Shared) {
         acquire: Ok(CurrentSurfaceTexture::Success(())),
         lost: None,
         configured: None,
+        device: None,
+        acquired: None,
     }));
     (surface_of(Box::new(Lower(Arc::clone(&script)))), script)
 }
@@ -580,6 +593,65 @@ fn a_flag_set_from_outside_never_discards_twice() {
     assert_eq!(status(&mut surface), SurfaceStatus::Validation);
     surface.discard_texture(new);
     assert_eq!(take(&script), ["discard 2"]);
+}
+
+#[test]
+fn the_lower_surface_knows_the_numbers_of_the_texture() {
+    let (mut first, first_script) = configured();
+    let (mut second, second_script) = configured();
+    let mut ids = Vec::new();
+    for (surface, script) in [(&mut first, &first_script), (&mut second, &second_script)] {
+        let texture = acquire(surface);
+        let script = script.lock().unwrap();
+        assert_eq!(
+            script.acquired,
+            Some((
+                texture.__backend_surface_id(),
+                texture.__backend_acquisition()
+            ))
+        );
+        assert_eq!(
+            script.device,
+            Some((
+                texture.__backend_generation(),
+                texture.__backend_device_id()
+            ))
+        );
+        ids.push(texture.__backend_surface_id());
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn dropping_the_surface_discards_the_outstanding_acquisition_once() {
+    // 値が残っている場合、値を落とした場合、値を忘れた場合。
+    let ends: [fn(SurfaceTexture) -> Option<SurfaceTexture>; 3] = [
+        Some,
+        |texture| {
+            drop(texture);
+            None
+        },
+        |texture| {
+            mem::forget(texture);
+            None
+        },
+    ];
+    for end in ends {
+        let (mut surface, script) = configured();
+        let texture = end(acquire(&mut surface));
+        take(&script);
+        drop(surface);
+        assert_eq!(take(&script), ["discard 1"]);
+        drop(texture);
+        assert_eq!(take(&script), Vec::<String>::new());
+    }
+
+    let (mut surface, script) = configured();
+    let texture = acquire(&mut surface);
+    surface.discard_texture(texture);
+    take(&script);
+    drop(surface);
+    assert_eq!(take(&script), Vec::<String>::new());
 }
 
 #[test]

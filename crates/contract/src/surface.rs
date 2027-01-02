@@ -234,9 +234,17 @@ fn check_handles(
 /// 実装する側の約束:
 /// - `accept_device` は、自分の型でない device と、別の instance の device を `InvalidArgument` で断る。受けるときは、
 ///   その device の識別子（取得したテクスチャの `__backend_device_id` になる値）を返す。
-/// - 取得した画像は、`acquire` が受けた取得の番号で自分の表に持つ。表示・読み戻しなど、取得したテクスチャを使う操作は、
-///   値の印を信じず、表示先の枠の識別子と取得の番号を自分の表と照らす。
-/// - `discard` は、表に無い番号（表示した後など）と、ロストの後は何もしない。
+/// - 取得した画像は、`acquire` が受けた表示先の枠の識別子と取得の番号の組で自分の表に持つ。表示・読み戻しなど、
+///   取得したテクスチャを使う操作は、値の印を信じず、値の組を自分の表と照らす。値の世代と device の識別子は、
+///   `configure` が受けた device の `generation()` と、その device に `accept_device` が返す値になる。
+///   `accept_device` は同じ device に同じ値を返す。
+/// - `discard` は、表に無い番号（表示した後など）と、ロストの後は何もしない。表示先の枠の識別子は渡さない。
+///   下位の表示先は 1 つの [`Surface`] だけが持ち、取得の番号はその中で重ならない。
+/// - [`Surface`] は、落ちるときに手放していない取得があれば、下位の表示先を落とす前に `discard` を呼ぶ。
+///   取得したテクスチャの値が残っていても呼ぶので、その後に値を使う操作は表に無いとして断る。
+/// - `acquire` と `discard` の既定の本体は、未実装の値を返さない。どちらも `configure` が成功した後にしか呼ばれず、
+///   `configure` の既定の本体は失敗するので、設定を実装しない下位では呼ばれない。`configure` を実装する下位は、
+///   この 2 つも実装する。
 /// - 失敗の文に機材の識別子を載せない。
 ///
 /// 既定の本体を持つ操作を実装しない背後実装では、`Surface` の操作は `UnsupportedExtensionDefault` を返す。
@@ -273,7 +281,11 @@ pub trait __BackendSurface: Send + Sync {
     }
 
     /// 次の画像を取得する。`Success`・`Suboptimal` のときだけ画像を持つ。`Err` はロストした device の世代。
-    fn acquire(&mut self, _acquisition: u64) -> Result<CurrentSurfaceTexture<()>, u64> {
+    fn acquire(
+        &mut self,
+        _surface_id: u64,
+        _acquisition: u64,
+    ) -> Result<CurrentSurfaceTexture<()>, u64> {
         Ok(CurrentSurfaceTexture::Validation)
     }
 

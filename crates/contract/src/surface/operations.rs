@@ -242,12 +242,12 @@ impl Surface<'_> {
             return Ok(CurrentSurfaceTexture::Validation);
         };
         let acquisition = std::mem::replace(&mut self.state.next_acquisition, next);
+        let surface_id = self.state.surface_id;
         let result = self.backends[backend_index]
             .1
-            .acquire(acquisition)
+            .acquire(surface_id, acquisition)
             .map_err(|generation| ContractError::DeviceLost { generation })?;
 
-        let surface_id = self.state.surface_id;
         let mut hand_out = || {
             let texture =
                 SurfaceTexture::__backend_new(generation, surface_id, acquisition, device_id);
@@ -334,6 +334,13 @@ impl Surface<'_> {
             device,
             device_id,
         })
+    }
+}
+
+impl Drop for Surface<'_> {
+    /// 手放していない取得を、下位の表示先が落ちる前に手放す。
+    fn drop(&mut self) {
+        self.discard_outstanding();
     }
 }
 
