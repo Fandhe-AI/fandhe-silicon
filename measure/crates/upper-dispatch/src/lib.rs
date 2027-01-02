@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cuda;
+pub mod failures;
 
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::dispatch_inputs::DispatchInput;
