@@ -517,6 +517,12 @@ pub use external::{
 mod external_check;
 pub use external_check::validate_external_texture_descriptor;
 
+mod external_handle;
+pub use external_handle::ExternalTexture;
+
+mod external_plane_check;
+pub use external_plane_check::{ExternalTexturePlane, validate_external_texture_planes};
+
 mod capability_check;
 pub use capability_check::{
     TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
