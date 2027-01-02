@@ -24,7 +24,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ## 動き
 
 - `query_sets()` は、feature・プロファイルによらず `Some` を返す。
-- 使えるかは、`MetalDevice::new` が 1 回だけ捕捉する。段の境界での標本の取得に対応し、名前が `timestamp` の counter set があるときに使える。能力の表と `MetalCapabilitySnapshot` は変えない。
+- 使えるかは、`MetalDevice::new` が 1 回だけ捕捉する。段の境界での標本の取得に対応し、名前が `timestamp` の counter set があるときに使える。標本の口（`counterSets` と `supportsCounterSampling:`）は `respondsToSelector` で有無を確かめ、どちらかが無ければ 2 つとも呼ばずに使えない device にする。`supportsFamily:` が無ければ Apple の GPU でないと扱う。能力の表と `MetalCapabilitySnapshot` は変えない。
 - `create_query_set(desc)` は、次の順に照らしてから下位を呼ぶ:
     1. ロストの後は `DeviceLost`。
     2. 個数は `validate_query_set_count`。0 と 4096 超は `InvalidArgument`。

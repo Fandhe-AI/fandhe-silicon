@@ -17,7 +17,7 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue};
 use fandhe_silicon_core::memory::{
     __BackendStagingRegion, BufferHandle, BufferUsage, MapMode, MappedRange, MappedRangeMut,
-    MemoryOps, StagingWrite, UsageRole, validate_usage_for_role,
+    MemoryOps, StagingWrite, UsageRole, validate_allocation_size, validate_usage_for_role,
 };
 use fandhe_silicon_core::native_kernel::{NativeKernelOps, NativeKernelRequest};
 use fandhe_silicon_core::stub_device::StubDevice;
@@ -79,6 +79,8 @@ pub struct MemoryProbe {
     answer: Cell<Option<CapabilityQuery>>,
     /// 確保して、まだ解放していない buffer の数。
     live: Cell<usize>,
+    /// `Some` のとき、`StubDevice` の上限の表の代わりにこれを返し、確保の大きさを照らす。
+    limits: Option<LimitsTable>,
 }
 
 impl MemoryProbe {
@@ -99,7 +101,16 @@ impl MemoryProbe {
             runs: RefCell::new(Vec::new()),
             answer: Cell::new(None),
             live: Cell::new(0),
+            limits: None,
         }
+    }
+
+    /// 1 回の確保の上限を `max_buffer_bytes` にする。ほかの上限は変えない。
+    pub fn set_max_buffer_bytes(&mut self, max_buffer_bytes: u64) {
+        self.limits = Some(LimitsTable {
+            max_buffer_bytes,
+            ..*self.inner.limits()
+        });
     }
 
     /// `native_kernels()` を持つようにする。呼び直すと書く値が変わる。
@@ -189,6 +200,7 @@ fn map_unsupported(op: &'static str) -> ContractError {
 impl MemoryOps for MemoryProbe {
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
         self.enter(MemCall::Other("allocate"))?;
+        validate_allocation_size(byte_len, self.limits().max_buffer_bytes)?;
         let buffer = self.inner.memory().allocate(byte_len, usage)?;
         self.live.set(self.live.get() + 1);
         Ok(buffer)
@@ -468,7 +480,7 @@ impl MemoryOps for MemoryProbe {
 
 impl Capabilities for MemoryProbe {
     fn limits(&self) -> &LimitsTable {
-        self.inner.limits()
+        self.limits.as_ref().unwrap_or_else(|| self.inner.limits())
     }
 
     fn query(&self, f: FeatureId) -> CapabilityLevel {
@@ -537,7 +549,7 @@ impl NativeKernelOps for MemoryProbe {
         marker: &BufferHandle,
     ) -> Result<(), ContractError> {
         self.enter(MemCall::Other("run"))?;
-        request.check_operands(inputs, output, marker, self.inner.limits().max_buffer_bytes)?;
+        request.check_operands(inputs, output, marker, self.limits().max_buffer_bytes)?;
         let foreign = inputs
             .iter()
             .copied()

@@ -22,10 +22,11 @@ host の列の CPU の経路は [exec-cpu-route.md](exec-cpu-route.md)、層を�
 | ---- | --------------------------------- | ------------------ |
 | なし（既定の印では CPU を許さない） | `Ok(Outcome::Unavailable { report })` | 呼ばない |
 | `Route::Cpu` | 計算して書き戻し、`Ok(Outcome::Ran { report })` | 1 回呼ぶ |
-| `Route::Native`・`Route::GpuEmulated` | `Err(ContractError::Unsupported { op: "f16_fma", .. })` | 呼ばない |
+| `Route::Native`・`Route::GpuEmulated`（device が `native_kernels()` を持つ） | device のカーネルで計算し、`Ok(Outcome::Ran { report })`（[exec-gpu-route.md](exec-gpu-route.md)） | 1 回呼ぶ |
+| `Route::Native`・`Route::GpuEmulated`（持たない） | `Err(ContractError::Unsupported { op: "f16_fma", .. })` | 呼ばない |
 
-`report` は `Exec::query_route` の報告と等しい。`queue()` と buffer の確保・解放は、どの経路でも呼ばない。
-能力の段階が `S2`〜`S6` の device では、`allow_cpu` を付けた呼び出しも `Route::Native` に決まり、`f16_fma`・`subgroup_sum_u32` は入口の名前の `Err(ContractError::Unsupported { .. })` を返す。CPU では計算せず、出力は変わらない。
+`report` は `Exec::query_route` の報告と等しい。CPU の経路は `queue()` と buffer の確保・解放を呼ばない。
+能力の段階が `S2`〜`S6` の device では、`allow_cpu` を付けた呼び出しも `Route::Native` に決まり、`native_kernels()` を持たない device の `f16_fma`・`subgroup_sum_u32` は入口の名前の `Err(ContractError::Unsupported { .. })` を返す。CPU では計算せず、出力は変わらない。
 `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` の device の形は 4/4 の節。
 
 ### 計算の順
@@ -110,7 +111,7 @@ make exec-deps-check
 - 下-1 の呼び出しは、`x` の `download_blocking` 1 回と `out` の `upload` 1 回
 - `atomic_add` は `out` の元の値を読まず、+0.0 から足した値で置き換える（host の形と同じ）
 - `out` の容量は先に照らさない。足りないことは `upload` の `Err` で分かり、その前に `x` の読み出しと、`max_buffer_bytes` までの host の列の確保が起きる
-- 3 つの入口とも、経路なし・`Route::Native`・`Route::GpuEmulated` の返り値は変わらず、buffer に触れない
+- 3 つの入口とも、経路なしと、`native_kernels()` を持たない device の `Route::Native`・`Route::GpuEmulated` は buffer に触れない。持つ device の 2 経路は [exec-gpu-route.md](exec-gpu-route.md)
 
 ### f32 の非正規化数の判定
 

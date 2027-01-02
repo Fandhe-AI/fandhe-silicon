@@ -1,0 +1,21 @@
+# draw-gate: 描画の比較の記録の行を複数のログから集め、そろいと合否を見る測定の bin（TASK-855 のポインタ）。
+# 共通の crate に path で依存する。向きは測定 → 製品の一方向だけにする。device には触れない。
+[package]
+name = "measure-draw-gate"
+version = "0.0.0"
+description = "描画の比較の記録の行を集めて合否を出す測定の bin"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "draw-gate"
+path = "src/main.rs"
+
+[dependencies]
+# 行・正解の画像・記録の行（parity）は test-support の裏にある。
+fandhe-silicon-core = { path = "../../../crates/core", features = ["test-support"] }
+
+[lints]
+workspace = true

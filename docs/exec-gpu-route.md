@@ -9,7 +9,7 @@ CPU の経路は [exec-cpu-route.md](exec-cpu-route.md) と [exec-device-cpu-rou
 | 項目 | 内容 |
 | ---- | ---- |
 | 本体 | `crates/exec/src/device_gpu.rs`（`pub(crate)`。feature `native-blocking-wait` のビルドだけ） |
-| 入口 | `crates/exec/src/entry.rs` の 4 つの入口の host の形の腕 |
+| 入口 | `crates/exec/src/entry.rs` の 4 つの入口の host の形と device の形の腕 |
 | 走らせる口 | `fandhe-silicon-core` の `Device::native_kernels` の `NativeKernelOps::run` |
 | 公開の型・関数 | 増減なし |
 
@@ -22,7 +22,10 @@ CPU の経路は [exec-cpu-route.md](exec-cpu-route.md) と [exec-device-cpu-rou
 | host の形・feature あり・device が `native_kernels()` を持つ | `Ok(Outcome::Ran { report })` | 確保・書き込み・読み戻し・解放 |
 | host の形・feature あり・`native_kernels()` を持たない | 入口の名前の `Unsupported` | 呼ばない |
 | host の形・feature `native-blocking-wait` なし | 入口の名前の `Unsupported` | 呼ばない |
-| device の形 | 入口の名前の `Unsupported` | 呼ばない |
+| device の形・feature あり・device が `native_kernels()` を持つ | `Ok(Outcome::Ran { report })` | 印の確保・書き込み・読み戻し・解放 |
+| device の形・feature あり・`native_kernels()` を持たない | 入口の名前の `Unsupported` | 呼ばない |
+
+device の形は feature `native-blocking-wait` のビルドにだけある。
 
 f32 の 2 操作で非正規化数の判定に差し込みが無いときは、本体の前に判定がある。device が `native_kernels()` を持てば `run_f32_probe` の `Err` がそのまま返り、持たなければ入口の名前の `Unsupported` が返る。
 
@@ -33,9 +36,18 @@ f32 の 2 操作で非正規化数の判定に差し込みが無いときは、�
 3. `run` を 1 回呼び、印を読んで経路の値と照らし、出力を読み戻して長さを照らす。
 4. 確保した buffer を全部解放してから、成功したときだけ呼び出し側の出力の列へ 1 回写す。
 
+## device の形の手順
+
+1. 印の buffer だけを確保して 0 を書く。
+2. 渡された buffer をそのまま `run` に渡して 1 回呼ぶ。入力と出力は host へ写さない。
+3. 印を読んで経路の値と照らし、印の buffer を解放する。
+
+buffer の持ち主・用途・長さ・重なりは下の層が照らし、下-2 は先に照らさない。`run` が始まった後の失敗では、出力の buffer の中身を約束しない。投入の前に断られたときは変わらない。
+f16 の要素数が奇数でも、そのまま `run` に渡る。CPU の経路の device の形は、転送の長さを 4 の倍数に限る device では同じ要素数が最初の読み出しで断られる。
+
 ## 失敗の返し方
 
-どの失敗でも出力の列は呼ぶ前のままで、確保した buffer は解放する。ほかの経路でやり直さない。
+host の形は、どの失敗でも出力の列は呼ぶ前のままで、確保した buffer は解放する。ほかの経路でやり直さない。
 
 | 失敗 | 返り値 |
 | ---- | ------ |
@@ -59,6 +71,16 @@ f32 の 2 操作で非正規化数の判定に差し込みが無いときは、�
 | `run_error_is_returned_without_another_route` | `run` の `Err` をそのまま返す |
 | `a_missing_or_wrong_marker_is_a_backend_failure` | 印が無い・違う値 |
 | `a_short_readback_is_a_backend_failure` | 短い読み戻し |
+| `a_device_without_native_kernels_is_not_touched` | 口の無い device |
+| `a_rounded_length_over_the_limit_returns_the_allocation_error` | 切り上げた長さが上限を超えるときの確保の失敗 |
+
+| 試験（`crates/exec/tests/device_gpu_device.rs`） | 確かめること |
+| ---- | ---- |
+| `four_operations_run_on_the_given_buffers` | 4 操作 × 2 経路の成功、`run` が 1 回、印の buffer だけの確保、出力の buffer |
+| `rejections_of_the_lower_layer_are_returned` | 別の device の buffer・出力と入力が同じ buffer・短い buffer |
+| `odd_f16_length_is_passed_as_is` | 要素数 3 の f16 |
+| `every_failing_call_frees_the_marker` | 呼び出しを 1 つずつ失敗させたときの印の解放 |
+| `a_missing_or_wrong_marker_is_a_backend_failure` | 印が無い・違う値 |
 | `a_device_without_native_kernels_is_not_touched` | 口の無い device |
 
 feature `native-blocking-wait` の無いビルドは `crates/exec/tests/device_gpu_without_wait.rs` が確かめる。

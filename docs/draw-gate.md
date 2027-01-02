@@ -126,3 +126,52 @@ cargo test --locked --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-ge
 ```
 
 device の要る試験（`every_arm_matches_the_reference_on_one_row`。1 行を 3 つの腕で描く）は `#[ignore]` 付き。ほかの試験は device を使わない。
+
+## 記録の行を集めて合否を出す道具
+
+`measure/crates/draw-gate/`（package `measure-draw-gate`、bin `draw-gate`）は、腕の出力を集めて合否を出す（TASK-855）。
+依存は path の `fandhe-silicon-core`（`test-support`）だけで、`unsafe` を使わず、device に触れない。
+
+```bash
+cargo run --locked --manifest-path measure/Cargo.toml -p measure-draw-gate -- <ログ>...
+cargo test --locked --manifest-path measure/Cargo.toml -p measure-draw-gate
+```
+
+### 集め方とそろい
+
+- 引数はログのパスの並び（1 つ以上）。オプションは無い。1 つのログは `MAX_LOG_BYTES`（16 MiB）まで。
+- 行の中のどこかに `DRAW_GATE_RECORD_PREFIX` があれば、そこから行末までを 1 つの記録として読む。読めなければ失敗する。印の無い行は無視する。
+- 腕（`DrawGateArm::ALL`）× 行（`DrawGateRow::ALL`）× フレーム × 検証の指定（`v`・`n`）の全部が 1 回ずつ要る。抜けと重なりは失敗で、中身が同じ 2 行も重なりになる。
+- そろってから、道具が正解の画像の SHA-256 を自分で計算する。
+
+### 合否
+
+腕 × 行が 1 組。組の中の全部のフレームと検証の指定を通して次の 4 点を別々に見て、1 つでも落ちた組は不合格になる。
+
+| 点の名前 | 通る条件 |
+| -------- | -------- |
+| `validation` | 同じ腕・行・フレームの `v` と `n` の SHA-256 が同じ |
+| `arm-b` | 同じ行・フレーム・検証の指定の腕 `B` と SHA-256 が同じ |
+| `t3` | 記録の `near` の割合と `max_diff` が `T3` を満たす |
+| `drawn` | `drawn_matched` が描画の数と同じで、`stray` が 0 で、SHA-256 が正解と同じ |
+
+SHA-256 と件数が食い違う行（片方だけが正解を示す行）は、読み取りの失敗にはせず、`drawn` が落ちる。
+
+### 出力と終了コード
+
+組ごとの 1 行と、最後のまとめの 1 行を標準出力に出す。`failed` は落ちた点の名前を `,` で区切り、無ければ `-`。
+`must_stop` は、腕 `B`・`W1`・`W2`・`W3` のどれかに不合格の組があれば `true`。
+
+```text
+draw-gate-judge: arm=<腕> row=<行> result=<pass|fail> failed=<名前|->
+draw-gate-judge: groups=<数> passed=<数> must_stop=<true|false>
+```
+
+| 終了コード | 場合 |
+| ---------- | ---- |
+| 0 | 全部の組が合格 |
+| 1 | そろっていて、不合格の組がある |
+| 2 | 引数が無い、読めない、大きすぎる、読めない行、重なり、抜け、正解を作れない、出力の失敗 |
+
+終了コードが 2 のときは、書き出しの途中の失敗を除いて、標準出力に何も出さない。
+標準エラーは英語の 1 行で、入力の文字列とパスを含まない。

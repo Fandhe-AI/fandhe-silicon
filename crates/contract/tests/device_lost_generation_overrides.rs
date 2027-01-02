@@ -1,4 +1,5 @@
-//! `Device::lost_generation` の上書きの漏れを、製品のソースの字句で照らす試験（TASK-920 のポインタ）。
+//! `Device::lost_generation` と `Device::lost_notify` の上書きの漏れを、製品のソースの字句で照らす試験
+//! （TASK-920・TASK-2397 のポインタ）。
 //!
 //! 既定の本体（`None`）を持つ口は、上書きを忘れてもコンパイルが通る。背後実装と、ほかの device を包む型の
 //! `impl` を名指しで照らし、名指ししていない `impl` が増えたら落とす。device には触らない。
@@ -30,6 +31,15 @@ const PRODUCT: [(&str, &str, &str); 10] = [
     ("core/src/scoped_device.rs", "ScopedDevice", FORWARD),
     ("core/src/stub_device.rs", "StubDevice", "None"),
     ("core/src/validation_layer.rs", "ValidationLayer", FORWARD),
+];
+
+/// `lost_notify` を中の device へ渡す型。[`PRODUCT`] のほかの型は上書きせず、既定の `None` を返す。
+const NOTIFY_FORWARDING: [&str; 5] = [
+    "SharedMetalDevice",
+    "CallProbe",
+    "SharedDevice<D>",
+    "ScopedDevice",
+    "ValidationLayer",
 ];
 
 /// `src` の中の試験と文書の例だけが持つ型。上書きを求めない。
@@ -90,6 +100,12 @@ fn body(block: &str) -> Option<&str> {
     Some(rest[rest.find('{')? + 1..rest.find('}')?].trim())
 }
 
+/// `lost_notify` の本体。上書きが無ければ `None`。読み方は [`body`] と同じ。
+fn notify_body(block: &str) -> Option<&str> {
+    let rest = &block[block.find("fn lost_notify(")?..];
+    Some(rest[rest.find('{')? + 1..rest.find('}')?].trim())
+}
+
 fn crates() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
 }
@@ -111,6 +127,20 @@ fn every_product_device_overrides_lost_generation() {
         let source = std::fs::read_to_string(crates().join(file)).expect(file);
         assert_eq!(body(block(&source, name)), Some(expected), "{file} {name}");
     }
+}
+
+#[test]
+fn wrapping_devices_forward_lost_notify_and_others_do_not_override_it() {
+    let mut forwarding = 0;
+    for (file, name, _) in PRODUCT {
+        let source = std::fs::read_to_string(crates().join(file)).expect(file);
+        let expected = NOTIFY_FORWARDING
+            .contains(&name)
+            .then_some("self.inner.lost_notify()");
+        forwarding += usize::from(expected.is_some());
+        assert_eq!(notify_body(block(&source, name)), expected, "{file} {name}");
+    }
+    assert_eq!(forwarding, NOTIFY_FORWARDING.len());
 }
 
 #[test]

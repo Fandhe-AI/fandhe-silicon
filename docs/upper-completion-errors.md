@@ -47,6 +47,17 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - `UpperDevice` の欄は `&dyn Device` の 1 つのまま。
 - doctest は `UpperDevice` の rustdoc に、通る例 1 本と `compile_fail` 2 本（範囲の値を別のスレッドへ移す例・`Send` でない処理を渡す例）。`cargo test -p fandhe-silicon-upper --doc` で流れる。
 
+## ロストの通知先の登録
+
+| 関数 | 呼ぶ契約の操作 | 動き |
+| ---- | -------------- | ---- |
+| `UpperDevice::set_device_lost_callback` | `lost_notify()` の口の `set_lost_callback(callback)` | 1 回呼び、関数をそのまま渡す。口の無い device では `Unsupported` |
+
+- 関数は、wasm32 以外では `Send` を求め、wasm32 では求めない。rustdoc に、`Send` でない関数を拒む `compile_fail` 1 本がある。
+- 呼ばれる条件と、登録し直したときの置き換えは、包んだ device の口に従う。
+- `UpperDevice` の欄は `&dyn Device` の 1 つのまま。
+- 試験は `crates/upper/tests/upper_device_lost.rs`。模擬のロストで、理由が変わらずに 1 回届くこと、後の登録が置き換えること、ロストの後の登録が呼ばれないこと、包んだ device を通しても届くことを照らす。
+
 ## 完了通知と完了状態の試験
 
 | ファイル | 試験 |

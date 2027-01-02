@@ -11,6 +11,11 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::instance::{InstanceDescriptor, MemoryBudgetThresholds, ShaderLogOptions};
 use fandhe_silicon_core::instance_flags::InstanceFlags;
 
+#[cfg(feature = "graphics")]
+use crate::surface::__BackendSurface;
+#[cfg(feature = "graphics")]
+use crate::surface_handles::{RawDisplay, RawWindow};
+
 /// device を作るときに部品へ渡す、記述子の値。`flags` は `InstanceFlags::effective` を当てた値。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PartContext {
@@ -37,6 +42,30 @@ pub(crate) trait BackendPart: Send + Sync {
     fn take_logs(&self) -> Vec<(LogKind, String)> {
         Vec::new()
     }
+
+    /// 表示先を作る口。表示先を作れない部品は `None` のままにする。
+    #[cfg(feature = "graphics")]
+    fn surfaces(&self) -> Option<&dyn SurfacePart> {
+        None
+    }
+}
+
+/// 部品の表示先を作る口。
+///
+/// 実装する側の約束:
+/// - 返す下位の表示先が部品の中の物を使うなら、部品が生きている間だけ使う。表示先は部品を共有所有で持ち、
+///   下位の表示先を部品より先に落とす。
+/// - 失敗は、扱えない種類のハンドルを `Unsupported`、下位の失敗を `BackendFailure` などの値で返し、文に機材の識別子を載せない。
+#[cfg(feature = "graphics")]
+pub(crate) trait SurfacePart {
+    /// 下位の表示先を 1 つ作る。
+    ///
+    /// `window` と `display` は、束ねる側が取り出して照らし終えた生の値。null でなく、種類が合う。
+    fn create_surface(
+        &self,
+        window: RawWindow,
+        display: Option<RawDisplay>,
+    ) -> Result<Box<dyn __BackendSurface>, ContractError>;
 }
 
 /// 部品 1 つの 1 回の列挙の結果。
