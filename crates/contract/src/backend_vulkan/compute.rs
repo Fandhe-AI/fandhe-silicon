@@ -1622,6 +1622,64 @@ pub(super) mod tests {
         plan_error_with(input, slots, count_limit(limit), enabled)
     }
 
+    /// カーネルが束縛の外に触れないことを、行がどう守るか。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum LengthGuard {
+        /// storage buffer を使わない。
+        BindsNothing,
+        /// カーネルが `OpArrayLength` で自分で長さを照らす。
+        KernelChecks,
+        /// 記録の時点に `required_bytes` で照らす。
+        GateChecks,
+    }
+
+    /// SPIR-V の語の列にある `OpArrayLength` の命令の数。
+    fn array_length_count(words: &[u32]) -> usize {
+        const OP_ARRAY_LENGTH: u32 = 68;
+        let mut rest = words.get(5..).unwrap_or_default();
+        let mut count = 0;
+        while let Some(&head) = rest.first() {
+            count += usize::from(head & 0xffff == OP_ARRAY_LENGTH);
+            let len = usize::try_from(head >> 16).expect("fits in usize").max(1);
+            rest = rest.get(len..).unwrap_or_default();
+        }
+        count
+    }
+
+    /// 門の表の全部の行が、`cmd_dispatch` の `// SAFETY:` が依る 3 通りのどれかに当たることを、行の名前の表で固定する。
+    /// 行を足すと、この表に足すまで失敗する。
+    #[test]
+    fn every_admitted_row_has_a_named_length_guard() {
+        use super::super::test_kernels::TEST_KERNELS;
+        use LengthGuard::{BindsNothing, GateChecks, KernelChecks};
+        let table: [(&str, &[u32], LengthGuard); 6] = [
+            ("no-op", &ADMITTED_WORDS, BindsNothing),
+            ("scale-add", &SCALE_ADD_WORDS, KernelChecks),
+            ("increment", &INCREMENT_WORDS, KernelChecks),
+            ("gemm", TEST_KERNELS[0].words, GateChecks),
+            ("topk", TEST_KERNELS[1].words, GateChecks),
+            ("relu", TEST_KERNELS[2].words, GateChecks),
+        ];
+        assert_eq!(admitted_rows().count(), table.len());
+        for (row, (name, words, guard)) in admitted_rows().zip(table) {
+            assert_eq!(row.words, words, "{name}");
+            let slots = row.facts.storage_slots.len();
+            let (required, kernel_checks) = match guard {
+                BindsNothing => {
+                    assert_eq!(slots, 0, "{name}");
+                    (false, false)
+                }
+                KernelChecks => (false, true),
+                GateChecks => (true, false),
+            };
+            assert_eq!(row.facts.required_bytes.is_some(), required, "{name}");
+            if kernel_checks {
+                assert!(slots > 0, "{name}");
+                assert!(array_length_count(row.words) >= slots, "{name}");
+            }
+        }
+    }
+
     /// `SpirV` のほかの 9 種の入力と、拒否の理由の variant の部分（`None` は `Unsupported`）。
     pub(super) fn non_spirv_inputs<'a>(
         constants: &'a [FunctionConstant],
