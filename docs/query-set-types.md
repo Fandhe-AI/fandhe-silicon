@@ -12,7 +12,7 @@
 
 ## 型の動き
 
-- `QueryType` は `Timestamp`・`Occlusion`・`PipelineStatistics` の 3 値で `#[non_exhaustive]`。外の crate の `match` には `_` の腕が要る。
+- `QueryType` は `Timestamp`・`Occlusion`・`PipelineStatistics(PipelineStatisticsFlags)` の 3 種で `#[non_exhaustive]`。パイプライン統計は記録するフラグの組を値に持つ（大きさと指定の照らしは [query-check](query-check.md)）。外の crate の `match` には `_` の腕が要る。
 - `QuerySetDescriptor` は `label`・`ty`・`count` を持つ `#[non_exhaustive]` の構造体。外の crate からは `QuerySetDescriptor::new(ty, count)` で作り、欄を書き換える。値は検査しない。
 - `QuerySetHandle` は世代・識別子・device の識別子・種類・個数を持つ不透明な handle で、`Clone`・`Copy` を持たない。`ty()`・`count()` は作ったときの値を返す。
 - `QuerySetOps` は `create_query_set`・`write_timestamp`・`resolve_query_set`・`destroy`（handle を消費・`Result` なし）・`timestamp_period` を持つ。`dyn QuerySetOps` で使える。

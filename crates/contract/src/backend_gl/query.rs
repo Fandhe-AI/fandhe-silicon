@@ -57,6 +57,7 @@ mod tests {
     use super::super::version::ContextProfile::{Compatibility, Core};
     use super::ContextVersion::{Desktop, Es};
     use super::*;
+    use fandhe_silicon_core::execution::PipelineStatisticsFlags;
 
     /// 境目の前後を含む、adapter を出せる context の版。
     const CONTEXTS: [ContextVersion; 9] = [
@@ -101,7 +102,12 @@ mod tests {
     fn pipeline_statistics_are_refused() {
         for context in CONTEXTS {
             assert_eq!(
-                target(QueryType::PipelineStatistics, context),
+                target(
+                    QueryType::PipelineStatistics(
+                        PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS
+                    ),
+                    context
+                ),
                 Err(ContractError::Unsupported {
                     op: "create_query_set",
                     backend: BackendKind::Gl,

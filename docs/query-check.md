@@ -9,7 +9,7 @@ private spec の本文は転記しない。以下は本リポのコードと確�
 ## 所在
 
 - ファイル: `crates/core/src/execution/query_check.rs`
-- 公開のパス: `fandhe_silicon_core::execution::{PipelineStatisticsFlags, QUERY_SIZE, QUERY_SET_MAX_QUERIES, QUERY_RESOLVE_BUFFER_ALIGNMENT, validate_query_set_count, validate_query_resolve}`
+- 公開のパス: `fandhe_silicon_core::execution::{PipelineStatisticsFlags, QUERY_SIZE, QUERY_SET_MAX_QUERIES, QUERY_RESOLVE_BUFFER_ALIGNMENT, validate_query_set_count, validate_query_resolve, query_stride, validate_query_set_desc}`
 - feature の条件なし。外部依存 0。`forbid(unsafe_code)` のまま
 
 | 名前 | 値・内容 |
@@ -24,6 +24,8 @@ private spec の本文は転記しない。以下は本リポのコードと確�
 | `QUERY_RESOLVE_BUFFER_ALIGNMENT` | `256`（`u64`。解決先の offset が倍数であるべき値） |
 | `validate_query_set_count(count: u32) -> Result<(), ContractError>` | 個数が 1〜4096 かの検査 |
 | `validate_query_resolve(set_count, stride, first_query, query_count, dst_size, dst_offset) -> Result<u64, ContractError>` | 整列・範囲・長さを照らし、書くバイト数を返す |
+| `query_stride(ty: QueryType) -> u64` | 種類ごとの、問合せの結果 1 つのバイト数 |
+| `validate_query_set_desc(ty, count, supported, backend) -> Result<(), ContractError>` | 問合せの組を作る指定（種類と個数）の検査 |
 
 外から作れるのは定数・`empty()`・`|`・`|=` で、生のビットから作る口は無い。
 
@@ -161,6 +163,38 @@ make wasm-verify
 - `crates/core/src/execution/query_check.rs`・`crates/core/tests/query_layout.rs`・`crates/core/tests/query_resolve.rs` を変えたとき
 - `validate_buffer_range` を変えたとき
 - `PipelineStatisticsFlags` に定数が増えたとき
+
+## 種類ごとの大きさと指定の照らし
+
+どちらも引数の値だけを見る純粋関数で、背後実装と試験用の device からは呼んでいない。
+
+| `query_stride` の入力 | 返し |
+| --------------------- | ---- |
+| `Timestamp`・`Occlusion` | `8` |
+| `PipelineStatistics(flags)` | `flags.stride()`（空の組は 0） |
+
+`validate_query_set_desc` は、種類が `PipelineStatistics` のときだけ `supported`（呼ぶ側が対応するフラグの組）を見る。照らす順は表の上から。
+
+| 順 | 入力 | 返し |
+| -- | ---- | ---- |
+| 1 | 統計のフラグに `supported` に無いものがある | `Unsupported`（`op` は `create_query_set`、`backend` は引数の値） |
+| 2 | 統計のフラグの組が空 | `InvalidArgument` |
+| 3 | 個数が 1〜4096 でない | `InvalidArgument`（`validate_query_set_count` の返し） |
+| - | 上のどれでもない | `Ok(())` |
+
+試験は `crates/core/tests/query_set_desc.rs`。
+
+| テスト | 内容 |
+| ------ | ---- |
+| `stride_follows_the_query_type` | 31 通りの組と空の組、タイムスタンプと遮蔽の大きさ |
+| `every_requested_and_supported_pair_is_classified` | 求める組 32 通りと対応の組 32 通りの全部を、3 つの `backend` で照らす |
+| `flags_are_checked_before_the_count` | 対応しないフラグ・空の組が、個数の誤りより先に返る |
+| `count_is_checked_for_every_type` | 3 つの種類の個数の境界 |
+| `stride_gives_the_resolve_size` | 大きさを `validate_query_resolve` に渡したときの書くバイト数と、空の組の拒否 |
+
+```sh
+cargo test -p fandhe-silicon-core --test query_set_desc
+```
 
 ## 段の表
 

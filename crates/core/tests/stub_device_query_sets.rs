@@ -8,7 +8,7 @@
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
 use fandhe_silicon_core::error::{CompletionState, ContractError};
-use fandhe_silicon_core::execution::{CommandEncoder, SubmitToken};
+use fandhe_silicon_core::execution::{CommandEncoder, PipelineStatisticsFlags, SubmitToken};
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QueryType};
 use fandhe_silicon_core::stub_device::StubDevice;
@@ -89,7 +89,10 @@ fn create_checks_count_bounds_and_type() {
         assert_eq!(h.count(), c);
         assert_eq!(h.ty(), QueryType::Timestamp);
     }
-    for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+    for ty in [
+        QueryType::Occlusion,
+        QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+    ] {
         assert!(matches!(
             ops.create_query_set(&QuerySetDescriptor::new(ty, 4)),
             Err(ContractError::Unsupported {

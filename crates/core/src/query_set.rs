@@ -7,10 +7,12 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{CompletionState, CompletionStateEx, ContractError};
-use crate::execution::CommandEncoder;
+use crate::execution::{CommandEncoder, PipelineStatisticsFlags};
 use crate::memory::BufferHandle;
 
 /// 問合せの組の種類。
+///
+/// パイプライン統計は、記録するフラグの組を値に持つ。組が違えば別の種類として比べる。
 ///
 /// 外の crate の `match` には `_` の腕が要る。
 ///
@@ -20,7 +22,7 @@ use crate::memory::BufferHandle;
 ///     match t {
 ///         QueryType::Timestamp => "timestamp",
 ///         QueryType::Occlusion => "occlusion",
-///         QueryType::PipelineStatistics => "statistics",
+///         QueryType::PipelineStatistics(_) => "statistics",
 ///     }
 /// }
 /// ```
@@ -43,8 +45,8 @@ pub enum QueryType {
     Timestamp,
     /// 遮蔽。
     Occlusion,
-    /// パイプライン統計。
-    PipelineStatistics,
+    /// パイプライン統計。値は記録するフラグの組。
+    PipelineStatistics(PipelineStatisticsFlags),
 }
 
 /// 問合せの組を作るときに渡す指定の組。

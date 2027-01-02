@@ -790,6 +790,7 @@ mod tests {
 
     use super::super::Buffers;
     use super::*;
+    use fandhe_silicon_core::execution::PipelineStatisticsFlags;
 
     /// ash の型は `Debug` を持たないので、`==` で比べる `assert_eq!`。
     macro_rules! assert_eq {
@@ -864,7 +865,10 @@ mod tests {
     fn unsupported_shapes_do_not_reach_the_lower_call() {
         for (ctx, ty) in [
             (USABLE, QueryType::Occlusion),
-            (USABLE, QueryType::PipelineStatistics),
+            (
+                USABLE,
+                QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+            ),
             (UNUSABLE, QueryType::Timestamp),
         ] {
             let result = prepare(&ctx, &desc(ty, 4), ok_gen);

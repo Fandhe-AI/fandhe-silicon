@@ -1,8 +1,8 @@
-//! 3 段で受け渡す実行まわりの共通の型。パイプライン生成の入力の型・引数の宣言の型・キャッシュキーの型・間接実行の引数の型・パイプライン統計のフラグの組と問合せの組の個数・解決先の検査を置く（TASK-470・TASK-1878・TASK-1877 のポインタ）。
+//! 3 段で受け渡す実行まわりの共通の型。パイプライン生成の入力の型・引数の宣言の型・キャッシュキーの型・間接実行の引数の型・パイプライン統計のフラグの組と問合せの組の指定・個数・解決先の検査を置く（TASK-470・TASK-1878・TASK-1877 のポインタ）。
 //!
 //! 上（`fandhe-silicon-upper`）や下-2（`fandhe-silicon-exec`）が組み立てた入力を、
 //! 下-1（`fandhe-silicon-contract`）の背後実装が受け取るときの形を定める。
-//! ここには型の定義と、型に固有の定数を返す関数、引数の宣言の C4〜C8 を判定する純粋関数（`dispatch_check`）、引数の宣言の C1・C3 を判定する純粋関数（`declared_check`）、引数の宣言の C1・C3 と C4〜C8 を続けて判定する純粋関数（`operand_check`）、間接実行の引数の固定長の構造体とバイト列との変換・開始位置の整列と範囲の検査・`first_instance` の判定（`indirect_args`）、パイプライン統計のフラグの組と問合せの結果の大きさ・位置・問合せの組の個数と解決先の検査（`query_check`）を置き、コンパイル・チップ固有の型は持たない。
+//! ここには型の定義と、型に固有の定数を返す関数、引数の宣言の C4〜C8 を判定する純粋関数（`dispatch_check`）、引数の宣言の C1・C3 を判定する純粋関数（`declared_check`）、引数の宣言の C1・C3 と C4〜C8 を続けて判定する純粋関数（`operand_check`）、間接実行の引数の固定長の構造体とバイト列との変換・開始位置の整列と範囲の検査・`first_instance` の判定（`indirect_args`）、パイプライン統計のフラグの組と問合せの結果の大きさ・位置・問合せの組の指定・個数と解決先の検査（`query_check`）を置き、コンパイル・チップ固有の型は持たない。
 //! 入力は借用で持つので、確保も所有権の移動も起きない。
 
 mod checked_bindings;
@@ -54,7 +54,7 @@ pub use pipeline_options::ComputePipelineOptions;
 pub use pipeline_shader_validation::PipelineShaderValidation;
 pub use query_check::{
     PipelineStatisticsFlags, QUERY_RESOLVE_BUFFER_ALIGNMENT, QUERY_SET_MAX_QUERIES, QUERY_SIZE,
-    validate_query_resolve, validate_query_set_count,
+    query_stride, validate_query_resolve, validate_query_set_count, validate_query_set_desc,
 };
 #[cfg(feature = "graphics")]
 pub(crate) use submit::EncoderCloser;
