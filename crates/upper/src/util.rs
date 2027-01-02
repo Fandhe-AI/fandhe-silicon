@@ -1,7 +1,23 @@
-//! 上の層の補助の口。値の切り上げ（[`AlignTo`]・[`align_to`]）と、形式の型の再公開（TASK-2401 のポインタ）。
+//! 上の層の補助の口。値の切り上げ（[`AlignTo`]・[`align_to`]）と、形式の型の再公開と、
+//! SPIR-V のバイト列から語の列を作る操作（[`SpirvModule`]・[`spirv_words_from_bytes`]・[`spirv_words_const!`]）の再公開（TASK-2401 のポインタ）。
 //!
-//! 形式の型は core のものをそのまま出す。型を上の層で定義し直さないので、下の段へ渡すときの写しは要らない。
+//! 再公開する型・関数・マクロは core のものをそのまま出す。上の層で定義し直さないので、下の段へ渡すときの写しは要らず、
+//! 利用側は core の crate の名前を書かずに使える。
 
+pub use fandhe_silicon_core::spirv::{SpirvModule, spirv_words_from_bytes};
+/// 上の層の道だけで、`const` の文脈で語の列を作る例。
+///
+/// ```
+/// use fandhe_silicon_upper::util::{spirv_words_const, spirv_words_from_bytes};
+///
+/// // 展開が呼び出し側の crate の名前に頼らないことを見るために、同じ名前の空のモジュールで隠す。
+/// mod fandhe_silicon_core {}
+///
+/// const BYTES: [u8; 4] = 0x0723_0203u32.to_ne_bytes();
+/// const WORDS: [u32; 1] = spirv_words_const!(&BYTES);
+/// assert_eq!(spirv_words_from_bytes(&BYTES), Ok(WORDS.to_vec()));
+/// ```
+pub use fandhe_silicon_core::spirv_words_const;
 pub use fandhe_silicon_core::storage_format::StorageFormat;
 pub use fandhe_silicon_core::texture_format::TextureFormat;
 
