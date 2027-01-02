@@ -52,10 +52,11 @@ impl StubMatrixRecording {
 
     /// 記録した順に写す。`check` を通した後に、同じ表の錠の下で呼ぶ。
     pub(super) fn run(&self, map: &mut HashMap<u64, Vec<u8>>) {
+        let mut element = Vec::new();
         for copy in &self.copies {
             for row in 0..copy.rows {
                 for column in 0..copy.columns {
-                    copy_element(map, copy, row, column);
+                    copy_element(map, copy, row, column, &mut element);
                 }
             }
         }
@@ -126,21 +127,28 @@ impl StubMatrixSide {
     }
 }
 
-fn copy_element(map: &mut HashMap<u64, Vec<u8>>, copy: &StubMatrixCopy, row: u64, column: u64) {
+/// 1 要素を写す。`element` は読みと書きの間の置き場で、呼び出しの間で使い回す。
+fn copy_element(
+    map: &mut HashMap<u64, Vec<u8>>,
+    copy: &StubMatrixCopy,
+    row: u64,
+    column: u64,
+    element: &mut Vec<u8>,
+) {
     let size = copy.source.descriptor.element_type().size_bytes() as usize;
-    let mut element = [0; 4];
     let read = copy.source.position(row, column).and_then(|at| {
         let data = map.get(&copy.source.buffer)?;
         data.get(at..at.checked_add(size)?)
     });
     let Some(read) = read else { return };
-    element[..size].copy_from_slice(read);
+    element.clear();
+    element.extend_from_slice(read);
     let written = copy.destination.position(row, column).and_then(|at| {
         let data = map.get_mut(&copy.destination.buffer)?;
         data.get_mut(at..at.checked_add(size)?)
     });
     if let Some(written) = written {
-        written.copy_from_slice(&element[..size]);
+        written.copy_from_slice(element);
     }
 }
 
