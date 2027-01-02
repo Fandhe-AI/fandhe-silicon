@@ -5,10 +5,11 @@
 use std::ffi::OsString;
 
 use fandhe_silicon_core::parity::draw_gate_inputs::{
-    DRAW_GATE_CLEAR_BYTES, DRAW_GATE_CLEAR_COLOR, DRAW_GATE_FRAME_COUNT, DRAW_GATE_RECORD_PREFIX,
-    DRAW_GATE_VALIDATION_ENVS, DrawGateArm, DrawGateCompareError, DrawGateRecord,
-    DrawGateRecordError, DrawGateRow, DrawGateValidation, DrawGateValidationError,
-    compare_draw_frame, draw_gate_color, draw_gate_vertex_bytes, reference_image,
+    DRAW_GATE_CLEAR_BYTES, DRAW_GATE_CLEAR_COLOR, DRAW_GATE_FRAME_COUNT, DRAW_GATE_HEIGHT,
+    DRAW_GATE_RECORD_PREFIX, DRAW_GATE_VALIDATION_ENVS, DRAW_GATE_WIDTH, DrawGateArm,
+    DrawGateCompareError, DrawGateRecord, DrawGateRecordError, DrawGateRow, DrawGateValidation,
+    DrawGateValidationError, compare_draw_frame, draw_gate_color, draw_gate_vertex_bytes,
+    reference_image,
 };
 
 const IMAGE_BYTES: usize = 512 * 512 * 4;
@@ -210,6 +211,9 @@ fn state_runs_are_maximal_and_contiguous() {
 
 #[test]
 fn reference_image_paints_the_leading_pixels_only() {
+    assert_eq!(DRAW_GATE_WIDTH, 512);
+    assert_eq!(DRAW_GATE_HEIGHT, 512);
+    assert_eq!(DRAW_GATE_FRAME_COUNT, 4);
     let r = row("n1000_s0_d100");
     let image = reference_image(r, 3).unwrap();
     assert_eq!(image.len(), IMAGE_BYTES);
