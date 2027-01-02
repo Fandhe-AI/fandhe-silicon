@@ -2,6 +2,7 @@
 //!
 //! 背後実装の device や試験のスタブが `DeviceLostNotify` を実装し、利用側（下-2・上）が
 //! `set_lost_callback` で通知先の関数を登録する。関数に渡す理由は `error::DeviceLostReason`。
+//! `&dyn Device` からは `Device::lost_notify` で口を得る（TASK-2397 のポインタ）。
 //! 関数の型 `LostCallback` は `cfg` で出し分ける。native は `Send` を求め、wasm32 は求めない。
 //!
 //! 型の確認は `tests/device_lost_notify.rs`。wasm32 の型検査が CI で効くのは `wasm/` の glue の試験

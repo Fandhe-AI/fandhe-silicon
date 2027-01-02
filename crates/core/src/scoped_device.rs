@@ -1988,6 +1988,10 @@ impl Device for ScopedDevice {
         self.inner.lost_generation()
     }
 
+    fn lost_notify(&self) -> Option<&dyn crate::device_lost::DeviceLostNotify> {
+        self.inner.lost_notify()
+    }
+
     fn feature_level_support(&self, level: FeatureLevel) -> FeatureLevelSupport {
         self.inner.feature_level_support(level)
     }
