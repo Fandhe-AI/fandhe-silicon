@@ -321,3 +321,43 @@ base の作業木で流した結果。対象の 5 ファイルは base と差が
 ### CI の run
 
 7/8 のマージ `b7d2a4802c589884ed006cf381af826c03267cfc` を祖先に持つ main の push の run は `50016385957`（workflow は CI、head は `f2b91e754ee5d601f902d5cbad595e2a31cac96b`）で、結論は success。
+
+## 口の群と、提供しない背後実装の問合せの値（TASK-2741 の 2/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-2741。ポインタのみ）。
+
+### 所在
+
+- ファイル: `crates/core/src/entry_group.rs`
+- 公開のパス: `fandhe_silicon_core::entry_group`（feature の条件なし）
+
+### 型と関数
+
+| 名前 | 内容 |
+| ---- | ---- |
+| `EntryGroup` | 操作の口の群（11 値）。`#[non_exhaustive]` |
+| `ENTRY_GROUPS` | `EntryGroup` の全部の値の一覧 |
+| `EntryGroup::provider` | 群を提供する背後実装の種類を返す |
+| `query_entry_group` | 群の問合せの値を返す |
+
+### 返す値
+
+- `backend` が `group.provider()` と違えば、`provided` を呼ばずに `ProbeOutcome::NoApi` の値（段階 `Unsupported`・理由 `NoApi`・根拠なし）
+- 同じなら `provided` を 1 回だけ呼び、返った値をそのまま返す
+- 判定の材料は背後実装の種類と群だけで、ビルドの feature では変わらない
+- 能力の取得に失敗した device の `S0` は、この関数を呼ぶ前に呼び手が返す
+- 口の側の関数は足していない。口は `admit_entry` を通す
+
+### 試験
+
+`crates/core/src/entry_group.rs` の単体の試験（4 件）と doctest。
+
+- `group_list_has_each_group_once`・`provider_matches_the_table`
+- `other_backends_get_no_api_without_calling_provided`・`provider_backend_gets_the_provided_value_unchanged`
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --lib entry_group
+cargo test -p fandhe-silicon-core --doc -- entry_group
+```
