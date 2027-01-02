@@ -34,7 +34,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 場所の状態 | 生きている → 解放待ち → ゼロ化中 → 空き。`free`・`destroy` の受け付けで解放待ちに、使った投入が終わった後の手放しでゼロ化中に進み、0 で埋め終えて空きに戻る |
 | `destroy` | 領域のメモリは残るので、`free` と同じく 0 で埋めて空きに戻す |
 | 0 で埋められなかった場所 | 空きに戻さず、二度と渡さない |
-| 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは手放す。残した空の領域は `release_cached_memory` で手放す |
+| 領域の数 | 空きが無ければ 1 つ足す。空の領域は 1 つだけ残し、余りは手放す。残した空の領域は `release_cached_memory` で手放す。ヒントが `MemoryUsage` の device は空の領域を残さない（[metal-device-descriptor](metal-device-descriptor.md)） |
 | 件数 | `pending_release_count` は解放待ちの一時資源を数え、ゼロ化中は数えない |
 | 数え上げと報告 | 領域 1 つが 1 ブロック。1 つのブロックに複数の割り当てが載る（[device-resource-report](device-resource-report.md)）。`memory_report` は領域を全長で数え、空の領域は再利用の空き、ほかは使用中に入れる（[memory-usage-report](memory-usage-report.md)） |
 | 常駐の集合 | ふつうのバッファと同じく入れられる。0 で埋めて空きに戻す前に、全部の集合から外れる。領域に置いた一時資源を足すと、Metal の仕様では領域全体（16 MiB）が常駐する。合計と上限も領域の全長で数え、同じ領域は 1 回だけ数える（[metal-residency](metal-residency.md)） |
