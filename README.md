@@ -629,6 +629,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-create-pipeline-checked.md` | Vulkan の `create_pipeline_checked` の引数の宣言の照らし（TASK-447）の所在と動き・試験・完了の条件の確かめ（4/4） |
 | `docs/vulkan-render-pipeline.md` | Vulkan の背後実装の描画パイプラインの生成の照らし（TASK-871）の所在と、照らす順と返す値・門の表の語の列・作る物と状態・下位の失敗・試験・完了の条件の確かめ（5/6） |
 | `docs/vulkan-dispatch-record.md` | Vulkan の背後実装の dispatch の記録の照らし・投入の計画・記述子セットの管理（TASK-791）の所在と、照らす順と返す値・試験・パイプラインの出どころの印（TASK-2969 の 1/9）・開いた記録先どうしで 1 つのパイプラインを使う試験（TASK-444） |
+| `docs/vulkan-dispatch-ranges.md` | Vulkan の背後実装の dispatch が触る範囲の照らし（TASK-2797）の所在と、本リポの現状の事実・返る値・行を足すときの条件・対応するテスト |
 | `docs/vulkan-query-set.md` | Vulkan の背後実装の問合せの組（TASK-616）の所在と、本リポの現状の事実・作成で照らす順と返す値・タイムスタンプの書き込みと投入の動き・問合せの結果の解決と確かめていない解決先の拒否・device の要る試験（4/5）・完了の条件の確かめ（5/5） |
 | `docs/vulkan-render-encoder.md` | Vulkan の背後実装の描画の記録先の作成（TASK-872）の所在と、照らす順と返す値・作る記録先・記録先の破棄・使う操作・device に触らない試験・device の要る試験・完了の条件の確かめ（6/6）・描画の記録と完了の条件の確かめ（TASK-873） |
 | `docs/vulkan-render-draw-slots.md` | Vulkan の背後実装の描画の slots の照らし（TASK-450）の関数・文と順・呼ぶ場所・単体試験・device の要る試験 |

@@ -728,6 +728,7 @@ pub(super) static TEST_KERNELS: [AdmittedKernel; 6] = [
             threadgroup_memory_bytes: 0,
             write_axes: WriteAxes::XAndY,
             required_bytes: Some(gemm_bytes),
+            access: None,
         },
         requires_api_1_3: true,
     },
@@ -741,6 +742,7 @@ pub(super) static TEST_KERNELS: [AdmittedKernel; 6] = [
             threadgroup_memory_bytes: 0,
             write_axes: WriteAxes::X,
             required_bytes: Some(topk_bytes),
+            access: None,
         },
         requires_api_1_3: true,
     },
@@ -754,6 +756,7 @@ pub(super) static TEST_KERNELS: [AdmittedKernel; 6] = [
             threadgroup_memory_bytes: 0,
             write_axes: WriteAxes::X,
             required_bytes: Some(relu_bytes),
+            access: None,
         },
         requires_api_1_3: true,
     },
@@ -767,6 +770,7 @@ pub(super) static TEST_KERNELS: [AdmittedKernel; 6] = [
             threadgroup_memory_bytes: 0,
             write_axes: WriteAxes::X,
             required_bytes: Some(add_bytes),
+            access: None,
         },
         requires_api_1_3: true,
     },
@@ -780,6 +784,7 @@ pub(super) static TEST_KERNELS: [AdmittedKernel; 6] = [
             threadgroup_memory_bytes: 0,
             write_axes: WriteAxes::XAndY,
             required_bytes: Some(scores_bytes),
+            access: None,
         },
         requires_api_1_3: true,
     },
@@ -793,6 +798,7 @@ pub(super) static TEST_KERNELS: [AdmittedKernel; 6] = [
             threadgroup_memory_bytes: 0,
             write_axes: WriteAxes::X,
             required_bytes: Some(batch_topk_bytes),
+            access: None,
         },
         requires_api_1_3: true,
     },
@@ -912,6 +918,7 @@ mod tests {
             dims,
         )?;
         check_kernel_facts(&row.facts, &record, bindings, row.facts.local_size, &[])
+            .map(|lengths| assert!(lengths.is_empty()))
     }
 
     fn rejected(message: String) -> Result<(), ContractError> {

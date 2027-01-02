@@ -30,7 +30,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 8 | `dispatch_dims` が 0 を含むか、軸ごとの上限を超える | `InvalidArgument` |
 | 9 | slot の重なり・配置に無い・渡されない、定数の空・長さ・合計 128 バイトの超過 | `InvalidArgument` |
 | 10 | `offset` が長さ以上か、`minStorageBufferOffsetAlignment` の倍数でない | `InvalidArgument` |
-| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。`write_axes` が `Unchecked` でないカーネルは、続けて `dispatch_dims` の残りの軸と、軸ごとの invocation の総数と、`storage_slots` のバッファの重なり。`required_bytes` があるカーネルは、最後に束縛の長さ | `InvalidArgument` |
+| 11 | カーネルの番号の束縛、定数のバイト数、`LocalSize`、共有メモリの合計。`write_axes` が `Unchecked` でないカーネルは、続けて `dispatch_dims` の残りの軸と、軸ごとの invocation の総数と、`storage_slots` のバッファの重なり。`required_bytes` があるカーネルは、束縛の長さ。`access` があるカーネルは、重なりの代わりに、最後に触る範囲（[vulkan-dispatch-ranges](vulkan-dispatch-ranges.md)） | `InvalidArgument` |
 | 12 | 記述子セットの上限 | `CapacityExceeded { op: "dispatch_ex", backend: Vulkan, capacity: 4 }` |
 | 13 | 上の全部を通る | 記録先の末尾に dispatch を積んで `Ok(())` |
 
@@ -40,7 +40,7 @@ private spec 側の記録に従う（ポインタのみ）。
 12 行目の照らしと記録は、投入済みの表の同じ錠の中で行う。記録の前にロストの印が立っていれば、積まずに `DeviceLost` を返す。
 
 カーネルの事実の表は、門が通すカーネルごとに、語の列・入口名・storage buffer の番号・定数のバイト数・`LocalSize`・
-共有メモリのバイト数、書き込む場所の軸 `write_axes`、要る長さの関数 `required_bytes` を持つ。製品の表の行は次の 3 つ。
+共有メモリのバイト数、書き込む場所の軸 `write_axes`、要る長さの関数 `required_bytes`、触る範囲 `access` を持つ。製品の表の行は次の 3 つで、どれも `access` は無い。
 
 | 語の列 | storage buffer の番号 | 定数のバイト数 | `LocalSize` | 共有メモリのバイト数 | `write_axes` |
 | ------ | --------------------- | -------------- | ----------- | -------------------- | -------------- |
@@ -94,7 +94,7 @@ private spec 側の記録に従う（ポインタのみ）。
 | 件から命令の列 | 転送どうしのバリアと dispatch の 2 命令。パイプラインとセットが決まっていない件は `BackendFailure` |
 | 投入の後 | 束縛のバッファと取ったセットに、投入の通し番号を付ける |
 
-束縛の書き込みの計画は、slot の昇順の列で、書く長さは確保の長さから `offset` を引いた残り。残りが無ければ `InvalidArgument`。
+束縛の書き込みの計画は、slot の昇順の列で、書く長さは確保の長さから `offset` を引いた残り（`access` のあるカーネルは範囲の終わり）。残りが無ければ `InvalidArgument`。
 
 パイプラインの表の錠は、dispatch の記録がある投入だけが取り、セットを取る前から番号を付けるまで握る。feature `hot-reload` のビルドでは、記録の中身によらず、どの投入も始めの回収で 1 度取る。
 錠の順は、バッファの表、投入済みの表、パイプラインの表。
