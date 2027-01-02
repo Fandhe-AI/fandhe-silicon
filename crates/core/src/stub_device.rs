@@ -3590,6 +3590,36 @@ mod tests {
         assert!(lock(&textures.externals).is_empty());
     }
 
+    // TASK-373: 先頭でない平面の元のテクスチャの破棄でも消える。
+    #[test]
+    fn external_entry_is_removed_with_any_source_texture() {
+        let textures = StubTextures::new(BackendKind::Vulkan, 5);
+        let plane = |format| {
+            let mut desc = texture_desc();
+            desc.format = format;
+            textures.create_texture(&desc).expect("texture")
+        };
+        let (y, uv) = (
+            plane(TextureFormat::R8Unorm),
+            plane(TextureFormat::Rg8Unorm),
+        );
+        let y_view = textures
+            .create_view(&y, &TextureViewDescriptor::new())
+            .expect("view");
+        let uv_view = textures
+            .create_view(&uv, &TextureViewDescriptor::new())
+            .expect("view");
+        let desc = ExternalTextureDescriptor::new(ExternalTextureFormat::Nv12);
+        textures
+            .create_external_texture(&desc, &[&y_view, &uv_view])
+            .expect("external");
+        textures.destroy_view(y_view);
+        textures.destroy_view(uv_view);
+        assert_eq!(lock(&textures.externals).len(), 1);
+        textures.destroy_texture(uv);
+        assert!(lock(&textures.externals).is_empty());
+    }
+
     // TASK-373: 別の device を名乗る値の破棄は何もしない。
     #[test]
     fn destroy_external_of_other_device_keeps_own_entry() {

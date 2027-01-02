@@ -222,6 +222,30 @@ fn views_that_are_not_live_are_refused() {
     assert_eq!(invalid(create(ops, rgba, &[&unknown])), not_live);
     let other_source = forged(&live, &second);
     assert_eq!(invalid(create(ops, rgba, &[&other_source])), not_live);
+    // view と元のテクスチャの世代は、どちらか一方だけが違っても断る。
+    let old_view = TextureView::__backend_new(
+        &first,
+        live.__backend_generation() + 1,
+        live.__backend_id(),
+        live.__backend_device_id(),
+    );
+    assert_eq!(invalid(create(ops, rgba, &[&old_view])), not_live);
+    let old_handle = TextureHandle::__backend_new(
+        first.__backend_generation() + 1,
+        first.__backend_id(),
+        first.__backend_device_id(),
+        &descriptor(RGBA),
+    );
+    let old_source = forged(&live, &old_handle);
+    assert_eq!(invalid(create(ops, rgba, &[&old_source])), not_live);
+    // 表の照らしは、記述子の値の照らしより先。
+    let mut bad_desc = external_desc(rgba);
+    bad_desc.width = 1;
+    assert_eq!(
+        ops.create_external_texture(&bad_desc, &[&unknown])
+            .map(drop),
+        Err(ContractError::InvalidArgument(not_live.to_string()))
+    );
     assert_eq!(create(ops, rgba, &[&live]), Ok(1));
 }
 
