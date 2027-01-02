@@ -162,6 +162,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/parity-vertex-reference.md` | 頂点形式の値の CPU の参照（TASK-2212）の所在と確かめ |
 | `docs/parity-multisample-reference.md` | マルチサンプルの書き込み・alpha to coverage の mask・解決の CPU の参照（TASK-2232）の所在と確かめ |
 | `docs/parity-depth-stencil-reference.md` | 深度とステンシルの比較・操作・深度バイアスの CPU の参照（TASK-2244）の所在と確かめ |
+| `docs/draw-gate.md` | 描画の比較の入力・正解の画像・記録の行（TASK-855）の所在・振る舞い・確かめ方 |
 | `docs/blend-state-types.md` | ブレンドの状態の型と検査の関数（TASK-2236）の所在 |
 | `docs/render-pass-descriptor.md` | 描画パスの記述子の型（TASK-2251）の所在 |
 | `docs/render-pipeline-descriptor.md` | 描画パイプラインの記述子の型と検査の関数（TASK-2260）の所在 |

@@ -39,7 +39,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## compute のパイプラインの生成（2/6）
 
-`create_pipeline_with_requirements` は、ロスト、宣言のまとめ（`merge_requirements`）、入力の分類、コンパイルの計画・`layout.slots`・function constant の検査、能力の照らし（`check_requirements`。最初の不足 1 件）の順に行い、そのあとで Metal の API を呼ぶ。通れば、まとめた要求の列を持つ handle を返す。`create_pipeline` は空の宣言のままで、能力を問い合わせない。
+`create_pipeline_with_requirements` は、ロスト、実験機能の承諾（`check_experimental_use`。承諾の無い device で実験機能を宣言すれば `InvalidArgument`）、宣言のまとめ（`merge_requirements`）、入力の分類、コンパイルの計画・`layout.slots`・function constant の検査、能力の照らし（`check_requirements`。最初の不足 1 件）の順に行い、そのあとで Metal の API を呼ぶ。通れば、まとめた要求の列を持つ handle を返す。`create_pipeline` は空の宣言のままで、能力を問い合わせない。
 
 変換の口がある WGSL の入力は、宣言のまとめの後に `layout.slots` の重複、能力の照らし、WGSL の検証、変換の順に進み、変換した MSL を上の順に通す。製品のビルドで口があるのは `Wgsl` だけで、`WgslWithOptions` は入力の分類で `Unsupported` になる。順の表は [metal-wgsl-input](metal-wgsl-input.md) の「段の順」。
 
@@ -89,10 +89,11 @@ device の要る試験（`requirement_dispatch_device_tests`。cfg は `test` �
 | 順 | 照らすもの | 外れたときの値 |
 | -- | ---------- | -------------- |
 | 1 | ロスト | `DeviceLost` |
-| 2 | 宣言のまとめ（`merge_requirements`） | `InvalidArgument` |
-| 3 | 入力（`check_render_inputs`） | `InvalidArgument`・`ArtifactRejected` |
-| 4 | 能力（`check_requirements`。最初の不足 1 件） | `CapabilityInsufficient` |
-| 5 | 色・深度の形式の写しと Metal の API | 既存の `new_render_pipeline` のとおり |
+| 2 | 実験機能の承諾（`check_experimental_use`） | `InvalidArgument` |
+| 3 | 宣言のまとめ（`merge_requirements`） | `InvalidArgument` |
+| 4 | 入力（`check_render_inputs`） | `InvalidArgument`・`ArtifactRejected` |
+| 5 | 能力（`check_requirements`。最初の不足 1 件） | `CapabilityInsufficient` |
+| 6 | 色・深度の形式の写しと Metal の API | 既存の `new_render_pipeline` のとおり |
 
 - 不足のときは描画の表の件数も次の番号も変わらない
 - 空の宣言は能力を問い合わせず、handle の要求の列は空

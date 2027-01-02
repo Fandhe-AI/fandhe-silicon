@@ -198,6 +198,11 @@ const EXPECTED: &[ExpectedFile] = &[
         source: include_str!("../src/backend_metal/shader_log.rs"),
         expected: UnsafeCounts::ZERO,
     },
+    ExpectedFile {
+        path: "src/backend_metal/device_request.rs",
+        source: include_str!("../src/backend_metal/device_request.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
 ];
 
 #[test]
