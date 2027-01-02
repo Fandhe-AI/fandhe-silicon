@@ -482,16 +482,23 @@ fn a_recording_holds_one_line_per_operation() {
     run_seven(d.queue(), &pipeline, &out);
 
     let added = lines(&file).split_off(start);
-    let mut heads = added
+    let heads: Vec<String> = added
         .iter()
-        .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "));
+        .map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    let mut ordered = heads.iter();
     for expected in [
         "memory.allocate ok",
         "memory.upload ok",
         "queue.dispatch_ex ok",
         "queue.submit ok",
     ] {
-        assert!(heads.any(|head| head == expected), "{expected}: {added:?}");
+        let count = heads.iter().filter(|head| *head == expected).count();
+        assert_eq!(count, 1, "{expected}: {added:?}");
+        assert!(
+            ordered.any(|head| head == expected),
+            "{expected}: {added:?}"
+        );
     }
 }
 
