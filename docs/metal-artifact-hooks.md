@@ -75,7 +75,7 @@ cargo test -p fandhe-silicon-contract --features artifact-inspection --lib artif
 - `MetalDevice::artifact_hooks` は feature `artifact-inspection` のビルドで `Some(self)` を返す。
 - `compile_and_write_binary_archive` はソースを数学モードつきでコンパイルし、絶対パスへ binary archive を書き出して、書き出したバイト列を返す。パイプライン状態は作らず、表にも置かない。失敗は `ArtifactRejected { kind: "binary-archive" }`。
 - `create_pipeline_from_archive_path` は archive から作ったパイプラインを、束縛の無い layout で表に置く。
-- `create_pipeline_checked_from_metallib` は metallib のファイルから宣言の slot の layout でパイプラインを作り、表に置く。`reflect_function` を呼ぶ。
+- `create_pipeline_checked_from_metallib` は metallib のファイルから宣言の slot の layout でパイプラインを作り、表に置く。`reflect_function` を呼ぶ。読み込みと関数の取り出しは、`PipelineInput::Metallib` の経路（[metal-metallib-input](metal-metallib-input.md)）と同じ部品を通り、compute の関数でない入口を `ArtifactRejected { kind: "metallib" }` で断る。
 - 4 メソッドとも、パスの検査は `artifact_path_str` を通る。
 
 ## device の要る試験（3/8〜7/8）

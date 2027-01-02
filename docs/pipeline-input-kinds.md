@@ -22,7 +22,7 @@ private spec 側の記録に従う（ポインタのみ）。
 
 | `BackendKind` | 含む種類 |
 | ------------- | -------- |
-| `Metal` | `Msl`・`Wgsl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` |
+| `Metal` | `Msl`・`Wgsl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`・`Metallib`（compute の作る操作だけ。描画の入口は `Metallib` を断る） |
 | `Cuda` | `CudaC`・`Ptx`・`Wgsl`・`CudaCWithOptions` |
 | `Vulkan` | 空 |
 | `Dx12Compute` | 空 |

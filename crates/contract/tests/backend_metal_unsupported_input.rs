@@ -207,6 +207,7 @@ fn well_formed_inputs_of_other_languages_are_rejected_as_unsupported_input() {
                 "MslSpecialized",
                 "MslWithOptions",
                 "MslSpecializedWithOptions",
+                "Metallib",
             ] {
                 assert!(has_word(&reason, accepted), "{name}: {accepted}: {reason}");
             }
@@ -294,6 +295,7 @@ fn well_formed_inputs_of_other_languages_are_rejected_by_create_pipeline_checked
                     "MslSpecialized",
                     "MslWithOptions",
                     "MslSpecializedWithOptions",
+                    "Metallib",
                 ] {
                     assert!(
                         has_word(&reason, accepted),

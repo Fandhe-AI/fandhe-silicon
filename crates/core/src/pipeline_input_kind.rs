@@ -163,7 +163,8 @@ pub const fn accepted_pipeline_inputs(backend: BackendKind) -> PipelineInputKind
             .with(PipelineInputKind::Wgsl)
             .with(PipelineInputKind::MslSpecialized)
             .with(PipelineInputKind::MslWithOptions)
-            .with(PipelineInputKind::MslSpecializedWithOptions),
+            .with(PipelineInputKind::MslSpecializedWithOptions)
+            .with(PipelineInputKind::Metallib),
         BackendKind::Cuda => PipelineInputKinds::new()
             .with(PipelineInputKind::CudaC)
             .with(PipelineInputKind::Ptx)
