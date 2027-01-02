@@ -34457,6 +34457,27 @@ mod capability_list_tests {
             );
         }
     }
+
+    // TASK-181 のポインタ。
+    /// 表を返す鍵の全部で、`query_entries` の鍵の単位の値がどの捕捉でも同じ鍵の `query_ex` と等しく、要素が空。
+    #[test]
+    fn query_entries_matches_query_ex_for_every_snapshot() {
+        use fandhe_silicon_core::capability_extension_key::CAPABILITY_ENTRY_KEYS;
+
+        assert!(!CAPABILITY_ENTRY_KEYS.is_empty());
+        for snapshot in snapshots() {
+            let caps = TableCaps(snapshot);
+            for &key in CAPABILITY_ENTRY_KEYS {
+                let entries = caps.query_entries(key);
+                assert_eq!(
+                    entries.key_query(),
+                    caps.query_ex(key),
+                    "{key:?} {snapshot:?}"
+                );
+                assert!(entries.entries().is_empty(), "{key:?} {snapshot:?}");
+            }
+        }
+    }
 }
 
 /// 上限の 3 項目を、開いた device から読み直した値と照らす device の要る試験（TASK-181）。device の無い環境では流さない。
