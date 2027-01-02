@@ -68,7 +68,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ## STRICT を立てたときの機能 ID の絞り（3/6）
 
 `strict_gate` は `InstanceFlags::STRICT_WEBGPU_COMPLIANCE` を立てたときに、能力の問合せの機能 ID の答えを絞る。
-`is_strictly_allowed` が true の 18 の鍵、`FEATURE_SURFACE`、`texture` の `TEXTURE_RENDER_ATTACHMENT`・`TEXTURE_TRANSIENT_ATTACHMENT`・`TEXTURE_MULTISAMPLE`、`feature:` でも `cap:` でも始まらない鍵は、旗の有無に依らず答えを変えない。
+`is_strictly_allowed` が true の 18 の鍵、`FEATURE_SURFACE`、`texture` の `TEXTURE_RENDER_ATTACHMENT`・`TEXTURE_TRANSIENT_ATTACHMENT`・`TEXTURE_MULTISAMPLE`、`sampler` の `SAMPLER_SEPARATE_MIN_MAG_FILTER`、`feature:` でも `cap:` でも始まらない鍵は、旗の有無に依らず答えを変えない。
 旗があるとき、`feature:` か `cap:` で始まる残りの鍵は、段階 `Unsupported`・理由 `NotSupported`・根拠なしの値になる。元の答えが `Unsupported` で別の理由でも、`NotSupported` に置き換わる。
 ほかの 7 つの旗は結果を変えない。
 `FEATURE_MAPPABLE_PRIMARY_BUFFERS` の `Unsupported` は、旗の下では、対応付けの用途とほかの用途の併用の制限を表す。バッファの対応付けの 4 つの操作は、旗では拒まない（[buffer-map-ports](./buffer-map-ports.md)）。
@@ -142,7 +142,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `already_unsupported_keys_become_not_supported` | 元の答えが理由 `NoApi` の鍵で、`STRICT` ありのとき集合の外は理由 `NotSupported` になり、集合の内は `NoApi` のまま。旗なしではどちらも `NoApi` |
 | `strict_gates_every_extension_key` | 公開の 17 の鍵の一覧と `UNIFIED_MEMORY`・`MEMORY_PLACEMENT`・`MEMORY_HEAP` を重なりを除いてつないだ 219 件（`cap:` が 212、`feature:SUBGROUP.` が 7）が、`STRICT` ありで `query`・`query_ex`・`query_entries` とも絞られる |
 | `extension_keys_follow_the_inner_without_strict` | 旗なしと、`STRICT` を除いた 7 つの旗で、219 件の `query`・`query_ex`・`query_entries` が包んだ値と同じ |
-| `strict_keeps_surface_and_texture_usage_keys` | `STRICT` ありでも、`FEATURE_SURFACE` とテクスチャの 3 つの鍵が包んだ値と同じ |
+| `strict_keeps_surface_and_texture_usage_keys` | `STRICT` ありでも、`FEATURE_SURFACE`・テクスチャの 3 つの鍵・`SAMPLER_SEPARATE_MIN_MAG_FILTER` が包んだ値と同じ |
 | `strict_does_not_change_texture_creation_checks` | 描画先・一時的な描画先・標本の数 4 の記述子で、`validate_texture_capabilities` の結果が旗の有無で等しい。テクスチャの 3 つの鍵を順に `NoApi` にした表でも等しい |
 | `strict_rejects_requirements_on_extension_keys` | 219 件の鍵への段階 `S1` の要求が、旗なしで通り、`STRICT` ありで `CapabilityInsufficient`（`actual` は `Unsupported`） |
 
