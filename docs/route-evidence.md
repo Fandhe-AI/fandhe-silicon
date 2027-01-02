@@ -206,3 +206,43 @@ grep -n '^use' crates/core/src/route_evidence.rs
 - 3/4 の「模擬の実行が作る値」の表の「番兵」: 番兵のバイト `0xA5`（`SENTINEL_BYTE`）と読む。
 - 4/4 の冒頭の実行環境の記述: GPU の無い Linux と読む。
 - 頁の末尾の「段の表」は `## 段の表` の節として本頁にある（`grep -n '^## 段の表' docs/route-evidence.md`）。`CLAUDE.md` と `README.md` の頁の行に「段の表」を加えた。
+
+## Metal の device で読み戻した値の突き合わせ
+
+契約の crate の単体試験（`crates/contract/src/metal_native_kernel_device_tests.rs`。TASK-922 のポインタ）が、N・G のカーネルを Metal の device で走らせ、読み戻した値を `EvidenceTally` に数える。投入の門が開くのは単体試験のビルドだけで、製品のコードは変えていない。
+
+### 走らせる呼び出し
+
+`f16_fma`・`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` のそれぞれで、`n = 257`・`m = 64`（`m` は `atomic_add` だけが使う）の呼び出しを `Native` と `GpuEmulated` で 1 回ずつ行い、要素数を 1 つ多くした断られる要求を 1 回送る。
+
+### 突き合わせに使う値
+
+| 値 | 取り方 |
+| -- | ------ |
+| 返した経路 | `run` が `Ok` なら呼んだ経路、`Err` なら経路なし |
+| 印の値 | 呼び出しの後に読んだ印のバッファの 4 バイト |
+| 投入の回数 | 呼び出しの前後に空の記録を投入し、2 つの `SubmitToken::sequence` の差から 1 を引く。呼んだ経路の欄に入れる |
+| 出力の列 | 出力のバッファのうち、カーネルが書く範囲。後ろの余白は道具に渡さず、試験が別に見る |
+| 成果物の SHA-256 | 比べない（2 つの経路のカーネルは同じ MSL のソースにある） |
+
+- 走った呼び出し 8 件と断られた呼び出し 4 件の 12 件が一致で、`Verdict::Match` になることを求める
+- 操作ごとに、`Native` の値の印だけを同じ操作の `GpuEmulated` で読んだ印に替えて別の `EvidenceTally` に数え、印の欄だけの不一致 1 件と `Verdict::Mismatch` を求める
+- `Native` が `Unsupported` を返す device では、能力の段階が走らせる水準でないことを確かめて経路なしとして数える。`GpuEmulated` が断られたら試験は失敗する
+
+### 試験の名前
+
+| 試験 | device |
+| ---- | ------ |
+| `metal_native_kernel_device_tests::device::route_evidence_matches_the_values_read_back_from_the_device` | 要る（macOS。`#[ignore]`） |
+| `metal_native_kernel_device_tests::pure_tests` の `each_read_back_value_flips_only_its_field`・`a_refused_call_expects_no_marker_submission_or_write`・`the_marker_of_the_other_route_is_counted_as_one_mismatch`・`submissions_between_excludes_the_closing_empty_submission`・`sentinel_and_marker_values_agree_with_the_evidence_tool` | 要らない |
+
+4 つの回数の欄のどれが減っても `CountsDecreased` になることは、`crates/core/tests/route_evidence_check.rs` の `each_run_count_decrease_is_rejected` が確かめる。
+
+### 流し方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support,native-blocking-wait --lib metal_native_kernel_device_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support,native-blocking-wait --lib -- --ignored --exact metal_native_kernel_device_tests::device::route_evidence_matches_the_values_read_back_from_the_device --test-threads=1
+```
+
+1 行目は device の要らない試験、2 行目は macOS で device の要る試験 1 本を流す。
