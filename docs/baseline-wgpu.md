@@ -79,7 +79,7 @@ worktree のルートで実行する。
 
 ## 描画の参照の腕（TASK-164）
 
-`crates/gemm-arm` に、行列積の腕とは別に、描画の参照の画像を wgpu で作る経路を置く（crate の名前は行列積の腕のままで、中身はこの 2 つ）。
+`crates/gemm-arm` に、行列積の腕とは別に、描画の参照の画像を wgpu で作る経路を置く（crate の名前は行列積の腕のまま）。同じ crate の、描画の比較の wgpu の腕は [draw-gate](draw-gate.md)（TASK-855）。
 
 | 項目 | 事実 |
 | ---- | ---- |

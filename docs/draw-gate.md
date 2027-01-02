@@ -99,3 +99,30 @@ cargo test --locked -p fandhe-silicon-contract --features backend-metal,graphics
 ```bash
 cargo test --locked -p fandhe-silicon-contract --features backend-metal,graphics,test-support --lib metal_draw_gate_device_tests::parts
 ```
+
+## wgpu で描く腕
+
+比較基準の別 workspace の `baseline-wgpu/crates/gemm-arm` が、同じ行を wgpu で描く（TASK-855。腕の名前は `W1`・`W2`・`W3`）。
+
+| 項目 | 置き場 |
+| ---- | ------ |
+| 描画の経路と描画の並び | `src/draw_gate.rs` |
+| シェーダー | `src/shaders/draw_gate.wgsl`（検査ありの `create_shader_module` で作る） |
+| コマンド | `src/bin/draw-gate-wgpu.rs` |
+| 試験 | `tests/draw_gate.rs` |
+
+- どの腕も、1 フレームを 1 つの描画パスで描く。組が同じ描画の区間の頭でパイプラインと頂点バッファを設定し、描画ごとの `[i, dyn]` は読むだけの storage buffer を開始の instance（`data_position`）で引く。
+- `W1` は描画ごとに `draw` を呼ぶ。`W2` は同じ列を行の頭で render bundle に 1 回記録し、毎フレーム実行する。`W3` は区間ごとに `multi_draw_indirect` を呼ぶ。
+- 背後実装は macOS では Metal、ほかの OS では Vulkan で、環境変数による上書きは読まない。Metal 以外で流した結果は、Metal の描画の確かめにならない。
+- 検証の指定が `v` なら instance の旗は `InstanceFlags::debugging()`、`n` なら `InstanceFlags::empty()`。
+- どの腕も、頂点の段の storage（`VERTEX_STORAGE`）と `BASE_VERTEX` が要る。`W3` はさらに `INDIRECT_EXECUTION` と `INDIRECT_FIRST_INSTANCE` が要る。足りなければ、device を要求する前に失敗する。
+- 完了の待ちに期限を付けない。
+- wgpu のエラーなどの実行の失敗が 1 件でもあれば、記録の行を 1 行も出さない（途中の行で起きても、前の行の分も出さない）。
+- 終了コードは、全部のフレームが正解と一致すれば 0、全部の行を出して不一致があれば 1、使い方・検証の指定・実行の失敗は 2。引数と検証の指定は、device に触れる前に確かめる。
+
+```bash
+cargo run --locked --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm --bin draw-gate-wgpu -- <W1|W2|W3>
+cargo test --locked --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm --test draw_gate
+```
+
+device の要る試験（`every_arm_matches_the_reference_on_one_row`。1 行を 3 つの腕で描く）は `#[ignore]` 付き。ほかの試験は device を使わない。
