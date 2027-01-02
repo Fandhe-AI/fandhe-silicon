@@ -29,6 +29,7 @@ use fandhe_silicon_core::memory::{
 use fandhe_silicon_core::out_of_bounds_access::OUT_OF_BOUNDS_ACCESS_KEYS;
 use fandhe_silicon_core::pipeline_cache::PIPELINE_CACHE_CAPABILITY_KEYS;
 use fandhe_silicon_core::pipeline_compile_info::PIPELINE_COMPILE_INFO_KEYS;
+use fandhe_silicon_core::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER;
 use fandhe_silicon_core::strict_gate::{
     STRICT_ALLOWED_FEATURES, StrictFeatureGate, is_strictly_allowed,
 };
@@ -433,11 +434,12 @@ fn extension_keys_follow_the_inner_without_strict() {
 }
 
 /// 旗があっても包んだ値のまま返る、許可の集合の外の鍵。
-const KEPT_KEYS: [FeatureId; 4] = [
+const KEPT_KEYS: [FeatureId; 5] = [
     FEATURE_SURFACE,
     TEXTURE_RENDER_ATTACHMENT,
     TEXTURE_TRANSIENT_ATTACHMENT,
     TEXTURE_MULTISAMPLE,
+    SAMPLER_SEPARATE_MIN_MAG_FILTER,
 ];
 
 // DEV-234
