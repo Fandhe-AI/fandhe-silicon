@@ -323,6 +323,12 @@ pub const EXTERNAL_INTEROP: FeatureId = FeatureId("cap:EXTERNAL_INTEROP");
 /// `Device::create_queue` で queue を追加できるかを問う鍵。
 pub const MULTI_QUEUE: FeatureId = FeatureId("cap:MULTI_QUEUE");
 
+/// OS が持つ計算のカーネルの集まりを使えるかを問う鍵。
+///
+/// Metal では Metal Performance Shaders（MPS）を指す。
+/// 鍵があることは、その集まりを呼ぶ口があることを意味しない。
+pub const SYSTEM_KERNEL_LIBRARY: FeatureId = FeatureId("cap:SYSTEM_KERNEL_LIBRARY");
+
 /// subgroup 演算の集合の鍵の一覧（長さ 7・宣言の順）。
 pub const SUBGROUP_SET_KEYS: &[FeatureId] = &[
     FEATURE_SUBGROUP_BASIC,
@@ -334,7 +340,7 @@ pub const SUBGROUP_SET_KEYS: &[FeatureId] = &[
     FEATURE_SUBGROUP_QUAD_FRAGMENT_COMPUTE,
 ];
 
-/// `cap:` の拡張の能力の鍵の一覧（長さ 95・宣言の順）。
+/// `cap:` の拡張の能力の鍵の一覧（長さ 96・宣言の順）。
 ///
 /// ```
 /// use fandhe_silicon_core::capability_extension_key::{
@@ -343,7 +349,7 @@ pub const SUBGROUP_SET_KEYS: &[FeatureId] = &[
 ///
 /// assert_eq!(SUBGROUP_SET_KEYS.len(), 7);
 /// assert_eq!(SUBGROUP_SET_KEYS[0].0, "feature:SUBGROUP.BASIC");
-/// assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 95);
+/// assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 96);
 /// assert_eq!(CAPABILITY_EXTENSION_KEYS[0].0, "cap:SUBGROUP_QUAD_BALLOT");
 /// assert_eq!(CAPABILITY_ENTRY_KEYS.len(), 14);
 /// assert_eq!(CAPABILITY_ENTRY_KEYS[0].0, "cap:SUBGROUP_EXTENDED_TYPES");
@@ -444,6 +450,7 @@ pub const CAPABILITY_EXTENSION_KEYS: &[FeatureId] = &[
     DEBUG_MARKER_DELIVERY,
     EXTERNAL_INTEROP,
     MULTI_QUEUE,
+    SYSTEM_KERNEL_LIBRARY,
 ];
 
 /// 要素の列を伴いうる鍵の一覧（長さ 14）。`CAPABILITY_EXTENSION_KEYS` の部分列で、順も同じ。
@@ -528,7 +535,7 @@ mod tests {
     #[test]
     fn list_lengths_match_the_documented_counts() {
         assert_eq!(SUBGROUP_SET_KEYS.len(), 7);
-        assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 95);
+        assert_eq!(CAPABILITY_EXTENSION_KEYS.len(), 96);
         assert_eq!(CAPABILITY_ENTRY_KEYS.len(), 14);
     }
 
