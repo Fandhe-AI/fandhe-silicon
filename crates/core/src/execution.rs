@@ -396,7 +396,7 @@ pub enum PipelineInput<'a> {
     /// 通った中身が安全だとは保証しない。壊れた中身を読み込んだプロセスが、値を返さずに止まることがある。
     /// 受けない背後実装は、下位の API を呼ぶ前に `ContractError::ArtifactRejected`（`kind` は `"unsupported-input"`）を返す。
     /// Metal の背後実装は、キャッシュの入れ物との組（`ComputeOps::create_pipeline_reported`）を `ContractError::Unsupported` で
-    /// 断る。取り出すキャッシュのデータに読み込み元のパスが入るため。
+    /// 断る。取り出すキャッシュのデータに読み込み元のパスが入ることがあるため。
     Metallib {
         /// `metallib` のファイルの中身。
         bytes: &'a [u8],

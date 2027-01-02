@@ -413,15 +413,28 @@ fn classify_compute_input<'a>(
 /// キャッシュの入れ物を渡した作成が受けない入力を断る。device にも Metal の API にもファイルにも触らない。
 ///
 /// `Metallib` は `Unsupported` にする。読み込み元のファイルから取り出した関数を binary archive に足すと、
-/// 取り出すキャッシュのデータに読み込み元のパスが入る。
+/// 取り出すキャッシュのデータに読み込み元のパスが入ることがある。
+/// 通すのはソースの入力と、作る側が自分の値で断る種類だけで、知らない種類も `Unsupported` にする（fail-closed）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn refuse_cached_metallib(input: &PipelineInput<'_>) -> Result<(), ContractError> {
     match input {
-        PipelineInput::Metallib { .. } => Err(ContractError::Unsupported {
+        // ソースから作る種類。キャッシュと組にできる。
+        PipelineInput::Msl { .. }
+        | PipelineInput::MslSpecialized { .. }
+        | PipelineInput::MslWithOptions { .. }
+        | PipelineInput::MslSpecializedWithOptions { .. }
+        | PipelineInput::Wgsl { .. } => Ok(()),
+        // 作る側が断る種類。エラーの値を変えないために通す。
+        PipelineInput::WgslWithOptions { .. }
+        | PipelineInput::SpirV { .. }
+        | PipelineInput::CudaC { .. }
+        | PipelineInput::CudaCWithOptions { .. }
+        | PipelineInput::Ptx { .. }
+        | PipelineInput::Dxil { .. } => Ok(()),
+        _ => Err(ContractError::Unsupported {
             op: "create_pipeline_reported",
             backend: BackendKind::Metal,
         }),
-        _ => Ok(()),
     }
 }
 
@@ -40421,6 +40434,44 @@ mod imp {
                 assert!(!from_archive("two"));
             }
 
+            /// 組を断る理由: ファイルから読んだ関数を archive に足して取り出すと、データに読み込みに使った
+            /// 一時ファイルの置き場とファイルの名前が入ることがある。公開の口は断るので、archive に直接足す。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+            fn a_metallib_function_added_to_an_archive_leaves_the_scratch_name_in_the_data() {
+                let device = new_device();
+                let bytes = library(SOURCE);
+                let function = device
+                    .compile_function(
+                        &PipelineInput::Metallib {
+                            bytes: &bytes,
+                            entry_point: "one",
+                        },
+                        &BindingLayout::new(vec![0]),
+                    )
+                    .expect("the function");
+                let mut cache = device
+                    .create_cache(&PipelineCacheDescriptor::new())
+                    .expect("create_cache");
+                let descriptor = MTLComputePipelineDescriptor::new();
+                descriptor.setComputeFunction(Some(&function));
+                device
+                    .own_cache(&cache)
+                    .expect("own_cache")
+                    .archive
+                    .addComputePipelineFunctionsWithDescriptor_error(&descriptor)
+                    .expect("add the function");
+                let data = device
+                    .pipeline_cache_data(&mut cache)
+                    .expect("pipeline_cache_data");
+                for name in ["fandhe-silicon-cache-", "library.metallib"] {
+                    assert!(
+                        data.windows(name.len()).any(|w| w == name.as_bytes()),
+                        "the cache data does not hold {name}"
+                    );
+                }
+            }
+
             /// キャッシュと `Metallib` の組の拒否は、パイプラインの 3 つの表も、入れ物の中身も変えない。
             #[test]
             #[ignore = "requires the Metal toolchain; run only in a dedicated device session without shader validation"]
@@ -40441,6 +40492,13 @@ mod imp {
                     .expect("create_cache");
                 let mut options = PipelineCreationOptions::new();
                 options.cache = Some(&cache);
+                let source = |entry_point| PipelineInput::Msl {
+                    source: SOURCE,
+                    entry_point,
+                };
+                device
+                    .create_pipeline_reported(source("one"), &layout, &options)
+                    .expect("create through the cache");
                 let sizes = || {
                     let pipelines = device.lock_pipelines();
                     (
@@ -40460,16 +40518,17 @@ mod imp {
                     })
                 );
                 assert_eq!(sizes(), before);
+                // archive だけから作る。失敗は、Metal の失敗の領域の名前と番号で返す。
                 let archive = &device.own_cache(&cache).expect("own_cache").archive;
-                let function = device
-                    .compile_function(&metallib(), &layout)
-                    .expect("the function");
-                let descriptor = MTLComputePipelineDescriptor::new();
-                descriptor.setComputeFunction(Some(&function));
-                descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
-                    std::slice::from_ref(archive),
-                )));
-                assert!(
+                let from_archive = |input: PipelineInput<'_>| {
+                    let function = device
+                        .compile_function(&input, &layout)
+                        .expect("the function");
+                    let descriptor = MTLComputePipelineDescriptor::new();
+                    descriptor.setComputeFunction(Some(&function));
+                    descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(
+                        std::slice::from_ref(archive),
+                    )));
                     device
                         .device
                         .newComputePipelineStateWithDescriptor_options_reflection_error(
@@ -40477,8 +40536,13 @@ mod imp {
                             MTLPipelineOption::FailOnBinaryArchiveMiss,
                             None,
                         )
-                        .is_err()
-                );
+                        .map(drop)
+                        .map_err(|e| (e.domain().to_string(), e.code()))
+                };
+                // 対照: キャッシュに足した MSL の関数は作れる。足していない関数の失敗の値が、断った物の値の手本。
+                assert_eq!(from_archive(source("one")), Ok(()));
+                let miss = from_archive(source("two")).expect_err("not in the archive");
+                assert_eq!(from_archive(metallib()), Err(miss));
             }
         }
 
@@ -70015,6 +70079,8 @@ mod added_queue_order_tests {
     #[test]
     fn a_cache_refuses_only_metallib_bytes_and_before_the_creation() {
         use super::{BackendKind, PipelineInput, refuse_cached_metallib};
+        use fandhe_silicon_core::execution::{CudaCOptions, MslFloatFunctions, MslMathMode};
+        use fandhe_silicon_core::shader_runtime_checks::WgslOptions;
 
         let metallib = PipelineInput::Metallib {
             bytes: &[],
@@ -70027,24 +70093,71 @@ mod added_queue_order_tests {
                 backend: BackendKind::Metal,
             })
         );
+        let source = "s";
+        let entry_point = "k";
         for input in [
             PipelineInput::Msl {
-                source: "s",
-                entry_point: "k",
+                source,
+                entry_point,
             },
             PipelineInput::MslSpecialized {
-                source: "s",
-                entry_point: "k",
+                source,
+                entry_point,
                 function_constants: &[],
             },
+            PipelineInput::MslWithOptions {
+                source,
+                entry_point,
+                math_mode: MslMathMode::Safe,
+            },
+            PipelineInput::MslSpecializedWithOptions {
+                source,
+                entry_point,
+                function_constants: &[],
+                math_mode: MslMathMode::Safe,
+                float_functions: MslFloatFunctions::Fast,
+            },
             PipelineInput::Wgsl {
-                source: "s",
-                entry_point: "k",
+                source,
+                entry_point,
+            },
+            PipelineInput::WgslWithOptions {
+                source,
+                entry_point,
+                options: WgslOptions::default(),
+            },
+            PipelineInput::SpirV {
+                words: &[],
+                entry_point,
+            },
+            PipelineInput::CudaC {
+                source,
+                entry_point,
+            },
+            PipelineInput::CudaCWithOptions {
+                source,
+                entry_point,
+                options: CudaCOptions::new(),
+            },
+            PipelineInput::Ptx {
+                source,
+                entry_point,
+            },
+            PipelineInput::Dxil {
+                bytes: &[],
+                entry_point,
             },
         ] {
             assert_eq!(refuse_cached_metallib(&input), Ok(()), "{input:?}");
         }
+        // 知らない種類はこの crate の外で作れないので、残りの腕が断ることを字句で照らす。
         let whole = include_str!("backend_metal.rs");
+        let text = &whole[whole
+            .find("\nfn refuse_cached_metallib(")
+            .expect("the function")..];
+        let text = &text[..text.find("\n}\n").expect("end")];
+        assert!(text.contains("_ => Err(ContractError::Unsupported {"));
+        assert!(!text.contains("_ => Ok("));
         let head = "        fn create_pipeline_reported(";
         let text = &whole[whole
             .find("\n    impl ComputeOps for MetalDevice {\n")

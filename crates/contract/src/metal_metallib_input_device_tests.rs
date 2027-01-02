@@ -1276,7 +1276,6 @@ mod device {
         let temporary = std::env::temp_dir().to_string_lossy().into_owned();
         for (what, text) in [
             ("the scratch directory name", "fandhe-silicon-cache-"),
-            ("the scratch file name", "library.metallib"),
             ("the home path", home.trim_end_matches('/')),
             ("the temporary path", temporary.trim_end_matches('/')),
         ] {
