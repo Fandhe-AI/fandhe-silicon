@@ -262,7 +262,7 @@ fn check_dtype(dtype: DType, op: ReduceOp) -> Result<(), ContractError> {
     let accepted = match dtype {
         DType::F32 | DType::F16 => true,
         DType::U32 | DType::I32 => op != ReduceOp::Mean,
-        DType::Bool => false,
+        DType::Bool | DType::ComplexF32 | DType::ComplexF16 => false,
     };
     if accepted {
         Ok(())

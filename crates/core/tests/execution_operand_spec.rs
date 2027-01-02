@@ -12,6 +12,8 @@ fn label(dtype: DType) -> &'static str {
         DType::U32 => "u32",
         DType::I32 => "i32",
         DType::Bool => "bool",
+        DType::ComplexF32 => "complex_f32",
+        DType::ComplexF16 => "complex_f16",
         _ => "other",
     }
 }
@@ -23,6 +25,8 @@ fn execution_dtype_byte_sizes() {
     assert_eq!(DType::U32.byte_size(), 4);
     assert_eq!(DType::I32.byte_size(), 4);
     assert_eq!(DType::Bool.byte_size(), 1);
+    assert_eq!(DType::ComplexF32.byte_size(), 8);
+    assert_eq!(DType::ComplexF16.byte_size(), 4);
 }
 
 #[test]

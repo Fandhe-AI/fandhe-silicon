@@ -46,6 +46,7 @@ pub fn reference_all_reduce(
             |value, _| value.to_le_bytes(),
         ),
         DType::Bool => Err(invalid("bool has no reduction")),
+        DType::ComplexF32 | DType::ComplexF16 => Err(invalid("complex has no reduction")),
     }
 }
 

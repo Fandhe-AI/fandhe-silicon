@@ -150,3 +150,11 @@ impl BufferHandle {
         self.device_id
     }
 }
+
+/// 2 つのハンドルが同じバッファを指すとき `true`。
+///
+/// 世代・識別子・device の識別子の 3 つで照らす。大きさと用途は見ない。識別子は device ごとの番号なので、
+/// device の識別子が違えば別のバッファ。
+pub(crate) fn same_buffer(a: &BufferHandle, b: &BufferHandle) -> bool {
+    a.generation == b.generation && a.id == b.id && a.device_id == b.device_id
+}

@@ -39,7 +39,7 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 | 参加者の group の device の並びが、表を作った group と違う | `InvalidArgument` | `a_participant_of_a_group_of_other_devices_is_rejected` |
 | `resolve` が `Err` を返す | その値 | `malformed_ranges_and_types_are_rejected` |
 | 大きさ 0・4 の倍数でない位置や大きさ・バッファの外 | `InvalidArgument` | 同上 |
-| `AllReduce`・`ReduceScatter` の `Bool`、整数の `Mean` | `InvalidArgument` | 同上 |
+| `AllReduce`・`ReduceScatter` の `Bool`・`ComplexF32`・`ComplexF16`、整数の `Mean` | `InvalidArgument` | 同上 |
 | 出力の大きさが、表の「要求」の関係と合わない | `InvalidArgument` | 同上 |
 | `ReduceScatter` の要素数が参加者の数で割り切れない | `InvalidArgument` | `an_element_count_not_divisible_by_the_group_size_is_rejected` |
 | 同じ投入の入力と出力が重なる | `InvalidArgument` | `malformed_ranges_and_types_are_rejected` |
@@ -71,9 +71,9 @@ TASK-1802。private spec の本文は写さない（[spec-confidentiality](../.c
 
 | 関数 | 返し | 拒む入力 |
 | ---- | ---- | -------- |
-| `reference_all_reduce` | 全部の入力を要素ごとに `op` で合わせた結果 | 入力が無い、長さが 0・そろわない・要素の倍数でない、`Bool`、整数の `Mean` |
+| `reference_all_reduce` | 全部の入力を要素ごとに `op` で合わせた結果 | 入力が無い、長さが 0・そろわない・要素の倍数でない、`Bool`・`ComplexF32`・`ComplexF16`、整数の `Mean` |
 | `reference_all_gather` | 入力を rank の順に並べた列 | 入力が無い、長さが 0・そろわない |
-| `reference_reduce_scatter` | 和を入力の数で等分し、添字 `r` に rank `r` の区間を入れた列 | 入力が無い、長さが 0・そろわない・要素の倍数でない、`Bool`、要素数が入力の数で割り切れない |
+| `reference_reduce_scatter` | 和を入力の数で等分し、添字 `r` に rank `r` の区間を入れた列 | 入力が無い、長さが 0・そろわない・要素の倍数でない、`Bool`・`ComplexF32`・`ComplexF16`、要素数が入力の数で割り切れない |
 | `reference_copy_from_rank` | rank `source` の入力 | 入力が無い、長さが 0・そろわない、`source` が入力の数以上 |
 
 整数の `Sum` は `wrapping_add` で足す（`U32` の `u32::MAX`・2・3 は 4、`I32` の `i32::MAX`・1 は `i32::MIN`）。`F32`・`F16` の和と平均は、rank 0 から順に f64 で足し（平均は f64 で割り）、要素の型へ 1 回だけ丸める。

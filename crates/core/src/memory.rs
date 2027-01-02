@@ -43,6 +43,7 @@ mod virtual_block;
 pub use alignment::{
     COPY_BUFFER_ALIGNMENT, MAP_ALIGNMENT, MapMode, validate_copy_alignment, validate_map_alignment,
 };
+pub(crate) use buffer::same_buffer;
 pub use buffer::{BufferHandle, BufferUsage};
 pub use buffer_check::{validate_allocation_size, validate_buffer_range};
 pub use capability_key::{

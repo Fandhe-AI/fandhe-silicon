@@ -262,6 +262,15 @@ fn query_sets_defaults_to_none() {
 }
 
 #[test]
+fn complex_defaults_to_none() {
+    let d = DefaultDevice {
+        errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),
+        ownership: DeviceOwnership::ProductIndependent,
+    };
+    assert!(d.complex().is_none());
+}
+
+#[test]
 fn pipeline_caches_defaults_to_none() {
     let d = DefaultDevice {
         errors: fandhe_silicon_core::error_scope::ErrorRouter::new(),

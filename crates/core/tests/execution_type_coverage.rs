@@ -56,13 +56,34 @@ fn execution_enums_stay_non_exhaustive() {
         DType::U32 => "u32",
         DType::I32 => "i32",
         DType::Bool => "bool",
+        DType::ComplexF32 => "complex_f32",
+        DType::ComplexF16 => "complex_f16",
         _ => "other",
     };
-    let names: Vec<_> = [DType::F32, DType::F16, DType::U32, DType::I32, DType::Bool]
-        .into_iter()
-        .map(dtype)
-        .collect();
-    assert_eq!(names, ["f32", "f16", "u32", "i32", "bool"]);
+    let names: Vec<_> = [
+        DType::F32,
+        DType::F16,
+        DType::U32,
+        DType::I32,
+        DType::Bool,
+        DType::ComplexF32,
+        DType::ComplexF16,
+    ]
+    .into_iter()
+    .map(dtype)
+    .collect();
+    assert_eq!(
+        names,
+        [
+            "f32",
+            "f16",
+            "u32",
+            "i32",
+            "bool",
+            "complex_f32",
+            "complex_f16"
+        ]
+    );
 }
 
 #[test]
