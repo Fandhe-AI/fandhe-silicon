@@ -27,7 +27,7 @@ macOS で Vulkan の試験を流すときは、コマンドの feature に `back
 
 ## 条件の抜けを見る試験
 
-`crates/contract/tests/vulkan_apple_gate_source.rs` は `crates/contract` の `src/` と `tests/` 直下のソースの文字列を読み、どの feature の組でも流れる。
+`crates/contract/tests/vulkan_apple_gate_source.rs` は `crates/contract` の `src/` と `tests/` の下（下位のディレクトリを含む）のソースの文字列を読み、どの feature の組でも流れる。
 
 Vulkan の試験を足すときは、次のどちらかを置く。
 
