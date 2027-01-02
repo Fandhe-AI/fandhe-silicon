@@ -69,6 +69,9 @@
 //! 語の列と入口名の入力から compute パイプラインを作り、ほかは `Unsupported` を返してパイプライン生成の下位の API を呼ばない。
 //! 先頭のロストの確認は別で、未回収の投入の fence を問い合わせ、device をロストへ移すことがある。作った物は device の
 //! `Drop` で破棄する（子モジュール `compute`。TASK-790 のポインタ。説明は `docs/vulkan-create-pipeline.md`）。
+//! compute の口の `pipeline_cache_key` は、パイプラインを作らずに `SpirV` の入力でキーを返し、ほかの入力は `None`。
+//! キーが返ることは、その入力が作成で受け付けられることを意味しない（TASK-519 のポインタ。説明は
+//! `docs/vulkan-pipeline-cache-key.md`）。
 //!
 //! spec との対応: TASK-5（ポインタ表記）。
 
@@ -3777,6 +3780,8 @@ struct VulkanDevice {
     generation: AtomicU64,
     ownership: DeviceOwnership,
     adapter_name: String,
+    /// 作成で読んだ物理 device の `driverVersion`。`pipeline_cache_key` が読む。
+    driver_version: u32,
     limits: LimitsTable,
     /// 能力の判定の材料。`open_device` が返す device は、版が 1.1 未満でも常に `Some`（版の問合せの失敗は
     /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の行と表示先の鍵が `S0` になる。
@@ -4469,6 +4474,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         generation: AtomicU64::new(generation),
         ownership: created_ownership(&req.ownership),
         adapter_name,
+        driver_version: properties.driver_version,
         limits,
         capabilities,
         #[cfg(test)]

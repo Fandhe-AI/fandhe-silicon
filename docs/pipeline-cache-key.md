@@ -42,6 +42,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 試験: `precheck_tests` の `cache_key_is_the_same_for_the_same_input`・`changing_one_input_changes_only_its_field`・`cache_key_fields_for_each_msl_input`・`specialized_with_options_keys_do_not_mix_with_other_inputs`・`cache_key_fields_for_a_wgsl_input`・`changing_one_wgsl_material_changes_only_its_field`・`wgsl_cache_key_uses_the_translator_version_and_options`・`msl_and_wgsl_keys_of_the_same_text_differ`・`wgsl_cache_options_match_the_translated_input_and_default_selection`・`inputs_other_than_msl_and_wgsl_have_no_cache_key`・`cache_key_version_joins_os_version_and_device_name_with_nul`。macOS でだけコンパイルされる `imp::tests` の `os_version_string_for_the_cache_key_is_not_empty_and_stable`。
 - 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::precheck_tests`
 
+## ほかの背後実装のキー
+
+- CUDA は [cuda-pipeline-cache-key](cuda-pipeline-cache-key.md)、Vulkan は [vulkan-pipeline-cache-key](vulkan-pipeline-cache-key.md)。
+
 ## device の要る試験（3/4）
 
 device の上でキーを確かめる試験で、すべて `#[ignore]` 付き（通常の `cargo test` では流れない）。パイプラインは作らない。

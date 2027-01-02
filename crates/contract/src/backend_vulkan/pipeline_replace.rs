@@ -453,6 +453,16 @@ mod device_tests {
             self.d.pending_pipeline_release_count()
         }
 
+        /// 投入の口と同じ回収を 1 回通す。
+        ///
+        /// `pending` の入口は、残る中身が無ければ何も回収せずに戻る。その時も、終わった投入の控えを外す。
+        fn collect(&self) {
+            let mut buffers = self.d.lock();
+            let mut state = self.d.lock_submit();
+            self.d.reclaim_submitted(&mut state);
+            self.d.retire_finished(&mut buffers, &state);
+        }
+
         fn key(&self) -> RunKey {
             let id = self.pipeline.__backend_id();
             let table = self.d.lock_pipelines();
@@ -689,6 +699,7 @@ mod device_tests {
         // 同じ queue の後の投入が完了すれば、待避した投入も終わっている。
         b.run(1);
         assert_eq!(b.pending(), Some(0));
+        b.collect();
         assert!(!held(&b));
         assert!(!b.d.lock_pipelines().has_unconfirmed());
         gated
