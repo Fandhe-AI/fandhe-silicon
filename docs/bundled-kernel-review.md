@@ -1,6 +1,6 @@
 # 同梱のカーネルをレビューで照らす点
 
-背後実装がソースに同梱し、`NativeKernelOps::run` から走らせるカーネルを、足すとき・変えるときにレビューで照らす点をまとめる（TASK-2968 のポインタ）。
+背後実装がソースに同梱し、`NativeKernelOps::run` か `ComplexOps::record_complex` から走らせるカーネルを、足すとき・変えるときにレビューで照らす点をまとめる（TASK-2968 のポインタ）。
 記録の正は private spec 側にある（ポインタのみ）。口の型と動きは [native-kernel-port.md](native-kernel-port.md)、入口ごとの束縛と起動の値は背後実装ごとの文書に置く。
 
 ## 対象
@@ -9,6 +9,7 @@
 | ---- | ---- | ---- | ---- |
 | Metal | `crates/contract/src/backend_metal/native_kernels.metal` | `crates/contract/src/backend_metal.rs` の `native_run` | [metal-native-kernels.md](metal-native-kernels.md) |
 | CUDA | `crates/contract/src/backend_cuda/native_kernels.cu` | `crates/contract/src/backend_cuda.rs` の `native_run` | [cuda-native-kernels.md](cuda-native-kernels.md) |
+| CUDA（複素数） | `crates/contract/src/backend_cuda/complex_kernels.cu` | `crates/contract/src/backend_cuda/complex_ops.rs` | [complex-ops.md](complex-ops.md) |
 
 背後実装に共通の検査は `crates/core/src/native_kernel.rs` の `NativeKernelRequest::check_operands`。
 
@@ -23,7 +24,7 @@
 
 ## 前提
 
-- 同梱のカーネルを走らせる口は `NativeKernelOps::run` だけにする。作ったパイプラインを公開の戻り値・引数・ログへ出さない。
+- 同梱のカーネルを走らせる口は `NativeKernelOps::run` と `ComplexOps::record_complex` だけにする。作ったパイプラインを公開の戻り値・引数・ログへ出さない。
 - カーネルに渡す長さ・個数・番号は、検査を通した要求からホストが計算する。検査を通らない値を定数へ入れない。
 
 ## 照らす点

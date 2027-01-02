@@ -341,3 +341,7 @@ $ gh run view 44852903938 --job 136688199610 --log | grep -oE 'test backend_cuda
 ## 今の値の補い（TASK-1629。base 5bb65330）
 
 `Wgsl` から作ったパイプラインの記録と仮引数の照らしの今の値は、[cuda-wgsl-input](./cuda-wgsl-input.md) の「仮引数の約束」と「投入の照らしと、渡さない束縛」。ほかの入力から作ったパイプラインでは変わらない。
+
+## 今の値の補い（TASK-2803）
+
+`Bundled` を付ける口は `native_pipeline` と `complex_pipeline`（[complex-ops](complex-ops.md)）。
