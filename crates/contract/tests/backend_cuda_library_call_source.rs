@@ -256,6 +256,8 @@ fn missing_status_text_checks(source: &str) -> Vec<&'static str> {
         source,
         "fn status_text",
         &[
+            // 表に無い値をライブラリに渡さない行。本体の最初の文に置く。
+            "{ cublas_status_name(status)?;",
             "type Binding = unsafe fn(cudarc::cublas::sys::cublasStatus_t) -> *const c_char;",
             "const _: Binding = cudarc::cublas::sys::cublasGetStatusString;",
             "const _: Binding = cudarc::cublas::sys::cublasGetStatusName;",
@@ -293,6 +295,7 @@ fn the_status_text_checks_the_binding_signature_and_the_status_layout() {
     let source = call_source();
     assert_eq!(missing_status_text_checks(&source), Vec::<&str>::new());
     for removed in [
+        "cublas_status_name(status)?;",
         "const _: Binding = cudarc::cublas::sys::cublasGetStatusString;",
         "const _: Binding = cudarc::cublas::sys::cublasGetStatusName;",
         "&& align_of::<cudarc::cublas::sys::cublasStatus_t>() == align_of::<u32>()",

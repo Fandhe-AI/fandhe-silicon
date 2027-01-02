@@ -31,11 +31,14 @@ macro_rules! library_address {
         $(#[$meta])*
         fn $name(symbol: &'static str) -> Option<NonNull<c_void>> {
             let library = catch_unwind(|| {
-                // SAFETY: どちらもポインタを受けず、呼び出しの前に満たす不変条件は無い。
-                // 走るのは、このライブラリとその依存の初期化子と終了処理（`is_culib_present` は
-                // 読み込めたものを閉じ、`culib` は読み込み直して保つ）。読み込み先は OS の検索規則で
-                // 決まるので、検索パスの内容をプロセスの環境が信頼している前提に立つ。
-                unsafe { $($sys::)+is_culib_present().then(|| $($sys::)+culib()) }
+                // SAFETY: ポインタを受けず、呼び出しの前に満たす不変条件は無い。走るのは、
+                // このライブラリとその依存の初期化子と終了処理（読み込めたものは閉じる）。
+                // 読み込み先は OS の検索規則で決まるので、検索パスの内容をプロセスの環境が
+                // 信頼している前提に立つ。
+                let present = unsafe { $($sys::)+is_culib_present() };
+                // SAFETY: ポインタを受けず、呼び出しの前に満たす不変条件は無い。読み込んで保つので、
+                // このライブラリとその依存の初期化子が走る。読み込み先の前提は上と同じ。
+                present.then(|| unsafe { $($sys::)+culib() })
             })
             .ok()
             .flatten()?;

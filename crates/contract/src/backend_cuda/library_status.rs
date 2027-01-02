@@ -138,21 +138,17 @@ mod tests {
     // TASK-2882
     #[test]
     fn the_status_table_lists_every_binding_value() {
-        use cublasStatus_t::*;
-        // 腕を全部書くので、束縛に値が足されるとこの match が網羅でなくなる。
-        let listed = |status: cublasStatus_t| match status {
-            CUBLAS_STATUS_SUCCESS
-            | CUBLAS_STATUS_NOT_INITIALIZED
-            | CUBLAS_STATUS_ALLOC_FAILED
-            | CUBLAS_STATUS_INVALID_VALUE
-            | CUBLAS_STATUS_ARCH_MISMATCH
-            | CUBLAS_STATUS_MAPPING_ERROR
-            | CUBLAS_STATUS_EXECUTION_FAILED
-            | CUBLAS_STATUS_INTERNAL_ERROR
-            | CUBLAS_STATUS_NOT_SUPPORTED
-            | CUBLAS_STATUS_LICENSE_ERROR => cublas_status_name(status as u32),
-        };
-        for status in [
+        // 1 つの並びから、網羅を見る `match` と照らす値の並びの両方を作る。
+        // 束縛に値が足されると `match` が通らず、並びに足すと下の照らしの対象になる。
+        macro_rules! every_value {
+            ($($value:ident),* $(,)?) => {{
+                let _exhaustive = |status: cublasStatus_t| match status {
+                    $(cublasStatus_t::$value)|* => (),
+                };
+                [$(cublasStatus_t::$value),*]
+            }};
+        }
+        for status in every_value!(
             CUBLAS_STATUS_SUCCESS,
             CUBLAS_STATUS_NOT_INITIALIZED,
             CUBLAS_STATUS_ALLOC_FAILED,
@@ -163,8 +159,11 @@ mod tests {
             CUBLAS_STATUS_INTERNAL_ERROR,
             CUBLAS_STATUS_NOT_SUPPORTED,
             CUBLAS_STATUS_LICENSE_ERROR,
-        ] {
-            assert_eq!(listed(status), Some(format!("{status:?}").as_str()));
+        ) {
+            assert_eq!(
+                cublas_status_name(status as u32),
+                Some(format!("{status:?}").as_str())
+            );
         }
     }
 }
