@@ -14,6 +14,7 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::device::{
     Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest, Profile,
 };
+use fandhe_silicon_core::error::CompletionStateEx;
 use fandhe_silicon_core::execution::CommandQueue;
 use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
 use fandhe_silicon_core::memory::MemoryOps;
@@ -26,6 +27,11 @@ pub struct Scripted {
     query_ex_calls: Cell<u32>,
     memory_calls: Cell<u32>,
     queue_calls: Cell<u32>,
+    poll_device_calls: Cell<u32>,
+    /// `Some` のとき、この世代でロストへ移った device を装う。
+    lost: Cell<Option<u64>>,
+    /// `poll_device` が返す値。
+    polled: Cell<CompletionStateEx>,
     /// `Some` のとき、どの鍵の問合せにもこの値を返す。
     answer: Option<CapabilityQuery>,
 }
@@ -42,6 +48,9 @@ impl Scripted {
             query_ex_calls: Cell::new(0),
             memory_calls: Cell::new(0),
             queue_calls: Cell::new(0),
+            poll_device_calls: Cell::new(0),
+            lost: Cell::new(None),
+            polled: Cell::new(CompletionStateEx::Unknown),
             answer: None,
         }
     }
@@ -105,6 +114,21 @@ impl Scripted {
     pub fn queue_calls(&self) -> u32 {
         self.queue_calls.get()
     }
+
+    /// `poll_device` が呼ばれた回数。
+    pub fn poll_device_calls(&self) -> u32 {
+        self.poll_device_calls.get()
+    }
+
+    /// `generation` の世代でロストへ移った device にする。能力の値とほかの口は変えない。
+    pub fn lose(&self, generation: u64) {
+        self.lost.set(Some(generation));
+    }
+
+    /// ロストへ移さずに、`poll_device` の返す値だけを変える。
+    pub fn set_polled(&self, state: CompletionStateEx) {
+        self.polled.set(state);
+    }
 }
 
 impl Capabilities for Scripted {
@@ -151,7 +175,18 @@ impl Device for Scripted {
     }
 
     fn generation(&self) -> u64 {
-        self.dev.inner().generation()
+        self.lost
+            .get()
+            .unwrap_or_else(|| self.dev.inner().generation())
+    }
+
+    fn lost_generation(&self) -> Option<u64> {
+        self.lost.get()
+    }
+
+    fn poll_device(&self) -> CompletionStateEx {
+        self.poll_device_calls.set(self.poll_device_calls.get() + 1);
+        self.polled.get()
     }
 
     fn memory(&self) -> &dyn MemoryOps {
