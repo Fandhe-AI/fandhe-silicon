@@ -11987,6 +11987,7 @@ fn metal_texture_kind_query(
 /// 描画先の用途などのテクスチャの 3 つの鍵も鍵の一覧の外にあり、feature `graphics` のビルドでは
 /// `metal_texture_kind_query` の値を、表を引かずに返す。
 /// 表示の拡張の 20 の鍵も鍵の一覧の外にあり、`FEATURE_SURFACE` の答えを渡した `surface_extension_query` の値を返す（TASK-2356）。
+/// 拡大と縮小で違うフィルタの鍵は、`API_DEVICE_CREATE_SAMPLER` と同じ値を返す。
 /// ほかの鍵は機能の表・形式の鍵の表・compute の拡張の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
@@ -12066,6 +12067,12 @@ fn metal_capability_of(
     #[cfg(feature = "graphics")]
     if let Some(q) = metal_texture_kind_query(snapshot, feature) {
         return q;
+    }
+    if feature == fandhe_silicon_core::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER {
+        return metal_capability_of(
+            snapshot,
+            fandhe_silicon_core::capability::API_DEVICE_CREATE_SAMPLER,
+        );
     }
     if SURFACE_EXTENSION_KEYS.contains(&feature) {
         // この device は表示の拡張を有効にしないので `NotEnabled` を渡す。
@@ -18573,6 +18580,20 @@ mod create_key_tests {
             assert_eq!(
                 metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
                 UNLISTED_FEATURE_QUERY,
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn separate_filter_key_follows_the_create_sampler_key() {
+        for s in captures() {
+            assert_eq!(
+                metal_capability_of(
+                    s.as_ref(),
+                    fandhe_silicon_core::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER
+                ),
+                metal_capability_of(s.as_ref(), API_DEVICE_CREATE_SAMPLER),
                 "{s:?}"
             );
         }

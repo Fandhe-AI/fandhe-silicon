@@ -860,12 +860,38 @@ mod tests {
             (Some(&captured), CapabilityLevel::S2),
             (None, CapabilityLevel::S0),
         ] {
-            for key in [API_DEVICE_CREATE_TEXTURE, API_DEVICE_CREATE_SAMPLER] {
+            for key in [
+                API_DEVICE_CREATE_TEXTURE,
+                API_DEVICE_CREATE_SAMPLER,
+                fandhe_silicon_core::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER,
+            ] {
                 let q = vulkan_capability_of(snapshot, key);
                 assert!(q.level == level);
                 assert!(q.unsupported_reason.is_none());
                 assert!(q.evidence.is_none());
             }
+        }
+    }
+    /// 違うフィルタの鍵は、版によらずサンプラーを作る操作の鍵と同じ値。
+    #[test]
+    fn separate_filter_key_follows_the_create_sampler_key() {
+        let snapshot = |api_version| CapabilitySnapshot {
+            api_version,
+            subgroup: None,
+            formats: None,
+            compression: None,
+            out_of_bounds: None,
+        };
+        let old = snapshot(vk::API_VERSION_1_2);
+        let new = snapshot(vk::API_VERSION_1_3);
+        for captured in [None, Some(&old), Some(&new)] {
+            assert_eq!(
+                vulkan_capability_of(
+                    captured,
+                    fandhe_silicon_core::sampler::SAMPLER_SEPARATE_MIN_MAG_FILTER
+                ),
+                vulkan_capability_of(captured, API_DEVICE_CREATE_SAMPLER),
+            );
         }
     }
 }
