@@ -1,7 +1,7 @@
 # 下-2 の依存の向きの検査（TASK-259）の所在と現状の事実
 
-下-2 の crate（`crates/exec`）が、製品の他の層の crate やチップの SDK の crate に依存していないことを
-機械で確かめる検査の所在と、本リポの現状の事実をまとめる。
+下-2 の crate（`crates/exec`）が、製品の他の層の crate やチップの SDK の crate に依存していないこと、
+feature が転送だけであること、lib が `unsafe` を禁じていることを機械で確かめる検査の所在と、本リポの現状の事実をまとめる。
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-259。ポインタのみ）。
 spec の本文・決定の内容は本頁へ転記しない。
 `upper-layer-check`・`core-deps-check` とは対象の crate が違う。
@@ -43,6 +43,8 @@ cargo が失敗したときに検査を飛ばして 0 にしない。
 | (a) 依存の宣言 | 対象の宣言された依存（通常・build・dev。`target` 付き・optional を含む。`package =` の改名は実体の名前）のうち、許す名前以外を違反にする。許す名前でも path が製品の `crates/core` を指さないものは別の違反にする | `dep-allow`・`dep-source` |
 | (b) 依存グラフ | tree を (深さ, 名前) の集合として読む。深さ 0 が対象でなければ誤用。深さ 1 の名前が許す名前以外なら違反。深さ 1 以上に禁じる名前が出れば違反。禁じる名前に当たらない外部の crate は判定しない | `tree-direct`・`tree-forbidden` |
 | (c) ソースの検索 | 対象の crate ディレクトリ配下のすべての `.rs` を、コメント・文字列・文字リテラルを除いて識別子に分け、禁じる名前と一致するものを位置に関係なく数える（ローカルの同名も数える） | `source-name` |
+| (d) feature の転送 | 対象の features のどれもが、値が `fandhe-silicon-core/<同じ feature 名>` の 1 つだけでなければ違反（`default` も同じ扱い。features が空なら合格。欄が無い入力は誤用） | `feature-forward` |
+| (e) `unsafe` の禁止 | 対象の `src/lib.rs` に、コメント・文字列を除き、どの括弧の中でもない位置の `#![forbid(..)]` で `unsafe_code` を並べた宣言が無ければ違反（`deny`・`cfg_attr` は数えない。`src/lib.rs` が無ければ誤用） | `forbid-unsafe` |
 
 禁じる名前は、製品の workspace の member のうち対象と共通の crate 以外のすべて（metadata から実行時に作る）と、チップの crate の名前。
 
@@ -59,6 +61,8 @@ cargo が失敗したときに検査を飛ばして 0 にしない。
 
 ホストの絶対パスと環境変数の値は出力に出さない。
 
+`record:` の行の末尾には `features=<n> features_bad=<n> forbid=<yes|no>` が並ぶ。下の節の記録した `record:` の行は記録時点の値で、この 3 つの欄を持たない。
+
 ### 数え方の定義の所在
 
 対象の位置・許す依存・チップの crate の名前・依存の種類・名前の折りたたみ・cargo の引数・走査の拡張子は、
@@ -71,8 +75,7 @@ cargo が失敗したときに検査を飛ばして 0 にしない。
 - `include!`・`#[path]` で crate ディレクトリの外から読むファイル
 - `target/` と隠しディレクトリ
 - resolve による feature の統一
-- 対象の feature の形
-- `unsafe` の有無
+- lib の crate root 以外（`tests/` などの別の crate）の `unsafe` の有無
 
 節 4 の tree は実物の `cargo tree` の出力を通す。tree の読み取りは `[dev-dependencies]`・`[build-dependencies]` のような節の見出し行を区切りとして読み飛ばし、見出しの後の行を判定に流す（節 1 の `tree_header_*` が合成の入力で確かめる）。
 
@@ -100,10 +103,10 @@ scripts/exec-deps-check.sh | grep '^record:'
 
 | 節 | 入力 | 確かめること |
 | -- | ---- | ------------ |
-| 1 合成の節 | 一時ディレクトリの合成の metadata・tree・ソース（`--metadata-json` と `--tree-text`。cargo・git を呼ばない） | 合格、(a)(b)(c) それぞれの違反、誤用の終了コード 2 |
+| 1 合成の節 | 一時ディレクトリの合成の metadata・tree・ソース（`--metadata-json` と `--tree-text`。cargo・git を呼ばない） | 合格、(a)〜(e) それぞれの違反、誤用の終了コード 2 |
 | 2 ツールが無いとき | PATH を絞った環境 | python3・cargo・git の未導入が終了コード 2 |
 | 3 偽のコマンド | PATH の先頭の偽の cargo・git | 引数なしの経路の cargo への引数、cargo・git の失敗や読めない出力が終了コード 2 |
-| 4 一時 workspace の実物 | 空の path crate の一時 workspace と実物の cargo metadata / cargo tree | 合格のあと、向きの違う依存を 1 つずつ足すと落ちること |
+| 4 一時 workspace の実物 | 空の path crate の一時 workspace と実物の cargo metadata / cargo tree | 合格のあと、向きの違う依存・転送でない feature・宣言の欠けを 1 つずつ足すと落ちること |
 | 5 実物のリポジトリ | `crates/exec` | 合格（件数の値は固定しない） |
 
 違反と誤用のケースでは `ok:` と（誤用では）`record:` が出ないこと、ホストの絶対パスが出ないことも見る。
@@ -122,6 +125,8 @@ scripts/exec-deps-check.sh | grep '^record:'
 | `[dev-dependencies]` に `plain-dummy` | (a)(b) | `dep-allow`・`tree-direct`（`tree-forbidden` は出ない） |
 | core の `[dependencies]` に `ash`（exec の宣言は変えない） | (b) | `tree-forbidden`（深さ 2） |
 | 宣言を変えず exec のソースに `use fandhe_silicon_contract;` | (c) | `source-name` |
+| exec の `[features]` に空の feature | (d) | `feature-forward` |
+| exec の `src/lib.rs` を `forbid` の宣言の無い内容にする | (e) | `forbid-unsafe` |
 
 ### 確かめ方
 

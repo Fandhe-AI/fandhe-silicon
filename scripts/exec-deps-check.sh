@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 下-2 の crate（crates/exec）の依存の向きを機械で確かめる検査
+# 下-2 の crate（crates/exec）の依存の向きと、feature の形・unsafe の禁止を機械で確かめる検査
 # （spec TASK-259・BUILD-55 のポインタ。親 Issue #474 の 1/4）。
-# 入れている検査は 3 つ。
+# 入れている検査は 5 つ。
 #   (a) 依存の宣言: `cargo metadata` の対象 crate の dependencies（通常・build・dev。target 付き・optional を含む。
 #       `package =` で改名した依存は実体の package 名で見る）が、許す名前だけであること。
 #       許す名前でも path が製品の crates/core を指さない（registry・git・別の path）ものは違反。
@@ -10,6 +10,11 @@
 #       禁じる名前に当たらない外部の crate の有無は判定しない。行は (深さ, 名前) の集合として読む。
 #   (c) ソース: crate ディレクトリ配下のすべての .rs の、コメント・文字列を除いた識別子トークンのうち、
 #       禁じる名前（`-` は `_`）と一致するものを位置に関係なくすべて数える（ローカルの同名も数える過検出の側）。
+#   (d) feature の転送: `cargo metadata` の対象 crate の features のどれもが、値が
+#       `<許す依存の名前>/<同じ feature 名>` の 1 つだけであること（`default` も同じ扱い。features が空なら合格）。
+#   (e) unsafe の禁止: 対象の `src/lib.rs` に、コメント・文字列を除き、丸・角・波括弧のどれの中でもない位置の
+#       `#![forbid(..)]` で `unsafe_code` を並べた宣言があること。見るのは lib の crate root だけで、
+#       tests/ などの別の crate は見ない。
 # 禁じる名前は、製品の workspace の member のうち対象 crate と共通の crate 以外のすべて（metadata から実行時に作る）と、
 # チップの crate の名前（定義ブロック）。
 # 呼び出し元: `make exec-deps-check`（`make deny` には含めない）。CI の `deny` ジョブも実行する。
@@ -23,11 +28,13 @@
 # 終了コード: 0 合格 / 1 違反あり
 #   2 誤用・前提の不足（python3・cargo・git が無い、cargo の失敗、metadata が JSON でない・形が崩れている、
 #     tree の行が読めない・深さ 0 が対象でない、対象が一意でない、crate ディレクトリが読めない、.rs が 0 件、
+#     features が無いか形が崩れている、src/lib.rs が無い・その括弧が釣り合わない、
 #     UTF-8 でない、閉じていないコメント・文字列、シンボリックリンク、想定外の例外）
 # 標準出力: `scanned:` の行（読んだ入力ごと）、数え終えたとき（終了コード 0 と 1）だけ `record:` の行、合格時の `ok:` の 1 行。
-#   `record: commit=<rev|-> rs_files=<n> declared_deps=<n> other_deps=<n> dep_source=<n> tree_pkgs=<n> tree_direct=<n> tree_forbidden=<n> source_hits=<n>`
+#   `record: commit=<rev|-> rs_files=<n> declared_deps=<n> other_deps=<n> dep_source=<n> tree_pkgs=<n> tree_direct=<n> tree_forbidden=<n> source_hits=<n> features=<n> features_bad=<n> forbid=<yes|no>`
 #   commit は cargo を流す経路では HEAD のコミット（変更が在れば末尾に `-dirty`）、--metadata-json の経路では `-`。
-# 標準エラー: `violation: check=<dep-allow|dep-source|tree-direct|tree-forbidden|source-name> ...`・`FAILED:`・`error:`。
+# 標準エラー: `violation: check=<dep-allow|dep-source|tree-direct|tree-forbidden|source-name|feature-forward|forbid-unsafe> ...`
+#   ・`FAILED:`・`error:`。
 #   パスは crate ディレクトリからの相対パスだけを出す。
 #
 # 数え方: 対象の位置、許す依存、チップの crate の名前、依存の種類、名前の折りたたみ、cargo の引数は、
@@ -80,6 +87,9 @@ TREE_EDGES = ",".join(DEP_KINDS)
 TREE_TARGET = "all"
 # 走査するソースの拡張子と、走査しないディレクトリ名（`.` 始まりも走査しない）。
 SOURCE_EXT = ".rs"
+# unsafe の禁止を宣言する crate root（crate ディレクトリからの相対）と、禁止する lint の名前。
+CRATE_ROOT_REL = "src/lib.rs"
+FORBID_LINT = "unsafe_code"
 SKIP_DIRS = ("target",)
 # ==== 数え方の定義ここまで ====
 
@@ -379,6 +389,45 @@ def check_declared(pkg, allowed_dir):
     return len(deps), bad
 
 
+def check_features(pkg):
+    """feature の転送の検査。戻り値は (feature の数, 転送だけでない feature の名前)。"""
+    feats = pkg.get("features")
+    need(isinstance(feats, dict), "missing or malformed 'features'")
+    bad = []
+    for name, values in feats.items():
+        need(isinstance(values, list) and all(isinstance(v, str) for v in values), "malformed feature")
+        if values != ["%s/%s" % (ALLOWED_DIRECT[0], name)]:
+            bad.append(name)
+    return len(feats), sorted(bad)
+
+
+FORBID_RE = re.compile(r"#\s*!\s*\[\s*forbid\s*\(([^()]*)\)\s*\]")
+
+
+def has_forbid(plain):
+    """crate root のトップレベル（丸・角・波括弧のどれの中でもない位置）の inner attribute だけを宣言として数える。
+
+    マクロの入力や mod の中の宣言は crate の属性ではないので数えない。`upper-layer-check.sh` の同名の関数と同じ数え方。
+    """
+    depth_at = {}
+    depth = 0
+    for i, ch in enumerate(plain):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            need(depth >= 0, "unbalanced brackets in the crate root")
+        elif ch == "#":
+            depth_at[i] = depth
+    need(depth == 0, "unbalanced brackets in the crate root")
+    for m in FORBID_RE.finditer(plain):
+        if depth_at.get(m.start()) != 0:
+            continue
+        if FORBID_LINT in [s.strip() for s in m.group(1).split(",")]:
+            return True
+    return False
+
+
 def parse_tree(text, target_name):
     """tree の出力を (深さ, 折りたたんだ名前) の集合にする。形が崩れていれば Misuse。"""
     entries = set()
@@ -430,6 +479,7 @@ def main():
         tree_text = run_cargo(a.root, tree_cmd(pkg["name"]))
 
     n_decl, decl_bad = check_declared(pkg, allowed_dir)
+    n_feat, feat_bad = check_features(pkg)
     print("scanned: reading=metadata packages=%d target_deps=%d forbidden_names=%d"
           % (len(md["packages"]), n_decl, len(forbidden)))
 
@@ -445,19 +495,23 @@ def main():
     print("scanned: reading=source rs_files=%d" % len(sources))
     idents = {f.replace("-", "_"): f for f in forbidden}
     hits = []
+    declared = None
     for rel, full in sources:
         plain = strip_code(read_text(full))
+        if rel.replace(os.sep, "/") == CRATE_ROOT_REL:
+            declared = has_forbid(plain)
         for pos, tok, _raw in ident_tokens(plain):
             if tok in idents:
                 hits.append((rel, line_of(plain, pos), idents[tok]))
     hits.sort()
+    need(declared is not None, "the crate root is not found in the target crate")
 
     dep_allow = [b for b in decl_bad if b[0] == "dep-allow"]
     dep_source = [b for b in decl_bad if b[0] == "dep-source"]
     print("record: commit=%s rs_files=%d declared_deps=%d other_deps=%d dep_source=%d tree_pkgs=%d "
-          "tree_direct=%d tree_forbidden=%d source_hits=%d"
+          "tree_direct=%d tree_forbidden=%d source_hits=%d features=%d features_bad=%d forbid=%s"
           % (commit, len(sources), n_decl, len(dep_allow), len(dep_source), tree_pkgs,
-            len(direct), len(tree_forbidden), len(hits)))
+            len(direct), len(tree_forbidden), len(hits), n_feat, len(feat_bad), "yes" if declared else "no"))
     total = 0
     for check, kind, name in decl_bad:
         total += 1
@@ -472,11 +526,18 @@ def main():
         total += 1
         print("violation: check=source-name file=%s line=%d name=%s" % (clean(rel), line, clean(name)),
               file=sys.stderr)
+    for name in feat_bad:
+        total += 1
+        print("violation: check=feature-forward name=%s" % clean(name), file=sys.stderr)
+    if not declared:
+        total += 1
+        print("violation: check=forbid-unsafe file=%s" % CRATE_ROOT_REL, file=sys.stderr)
     if total:
         print("FAILED: %d violation(s)" % total, file=sys.stderr)
         return 1
     print("ok: %d .rs file(s), %d declared dependenc(ies) and %d tree package(s) checked, "
-          "other_deps=0 dep_source=0 tree_forbidden=0 source_hits=0" % (len(sources), n_decl, tree_pkgs))
+          "other_deps=0 dep_source=0 tree_forbidden=0 source_hits=0 features_bad=0 forbid=yes"
+          % (len(sources), n_decl, tree_pkgs))
     return 0
 
 
