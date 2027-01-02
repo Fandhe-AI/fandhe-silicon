@@ -6,6 +6,7 @@
 # シェーダーの検証の有無の測定を記録にして比べる道具（crates/validation-cost。TASK-1571 のポインタ）も本 workspace に置く。
 # CUDA の機械語の記録を作る道具（crates/cuda-code。TASK-2972 のポインタ）も本 workspace に置く。
 # Metal の device の buffer を下-2 の入口に渡す試験（crates/exec-metal-buffers。TASK-260 のポインタ）も本 workspace に置く。
+# 上の層の流れを通した buffer を下-2 に渡す試験（同じ crate の tests/upper_flow.rs。TASK-261 のポインタ）も同じ場所に置く。
 # 製品の crate（crates/ 配下）は本 workspace に依存しない。向きは測定 → 製品の一方向だけにする。
 # 依存の追加はユーザー承認制・=x.y.z 完全固定（.claude/rules/dependency-policy.md）。
 # 検査の入口は `make measure-verify`（scripts/measure-verify.sh）。

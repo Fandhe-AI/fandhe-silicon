@@ -1,4 +1,5 @@
 # exec-metal-buffers: Metal の device の buffer を下-2 の 4 つの入口に渡して照らす（TASK-260 のポインタ）。
+# 上の層の流れを通した buffer を下-2 に渡す試験（tests/upper_flow.rs。TASK-261 のポインタ）もここに置く。
 # 下-2 の試験は契約の crate に依存できないので、ここに置く。向きは測定 → 製品の一方向だけにする。
 # 依存は全部 macOS 向けの dev-dependencies。下-2 の `fault-injection` は、`Native` を外す指定と判定の差し込みに使う。
 # 契約の crate には `fault-injection` を付けない。
@@ -17,6 +18,7 @@ publish.workspace = true
 fandhe-silicon-core = { path = "../../../crates/core", features = ["test-support"] }
 fandhe-silicon-exec = { path = "../../../crates/exec", features = ["native-blocking-wait", "fault-injection"] }
 fandhe-silicon-contract = { path = "../../../crates/contract", default-features = false, features = ["backend-metal", "native-blocking-wait"] }
+fandhe-silicon-upper = { path = "../../../crates/upper", features = ["native-blocking-wait"] }
 
 [lints]
 workspace = true

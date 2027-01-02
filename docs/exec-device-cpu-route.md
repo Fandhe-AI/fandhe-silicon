@@ -183,6 +183,7 @@ crate ごとの件数（0 failed・0 ignored）。
 下-2 の crate は契約の crate に依存できないので、`measure/crates/exec-metal-buffers`（crate `measure-exec-metal-buffers`。依存は全部 macOS 向けの `[dev-dependencies]`）に置く。
 下-2 の feature `native-blocking-wait`・`fault-injection` を使い、契約の crate には `fault-injection` を付けない。
 device の要る試験は `tests/metal_buffers.rs`（macOS だけで組み込まれ、`#[ignore]`）。GPU への投入はしない。
+上の層のコピーを投入してから下-2 に渡す試験 `tests/upper_flow.rs` は [upper-exec-same-device](upper-exec-same-device.md) に書く。
 
 | 試験 | 入力 | 期待 |
 | ---- | ---- | ---- |
