@@ -19764,16 +19764,18 @@ mod sync_combination_tests {
     }
 }
 
-/// 問合せの組の使えるかの捕捉が下位に問う 3 つ。実物は `MetalQueryProbe`、試験は偽の値を使う。
+/// 問合せの組の使えるかの捕捉が下位に問う 4 つ。実物は `MetalQueryProbe`、試験は偽の値を使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 trait QuerySetProbe {
     /// timestamp の counter set の値。
     type CounterSet;
+    /// 標本の口（`counterSets` と `supportsCounterSampling:`）が OS に両方あるか。偽なら下の 2 つは呼ばない。
+    fn has_sampling_api(&self) -> bool;
     /// 段の境界での標本の取得に対応するか。
     fn supports_stage_boundary_sampling(&self) -> bool;
     /// 名前が timestamp の counter set。無ければ `None`。
     fn timestamp_counter_set(&self) -> Option<Self::CounterSet>;
-    /// Apple の GPU（`supportsFamily` の `Apple1` 以上）か。
+    /// Apple の GPU（`supportsFamily` の `Apple1` 以上）か。`supportsFamily:` が OS に無ければ偽。
     fn is_apple_gpu(&self) -> bool;
 }
 
@@ -19800,10 +19802,16 @@ impl QuerySetSupport {
 /// 下位に問い、捕捉の値と timestamp の counter set を返す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn capture_query_support<P: QuerySetProbe>(probe: &P) -> (QuerySetSupport, Option<P::CounterSet>) {
-    let counter_set = probe.timestamp_counter_set();
+    // 口の無い OS で呼ぶと例外になるので、有無を見てから呼ぶ。無ければ「使えない」にする。
+    let sampling_api = probe.has_sampling_api();
+    let counter_set = if sampling_api {
+        probe.timestamp_counter_set()
+    } else {
+        None
+    };
     let period = probe.is_apple_gpu().then_some(1.0);
     let support = QuerySetSupport {
-        stage_boundary: probe.supports_stage_boundary_sampling(),
+        stage_boundary: sampling_api && probe.supports_stage_boundary_sampling(),
         timestamp_set: counter_set.is_some(),
         period,
     };
@@ -20743,20 +20751,41 @@ mod query_set_tests {
         stage: bool,
         set: bool,
         apple: bool,
+        sampling_api: bool,
+        stage_calls: Cell<u32>,
+        set_calls: Cell<u32>,
     }
 
     impl FakeProbe {
+        /// 標本の口がある下位。
         fn new(stage: bool, set: bool, apple: bool) -> Self {
-            Self { stage, set, apple }
+            Self {
+                stage,
+                set,
+                apple,
+                sampling_api: true,
+                stage_calls: Cell::new(0),
+                set_calls: Cell::new(0),
+            }
+        }
+
+        /// 標本の 2 つの問いが呼ばれた回数（段の境界、counter set の順）。
+        fn sampling_calls(&self) -> (u32, u32) {
+            (self.stage_calls.get(), self.set_calls.get())
         }
     }
 
     impl QuerySetProbe for FakeProbe {
         type CounterSet = ();
+        fn has_sampling_api(&self) -> bool {
+            self.sampling_api
+        }
         fn supports_stage_boundary_sampling(&self) -> bool {
+            self.stage_calls.set(self.stage_calls.get() + 1);
             self.stage
         }
         fn timestamp_counter_set(&self) -> Option<()> {
+            self.set_calls.set(self.set_calls.get() + 1);
             self.set.then_some(())
         }
         fn is_apple_gpu(&self) -> bool {
@@ -20844,6 +20873,56 @@ mod query_set_tests {
         let (s, _) = capture_query_support(&FakeProbe::new(true, true, true));
         assert_eq!(query_period(&s), Ok(1.0));
         let (s, _) = capture_query_support(&FakeProbe::new(true, true, false));
+        assert_eq!(query_period(&s), Err(unsupported("timestamp_period")));
+    }
+
+    #[test]
+    fn sampling_is_asked_only_when_the_os_has_it() {
+        let probe = FakeProbe::new(true, true, true);
+        let (s, set) = capture_query_support(&probe);
+        assert_eq!(probe.sampling_calls(), (1, 1));
+        assert!(s.usable() && set.is_some());
+
+        // 下位が「対応する」と答える値でも、口が無ければ問わない。
+        let probe = FakeProbe {
+            sampling_api: false,
+            ..FakeProbe::new(true, true, true)
+        };
+        let (s, set) = capture_query_support(&probe);
+        assert_eq!(probe.sampling_calls(), (0, 0));
+        assert!(!s.usable() && set.is_none());
+    }
+
+    #[test]
+    fn without_the_sampling_api_every_entry_is_unsupported() {
+        let (s, _) = capture_query_support(&FakeProbe {
+            sampling_api: false,
+            ..FakeProbe::new(true, true, true)
+        });
+        let created = Cell::new(0);
+        let mut table = QuerySetTable::new();
+        let d = desc(QueryType::Timestamp, 4);
+        assert_eq!(
+            run(&d, false, &s, &mut table, &created),
+            Err(unsupported("create_query_set"))
+        );
+        assert_eq!(created.get(), 0);
+        let operand = QuerySetOperand {
+            same_device: true,
+            id: 7,
+            generation: 3,
+            ty: QueryType::Timestamp,
+            count: 4,
+            entry: Some(QuerySetFacts {
+                generation: 3,
+                ty: QueryType::Timestamp,
+                count: 4,
+            }),
+        };
+        assert_eq!(
+            check_timestamp_record(true, || Ok(()), operand, 0, &s).map(|_| ()),
+            Err(unsupported("write_timestamp"))
+        );
         assert_eq!(query_period(&s), Err(unsupported("timestamp_period")));
     }
 
@@ -36125,6 +36204,11 @@ mod imp {
     impl QuerySetProbe for MetalQueryProbe<'_> {
         type CounterSet = Retained<ProtocolObject<dyn MTLCounterSet>>;
 
+        fn has_sampling_api(&self) -> bool {
+            self.0.respondsToSelector(sel!(counterSets))
+                && self.0.respondsToSelector(sel!(supportsCounterSampling:))
+        }
+
         fn supports_stage_boundary_sampling(&self) -> bool {
             self.0
                 .supportsCounterSampling(MTLCounterSamplingPoint::AtStageBoundary)
@@ -36140,7 +36224,8 @@ mod imp {
         }
 
         fn is_apple_gpu(&self) -> bool {
-            self.0.supportsFamily(MTLGPUFamily::Apple1)
+            self.0.respondsToSelector(sel!(supportsFamily:))
+                && self.0.supportsFamily(MTLGPUFamily::Apple1)
         }
     }
 
