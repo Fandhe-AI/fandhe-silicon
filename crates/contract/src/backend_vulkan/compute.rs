@@ -1456,6 +1456,28 @@ impl ComputeOps for VulkanDevice {
         Err(super::unsupported("pipeline_max_threads"))
     }
 
+    /// 作成の時に表へ置いた `slots` の写しから `BindingLayout` を返す（TASK-778）。
+    ///
+    /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。
+    /// 下位の API は呼ばない。
+    fn pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        self.check_not_lost()?;
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        self.lock_pipelines()
+            .dispatch_info(pipeline.__backend_id())
+            .map(|(_, slots, _)| BindingLayout::new(slots))
+            .ok_or_else(|| {
+                ContractError::InvalidArgument(
+                    "pipeline_binding_layout: unknown pipeline".to_string(),
+                )
+            })
+    }
+
     /// `Default` は指定の無い作成と同じ。ほかはロストの照らしの後、下位の API の前に `Unsupported`。
     #[cfg(feature = "shader-validation")]
     fn create_pipeline_with_validation(

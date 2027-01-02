@@ -94,6 +94,16 @@ impl ComputeOps for Minimal {
         Ok(PipelineExtensionValues::new())
     }
 
+    fn pipeline_binding_layout(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<
+        fandhe_silicon_core::execution::BindingLayout,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        Err(fandhe_silicon_core::error::ContractError::DeviceMismatch)
+    }
+
     fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {
         Err(ContractError::Unsupported {
             op: "pipeline_max_threads",
@@ -128,6 +138,16 @@ impl ComputeOps for Overriding {
         _: &[ThreadgroupMemory],
     ) -> Result<PipelineExtensionValues, ContractError> {
         Ok(PipelineExtensionValues::new())
+    }
+
+    fn pipeline_binding_layout(
+        &self,
+        _: &fandhe_silicon_core::execution::PipelineHandle,
+    ) -> Result<
+        fandhe_silicon_core::execution::BindingLayout,
+        fandhe_silicon_core::error::ContractError,
+    > {
+        Err(fandhe_silicon_core::error::ContractError::DeviceMismatch)
     }
 
     fn pipeline_max_threads(&self, _: &PipelineHandle) -> Result<u32, ContractError> {

@@ -6142,7 +6142,7 @@ fn hold_or_release<B>(
 /// 入口の名前は `pipeline_compile_info` が返す。
 struct PipelineEntry {
     _function: CudaFunction,
-    _layout: BindingLayout,
+    layout: BindingLayout,
     _module: Arc<CudaModule>,
     entry_point: String,
     /// 中身の出どころ。投入の時の照らしが読む。
@@ -10991,6 +10991,19 @@ impl ComputeOps for CudaDevice {
         self.with_pipeline_entry("pipeline_max_threads", pipeline, |entry| entry.max_threads)
     }
 
+    /// 作成の時に表へ置いた `BindingLayout` の写しを返す（TASK-778）。
+    ///
+    /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。driver は呼ばない。
+    fn pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        self.check_not_lost()?;
+        self.with_pipeline_entry("pipeline_binding_layout", pipeline, |entry| {
+            entry.layout.clone()
+        })
+    }
+
     /// パイプラインのコンパイル結果の情報を、実行単位 1 つで返す（TASK-1690）。
     ///
     /// - 照らす順: ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い（`InvalidArgument`）。
@@ -11473,7 +11486,7 @@ impl CudaDevice {
         )?;
         Ok(PipelineEntry {
             _function: function,
-            _layout: layout.clone(),
+            layout: layout.clone(),
             _module: module,
             entry_point: wgsl.map_or(entry_point, |w| &w.entry_point).to_owned(),
             origin,
@@ -11675,7 +11688,7 @@ impl CudaDevice {
                     (
                         key,
                         entry.requirements.clone(),
-                        entry._layout.slots.clone(),
+                        entry.layout.slots.clone(),
                         entry.wgsl.clone(),
                         entry.dynamic_memory_limit,
                         entry.max_threads,
@@ -16332,7 +16345,7 @@ mod device_tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (_, entry) = pipelines.current(h.__backend_id()).expect("entry");
-        assert_eq!(entry._layout, BindingLayout::new(vec![4, 5]));
+        assert_eq!(entry.layout, BindingLayout::new(vec![4, 5]));
     }
 
     /// 重複した `slots` は `InvalidArgument` で、表の件数は増えない。

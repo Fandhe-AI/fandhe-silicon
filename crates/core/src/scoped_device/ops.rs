@@ -611,6 +611,22 @@ impl ComputeOps for ScopedDevice {
         )
     }
 
+    fn pipeline_binding_layout(
+        &self,
+        pipeline: &PipelineHandle,
+    ) -> Result<BindingLayout, ContractError> {
+        let fields = self.fields(|| vec![("pipeline", pipeline.__backend_id())]);
+        self.run(
+            "compute.pipeline_binding_layout",
+            fields,
+            |d| match d.compute() {
+                Some(ops) => ops.pipeline_binding_layout(pipeline),
+                None => Err(self.unsupported("pipeline_binding_layout")),
+            },
+            |v| vec![("slots", v.slots.len() as u64)],
+        )
+    }
+
     fn build_parallelism(&self) -> NonZeroU32 {
         match self.inner.compute() {
             Some(ops) => ops.build_parallelism(),

@@ -1,6 +1,6 @@
-# 描画パイプラインからの配置の取り出し（TASK-840）の所在と本リポの現状
+# compute・描画のパイプラインからの配置の取り出し（TASK-778・TASK-840）の所在と本リポの現状
 
-描画パイプラインを作ったときの `BindingLayout` を取り出す操作の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+compute と描画のパイプラインを作ったときの `BindingLayout` を取り出す操作の所在と、本リポの現状の事実を置く。compute の口は末尾の「compute のパイプライン」の節。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 所在
 
@@ -44,6 +44,30 @@ cargo test -p fandhe-silicon-core --features graphics --test graphics_ops_doctes
 cargo test -p fandhe-silicon-core --all-features --test scoped_device_forward --test validation_layer_forward
 cargo test -p fandhe-silicon-core --features graphics --doc graphics
 make doctest-error-code-check
+```
+
+## compute のパイプライン
+
+| 内容 | 場所 |
+| ---- | ---- |
+| 必須の操作 `pipeline_binding_layout`（既定の本体は無い） | `crates/core/src/execution/compute.rs` の `ComputeOps` |
+| 試験用の device の返し | `crates/core/src/stub_device.rs` の `StubCompute` |
+| 包む層の転送 | `crates/core/src/scoped_device/ops.rs`（検証の層は中の device の口をそのまま返す） |
+| Metal・Vulkan・CUDA の返し | `crates/contract/src/backend_metal.rs`・`crates/contract/src/backend_vulkan/compute.rs`・`crates/contract/src/backend_cuda.rs` |
+
+署名は `(&self, &PipelineHandle) -> Result<BindingLayout, ContractError>`。作ったときに渡した配置の写しを返す（並び・重なり・空も同じ）。手元の表を読むだけで、下位の API を呼ばず、GPU を待たない。中身を差し替えても、作ったときの配置を返す。
+
+| 照らす順 | 返し |
+| -------- | ---- |
+| ロスト（Metal・Vulkan・CUDA。試験用の device はロストの状態を持たない） | `DeviceLost`（呼んだ時点の世代） |
+| 別の device のパイプライン | `DeviceMismatch` |
+| compute のパイプラインの表に無い（描画のパイプラインを含む） | `InvalidArgument` |
+| Metal の feature `artifact-inspection` の、配置を受けない 3 つの入口で作った | `InvalidArgument` |
+
+試験は `crates/core/tests/compute_binding_layout_stub.rs`（feature `test-support`。描画のパイプラインを渡す場合は `graphics`、検証の層を通す場合は `api-validation` も）。Metal・Vulkan・CUDA の返しは、上の試験では走らない。
+
+```sh
+cargo test -p fandhe-silicon-core --all-features --test compute_binding_layout_stub
 ```
 
 ## 関連
