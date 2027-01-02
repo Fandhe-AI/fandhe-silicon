@@ -42,7 +42,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - `MemoryOps`: shared の storage で確保する（`allocate_placed` の `GpuOnly` を除く。[memory-placement](memory-placement.md)）。確保の上限（`limits().max_buffer_bytes`）を超えると `InvalidArgument`。バッファの識別子は device ごとに払い出す（別々の device の最初のバッファは同じ識別子を持つ）。返すハンドルの `size`・`usage` は確保で渡した値
 - `allocate` は長さ 0 を `InvalidArgument` で拒む（`imp` の非公開の関数 `validate_allocation_request` が 0 の判定のあとに共通の `validate_allocation_size` を呼ぶ。共通の関数は 0 を見ないままで、この拒否は Metal の背後実装の中だけ）
 - 再利用の一覧（pool）とゼロ化（`MemoryOps::allocate`・`free`）:
-    - 以下の一覧へ回す動きは `Performance` の device のもの。ヒントが `MemoryUsage` の device は、解放したバッファをゼロ化も一覧へ回すこともせず、使った投入の完了を確かめた後に手放す（[metal-device-descriptor](metal-device-descriptor.md)）
+    - 以下の一覧へ回す動きは `Performance` の device のもの。ヒントが `MemoryUsage` の device は、`allocate` の系で確保して解放したバッファをゼロ化も一覧へ回すこともせず、使った投入の完了を確かめた後に手放す（[metal-device-descriptor](metal-device-descriptor.md)）
     - `free` は、`GpuOnly` のバッファを除き（ゼロ化も一覧へ回すこともせず、ネイティブの資源を手放す。[memory-placement](memory-placement.md)）、表から外したバッファの全バイトを 0 にしてから、同じ大きさ（`byte_len`）・同じ確保の種類（置き場・write-combined の指定。[memory-placement](memory-placement.md)）ごとの一覧へ回す。一覧に入っているのは全バイトが 0 のバッファだけ。`allocate` は、同じ大きさで置き場を指定せずに確保した種類の一覧にあればそれを返し、無ければ Metal のバッファを新しく作る（Metal の確保 API が全バイトを 0 にする）。大きさか確保の種類の異なるバッファは再利用しない。ヒープに置いたバッファは、0 で埋めた後に場所を空きへ戻し、一覧へは回さない（[memory-heap](memory-heap.md)）
     - 一覧の分類は、ハンドルが申告する大きさではなく Metal のバッファの実際の長さで決める
     - 一覧の上限は、件数 16 と、大きさの合計 64 MiB（計算は `checked_add`）。超える分は一覧に入れずに解放する。ゼロ化に失敗したバッファも一覧に入れずに解放する。一覧が受け入れない大きさはゼロ化もしない（ゼロ化の前に確かめ、入れるときに再度確かめる）。一覧に入ったバッファは `release_cached_memory` で手放すか、device の Drop まで保持される（合計 64 MiB まで）。解放と一覧への流れは、バッファの型とゼロ化の関数を引数にした純粋な関数（`retire`）を通る
