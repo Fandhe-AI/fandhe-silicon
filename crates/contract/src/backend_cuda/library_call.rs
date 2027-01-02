@@ -18,6 +18,12 @@ use std::sync::OnceLock;
 
 use super::library_status::cublas_status_name;
 
+/// `library_function!` の戻り値に書ける型の目印。番地の先の戻り値を `u32` で読む根拠になる。
+/// 付けてよいのは、C の関数が状態の enum として返し、束縛が `#[repr(u32)]` の enum にした型だけ。
+trait LibraryStatus {}
+
+impl LibraryStatus for cudarc::cublas::sys::cublasStatus_t {}
+
 /// 束縛の module の共有ライブラリから、記号の番地を引く safe な関数を作る。
 /// 作る関数は、ライブラリが無い・取り出しが panic する・記号が無い・番地が null のとき `None`。
 macro_rules! library_address {
@@ -26,8 +32,9 @@ macro_rules! library_address {
         fn $name(symbol: &'static str) -> Option<NonNull<c_void>> {
             let library = catch_unwind(|| {
                 // SAFETY: どちらもポインタを受けず、呼び出しの前に満たす不変条件は無い。
-                // 走る初期化子はこのライブラリのものだけ。読み込み先は OS の検索規則で決まるので、
-                // 検索パスの内容をプロセスの環境が信頼している前提に立つ。
+                // 走るのは、このライブラリとその依存の初期化子と終了処理（`is_culib_present` は
+                // 読み込めたものを閉じ、`culib` は読み込み直して保つ）。読み込み先は OS の検索規則で
+                // 決まるので、検索パスの内容をプロセスの環境が信頼している前提に立つ。
                 unsafe { $($sys::)+is_culib_present().then(|| $($sys::)+culib()) }
             })
             .ok()
@@ -64,25 +71,28 @@ macro_rules! library_function {
         $vis unsafe fn $name($($arg: $ty),*) -> Option<u32> {
             // この代入は、束縛の関数の引数がマクロの引数の並びと一致するときだけ型が合う。
             const _: unsafe fn($($ty),*) -> $status = $($sys::)+$name;
+            // 戻り値を `u32` で受けるので、`$status` は目印を付けた状態の enum に限る。
+            const _: () = {
+                const fn status_type<T: LibraryStatus>() {}
+                status_type::<$status>()
+            };
             const _: () = assert!(
                 size_of::<$status>() == size_of::<u32>()
                     && align_of::<$status>() == align_of::<u32>()
             );
-            static ADDRESS: std::sync::OnceLock<Option<extern "C" fn($($ty),*) -> u32>> =
-                std::sync::OnceLock::new();
-            // SAFETY: 番地は束縛の関数と同じ記号の null でない値。引数の型の並びは束縛の関数と
-            // コンパイルのときに照らし、戻り値の `u32` は状態の型と大きさ・整列が同じ。
-            // 引数の値の条件は、この関数の呼び出し側が満たす（上の `# Safety`）。
-            unsafe {
-                let function = ADDRESS.get_or_init(|| {
-                    $address(stringify!($name)).map(|address| {
-                        std::mem::transmute::<*mut c_void, extern "C" fn($($ty),*) -> u32>(
-                            address.as_ptr(),
-                        )
-                    })
-                });
-                function.map(|function| function($($arg),*))
-            }
+            type Function = unsafe extern "C" fn($($ty),*) -> u32;
+            static ADDRESS: std::sync::OnceLock<Option<Function>> = std::sync::OnceLock::new();
+            let function = ADDRESS.get_or_init(|| {
+                $address(stringify!($name)).map(|address| {
+                    // SAFETY: 番地は束縛の関数と同じ記号の null でない値。引数の型の並びは束縛の
+                    // 関数とコンパイルのときに照らす。戻り値は、`$status` を `LibraryStatus` の
+                    // 状態の enum に限り大きさ・整列も照らすので、`u32` で読める。
+                    unsafe { std::mem::transmute::<*mut c_void, Function>(address.as_ptr()) }
+                })
+            });
+            // SAFETY: 引数の値の条件は、この関数の呼び出し側が満たす（上の `# Safety`）。
+            // 番地の指すライブラリは `'static` で閉じない。
+            function.map(|function| unsafe { function($($arg),*) })
         }
     };
 }
@@ -136,31 +146,39 @@ impl StatusText {
     }
 }
 
+// `status_text` は状態を `u32` で渡すので、大きさと整列が同じことを照らす。
+const _: () = assert!(
+    size_of::<cudarc::cublas::sys::cublasStatus_t>() == size_of::<u32>()
+        && align_of::<cudarc::cublas::sys::cublasStatus_t>() == align_of::<u32>()
+);
+
 /// 状態の値の文字列を読む。表に無い値はライブラリに渡さず `None`。
 /// ライブラリか関数が無いとき、返るポインタが null のときも `None`。
 /// 番地は `StatusText` ごとに、最初の呼び出しの結果（無かったことを含む）を使い続ける。
 pub(super) fn status_text(text: StatusText, status: u32) -> Option<String> {
     cublas_status_name(status)?;
-    static DESCRIPTION: OnceLock<Option<extern "C" fn(u32) -> *const c_char>> = OnceLock::new();
+    // この代入は、束縛の関数が状態 1 つを受けて文字列のポインタを返すときだけ型が合う。
+    type Binding = unsafe fn(cudarc::cublas::sys::cublasStatus_t) -> *const c_char;
+    const _: Binding = cudarc::cublas::sys::cublasGetStatusString;
+    const _: Binding = cudarc::cublas::sys::cublasGetStatusName;
+    type Function = unsafe extern "C" fn(u32) -> *const c_char;
+    static DESCRIPTION: OnceLock<Option<Function>> = OnceLock::new();
     #[cfg(test)]
-    static NAME: OnceLock<Option<extern "C" fn(u32) -> *const c_char>> = OnceLock::new();
+    static NAME: OnceLock<Option<Function>> = OnceLock::new();
     let cache = match text {
         StatusText::Description => &DESCRIPTION,
         #[cfg(test)]
         StatusText::Name => &NAME,
     };
-    // SAFETY: `StatusText` の関数はどれも状態 1 つを受けて文字列のポインタを返す。
-    // 引数は C の enum の大きさの `u32` で渡し、値は表に在るものだけ。番地は null でない。
-    let pointer = unsafe {
-        let function = cache.get_or_init(|| {
-            cublas_address(text.symbol()).map(|address| {
-                std::mem::transmute::<*mut c_void, extern "C" fn(u32) -> *const c_char>(
-                    address.as_ptr(),
-                )
-            })
-        });
-        function.map(|function| function(status))
-    }?;
+    let function = cache.get_or_init(|| {
+        cublas_address(text.symbol()).map(|address| {
+            // SAFETY: 番地は束縛の関数と同じ記号の null でない値。署名は束縛の関数とコンパイルの
+            // ときに照らした。束縛の状態の型は `#[repr(u32)]` の enum なので、引数は `u32` で渡せる。
+            unsafe { std::mem::transmute::<*mut c_void, Function>(address.as_ptr()) }
+        })
+    });
+    // SAFETY: 引数の値は、上で表に在ると確かめた状態の値。番地の指すライブラリは `'static` で閉じない。
+    let pointer = function.map(|function| unsafe { function(status) })?;
     if pointer.is_null() {
         return None;
     }
