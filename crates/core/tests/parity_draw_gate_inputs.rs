@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 
+use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::draw_gate_inputs::{
     DRAW_GATE_CLEAR_BYTES, DRAW_GATE_CLEAR_COLOR, DRAW_GATE_FRAME_COUNT, DRAW_GATE_HEIGHT,
     DRAW_GATE_RECORD_PREFIX, DRAW_GATE_VALIDATION_ENVS, DRAW_GATE_WIDTH, DrawGateArm,
@@ -341,6 +342,26 @@ fn records_round_trip_for_every_arm() {
             assert_eq!(line.parse::<DrawGateRecord>(), Ok(record));
         }
     }
+}
+
+/// 記録は、正解ではなく渡した画像の SHA-256 と、その画像の件数を持つ。
+#[test]
+fn records_hold_the_digest_and_the_counts_of_the_given_image() {
+    let r = row("n1000_s10_d10");
+    let reference = reference_image(r, 2).unwrap();
+    let mut image = reference.clone();
+    // 塗る画素の 5 番を 1 だけ、塗らない画素の 1000 番を 7 だけ変える。
+    image[4 * 5 + 2] += 1;
+    image[4 * 1000] += 7;
+    let (record, comparison) =
+        DrawGateRecord::new(DrawGateArm::B, r, 2, DrawGateValidation::Disabled, &image).unwrap();
+    assert!(!comparison.is_match());
+    assert_eq!(record.sha256(), sha256_bytes(&image));
+    assert_ne!(record.sha256(), sha256_bytes(&reference));
+    assert_eq!(record.drawn_matched(), 999);
+    assert_eq!(record.stray_pixels(), 1);
+    assert_eq!(record.near(), 512 * 512 - 1);
+    assert_eq!(record.max_channel_diff(), 7);
 }
 
 fn digest() -> String {
