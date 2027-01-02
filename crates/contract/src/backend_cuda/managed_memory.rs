@@ -10,9 +10,11 @@ use std::sync::Arc;
 use cudarc::driver::sys::{CUmem_advise, CUmemLocation, CUmemLocationType_enum as LocationType};
 use cudarc::driver::{
     CudaContext, CudaStream, DevicePtr, DriverError, UnifiedSlice, UnifiedView, UnifiedViewMut,
-    result,
 };
 use fandhe_silicon_core::memory::{MemoryAdvice, MemoryLocation};
+
+use super::library_call;
+use super::status::DriverFailure;
 
 /// managed の確保 1 つ。落とすと解放する。
 pub(super) struct ManagedSlice(UnifiedSlice<u8>);
@@ -85,20 +87,23 @@ pub(super) fn prefetch(
     range: Range<usize>,
     to: MemoryLocation,
     stream: &CudaStream,
-) -> Option<Result<(), DriverError>> {
+) -> Option<Result<(), DriverFailure>> {
     let view = memory.try_slice(range)?;
     let context = stream.context();
     if let Err(e) = context.bind_to_thread() {
-        return Some(Err(e));
+        return Some(Err(e.into()));
     }
     let location = location_of(to, i32::try_from(context.ordinal()).ok()?);
     let (address, _record) = view.device_ptr(stream);
     // SAFETY: `address` から `view.len()` バイトは、`try_slice` が確かめた、生きている managed の確保 `memory` の中で、
     // 呼び出しの間は借用が確保を生かす。`stream` は同じ context の生きている stream。命令は中身を変えず、Rust の
     // 参照を作らない。解放は、この stream に後から積む印の完了か同期を確かめてからなので、積んだ命令が解放の後に
-    // 触ることはない。cudarc の注記は範囲を確保と同じと書くが、下位の API の引数は範囲で、ここは確保の中に
-    // 照らした範囲を渡す。
-    Some(unsafe { result::mem_prefetch_async(address, view.len(), location, stream.cu_stream()) })
+    // 触ることはない。下位の API の引数は範囲で、ここは確保の中に照らした範囲を渡す。
+    // 旗の引数には 0 を渡す。
+    let status = unsafe {
+        library_call::cuMemPrefetchAsync_v2(address, view.len(), location, 0, stream.cu_stream())
+    };
+    Some(DriverFailure::check("cuMemPrefetchAsync_v2", status))
 }
 
 /// `memory` の `range` の使われ方を助言する。中身は動かさない。`range` が確保の外か、知らない助言なら `None`。
@@ -107,18 +112,19 @@ pub(super) fn advise(
     range: Range<usize>,
     advice: MemoryAdvice,
     stream: &CudaStream,
-) -> Option<Result<(), DriverError>> {
+) -> Option<Result<(), DriverFailure>> {
     let view = memory.try_slice(range)?;
     let context = stream.context();
     if let Err(e) = context.bind_to_thread() {
-        return Some(Err(e));
+        return Some(Err(e.into()));
     }
     let (advice, location) = advice_of(advice, i32::try_from(context.ordinal()).ok()?)?;
     let (address, _record) = view.device_ptr(stream);
     // SAFETY: `address` から `view.len()` バイトは、`try_slice` が確かめた、生きている managed の確保 `memory` の中で、
-    // 呼び出しの間は借用が確保を生かす。助言は中身を変えず、Rust の参照を作らない。cudarc の注記は範囲を確保と同じと
-    // 書くが、下位の API の引数は範囲で、ここは確保の中に照らした範囲を渡す。
-    Some(unsafe { result::mem_advise(address, view.len(), advice, location) })
+    // 呼び出しの間は借用が確保を生かす。助言は中身を変えず、Rust の参照を作らない。下位の API の引数は範囲で、
+    // ここは確保の中に照らした範囲を渡す。
+    let status = unsafe { library_call::cuMemAdvise_v2(address, view.len(), advice, location) };
+    Some(DriverFailure::check("cuMemAdvise_v2", status))
 }
 
 #[cfg(test)]

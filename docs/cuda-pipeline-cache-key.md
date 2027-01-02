@@ -29,7 +29,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ------------ | ---- |
 | 版（major・minor） | 問合せが成功した |
 | ライブラリが無い | NVRTC のライブラリが読めない。`nvrtcVersion` を呼ばない |
-| 問合せの失敗 | `nvrtcVersion` が成功以外の結果コードを返した |
+| 問合せの失敗 | `nvrtcVersion` が成功以外の結果コードを返したか、`nvrtcVersion` を引けない |
 | 呼び出しの panic | `nvrtcVersion` の呼び出しが panic した |
 
 ### キーの欄
@@ -56,7 +56,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 保持した結果 | 返す値 |
 | ------------ | ------ |
 | ライブラリが無い | `Unsupported`（`op` は `create_pipeline`） |
-| 問合せの失敗 | `BackendFailure`（`op` は `nvrtcVersion`、`detail` は結果コードの名前） |
+| 問合せの失敗 | `BackendFailure`（`op` は `nvrtcVersion`、`detail` は結果コードの名前。名前の無い値は `unknown NVRTC status N`、引けないときは `nvrtcVersion is not loadable`） |
 | 呼び出しの panic | `BackendFailure`（`op` は `nvrtcVersion`、`detail` は `call panicked`） |
 
 ### device に触らない試験
