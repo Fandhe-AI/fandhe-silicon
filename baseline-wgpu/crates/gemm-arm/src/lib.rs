@@ -14,6 +14,7 @@
 //! 受け取ったテキストを Metal で直接流す経路は `run_g3prime`（橋の module の `unsafe fn`）で、device の前の検査は [`prime`] の `check_g3prime_request`。
 //! 門の 1 セルを `run_g3prime` で流す device の試験は `tests/gate_prime.rs` にあり、`#[ignore]` 付き。
 //! 行列積とは別に、描画の参照の画像を作る経路（[`scene`]。bin `scene-reference`。TASK-164 のポインタ）も置く。
+//! 描画の比較の行を wgpu で描く腕（[`draw_gate`]。bin `draw-gate-wgpu`。TASK-855 のポインタ）も置く。
 //! 実行時に受けた MSL から pipeline の作成まで進める腕の、device の前の検査・結果の型・MSL の読み込みは [`passthrough`]（TASK-1012 のポインタ）。
 
 /// 下位の API の unsafe な口を呼ぶ橋。この crate で `unsafe` を持つのはこの module だけ。
@@ -21,6 +22,7 @@
 mod bridge;
 pub mod capture;
 pub mod device;
+pub mod draw_gate;
 pub mod external;
 pub mod layout;
 pub mod msl;
