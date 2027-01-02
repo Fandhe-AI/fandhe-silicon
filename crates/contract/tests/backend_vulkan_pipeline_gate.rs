@@ -92,11 +92,18 @@ fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
         "pub(super) const PIPELINE_CREATION_ENABLED: bool = cfg!(test);",
     );
     let call = [
+        "let limits = KernelLimits {",
+        "api_version: self",
+        ".capabilities",
+        ".map_or(vk::API_VERSION_1_0, |captured| captured.api_version),",
+        "workgroup: self.workgroup_limits,",
+        "};",
         "let Some(kernel) = gate_admits(",
         "PIPELINE_CREATION_ENABLED,",
         "plan.words,",
         "&plan.entry_point,",
         "&plan.bindings,",
+        "&limits,",
         ") else {",
         "return Err(super::unsupported(OP));",
         "};",
@@ -123,6 +130,7 @@ fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
     words: &[u32],
     entry_point: &CStr,
     slots: &[u32],
+    limits: &KernelLimits,
 ) -> Option<&'static AdmittedKernel> {
     if !enabled {
         return None;
@@ -133,18 +141,40 @@ fn pipeline_creation_gate_stays_closed_outside_unit_tests() {
             .storage_slots
             .iter()
             .all(|slot| slots.contains(slot))
+            && kernel_fits(kernel, limits)
     })
 }",
-        "the gate must reject a closed build and a missing slot"
+        "the gate must reject a closed build, a missing slot and a kernel that does not fit"
+    );
+    assert_eq!(
+        body_of(COMPUTE, "fn kernel_fits("),
+        r"fn kernel_fits(kernel: &AdmittedKernel, limits: &KernelLimits) -> bool {
+    let size = kernel.facts.local_size;
+    (!kernel.requires_api_1_3 || api_version_at_least_1_3(limits.api_version))
+        && size
+            .iter()
+            .zip(limits.workgroup.size)
+            .all(|(&axis, max)| axis <= max)
+        && size
+            .iter()
+            .try_fold(1_u32, |total, &axis| total.checked_mul(axis))
+            .is_some_and(|total| total <= limits.workgroup.invocations)
+}",
+        "the version and the local size must be inside the device limits"
     );
     assert_eq!(
         body_of(COMPUTE, "fn admitted_kernel("),
         r"fn admitted_kernel(words: &[u32], entry_point: &CStr) -> Option<&'static AdmittedKernel> {
-    ADMITTED_KERNELS
-        .iter()
-        .find(|kernel| kernel.words == words && kernel.entry_point == entry_point)
+    admitted_rows().find(|kernel| kernel.words == words && kernel.entry_point == entry_point)
 }",
         "the words and the entry point must match one row exactly"
+    );
+    assert_eq!(
+        body_of(COMPUTE, "fn admitted_rows("),
+        r"fn admitted_rows() -> impl Iterator<Item = &'static AdmittedKernel> {
+    ADMITTED_KERNELS.iter()
+}",
+        "only the fixed tables may be admitted"
     );
 }
 

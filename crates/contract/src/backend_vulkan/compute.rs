@@ -31,7 +31,7 @@ use fandhe_silicon_core::pipeline_input_kind::{PipelineInputKind, PipelineInputK
 use super::dispatch::{BindingWrite, DispatchTarget, KernelFacts, WriteAxes};
 #[cfg(feature = "graphics")]
 use super::render_pipeline::{RenderFacts, RenderPipelineObjects};
-use super::{BACKEND, VulkanDevice};
+use super::{BACKEND, VulkanDevice, WorkgroupLimits, api_version_at_least_1_3};
 
 /// 失敗の値に載せる操作の名前。
 const OP: &str = "create_pipeline";
@@ -226,10 +226,34 @@ const INCREMENT_WORDS: [u32; 340] = [
 ];
 
 /// 門が通すカーネル 1 件の語の列・入口名・事実。
-struct AdmittedKernel {
-    words: &'static [u32],
-    entry_point: &'static CStr,
-    facts: KernelFacts,
+pub(super) struct AdmittedKernel {
+    pub(super) words: &'static [u32],
+    pub(super) entry_point: &'static CStr,
+    pub(super) facts: KernelFacts,
+    /// 真なら、実効の版が 1.3 未満の device へ渡さない（語の列が SPIR-V 1.6）。
+    pub(super) requires_api_1_3: bool,
+}
+
+/// 門がカーネルの版と `LocalSize` を照らす device の値。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct KernelLimits {
+    /// 実効の版。
+    pub(super) api_version: u32,
+    pub(super) workgroup: WorkgroupLimits,
+}
+
+/// 行の要る版が実効の版以下で、`LocalSize` の各軸と 3 軸の積が device の上限に収まるかを返す。device に触らない。
+fn kernel_fits(kernel: &AdmittedKernel, limits: &KernelLimits) -> bool {
+    let size = kernel.facts.local_size;
+    (!kernel.requires_api_1_3 || api_version_at_least_1_3(limits.api_version))
+        && size
+            .iter()
+            .zip(limits.workgroup.size)
+            .all(|(&axis, max)| axis <= max)
+        && size
+            .iter()
+            .try_fold(1_u32, |total, &axis| total.checked_mul(axis))
+            .is_some_and(|total| total <= limits.workgroup.invocations)
 }
 
 /// 門が通すカーネルの表。
@@ -245,6 +269,7 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             write_axes: WriteAxes::Unchecked,
             required_bytes: None,
         },
+        requires_api_1_3: false,
     },
     AdmittedKernel {
         words: &SCALE_ADD_WORDS,
@@ -257,6 +282,7 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             write_axes: WriteAxes::X,
             required_bytes: None,
         },
+        requires_api_1_3: false,
     },
     AdmittedKernel {
         words: &INCREMENT_WORDS,
@@ -269,26 +295,31 @@ static ADMITTED_KERNELS: [AdmittedKernel; 3] = [
             write_axes: WriteAxes::X,
             required_bytes: None,
         },
+        requires_api_1_3: false,
     },
 ];
 
+/// 門が通してよい行の全部。
+fn admitted_rows() -> impl Iterator<Item = &'static AdmittedKernel> {
+    ADMITTED_KERNELS.iter()
+}
+
 /// 語の列と入口名が完全に一致する表の行。
 fn admitted_kernel(words: &[u32], entry_point: &CStr) -> Option<&'static AdmittedKernel> {
-    ADMITTED_KERNELS
-        .iter()
-        .find(|kernel| kernel.words == words && kernel.entry_point == entry_point)
+    admitted_rows().find(|kernel| kernel.words == words && kernel.entry_point == entry_point)
 }
 
 /// 下位の作成へ進めてよい表の行。門が開いていて、語の列と入口名が 1 行と完全に一致し、その行の番号が全部
-/// `slots` にあるときだけ返す。
+/// `slots` にあり、版と `LocalSize` が device に収まる（`kernel_fits`）ときだけ返す。
 ///
-/// 下位の呼び出しの `// SAFETY:` はこの照らしに依る。緩めると、safe な口から未検証の語の列や、layout に無い番号を
-/// 使うカーネルがドライバーへ届く。
+/// 下位の呼び出しの `// SAFETY:` はこの照らしに依る。緩めると、safe な口から未検証の語の列、layout に無い番号を
+/// 使うカーネル、device が受けない版や大きさがドライバーへ届く。
 fn gate_admits(
     enabled: bool,
     words: &[u32],
     entry_point: &CStr,
     slots: &[u32],
+    limits: &KernelLimits,
 ) -> Option<&'static AdmittedKernel> {
     if !enabled {
         return None;
@@ -299,6 +330,7 @@ fn gate_admits(
             .storage_slots
             .iter()
             .all(|slot| slots.contains(slot))
+            && kernel_fits(kernel, limits)
     })
 }
 
@@ -1283,11 +1315,18 @@ impl VulkanDevice {
             },
             PIPELINE_CREATION_ENABLED,
         )?;
+        let limits = KernelLimits {
+            api_version: self
+                .capabilities
+                .map_or(vk::API_VERSION_1_0, |captured| captured.api_version),
+            workgroup: self.workgroup_limits,
+        };
         let Some(kernel) = gate_admits(
             PIPELINE_CREATION_ENABLED,
             plan.words,
             &plan.entry_point,
             &plan.bindings,
+            &limits,
         ) else {
             return Err(super::unsupported(OP));
         };
@@ -1974,10 +2013,51 @@ pub(super) mod tests {
         );
     }
 
+    /// どの行も版と大きさで断られない device の値。
+    pub(in super::super) fn roomy() -> KernelLimits {
+        KernelLimits {
+            api_version: vk::API_VERSION_1_3,
+            workgroup: WorkgroupLimits {
+                invocations: u32::MAX,
+                size: [u32::MAX; 3],
+            },
+        }
+    }
+
+    /// 作成と差し替えの本体と同じ順（計画、門、作成）を、偽の資源で通す。
+    pub(in super::super) fn create_through_the_gate(
+        calls: &Recorder,
+        input: &PipelineInput<'_>,
+        slots: Vec<u32>,
+        limits: &KernelLimits,
+    ) -> Result<PipelineObjects, ContractError> {
+        let plan = plan_pipeline(input, &BindingLayout::new(slots), count_limit(8), true)?;
+        let kernel = gate_admits(true, plan.words, &plan.entry_point, &plan.bindings, limits)
+            .ok_or_else(|| super::super::unsupported(OP))?;
+        create_objects(calls, &plan, &kernel.facts, PipelineOrigin::Caller)
+            .map_err(|(call, result)| pipeline_failure(call, result, 1))
+    }
+
+    #[test]
+    fn the_rows_without_a_version_requirement_pass_at_version_1_0_and_their_own_local_size() {
+        for row in &ADMITTED_KERNELS {
+            let size = row.facts.local_size;
+            let limits = KernelLimits {
+                api_version: vk::API_VERSION_1_0,
+                workgroup: WorkgroupLimits {
+                    invocations: size.iter().product(),
+                    size,
+                },
+            };
+            let admitted = gate_admits(true, row.words, row.entry_point, &[0, 1], &limits);
+            assert!(admitted.is_some_and(|kernel| std::ptr::eq(kernel, row)));
+        }
+    }
+
     #[test]
     fn gate_admits_only_the_fixed_words_and_entry_point() {
         let admits = |enabled, words: &[u32], entry_point: &CStr| {
-            gate_admits(enabled, words, entry_point, &[]).is_some()
+            gate_admits(enabled, words, entry_point, &[], &roomy()).is_some()
         };
         assert!(admits(true, &ADMITTED_WORDS, c"k"));
         assert!(!admits(false, &ADMITTED_WORDS, c"k"));
@@ -1999,7 +2079,7 @@ pub(super) mod tests {
     fn gate_returns_the_matching_row_when_slots_cover_it() {
         for row in &ADMITTED_KERNELS {
             for slots in [&[0, 1][..], &[1, 0], &[3, 1, 2, 0]] {
-                let admitted = gate_admits(true, row.words, row.entry_point, slots);
+                let admitted = gate_admits(true, row.words, row.entry_point, slots, &roomy());
                 assert!(admitted.is_some_and(|kernel| std::ptr::eq(kernel, row)));
             }
         }
@@ -2010,7 +2090,7 @@ pub(super) mod tests {
         let slots = [0, 1];
         for row in &ADMITTED_KERNELS {
             let admits = |enabled, words: &[u32], entry_point: &CStr| {
-                gate_admits(enabled, words, entry_point, &slots).is_some()
+                gate_admits(enabled, words, entry_point, &slots, &roomy()).is_some()
             };
             assert!(!admits(false, row.words, row.entry_point));
             let mut longer = row.words.to_vec();
@@ -2039,7 +2119,7 @@ pub(super) mod tests {
     fn gate_requires_every_slot_the_kernel_uses() {
         for row in &ADMITTED_KERNELS {
             for slots in [&[][..], &[0], &[1], &[2, 3]] {
-                let admitted = gate_admits(true, row.words, row.entry_point, slots);
+                let admitted = gate_admits(true, row.words, row.entry_point, slots, &roomy());
                 assert_eq!(admitted.is_some(), row.facts.storage_slots.is_empty());
             }
         }
@@ -2777,7 +2857,7 @@ pub(super) mod tests {
                 let name = CString::new(entry_point).expect("no NUL");
                 for slots in [&[][..], &[0, 1], &[0, 1, 2, 3]] {
                     assert!(
-                        gate_admits(true, words, &name, slots).is_none(),
+                        gate_admits(true, words, &name, slots, &roomy()).is_none(),
                         "{entry_point}"
                     );
                 }
@@ -2792,11 +2872,7 @@ pub(super) mod tests {
             input: &PipelineInput<'_>,
         ) -> Result<(), ContractError> {
             let (_, slots, _) = table.dispatch_info(1).expect("registered");
-            let plan = plan_pipeline(input, &BindingLayout::new(slots), count_limit(8), true)?;
-            let kernel = gate_admits(true, plan.words, &plan.entry_point, &plan.bindings)
-                .ok_or_else(|| super::super::super::unsupported(OP))?;
-            let objects = create_objects(calls, &plan, &kernel.facts, PipelineOrigin::Caller)
-                .map_err(|(call, result)| pipeline_failure(call, result, 1))?;
+            let objects = create_through_the_gate(calls, input, slots, &roomy())?;
             Unplaced::new(calls, objects).place(table, OP, 1)
         }
 
