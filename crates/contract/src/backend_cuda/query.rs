@@ -647,7 +647,7 @@ impl QuerySetOps for CudaDevice {
 mod tests {
     use std::cell::RefCell;
 
-    use fandhe_silicon_core::execution::QUERY_SET_MAX_QUERIES;
+    use fandhe_silicon_core::execution::{PipelineStatisticsFlags, QUERY_SET_MAX_QUERIES};
 
     use super::*;
 
@@ -671,7 +671,10 @@ mod tests {
     /// `Timestamp` 以外は `Unsupported` で、表も識別子も変わらない。
     #[test]
     fn non_timestamp_kinds_are_unsupported() {
-        for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+        for ty in [
+            QueryType::Occlusion,
+            QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+        ] {
             let mut table = QuerySetTable::<u32>::default();
             assert!(matches!(
                 create(&mut table, ty, 4),

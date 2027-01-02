@@ -121,7 +121,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/exec-small-matmul.md` | 下-2 の小さな行列積の列の型・2 つの入口・長さの拒否・経路の選び方の所在（TASK-2171）・試験用の口で Native を外す指定（TASK-2173） |
 | `docs/upper-exec-ops.md` | 上の層の下-2 の窓口の型の所在・作る関数・試験・確かめ方・完了の条件の確かめ（TASK-2398） |
 | `docs/upper-completion-errors.md` | 上の層の完了の受け渡しの口の所在・動き・確かめ方（TASK-2397） |
-| `docs/upper-instance.md` | 上の層の instance の窓口と操作の口の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2389） |
+| `docs/upper-instance.md` | 上の層の instance の窓口と操作の口・device の破棄の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2389） |
 | `docs/upper-capability.md` | 上の層の能力・上限・情報の問合せの所在・関数ごとの動き・試験・名前での分岐の走査・確かめ方（TASK-2390） |
 | `docs/upper-buffer.md` | 上の層のバッファの操作の所在・関数ごとの動き・feature・試験・確かめ方・完了の条件の確かめ（TASK-2391） |
 | `docs/upper-recording-ports.md` | 上の層の追加の記録の口の名前と試験の名前（TASK-2394） |
@@ -272,7 +272,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/indirect-args-types.md` | 間接実行の引数の型（TASK-1878）の所在と、本リポの現状の事実・現状の形（2/6・3/6）・試験（4/6・5/6）・完了の条件の確かめ（6/6）・今の値の補い（base dd1a116）・今の値の補い（base 70ab958） |
 | `docs/dispatch-indirect.md` | グループの数をバッファから読む dispatch の操作（TASK-807・TASK-777）の所在・引数・既定の本体・包む型の転送・Metal の動き・CUDA の動き・試験・確かめ方・Metal の確かめ |
 | `docs/launch-check-dry-run.md` | compute の起動の前の照らしの関数・dry run の入口・compute の指定の型・指定を受ける操作・総スレッド数の dispatch と最大スレッド数の問合せの口（TASK-2040）の所在と、本リポの現状の事実・対応するテスト・確かめ方 |
-| `docs/query-check.md` | 問合せの結果の配置と問合せの組・解決先の検査（TASK-1877）の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・段の表 |
+| `docs/query-check.md` | 問合せの結果の配置と問合せの組・解決先の検査（TASK-1877）の所在と、本リポの現状の事実・現状の形（1/5）・現状の形（2/5）・対応するテスト・確かめ方・結果の配置と個数の上限の試験（3/5）・解決先の整列・範囲・長さの試験（4/5）・完了の条件の確かめ（5/5）・種類ごとの大きさと指定の照らし・段の表 |
 | `docs/query-set-types.md` | 問合せの組の型・操作の口・確かめた解決先の台帳（TASK-609）の所在・型の動き・台帳・試験用の device の動き・試験 |
 | `docs/ray-tracing-types.md` | 加速構造の型（TASK-684）の所在・型の動き・試験・確かめ方・完了の条件の確かめ（8/8） |
 | `docs/ray-tracing-descriptors.md` | 加速構造の記述と検査（TASK-2085）の所在・型の動き・検査・試験・確かめ方・完了の条件の確かめ（6/6） |
@@ -772,6 +772,8 @@ direnv allow  # direnv を使う場合のみ。.envrc の読み込みを許可�
 | `make test-upper-layer-check` | `scripts/test-upper-layer-check.sh` | `make upper-layer-check` の回帰テスト（合成の入力・偽のコマンド・一時 workspace の実物の cargo metadata・実物のリポジトリの合格。python3 + cargo + git・ネットワーク不要。CI の `deny` ジョブも実行する） |
 | `make upper-source-check` | `scripts/upper-source-check.sh` | 上の層（`crates/upper`）のソースに、グローバルな状態と環境変数・ファイルの読み取りの字句の走査と、関数ごとの契約の呼び出しと失敗の構築の走査を当てる（`--queue-trait-file <path>` で契約の trait のファイルを差し替えられる。件数は `record:` の行。bash + python3・cargo 不要・ソースは変更しない・ネットワーク不要。`make deny` には含めず、CI の `deny` ジョブが呼ぶ） |
 | `make test-upper-source-check` | `scripts/test-upper-source-check.sh` | `make upper-source-check` の回帰テスト（実物の `crates/upper` を写した変異体・陰性の対照・誤用（契約の呼び出しと失敗の構築を含む）・実物のリポジトリの合格。python3・ネットワーク不要。CI の `deny` ジョブも実行する） |
+| `make publish-config-check` | `scripts/publish-config-check.sh` | 公開しない crate が publish の設定で公開できないこと・全 member の数え漏れ・公開する crate の依存の向きと取得元・名前が crates.io に未登録であることの検査（公開はしない。索引を読むためネットワークが要る。bash + python3 + cargo + git。CI の `deny` ジョブも呼ぶ） |
+| `make test-publish-config-check` | `scripts/test-publish-config-check.sh` | publish-config-check の回帰テスト（合成の入力と偽の cargo / git。合格・違反の種類ごと・索引の「在る」「無い」「読めない」・公開の操作の引数。bash + python3。実物の cargo とネットワークは使わない。CI の `deny` ジョブも呼ぶ） |
 | `make test-dep-graph-wgpu-check` | `scripts/test-dep-graph-wgpu-check.sh` | `scripts/dep-graph-wgpu-check.sh` の回帰テスト（合成 JSON・合成 tree と、実行時に作る一時 workspace の実物の cargo metadata / cargo tree。bash + python3 + cargo + git。リポジトリのファイルは変更しない・ネットワーク不要。CI の `deny` ジョブも実行する） |
 | `make test-public-api-webgpu-check` | `scripts/test-public-api-webgpu-check.sh` | `make public-api-webgpu-check` の回帰テスト（ダミーの語の合成 JSON と、一時 workspace の実物の rustdoc の JSON。内容の (1)〜(5) を通す〔TASK-241・TASK-155・TASK-313〕。リポジトリを変更しない・ネットワーク不要。bash + python3 + cargo + git。CI の deny ジョブも実行する） |
 | `make test-public-name-check` | `scripts/test-public-name-check.sh` | `make public-name-check` の回帰テスト（ダミーの語の合成 JSON・合成ソースと、実行時に作る一時 workspace の実物の rustdoc の JSON。bash + python3 + cargo + git。リポジトリのファイルは変更しない・ネットワーク不要。CI の deny ジョブも実行する） |

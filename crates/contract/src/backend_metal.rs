@@ -20609,6 +20609,7 @@ fn encode_timestamp_sample<P: TimestampSamplePass>(
 #[cfg(test)]
 mod query_set_tests {
     use super::*;
+    use fandhe_silicon_core::execution::PipelineStatisticsFlags;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -20743,7 +20744,10 @@ mod query_set_tests {
     fn out_of_range_inputs_do_not_call_the_lower_layer() {
         let created = Cell::new(0);
         let mut table = QuerySetTable::new();
-        for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+        for ty in [
+            QueryType::Occlusion,
+            QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+        ] {
             assert_eq!(
                 run(&desc(ty, 4), false, &usable(), &mut table, &created),
                 Err(unsupported("create_query_set"))

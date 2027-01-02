@@ -1,13 +1,15 @@
-//! パイプライン統計のフラグの組、問合せの結果 1 つの大きさ、問合せの組の個数と解決先の検査（TASK-1877・CMD-127〜CMD-130 のポインタ）。
+//! パイプライン統計のフラグの組、問合せの結果 1 つの大きさ、問合せの組の指定・個数と解決先の検査（TASK-1877・CMD-127〜CMD-130 のポインタ）。
 //!
 //! `execution` から再公開される。背後実装の API を呼ばず、確保もしない（エラーの文字列を除く）。
 //! フラグの組は 5 つのフラグの和集合で、立てた数・結果 1 件分の stride・各フラグの結果の中での位置を読める。
-//! 検査の 2 つの関数は引数の値だけを見る純粋関数で、状態を持たない。
+//! 大きさの関数と検査の関数は引数の値だけを見る純粋関数で、状態を持たない。
 
 use core::ops::{BitOr, BitOrAssign};
 
+use crate::capability::BackendKind;
 use crate::error::ContractError;
 use crate::memory::validate_buffer_range;
+use crate::query_set::QueryType;
 
 /// 問合せの結果 1 つのバイト数。
 pub const QUERY_SIZE: u64 = 8;
@@ -40,6 +42,79 @@ pub fn validate_query_set_count(count: u32) -> Result<(), ContractError> {
         )));
     }
     Ok(())
+}
+
+/// 種類から、問合せ 1 つの結果のバイト数を返す。
+///
+/// タイムスタンプと遮蔽は [`QUERY_SIZE`]、パイプライン統計は [`PipelineStatisticsFlags::stride`]
+/// （空の組は 0）。返した値は [`validate_query_resolve`] の `stride` に渡せる。
+///
+/// ```
+/// use fandhe_silicon_core::execution::{PipelineStatisticsFlags, query_stride};
+/// use fandhe_silicon_core::query_set::QueryType;
+///
+/// assert_eq!(query_stride(QueryType::Timestamp), 8);
+/// let flags = PipelineStatisticsFlags::CLIPPER_INVOCATIONS
+///     | PipelineStatisticsFlags::COMPUTE_SHADER_INVOCATIONS;
+/// assert_eq!(query_stride(QueryType::PipelineStatistics(flags)), 16);
+/// ```
+#[must_use]
+pub const fn query_stride(ty: QueryType) -> u64 {
+    match ty {
+        QueryType::Timestamp | QueryType::Occlusion => QUERY_SIZE,
+        QueryType::PipelineStatistics(flags) => flags.stride(),
+    }
+}
+
+/// 問合せの組を作る指定（種類と個数）を照らす。device には触らず、組も作らない。
+///
+/// `supported` は呼ぶ側が対応しているパイプライン統計のフラグの組で、種類がパイプライン統計の
+/// ときだけ見る。`backend` は拒むときのエラーに入れる値。照らす順は、対応していないフラグ、
+/// 空の組、個数。対応していないフラグを落として通すことはしない。
+///
+/// # Errors
+///
+/// - `ContractError::Unsupported`（`op` は `"create_query_set"`）: 種類のフラグに `supported` に無いものが 1 つでもある
+/// - `ContractError::InvalidArgument`: 種類のフラグの組が空、または個数が [`validate_query_set_count`] を通らない
+///
+/// ```
+/// use fandhe_silicon_core::capability::BackendKind;
+/// use fandhe_silicon_core::error::ContractError;
+/// use fandhe_silicon_core::execution::{PipelineStatisticsFlags, validate_query_set_desc};
+/// use fandhe_silicon_core::query_set::QueryType;
+///
+/// let ty = QueryType::PipelineStatistics(PipelineStatisticsFlags::CLIPPER_INVOCATIONS);
+/// let none = PipelineStatisticsFlags::empty();
+/// assert!(matches!(
+///     validate_query_set_desc(ty, 4, none, BackendKind::Vulkan),
+///     Err(ContractError::Unsupported { .. })
+/// ));
+/// let supported = PipelineStatisticsFlags::CLIPPER_INVOCATIONS;
+/// assert_eq!(validate_query_set_desc(ty, 4, supported, BackendKind::Vulkan), Ok(()));
+/// ```
+pub fn validate_query_set_desc(
+    ty: QueryType,
+    count: u32,
+    supported: PipelineStatisticsFlags,
+    backend: BackendKind,
+) -> Result<(), ContractError> {
+    match ty {
+        QueryType::Timestamp | QueryType::Occlusion => {}
+        QueryType::PipelineStatistics(flags) => {
+            if !supported.contains(flags) {
+                return Err(ContractError::Unsupported {
+                    op: "create_query_set",
+                    backend,
+                });
+            }
+            if flags.is_empty() {
+                return Err(ContractError::InvalidArgument(
+                    "pipeline statistics flags are empty".to_string(),
+                ));
+            }
+        }
+    }
+    validate_query_set_count(count)
 }
 
 /// 解決先の offset の整列、問合せの範囲、書き込みの長さを照らし、書くバイト数 `query_count × stride` を返す。

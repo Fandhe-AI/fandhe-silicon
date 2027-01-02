@@ -1,5 +1,6 @@
 //! 問合せの組の記述子・種類・handle の値を別の crate から固定する公開テスト（TASK-609）。
 
+use fandhe_silicon_core::execution::PipelineStatisticsFlags;
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QueryType};
 
 #[test]
@@ -20,7 +21,7 @@ fn query_types_are_distinct_and_matching_needs_a_wildcard() {
     let all = [
         QueryType::Timestamp,
         QueryType::Occlusion,
-        QueryType::PipelineStatistics,
+        QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
     ];
     for (i, a) in all.iter().enumerate() {
         for (j, b) in all.iter().enumerate() {
@@ -32,7 +33,12 @@ fn query_types_are_distinct_and_matching_needs_a_wildcard() {
         _ => "other",
     };
     assert_eq!(name(QueryType::Timestamp), "timestamp");
-    assert_eq!(name(QueryType::PipelineStatistics), "other");
+    assert_eq!(
+        name(QueryType::PipelineStatistics(
+            PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS
+        )),
+        "other"
+    );
 }
 
 #[test]
@@ -40,7 +46,10 @@ fn handle_round_trips_values_for_each_type() {
     for (ty, count) in [
         (QueryType::Timestamp, 1),
         (QueryType::Occlusion, 17),
-        (QueryType::PipelineStatistics, 4096),
+        (
+            QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+            4096,
+        ),
     ] {
         let h = QuerySetHandle::__backend_new(5, 3, 2, ty, count);
         assert_eq!(h.ty(), ty);

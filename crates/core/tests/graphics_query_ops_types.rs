@@ -6,6 +6,7 @@
 #![allow(clippy::type_complexity)]
 
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::PipelineStatisticsFlags;
 use fandhe_silicon_core::graphics::{GraphicsOps, RenderEncoder, check_query_use};
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 
@@ -43,7 +44,7 @@ fn check_query_use_boundary_inputs() {
     let ts = set(QueryType::Timestamp, 4);
     assert!(rejected(check_query_use(
         &ts,
-        QueryType::PipelineStatistics,
+        QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
         0
     )));
     assert!(rejected(check_query_use(&ts, QueryType::Occlusion, 0)));
