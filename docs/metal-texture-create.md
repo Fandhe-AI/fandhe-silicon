@@ -35,7 +35,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 形式は `texture_format_floor` の 115 形式（16 ビット正規化・BC・ETC2・EAC・ASTC・depth-stencil の群を含む。群ごとは下の各節）を 1 対 1 に写す。`Depth24Plus` は `Depth32Float`、`Depth24PlusStencil8` と `Depth32FloatStencil8` は `Depth32Float_Stencil8` に写す。
 - Metal が作れなかった場合と識別子が尽きた場合は、1 テクセルのバイト数 × 幅 × 高さ × `depth_or_array_layers` × サンプル数を `requested_bytes` にして `AllocationFailed` を返す。
 - 返す handle の世代は呼び出しの時点の device の世代、識別子は 1 から、device の識別子は device の値で、大きさ・次元・mip の段数・サンプル数・形式・用途は記述子の値をそのまま持つ。
-- `destroy_texture(texture)` は、この device の識別子を持つ handle のテクスチャを表から外して解放する。別の device の handle と、表に無い識別子は何もしない。`create_view` と `destroy_view` は [metal-texture-view](metal-texture-view.md)。`create_sampler(desc)` は `Unsupported { op: "create_sampler", backend: Metal }` を返す。
+- `destroy_texture(texture)` は、この device の識別子を持つ handle のテクスチャを表から外して解放する。別の device の handle と、表に無い識別子は何もしない。`create_view` と `destroy_view` は [metal-texture-view](metal-texture-view.md)。`create_sampler(desc)` は `Unsupported { op: "create_sampler", backend: Metal }` を返す。`create_external_texture` も `Unsupported`（TASK-373）。
 
 ### 確かめ方
 
@@ -63,7 +63,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 | 試験 | 呼ぶ口 | 照らす値 |
 | --- | --- | --- |
 | `both_profiles_have_textures_and_answer_s2_for_the_create_texture_key` | `ComputeOnly`・`Graphics` の device の `textures()`・`query_ex`・`query` | `textures()` が `Some`。`API_DEVICE_CREATE_TEXTURE` の `query_ex` が `S2`・理由なし・根拠なし、`query` が `S2`。`API_DEVICE_CREATE_SAMPLER` の `query_ex` が表に行の無い鍵の値 |
-| `queries_return_the_creation_values_for_every_kind` | `Graphics` の device の `create_texture`・`destroy_texture` | 1 次元、mip 7 の 2 次元、6 層の 2 次元、4 サンプルの 2 次元、mip 3 の 3 次元、`Depth24PlusStencil8`、`RENDER_ATTACHMENT \| TRANSIENT_ATTACHMENT`、`view_formats` に `Rgba8UnormSrgb` を持つ記述子の 8 つが `Ok`。9 つの問い合わせが記述子の値と等しい。識別子が 1 から 8、device の識別子と世代が同じ device のバッファと等しい。`create_view` は `Unsupported` |
+| `queries_return_the_creation_values_for_every_kind` | `Graphics` の device の `create_texture`・`destroy_texture` | 1 次元、mip 7 の 2 次元、6 層の 2 次元、4 サンプルの 2 次元、mip 3 の 3 次元、`Depth24PlusStencil8`、`RENDER_ATTACHMENT \| TRANSIENT_ATTACHMENT`、`view_formats` に `Rgba8UnormSrgb` を持つ記述子の 8 つが `Ok`。9 つの問い合わせが記述子の値と等しい。識別子が 1 から 8、device の識別子と世代が同じ device のバッファと等しい。`create_view` と `create_external_texture` は `Unsupported` |
 | `every_provided_format_creates_a_2d_texture` | `ComputeOnly` の device の `create_texture` | 名前で列挙した 48 形式は `Ok` で 9 つの問い合わせが記述子の値と等しい。ほかの形式は `Unsupported { op: "create_texture", backend: Metal }` で `required_feature()` を持つ |
 | `rejected_descriptors_do_not_use_an_identifier` | `Graphics` の device の `create_texture`・`destroy_texture` | `R8Snorm` の `RENDER_ATTACHMENT`、8 サンプル、`R32Uint` の 4 サンプルが `Unsupported`。空の用途、3 次元の幅 2049、層数 2049 が `InvalidArgument`。その後の作成の識別子が 1、破棄の後の作成の識別子が 2 |
 | `creation_after_a_simulated_loss_is_device_lost` | `Graphics` の device の `create_texture` と `fault_hooks()` の模擬のロスト | ロストの後の作成が `DeviceLost` で、その世代は前に作った handle の世代と違う。前に作った handle の 9 つの問い合わせは記述子の値のまま |

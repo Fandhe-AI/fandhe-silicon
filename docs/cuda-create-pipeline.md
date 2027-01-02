@@ -266,3 +266,7 @@ make deny (cargo-deny): success
 | ---- | ------ | ---------- |
 | `PipelineEntry::max_threads` | `build_pipeline` が `max_threads_per_block` を読み、`max_threads_from_attribute` で `workgroup_limits.invocations` を上限に切り詰めて入れる。`pipeline_max_threads` の戻り値 | `the_pipeline_thread_maximum_is_the_smaller_of_the_two_values`。`the_thread_maximum_query_checks_loss_first`（device の要る試験） |
 | `max_threads` を決められない読み（失敗・負・0） | `create_pipeline` は `BackendFailure` を返し、表は増えない | 上の 1 件目。`a_failed_thread_maximum_read_fails_the_creation`（device の要る試験） |
+
+## 今の値の補い（TASK-2974）
+
+記録時点の表と既存の節は書き換えない。背後実装が直に呼ぶ関数の状態の値は整数で受け、sticky error の値は [cuda-sticky-error](cuda-sticky-error.md) の 1/2 の節による。

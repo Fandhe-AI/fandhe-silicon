@@ -496,7 +496,7 @@ jobs:
       # test-hooks ジョブと同じ判定。依存の監査（`make deny`・`make deps-check`）・
       # 依存の向きと公開面の検査と `make doctest-error-code-check` の本体・CI の枠の検査と、依存の監査・依存グラフの検査と
       # CI の枠の検査の回帰テスト（test-deps-check・test-dep-graph-wgpu-check・test-core-deps-check・test-exec-deps-check・
-      # test-ci-frame-check）は省かない。省くのは別 workspace のビルド・試験と、それ以外の回帰テストだけ
+      # test-publish-config-check・test-ci-frame-check）は省かない。省くのは別 workspace のビルド・試験と、それ以外の回帰テストだけ
       - name: Detect changed paths
         id: paths
         uses: Fandhe-AI/actions/changed-paths@latest
@@ -549,6 +549,13 @@ jobs:
       - name: make upper-layer-check
         # 上の層（crates/upper）と測定の workspace に 4 つの検査を当てる。ソースは変更せず、ネットワークも使わない
         run: make upper-layer-check
+
+      - name: make publish-config-check
+        # 公開しない crate の設定と、公開する crate の依存の向き・取得元・名前を照らす。公開はせず、crates.io の索引を読むだけ
+        run: make publish-config-check
+
+      - name: make test-publish-config-check
+        run: make test-publish-config-check
 
       - name: make upper-source-check
         # 上の層のソースを字句で走査する。ソースは変更せず、cargo もネットワークも使わない

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
-    ComputePipelineOptions, DispatchOptions, DispatchTimestampWrites,
+    ComputePipelineOptions, DispatchOptions, DispatchTimestampWrites, PipelineStatisticsFlags,
     validate_dispatch_timestamp_writes,
 };
 use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
@@ -66,7 +66,7 @@ fn timestamp_writes_are_checked_for_every_pair() {
     for ty in [
         QueryType::Timestamp,
         QueryType::Occlusion,
-        QueryType::PipelineStatistics,
+        QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
     ] {
         for count in 0..=4 {
             for beginning in indices() {

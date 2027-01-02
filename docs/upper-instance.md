@@ -40,6 +40,25 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - 口が無いときに呼ぶ device の操作は、口の問合せと `backend()` だけ。
 - 返る借用は、包んだ device が生きる間使える。
 
+## device の破棄
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 関数 | `UpperDevice::destroy(device: Box<dyn Device>)`（`crates/upper/src/device.rs`）。`self` を受けない |
+| 呼ぶ契約の操作 | `Device::destroy` を 1 回。戻りの値は無い |
+| 試験 | `crates/upper/tests/upper_device_destroy.rs` |
+| doctest | `destroy` の rustdoc の例 |
+
+- `UpperDevice` は device を借りるだけで、落としても device は破棄されない。
+- 値を消費するので、呼べるのは 1 回だけ。`UpperDevice` か `Queue` をその後で使うコードはコンパイルできない（最後に使った後なら、変数が残っていても呼べる）。
+- 背後実装ごとの動きは、下の層の `Device::destroy` を参照。
+
+| 試験 | 確かめる事 |
+| ---- | ---------- |
+| `destroy_calls_the_device_destroy_exactly_once` | 呼び出しの記録の `device.destroy` はちょうど 1 行 |
+| `dropping_the_box_records_no_destroy` | 呼ばずに `Box` を落とすと、`device.destroy` の行は無い |
+| `dropping_the_upper_values_records_no_destroy` | `UpperDevice` と `Queue` を作って落としても、`device.destroy` の行は無い |
+
 ## feature
 
 どちらも既定では無効。
@@ -86,6 +105,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ```text
 cargo test -p fandhe-silicon-upper --locked --features sync-request --test upper_instance
 cargo test -p fandhe-silicon-upper --locked --test upper_none_ops
+cargo test -p fandhe-silicon-upper --locked --test upper_device_destroy
 cargo test -p fandhe-silicon-upper --locked --features graphics --test upper_none_ops
 RUSTC_BOOTSTRAP=1 cargo test -p fandhe-silicon-upper --locked --doc
 RUSTC_BOOTSTRAP=1 cargo test -p fandhe-silicon-upper --locked --features sync-request,graphics --doc

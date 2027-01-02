@@ -114,6 +114,8 @@ make wasm-verify
 
 今の値の補い: `TextureOps` のメソッドは 5 つ（`create_view` を含む）。所在は [texture-view-destroy-copy.md](texture-view-destroy-copy.md)（TASK-372）。
 
+今の値の補い（TASK-373）: `TextureOps` の操作は 7 つ（`create_external_texture`・`destroy_external_texture` を含む）。所在は [external-texture-descriptor.md](external-texture-descriptor.md)。
+
 ## サンプラーを作る操作（TASK-150）
 
 ### 所在
@@ -140,6 +142,8 @@ make wasm-verify
 | `Graphics` | `Some` | `Ok` |
 
 今の値の補い: `TextureOps` の操作は 5 つ（`create_view` を含む）。所在は [texture-view-destroy-copy.md](texture-view-destroy-copy.md)（TASK-372）。
+
+今の値の補い（TASK-373）: `TextureOps` の操作は 7 つ（`create_external_texture`・`destroy_external_texture` を含む）。所在は [external-texture-descriptor.md](external-texture-descriptor.md)。
 
 ### 試験
 

@@ -6,11 +6,15 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+#[cfg(all(test, feature = "native-blocking-wait"))]
+use cudarc::driver::DriverError;
 use cudarc::driver::sys::{self, CUdeviceptr};
 use cudarc::driver::{
-    CudaEvent, CudaStream, DevicePtr, DevicePtrMut, DeviceSlice, DriverError, PinnedHostSlice,
-    SyncOnDrop,
+    CudaEvent, CudaStream, DevicePtr, DevicePtrMut, DeviceSlice, PinnedHostSlice, SyncOnDrop,
 };
+
+use super::library_call;
+use super::status::DriverFailure;
 
 /// ページロックしたホストの確保 1 つ。落とすと、`event` の同期を 1 回試してから解放する。
 ///
@@ -147,7 +151,7 @@ pub(super) fn allocate_uninit(
     stream: &Arc<CudaStream>,
     len: usize,
     write_combined: bool,
-) -> Result<HostMemory, DriverError> {
+) -> Result<HostMemory, DriverFailure> {
     let context = stream.context();
     let event = context.new_event(None)?;
     // SAFETY: cudarc が書く条件は「確保した領域の中身が決まらない」だけ。`u8` はどのビットの並びも有効な値で、
@@ -161,11 +165,11 @@ pub(super) fn allocate_uninit(
     // SAFETY: `host` は直前に `DEVICEMAP` を付けて確保した `pinned` の先頭で、呼び出しの間は `pinned` が生かす。
     // `device_ptr` はこの関数の局所の値で、呼び出しの間はほかから触らない。初期化してあるので、書かれなくても読める。
     // context は `alloc_pinned_with_flags` と `as_mut_ptr` がこのスレッドに結び付けている。旗の引数には 0 を渡す。
-    // 関数が見つからないとき、cudarc の読み込みは関数を呼ばずに panic する。
-    let code = unsafe { sys::cuMemHostGetDevicePointer_v2(&mut device_ptr, host, 0) };
-    code.result()?;
+    // 関数が見つからないときは、呼ばずに `None` が返る。
+    let status = unsafe { library_call::cuMemHostGetDevicePointer_v2(&mut device_ptr, host, 0) };
+    DriverFailure::check("cuMemHostGetDevicePointer_v2", status)?;
     if device_ptr == 0 {
-        return Err(DriverError(sys::CUresult::CUDA_ERROR_INVALID_VALUE));
+        return Err(sys::CUresult::CUDA_ERROR_INVALID_VALUE.into());
     }
     Ok(HostMemory {
         pinned,

@@ -49,14 +49,21 @@ private spec 側の記録に従う（ポインタのみ）。
 | `INCREMENT_WORDS` | 0・1 | 0 | `[1, 1, 1]` | 0 | `X` |
 
 この 3 行の `required_bytes` は無い。カーネルが束縛の長さを自分で照らすか、束縛を使わない。
-契約の crate の単体試験のビルドは、`test_kernels.rs` の次の 3 行も持つ（TASK-507。[vulkan-create-pipeline](vulkan-create-pipeline.md)）。
-この 3 行は束縛の長さを自分で照らさず、`required_bytes` を持つ。要る長さは定数から求め、単位はバイト。
+契約の crate の単体試験のビルドは、`test_kernels.rs` の次の 6 行も持つ（TASK-507。[vulkan-create-pipeline](vulkan-create-pipeline.md)）。
+この 6 行は `required_bytes` を持つ。要る長さは定数（部分 Top-k は組の数も）から求め、単位はバイト。
+`GEMM_WORDS`・`TOPK_WORDS`・`RELU_WORDS` はカーネルの中で長さを照らさない。ほかの 3 つはカーネルの中でも照らす。
 
 | 語の列 | 定数（`u32` の順） | `write_axes` | 番号ごとの要る長さ |
 | ------ | ------------------ | ------------ | ------------------ |
 | `GEMM_WORDS` | `m`・`k`・`n` | `XAndY`（x が列、y が行） | 0: `m·k·4`、1: `k·n·4`、2: `m·n·4` |
 | `TOPK_WORDS` | `n`・`k` | `X` | 0: `n·4`、1・2: `min(n, k)·4` |
 | `RELU_WORDS` | `len` | `X` | 0・1: `len·4` |
+| `EW_ADD_WORDS` | `numel` | `X` | 0・1・2: `numel·4` |
+| `BATCH_SCORES_WORDS` | `n_docs`・`dim`・`n_queries` | `XAndY`（x が文書、y がクエリ） | 0: `n_queries·dim·4`、1: `n_docs·dim·4`、2: `n_queries·n_docs·4` |
+| `BATCH_TOPK_WORDS` | `n_docs`・`k` | `X` | `g` は `dispatch_dims` の x。0: `g·n_docs·4`、1・2: `g·256·min(k, 16)·4` |
+
+`BATCH_TOPK_WORDS` の行は、`n_docs` が `u32::MAX - 255` より大きいと要る長さを求められないとして断る（カーネルが文書の番号を
+256 ずつ進める繰り返しが、`u32` で折り返さないようにする）。
 
 `write_axes` が `X` の行で追加で返る `InvalidArgument` の文は次の 3 つ。上から順に照らす。
 
@@ -172,11 +179,13 @@ feature `hot-reload` のビルドでは、この頁の「パイプラインご�
 | 同上 | `required_bytes_are_compared_with_the_length_after_the_offset` | ちょうどの受け入れと、不足・`offset` の分の不足の拒否 |
 | 同上 | `a_required_length_that_cannot_be_computed_is_rejected` | 求められないときの拒否と、関数の無い事実では長さを見ないこと |
 | 同上 | `other_kernel_facts_are_reported_before_the_required_bytes` | 長さの照らしが後に来る |
-| `test_kernels.rs` の `mod tests` | `each_binding_needs_its_exact_length_after_the_offset` | 3 行の番号ごとの、ちょうど・1 要素の不足・`offset` の分の不足 |
+| `compute.rs` の `mod tests` | `every_admitted_row_has_a_named_length_guard` | 門の表の全部の行が、名前の表のとおり、束縛を使わないか、`OpArrayLength` を持つか、`required_bytes` を持つ。行を足すと表に足すまで失敗する |
+| `test_kernels.rs` の `mod tests` | `each_binding_needs_its_exact_length_after_the_offset` | 6 行の番号ごとの、ちょうど・1 要素の不足・`offset` の分の不足 |
 | 同上 | `an_element_count_that_does_not_fit_in_u32_is_rejected` | 積が `u32` を超える定数の拒否 |
 | 同上 | `the_required_length_is_unknown_without_its_constants_or_for_another_slot` | 定数の不足と、行に無い番号 |
 | 同上 | `one_buffer_on_two_slots_is_rejected` | 番号の組の全部で、同じバッファの拒否 |
 | 同上 | `gemm_takes_a_y_count_but_not_a_z_count` | 行列の積の行の y と z |
+| 同上 | `the_batch_topk_lengths_grow_with_the_group_count` | 部分 Top-k の要る長さが組の数で増える |
 
 各照らしの関数は `dispatch.rs` の `mod tests` が確かめる。
 
@@ -330,3 +339,24 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 このコマンドは 12 本を出す。末尾の `--list` を外すと、Vulkan の device で走る。
+
+## 試験のカーネルの結果の照らし（TASK-507）
+
+`vulkan_spirv_artifacts_device_tests.rs` は、`test_kernels.rs` の行列の積・部分 Top-k・Relu の行を `create_pipeline_checked` で作り、`dispatch_checked` で
+投入して、出力を CPU の参照と要素ごとのビットと SHA-256 で照らす。
+module は `cfg(test)` と feature `backend-vulkan`・`native-blocking-wait`・`test-support` がそろうビルドにある
+（Apple の target では `backend-vulkan-portability` も要る）。device の要る試験は `mod device` にあり、
+どれも `#[ignore = "requires a Vulkan device"]` が付く。入力と期待を作る部品の試験は `mod pure_tests` にあり、device に触らない。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `gemm_spirv_matches_the_cpu_reference_for_37x41x53`・`gemm_spirv_matches_the_cpu_reference_for_512x512x512` | 行列の積が `reference_gemm_f32` と一致し、後ろの要素が変わらない |
+| `topk_spirv_matches_the_cpu_reference_and_keeps_unwritten_places` | 同じ値・NaN・±∞・±0 を含む入力で `reference_topk_f32` と一致し、順位の無い位置が初めの値のまま |
+| `relu_spirv_matches_the_cpu_reference` | 正の値はそのまま、ほかは 0。±0 の入力の位置は、出力の 0 の符号を問わない |
+| `short_bindings_are_refused_before_submission_by_every_dispatch_entry` | storage buffer を 1 つずつ 1 要素短くすると、`dispatch`・`dispatch_ex`・`dispatch_checked` が断り、バッファは変わらない |
+
+この 3 つの行は定数を持つので、定数を渡せない `dispatch` は、長さを見る前に `slot <n> of the binding layout is not provided` で断る。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait,test-support --lib vulkan_spirv_artifacts_device_tests -- --ignored
+```

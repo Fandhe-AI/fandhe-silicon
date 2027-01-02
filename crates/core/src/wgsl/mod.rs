@@ -21,6 +21,7 @@
 //! [`ValidatedCompute::storage_buffers`] は届く storage のバッファごとの最小の大きさと整列（[`WgslBufferLayout`]）を返す。
 //! [`resolve_render_entry`] は段（[`RenderStage`]）ごとに描画の入口点を 1 つ選び、[`RenderEntry`] を返す。
 //! [`check_stage_interface`] は選んだ前段（頂点か mesh）の出力とフラグメントの入力を `@location` の番号ごとに突き合わせる。
+//! [`ValidatedCompute::immediate_size`] は届く `var<immediate>` の大きさ、[`check_immediate_size`] はそれを配置の大きさに照らす。
 //! [`compile_diagnostics`] は compute の入口点 1 つ分を検証し、拒否の診断の一覧を返す（通れば空）。
 //! `cuda_c`・`cuda_c_expr` は検証を通した compute の入口点を CUDA C の文字列にする（背後実装へは `__backend_translate_cuda_c_with_thread_bounds` だけを渡す。受けない文・式・型は断る）。
 //! `msl` は同じ組み立てで MSL の文字列にする（背後実装へは `__backend_translate_msl` と `__BACKEND_MSL_TRANSLATOR_VERSION` だけを渡す）。`dialect` は、出力のうち組み立てから分けた字句を持つ。
@@ -50,6 +51,7 @@ mod glsl;
 #[cfg(test)]
 mod glsl_tests;
 mod host_layout;
+mod immediates;
 mod implicit_types;
 pub mod lexer;
 mod msl;
@@ -111,6 +113,7 @@ pub use extensions::{
 #[doc(hidden)]
 pub use glsl::__backend_translate_glsl;
 pub use host_layout::{HostLayout, StructMember, check_host_layout};
+pub use immediates::check_immediate_size;
 pub use implicit_types::check_implicit_types;
 #[doc(hidden)]
 pub use msl::{__BACKEND_MSL_TRANSLATOR_VERSION, __backend_translate_msl};

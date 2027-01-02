@@ -151,7 +151,7 @@
 //! 呼んだ時点の世代を載せた `DeviceLost` を返し、NVRTC の呼び出し口とモジュールの読み込みに入らない。模擬のロストは、理由に
 //! `Unknown`・`Unrecoverable` のどちらを指定してもその理由で通知し、検証の報告の受け口に登録した関数を呼ばない（TASK-561）。
 //!
-//! device の操作の中で CUDA の呼び出しが sticky error（`sticky_error_description` が説明を返す 11 値）を返すと、
+//! device の操作の中で CUDA の呼び出しが sticky error（`sticky_error_description` が説明を返す 13 値）を返すと、
 //! 失敗を共通のエラー型へ写す 1 か所（`CudaDevice::enter_lost_if_sticky`）で device をロストへ移し、その呼び出しは
 //! 移した後の世代を載せた `DeviceLost`（`poll` は `Lost`）を返す。ロストの通知と世代の古い完了の callback は、
 //! 操作が device の錠を放してから呼ぶ（`LostDelivery`・`drive_callbacks`。TASK-194）。
@@ -231,6 +231,7 @@ mod ptx_entries;
 mod query;
 #[cfg(test)]
 mod resource_report_device_tests;
+mod status;
 mod texture;
 mod transient_memory;
 #[cfg(test)]
@@ -268,6 +269,7 @@ use std::sync::{Condvar, PoisonError};
 #[cfg(feature = "fault-injection")]
 use std::time::Duration;
 
+use self::status::{DriverFailure, NvrtcFailure};
 use cudarc::driver::{
     CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream, DevicePtrMut,
     DriverError, PinnedHostSlice,
@@ -648,37 +650,96 @@ impl LostState {
     }
 }
 
-/// CUDA の driver の戻り値が sticky error に当たれば、通知の理由に載せる英語の説明を返す。当たらなければ `None`。
-///
-/// 当たるのは 11 値（`CUDA_ERROR_ILLEGAL_ADDRESS`・`LAUNCH_TIMEOUT`・`ASSERT`・`HARDWARE_STACK_ERROR`・
-/// `ILLEGAL_INSTRUCTION`・`MISALIGNED_ADDRESS`・`INVALID_ADDRESS_SPACE`・`INVALID_PC`・`LAUNCH_FAILED`・
-/// `MPS_CLIENT_TERMINATED`・`EXTERNAL_DEVICE`）。driver を呼ばない（TASK-194）。
-fn sticky_error_description(code: cudarc::driver::sys::CUresult) -> Option<&'static str> {
-    use cudarc::driver::sys::CUresult as R;
-    match code {
-        R::CUDA_ERROR_ILLEGAL_ADDRESS => Some("a kernel accessed an invalid memory address"),
-        R::CUDA_ERROR_LAUNCH_TIMEOUT => Some("a kernel took too long to execute"),
-        R::CUDA_ERROR_ASSERT => Some("a device-side assert triggered during kernel execution"),
-        R::CUDA_ERROR_HARDWARE_STACK_ERROR => Some("a kernel hit a device stack error"),
-        R::CUDA_ERROR_ILLEGAL_INSTRUCTION => Some("a kernel executed an illegal instruction"),
-        R::CUDA_ERROR_MISALIGNED_ADDRESS => Some("a kernel accessed a misaligned memory address"),
-        R::CUDA_ERROR_INVALID_ADDRESS_SPACE => {
-            Some("a kernel used an address outside the allowed address space")
-        }
-        R::CUDA_ERROR_INVALID_PC => Some("the device program counter wrapped its address space"),
-        R::CUDA_ERROR_LAUNCH_FAILED => Some("an exception occurred on the device during a kernel"),
-        R::CUDA_ERROR_MPS_CLIENT_TERMINATED => Some("the MPS server terminated this client"),
-        R::CUDA_ERROR_EXTERNAL_DEVICE => Some("a device outside CUDA reported an async error"),
-        _ => None,
-    }
+/// sticky error の値・名前・説明の組を並べる。
+macro_rules! sticky_errors {
+    ($(($name:ident, $description:literal)),* $(,)?) => {
+        [
+            $((
+                cudarc::driver::sys::CUresult::$name as u32,
+                stringify!($name),
+                $description,
+            ),)*
+            // 残りの 2 値。
+            (
+                226,
+                "CUDA_ERROR_CONTAINED",
+                "a device error was contained and the process must be restarted",
+            ),
+            (
+                721,
+                "CUDA_ERROR_TENSOR_MEMORY_LEAK",
+                "tensor memory was not released and the process must be restarted",
+            ),
+        ]
+    };
 }
 
-/// sticky error を受けたときのロストの理由。名前（`CUresult` の `Debug`。driver を呼ばない）と説明を `: ` でつなぐ。
-/// sticky error でなければ `None`。
-fn sticky_lost_reason(code: cudarc::driver::sys::CUresult) -> Option<DeviceLostReason> {
-    let description = sticky_error_description(code)?;
+/// sticky error の値・名前・通知の理由に載せる説明（TASK-194・TASK-2974）。
+const STICKY_ERRORS: [(u32, &str, &str); 13] = sticky_errors![
+    (
+        CUDA_ERROR_ILLEGAL_ADDRESS,
+        "a kernel accessed an invalid memory address"
+    ),
+    (
+        CUDA_ERROR_LAUNCH_TIMEOUT,
+        "a kernel took too long to execute"
+    ),
+    (
+        CUDA_ERROR_ASSERT,
+        "a device-side assert triggered during kernel execution"
+    ),
+    (
+        CUDA_ERROR_HARDWARE_STACK_ERROR,
+        "a kernel hit a device stack error"
+    ),
+    (
+        CUDA_ERROR_ILLEGAL_INSTRUCTION,
+        "a kernel executed an illegal instruction"
+    ),
+    (
+        CUDA_ERROR_MISALIGNED_ADDRESS,
+        "a kernel accessed a misaligned memory address"
+    ),
+    (
+        CUDA_ERROR_INVALID_ADDRESS_SPACE,
+        "a kernel used an address outside the allowed address space"
+    ),
+    (
+        CUDA_ERROR_INVALID_PC,
+        "the device program counter wrapped its address space"
+    ),
+    (
+        CUDA_ERROR_LAUNCH_FAILED,
+        "an exception occurred on the device during a kernel"
+    ),
+    (
+        CUDA_ERROR_MPS_CLIENT_TERMINATED,
+        "the MPS server terminated this client"
+    ),
+    (
+        CUDA_ERROR_EXTERNAL_DEVICE,
+        "a device outside CUDA reported an async error"
+    ),
+];
+
+/// driver の失敗が sticky error なら、通知の理由に載せる英語の説明を返す。当たらなければ `None`。driver を呼ばない。
+fn sticky_error_description(code: impl Into<DriverFailure>) -> Option<&'static str> {
+    sticky_error(code.into()).map(|(_, _, description)| *description)
+}
+
+/// `STICKY_ERRORS` の中の、失敗の値に当たる行。
+fn sticky_error(failure: DriverFailure) -> Option<&'static (u32, &'static str, &'static str)> {
+    let status = failure.status()?;
+    STICKY_ERRORS.iter().find(|(value, _, _)| *value == status)
+}
+
+/// sticky error を受けたときのロストの理由。名前と説明を `: ` でつなぐ。sticky error でなければ `None`。
+fn sticky_lost_reason(code: impl Into<DriverFailure>) -> Option<DeviceLostReason> {
+    let failure = code.into();
+    let description = sticky_error_description(failure)?;
+    let (_, name, _) = sticky_error(failure)?;
     Some(DeviceLostReason::Unrecoverable(format!(
-        "{code:?}: {description}"
+        "{name}: {description}"
     )))
 }
 
@@ -687,32 +748,32 @@ fn sticky_lost_reason(code: cudarc::driver::sys::CUresult) -> Option<DeviceLostR
 #[cfg(test)]
 #[derive(Default)]
 struct DriverInjection {
-    armed: Mutex<Option<(&'static str, cudarc::driver::sys::CUresult)>>,
+    armed: Mutex<Option<(&'static str, DriverFailure)>>,
     /// `armed` を使った後に仕込みになる値。
     #[cfg(test)]
-    next: Mutex<Option<(&'static str, cudarc::driver::sys::CUresult)>>,
+    next: Mutex<Option<(&'static str, DriverFailure)>>,
 }
 
 #[cfg(test)]
 impl DriverInjection {
     /// 次に `op` の名前で通る呼び出しの結果を `code` の失敗にする。仕込み済みなら上書きする。
-    fn arm(&self, op: &'static str, code: cudarc::driver::sys::CUresult) {
+    fn arm(&self, op: &'static str, code: impl Into<DriverFailure>) {
         *self
             .armed
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((op, code));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((op, code.into()));
     }
 
     /// `arm` の仕込みが使われた後の仕込みを決める。1 回の呼び出しの中で 2 つ失敗させる試験が使う。
-    fn arm_next(&self, op: &'static str, code: cudarc::driver::sys::CUresult) {
+    fn arm_next(&self, op: &'static str, code: impl Into<DriverFailure>) {
         *self
             .next
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((op, code));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((op, code.into()));
     }
 
     /// 仕込みの名前が `op` と合えば、仕込みを外して仕込んだ値を返す。合わなければ `None`。
-    fn take(&self, op: &'static str) -> Option<cudarc::driver::sys::CUresult> {
+    fn take(&self, op: &'static str) -> Option<DriverFailure> {
         let mut armed = self
             .armed
             .lock()
@@ -732,11 +793,15 @@ impl DriverInjection {
 
     /// 仕込みの名前が `op` と合えば、仕込みを外して `result` を捨て、仕込んだ値の失敗を返す。合わなければ `result` のまま。
     /// 呼び出し自体は済んでいる（結果だけを置き換える）。
-    fn apply<T>(&self, op: &'static str, result: Result<T, DriverError>) -> Result<T, DriverError> {
+    fn apply<T>(
+        &self,
+        op: &'static str,
+        result: Result<T, DriverFailure>,
+    ) -> Result<T, DriverFailure> {
         match self.take(op) {
-            Some(code) => {
+            Some(failure) => {
                 drop(result);
-                Err(DriverError(code))
+                Err(failure)
             }
             None => result,
         }
@@ -975,7 +1040,7 @@ fn workgroup_limit_of(limits: &WorkgroupLimits, key: ValueKey) -> Option<LimitVa
 }
 
 /// driver の版の問合せの閉包を呼び、失敗を `DeviceUnavailable`（呼んだ関数の名前と結果コード）に写す。
-/// 閉包の panic（cudarc が driver の関数を見つけられないときなど）も `guard_driver_panic` で
+/// 閉包の panic も `guard_driver_panic` で
 /// `DeviceUnavailable` に写す。閉包で受けるので、単体試験からは device に触らず呼べる。
 /// `check_driver` が context を作る前に呼ぶ。
 fn read_driver_version<E: std::fmt::Debug>(
@@ -988,14 +1053,21 @@ fn read_driver_version<E: std::fmt::Debug>(
 
 /// `cuDriverGetVersion` を呼び、driver が対応する CUDA の版の値を返す。
 /// `checked_driver_version` が、driver のライブラリが読めることを確かめて `cuInit` を呼んだ後、context を作る前に渡す。
-fn query_driver_version() -> Result<i32, DriverError> {
+fn query_driver_version() -> Result<i32, DriverFailure> {
     let mut version: std::ffi::c_int = 0;
     // SAFETY: `cuDriverGetVersion` は `int` の書き込み先のポインタを 1 つ受け、成功のときだけそこへ値を書く。
     // 渡すのはこの関数の局所変数 `version` への排他の参照から作ったポインタで、呼び出しの間だけ有効で、
-    // ほかから読み書きされない。driver のライブラリか関数が見つからないとき、cudarc の読み込みは関数を呼ばずに
-    // panic する（未定義動作にはならない）。
-    let code = unsafe { cudarc::driver::sys::cuDriverGetVersion(&mut version) };
-    code.result().map(|()| version)
+    // ほかから読み書きされない。driver のライブラリか関数が見つからないときは、呼ばずに `None` が返る。
+    let status = unsafe { library_call::cuDriverGetVersion(&mut version) };
+    DriverFailure::check("cuDriverGetVersion", status).map(|()| version)
+}
+
+/// `cuInit` を呼ぶ。`checked_driver_version` が、driver のライブラリが読めることを確かめた後に呼ぶ。
+fn init_driver() -> Result<(), DriverFailure> {
+    // SAFETY: `cuInit` はポインタを受けず、呼び出しの前に満たす不変条件は無い。旗は、資料が求める 0 を渡す。
+    // 複数のスレッドから、また 2 回以上呼んでよい。
+    let status = unsafe { library_call::cuInit(0) };
+    DriverFailure::check("cuInit", status)
 }
 
 /// device を作る driver の版の下限（`cuDriverGetVersion` の値）。
@@ -1030,11 +1102,7 @@ fn check_driver<I: std::fmt::Debug, Q: std::fmt::Debug>(
 /// 実の driver を `check_driver` に通す。`cuInit` は 2 回目からは何もしないので、後の `CudaContext::new` の中の呼び出しと重なってよい。
 /// `open_device_with` に渡す。
 fn checked_driver_version() -> Result<i32, ContractError> {
-    check_driver(
-        driver_library_present,
-        cudarc::driver::result::init,
-        query_driver_version,
-    )
+    check_driver(driver_library_present, init_driver, query_driver_version)
 }
 
 /// 16 個の `c_char` をビットを変えずに 16 バイトに写す（`c_char` の符号の有無に依らない）。
@@ -1130,24 +1198,27 @@ fn open_device_with(
         let ctx = match imported {
             Some(ctx) => ctx,
             None => CudaContext::new(0).map_err(|e| {
+                let e = DriverFailure::from(e);
                 ContractError::DeviceUnavailable(format!("CudaContext::new(0): {e:?}"))
             })?,
         };
+        // `cudarc` の失敗は `DriverFailure` に受けてから文字列にする。
         let attributes = read_attributes(
-            || ctx.name(),
-            || ctx.compute_capability(),
-            || ctx.total_mem(),
+            || ctx.name().map_err(DriverFailure::from),
+            || ctx.compute_capability().map_err(DriverFailure::from),
+            || ctx.total_mem().map_err(DriverFailure::from),
         )?;
+        let attribute = |attr| ctx.attribute(attr).map_err(DriverFailure::from);
         use cudarc::driver::sys::CUdevice_attribute as Attr;
         let grid_dims = read_grid_dims(|axis| {
-            ctx.attribute(match axis {
+            attribute(match axis {
                 0 => Attr::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X,
                 1 => Attr::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Y,
                 _ => Attr::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Z,
             })
         })?;
         let workgroup_limits = read_workgroup_limits(|index| {
-            ctx.attribute(match index {
+            attribute(match index {
                 0 => Attr::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
                 1 => Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X,
                 2 => Attr::CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_Y,
@@ -1156,38 +1227,41 @@ fn open_device_with(
         })?;
         // 宣言つきの上限の読み取りの失敗は device の作成を失敗させず、拡張の鍵の値だけを `S0` にする。
         let shared_memory = compute_extension::read_shared_memory_limits(
-            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
-            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN),
+            attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK),
+            attribute(Attr::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK_OPTIN),
         )?;
         let nvrtc_version = nvrtc();
         // 読み取りの失敗は device の作成を失敗させず、その機能の値だけを `S0` にする。
         let can_map_host_memory =
-            can_map_host_memory_of(|| ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY));
+            can_map_host_memory_of(|| attribute(Attr::CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY));
         // 読み取りの失敗は device の作成を失敗させず、統合メモリの鍵の値だけを `S0` にする。
-        let unified_memory = flag_of(ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_INTEGRATED).ok());
+        let unified_memory = flag_of(attribute(Attr::CU_DEVICE_ATTRIBUTE_INTEGRATED).ok());
         // 統合メモリの区分と、プリフェッチの可否に使う。読めなければ、プリフェッチは `BackendFailure` にする。
         let concurrent_access = ctx
             .attribute(Attr::CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS)
             .ok();
         let managed_paradigm = managed_paradigm_of(
             concurrent_access,
-            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS)
-                .ok(),
-            ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES)
-                .ok(),
+            attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS).ok(),
+            attribute(Attr::CU_DEVICE_ATTRIBUTE_PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES).ok(),
         );
         // 読めなければ、`Unified` の置き場の確保を `BackendFailure` にする。
-        let managed_memory = flag_of(ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY).ok());
+        let managed_memory = flag_of(attribute(Attr::CU_DEVICE_ATTRIBUTE_MANAGED_MEMORY).ok());
         let concurrent_managed_access = flag_of(concurrent_access);
         #[cfg(feature = "ext-interop")]
-        let physical_gpu_id = read_physical_gpu_id(|| ctx.uuid().map(|u| u.bytes))?;
+        let physical_gpu_id =
+            read_physical_gpu_id(|| ctx.uuid().map(|u| u.bytes).map_err(DriverFailure::from))?;
         let stream = ctx.new_stream().map_err(|e| {
+            let e = DriverFailure::from(e);
             ContractError::DeviceUnavailable(format!("CudaContext::new_stream: {e:?}"))
         })?;
         let base_event = query::record_base_event(
-            || ctx.new_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT)),
-            |e| e.record(&stream),
-            CudaEvent::synchronize,
+            || {
+                ctx.new_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT))
+                    .map_err(DriverFailure::from)
+            },
+            |e| e.record(&stream).map_err(DriverFailure::from),
+            |e| e.synchronize().map_err(DriverFailure::from),
         )?;
         let exhausted =
             || ContractError::DeviceUnavailable("device counter space is exhausted".into());
@@ -1981,13 +2055,18 @@ injected_nvrtc_provider! {
     /// NVRTC の版の問合せの失敗（`NVRTC_ERROR_INTERNAL_ERROR`）を差し込んで device を作る入口。実際の故障ではなく、
     /// feature `fault-injection` の裏にある。
     CudaNvrtcVersionFailsProvider => NvrtcVersion::QueryFailed(
-        cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR,
+        cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR.into(),
     );
 }
 
 /// `allocate` の中のドライバ呼び出しの失敗を写す。メモリ不足は `AllocationFailed`、それ以外は `BackendFailure`。
-fn allocation_failure(op: &'static str, requested_bytes: u64, e: DriverError) -> ContractError {
-    if e.0 == cudarc::driver::sys::CUresult::CUDA_ERROR_OUT_OF_MEMORY {
+fn allocation_failure(
+    op: &'static str,
+    requested_bytes: u64,
+    e: impl Into<DriverFailure>,
+) -> ContractError {
+    let e = e.into();
+    if e.is(cudarc::driver::sys::CUresult::CUDA_ERROR_OUT_OF_MEMORY) {
         ContractError::AllocationFailed { requested_bytes }
     } else {
         backend_failure(op, e)
@@ -2452,25 +2531,21 @@ enum NvrtcVersion {
     /// NVRTC の共有ライブラリが読み込めなかった（問い合わせていない）。
     LibraryMissing,
     /// 問合せが失敗した。値は `nvrtcVersion` の結果コード。
-    QueryFailed(cudarc::nvrtc::sys::nvrtcResult),
+    QueryFailed(NvrtcFailure),
     /// 問合せの呼び出しが panic した。
     QueryPanicked,
 }
 
 /// `nvrtcVersion` を呼び、NVRTC の版（major・minor）を返す。
 /// `read_nvrtc_version` が、NVRTC のライブラリが読めることを確かめた後にだけ呼ぶ。
-fn query_nvrtc_version() -> Result<(i32, i32), cudarc::nvrtc::sys::nvrtcResult> {
+fn query_nvrtc_version() -> Result<(i32, i32), NvrtcFailure> {
     let mut major: std::ffi::c_int = 0;
     let mut minor: std::ffi::c_int = 0;
     // SAFETY: `nvrtcVersion` は `int` の書き込み先のポインタを 2 つ受け、成功のときだけそこへ版を書く。
     // 渡すのはこの関数の 2 つの局所変数への排他の参照から作った別々のポインタで、呼び出しの間だけ有効で、
-    // ほかから読み書きされない。NVRTC のライブラリか関数が見つからないとき、cudarc の読み込みは関数を呼ばずに
-    // panic する（未定義動作にはならない。`read_nvrtc_version` が受ける）。
-    let code = unsafe { cudarc::nvrtc::sys::nvrtcVersion(&mut major, &mut minor) };
-    match code {
-        cudarc::nvrtc::sys::nvrtcResult::NVRTC_SUCCESS => Ok((major, minor)),
-        failed => Err(failed),
-    }
+    // ほかから読み書きされない。NVRTC のライブラリか関数が見つからないときは、呼ばずに `None` が返る。
+    let status = unsafe { library_call::nvrtcVersion(&mut major, &mut minor) };
+    NvrtcFailure::check("nvrtcVersion", status).map(|()| (major, minor))
 }
 
 /// NVRTC の版の問合せの結果を作る。ライブラリが読めなければ問い合わせずに `LibraryMissing`、
@@ -2478,7 +2553,7 @@ fn query_nvrtc_version() -> Result<(i32, i32), cudarc::nvrtc::sys::nvrtcResult> 
 /// 閉包で受けるので、単体試験からは NVRTC に触らず呼べる。`open_device` が呼ぶ。
 fn read_nvrtc_version(
     present: bool,
-    query: impl FnOnce() -> Result<(i32, i32), cudarc::nvrtc::sys::nvrtcResult>,
+    query: impl FnOnce() -> Result<(i32, i32), NvrtcFailure>,
 ) -> NvrtcVersion {
     if !present {
         return NvrtcVersion::LibraryMissing;
@@ -2620,28 +2695,31 @@ fn artifact_failure(
 }
 
 /// ドライバのコードが入力の成果物に原因のあるものかを返す。`load_module` / `load_function` の失敗の分類に使う。
-fn driver_error_is_artifact_cause(e: &DriverError) -> bool {
+fn driver_error_is_artifact_cause(e: &DriverFailure) -> bool {
     use cudarc::driver::sys::CUresult;
-    matches!(
-        e.0,
-        CUresult::CUDA_ERROR_INVALID_PTX
-            | CUresult::CUDA_ERROR_INVALID_IMAGE
-            | CUresult::CUDA_ERROR_NO_BINARY_FOR_GPU
-            | CUresult::CUDA_ERROR_UNSUPPORTED_PTX_VERSION
-            | CUresult::CUDA_ERROR_NOT_FOUND
-    )
+    [
+        CUresult::CUDA_ERROR_INVALID_PTX,
+        CUresult::CUDA_ERROR_INVALID_IMAGE,
+        CUresult::CUDA_ERROR_NO_BINARY_FOR_GPU,
+        CUresult::CUDA_ERROR_UNSUPPORTED_PTX_VERSION,
+        CUresult::CUDA_ERROR_NOT_FOUND,
+    ]
+    .into_iter()
+    .any(|cause| e.is(cause))
 }
 
 /// NVRTC のコードが入力のソースやオプションに原因のあるものかを返す。`nvrtc_failure` の分類に使う。
-fn nvrtc_code_is_artifact_cause(code: cudarc::nvrtc::sys::nvrtcResult) -> bool {
+fn nvrtc_code_is_artifact_cause(code: impl Into<NvrtcFailure>) -> bool {
     use cudarc::nvrtc::sys::nvrtcResult;
-    matches!(
-        code,
-        nvrtcResult::NVRTC_ERROR_COMPILATION
-            | nvrtcResult::NVRTC_ERROR_INVALID_PROGRAM
-            | nvrtcResult::NVRTC_ERROR_INVALID_OPTION
-            | nvrtcResult::NVRTC_ERROR_INVALID_INPUT
-    )
+    let code = code.into();
+    [
+        nvrtcResult::NVRTC_ERROR_COMPILATION,
+        nvrtcResult::NVRTC_ERROR_INVALID_PROGRAM,
+        nvrtcResult::NVRTC_ERROR_INVALID_OPTION,
+        nvrtcResult::NVRTC_ERROR_INVALID_INPUT,
+    ]
+    .into_iter()
+    .any(|cause| code.is(cause))
 }
 
 /// NVRTC の失敗を、失敗した呼び出しの名前を付けて写す。`compile_cuda_c` から呼ばれる。
@@ -3202,23 +3280,24 @@ struct DeviceTransferEnd<'a> {
 }
 
 impl TransferEnd for DeviceTransferEnd<'_> {
-    type Error = DriverError;
+    type Error = DriverFailure;
 
-    fn take_record(&self) -> Result<(), DriverError> {
-        self.device.take_record("transfer_synchronize")
+    fn take_record(&self) -> Result<(), DriverFailure> {
+        Ok(self.device.take_record("transfer_synchronize")?)
     }
 
-    fn wait_event(&self) -> Option<Result<(), DriverError>> {
+    fn wait_event(&self) -> Option<Result<(), DriverFailure>> {
         self.event.map(|event| {
-            event.synchronize().inspect_err(|e| {
-                let _ = self
-                    .device
-                    .enter_lost_if_sticky("transfer_synchronize", e.0);
-            })
+            event
+                .synchronize()
+                .map_err(DriverFailure::from)
+                .inspect_err(|e| {
+                    let _ = self.device.enter_lost_if_sticky("transfer_synchronize", *e);
+                })
         })
     }
 
-    fn wait_stream(&self) -> Result<(), DriverError> {
+    fn wait_stream(&self) -> Result<(), DriverFailure> {
         self.device
             .synchronize_stream_observed(self.stream, "transfer_synchronize")
     }
@@ -4697,38 +4776,43 @@ struct KernelParam {
 /// `function` の `index` 番目の仮引数の位置と大きさを driver に問う。仮引数が無ければ（`CUDA_ERROR_INVALID_VALUE`）`None`。
 ///
 /// ほかの driver の失敗は `failure` が写した値（device の操作からは `CudaDevice::enter_lost_if_sticky` を先に通す）、
-/// driver に関数が無いときの panic は `BackendFailure`（`op` は `cuFuncGetParamInfo`）。
+/// driver に関数が無いときも `failure` が写した値、呼び出しの panic は `BackendFailure`（`op` は `cuFuncGetParamInfo`）。
 fn kernel_param_info(
     function: &CudaFunction,
     index: usize,
-    failure: impl FnOnce(cudarc::driver::sys::CUresult) -> ContractError,
+    failure: impl FnOnce(DriverFailure) -> ContractError,
 ) -> Result<Option<KernelParam>, ContractError> {
     guard_memory_panic("cuFuncGetParamInfo", || {
         let mut offset = 0_usize;
         let mut size = 0_usize;
         // SAFETY: `function` は読み込まれたモジュールの関数で、呼ぶ側がモジュールの `Arc` を持つ `CudaFunction` を借りている。
         // 2 つの出力のポインタは、この呼び出しの間生きるこの関数の局所の `usize` を指し、driver はそこへ書くだけで保持しない。
-        let result = unsafe {
-            cudarc::driver::sys::cuFuncGetParamInfo(
+        let status = unsafe {
+            library_call::cuFuncGetParamInfo(
                 function.cu_function(),
                 index,
                 &raw mut offset,
                 &raw mut size,
             )
         };
-        match result {
-            cudarc::driver::sys::CUresult::CUDA_SUCCESS => Ok(Some(KernelParam { offset, size })),
-            cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE => Ok(None),
-            other => Err(failure(other)),
+        match DriverFailure::check("cuFuncGetParamInfo", status) {
+            Ok(()) => Ok(Some(KernelParam { offset, size })),
+            Err(e) if e.is(cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE) => Ok(None),
+            Err(e) => Err(failure(e)),
         }
     })
+}
+
+/// 仮引数の問合せの失敗のエラー。`detail` は状態の名前だけ。sticky error は、呼ぶ側が先に `DeviceLost` にする。
+fn kernel_param_failure(code: DriverFailure) -> ContractError {
+    backend_failure("cuFuncGetParamInfo", code.name_only())
 }
 
 /// `function` の `index` 番目の仮引数の大きさを driver に問う。`kernel_param_info` の値から大きさだけを返す。
 fn kernel_param_size(
     function: &CudaFunction,
     index: usize,
-    failure: impl FnOnce(cudarc::driver::sys::CUresult) -> ContractError,
+    failure: impl FnOnce(DriverFailure) -> ContractError,
 ) -> Result<Option<usize>, ContractError> {
     Ok(kernel_param_info(function, index, failure)?.map(|param| param.size))
 }
@@ -6354,10 +6438,10 @@ fn release_if<T>(synced: bool, held: T) {
 /// `stream_ordered`（解放が stream の順に積まれる）なら、何も呼ばずに落とす。そうでなければ `take_record` で前の失敗の記録を
 /// 取り出してから `sync` を 1 回呼び、`Ok` を返したときだけ落とす。失敗と panic では落とさない。
 /// 記録が残っていると cudarc の同期は待たずに失敗を返すので、先に取り出す。panic は外へ出さない。
-fn release_confirmed<B, E>(
+fn release_confirmed<B, R, E>(
     stream_ordered: bool,
     buffer: B,
-    take_record: impl FnOnce() -> Result<(), E>,
+    take_record: impl FnOnce() -> Result<(), R>,
     sync: impl FnOnce() -> Result<(), E>,
 ) -> bool {
     let confirmed = stream_ordered || confirmed_after_record(take_record, sync);
@@ -6378,8 +6462,8 @@ fn release_all<T>(items: impl IntoIterator<Item = T>, mut release: impl FnMut(T)
 
 /// `take_record` で前の失敗の記録を取り出してから `sync` を 1 回呼び、`Ok` を返したときだけ `true`。
 /// `release_confirmed`・`CudaDevice::confirm_transfer`・`CudaDevice` の `Drop` から呼ばれる。panic は外へ出さない。
-fn confirmed_after_record<E>(
-    take_record: impl FnOnce() -> Result<(), E>,
+fn confirmed_after_record<R, E>(
+    take_record: impl FnOnce() -> Result<(), R>,
     sync: impl FnOnce() -> Result<(), E>,
 ) -> bool {
     let _ = sync_confirmed(take_record);
@@ -6716,13 +6800,13 @@ impl CudaDevice {
             let ptx = compile_cuda_c(row.source, capability)?;
             let ctx = self.stream.context();
             ctx.bind_to_thread()
-                .map_err(|e| backend_failure("bind_to_thread", e))?;
+                .map_err(|e| backend_failure("bind_to_thread", DriverFailure::from(e)))?;
             let module = ctx
                 .load_module(ptx)
-                .map_err(|e| backend_failure("cuModuleLoadData", e))?;
+                .map_err(|e| backend_failure("cuModuleLoadData", DriverFailure::from(e)))?;
             module
                 .load_function(row.entry)
-                .map_err(|e| backend_failure("cuModuleGetFunction", e))?;
+                .map_err(|e| backend_failure("cuModuleGetFunction", DriverFailure::from(e)))?;
             Ok(())
         })
         .is_ok()
@@ -6869,7 +6953,7 @@ impl CudaDevice {
     fn enter_lost_if_sticky(
         &self,
         op: &'static str,
-        code: cudarc::driver::sys::CUresult,
+        code: impl Into<DriverFailure>,
     ) -> Option<ContractError> {
         let reason = sticky_lost_reason(code)?;
         Some(
@@ -6888,18 +6972,16 @@ impl CudaDevice {
 
     /// driver の呼び出しの結果を写す。失敗は `enter_lost_if_sticky` を先に通し、sticky error でなければ `other` の値。
     /// 試験のビルドでは、`op` の名前で仕込んだ差し替えがあれば結果を置き換える。
-    fn driver_result<T>(
+    fn driver_result<T, E: Into<DriverFailure>>(
         &self,
         op: &'static str,
-        result: Result<T, DriverError>,
-        other: impl FnOnce(DriverError) -> ContractError,
+        result: Result<T, E>,
+        other: impl FnOnce(DriverFailure) -> ContractError,
     ) -> Result<T, ContractError> {
+        let result = result.map_err(Into::into);
         #[cfg(test)]
         let result = self.injection.apply(op, result);
-        result.map_err(|e| {
-            self.enter_lost_if_sticky(op, e.0)
-                .unwrap_or_else(|| other(e))
-        })
+        result.map_err(|e| self.enter_lost_if_sticky(op, e).unwrap_or_else(|| other(e)))
     }
 
     /// 投入済みの表と再利用の一覧の event を、待たずに問い合わせる。問合せの失敗と panic は `Failed`。
@@ -6907,7 +6989,7 @@ impl CudaDevice {
     fn classify_event<E: std::borrow::Borrow<CudaEvent>>(&self, event: &E) -> GroupState {
         let event: &CudaEvent = event.borrow();
         let queried = catch_unwind(AssertUnwindSafe(|| {
-            let result = event.try_is_complete();
+            let result = event.try_is_complete().map_err(DriverFailure::from);
             #[cfg(test)]
             let result = self.injection.apply("cuEventQuery", result);
             result
@@ -6916,7 +6998,7 @@ impl CudaDevice {
             Ok(Ok(true)) => GroupState::Completed,
             Ok(Ok(false)) => GroupState::Pending,
             Ok(Err(e)) => {
-                let _ = self.enter_lost_if_sticky("cuEventQuery", e.0);
+                let _ = self.enter_lost_if_sticky("cuEventQuery", e);
                 GroupState::Failed
             }
             Err(_) => GroupState::Failed,
@@ -7743,7 +7825,7 @@ impl CudaDevice {
                 let lens: Vec<usize> = dispatch.args.iter().map(RecordedArg::param_bytes).collect();
                 let failure = |code| {
                     self.enter_lost_if_sticky("cuFuncGetParamInfo", code)
-                        .unwrap_or_else(|| backend_failure("cuFuncGetParamInfo", code))
+                        .unwrap_or_else(|| kernel_param_failure(code))
                 };
                 check_kernel_params(&lens, |index| {
                     // 試験のビルドでは、仕込んだ値を driver を呼ぶ前に失敗として返す。
@@ -7877,16 +7959,23 @@ impl CudaDevice {
         // ポインタの解決で cudarc が記録した event は起動より前の点を指すので、別の stream はこの event ではカーネルの終わりを待たない。順は上の断りと待ちで決まる。
         // 積む件は、記録の時点に `record_dispatch`（dispatch を記録する口はどれも通る）がパイプラインの印の要求の列と、
         // 走らせる中身の要求の列（差し替えた中身では、印の列と違うことがある）を、この device の能力の問合せに当て直して通したものだけである。
-        let launched = unsafe {
-            cudarc::driver::result::launch_kernel(
+        // `params` は呼び出しの間生きるこの関数の列で、driver は戻った後は指さない。`extra` は使わないので null を渡す。
+        let status = unsafe {
+            library_call::cuLaunchKernel(
                 launch.function.cu_function(),
-                (gx, gy, gz),
-                (bx, by, bz),
+                gx,
+                gy,
+                gz,
+                bx,
+                by,
+                bz,
                 launch.shared_mem_bytes,
                 self.stream.cu_stream(),
-                &mut params,
+                params.as_mut_ptr(),
+                std::ptr::null_mut(),
             )
         };
+        let launched = DriverFailure::check("cuLaunchKernel", status);
         self.driver_result("cuLaunchKernel", launched, |e| {
             backend_failure("cuLaunchKernel", e)
         })
@@ -7894,7 +7983,7 @@ impl CudaDevice {
 
     /// 起動の属性を付けて 1 件を stream に積む。host は待たない。`launch_kernel` だけが、自分で組み立てた `params` を渡して呼ぶ。
     ///
-    /// driver の失敗と、driver に関数が無いときの panic は `BackendFailure`（`op` は `cuLaunchKernelEx`。sticky error は `DeviceLost`）。
+    /// driver の失敗と、driver に関数が無いときは `BackendFailure`（`op` は `cuLaunchKernelEx`。sticky error は `DeviceLost`）。
     fn launch_kernel_with_attributes(
         &self,
         launch: &PreparedLaunch<'_>,
@@ -7924,15 +8013,16 @@ impl CudaDevice {
             // driver は `config` と属性を呼び出しの中で読むだけで、戻った後は指さない。`extra` は使わないので null を渡す。
             // 属性は、記録の時点に、この device の能力の問合せとパイプラインの上限に照らして通したものだけである。上限は、ここで起動する関数と同じ鍵の関数で
             // 問い合わせた値である。
-            let launched = unsafe {
-                cudarc::driver::sys::cuLaunchKernelEx(
+            let status = unsafe {
+                library_call::cuLaunchKernelEx(
                     &config,
                     launch.function.cu_function(),
                     params.as_mut_ptr(),
                     std::ptr::null_mut(),
                 )
             };
-            self.driver_result(OP, launched.result(), |e| backend_failure(OP, e))
+            let launched = DriverFailure::check(OP, status);
+            self.driver_result(OP, launched, |e| backend_failure(OP, e))
         })
     }
 
@@ -8101,17 +8191,20 @@ impl CudaDevice {
     fn enqueue_zeroing(
         &self,
         target: &mut impl DevicePtrMut<u8>,
-    ) -> Result<CudaEvent, DriverError> {
+    ) -> Result<CudaEvent, DriverFailure> {
         let observe = |op: &'static str| {
-            move |e: &DriverError| {
-                let _ = self.enter_lost_if_sticky(op, e.0);
+            move |e: &DriverFailure| {
+                let _ = self.enter_lost_if_sticky(op, *e);
             }
         };
-        let zeroed = self.stream.memset_zeros(target);
+        let zeroed = self
+            .stream
+            .memset_zeros(target)
+            .map_err(DriverFailure::from);
         #[cfg(test)]
         let zeroed = self.injection.apply("memset_zeros", zeroed);
         zeroed.inspect_err(observe("memset_zeros"))?;
-        let recorded = self.stream.record_event(None);
+        let recorded = self.stream.record_event(None).map_err(DriverFailure::from);
         #[cfg(test)]
         let recorded = self.injection.apply("record_event", recorded);
         recorded.inspect_err(observe("record_event"))
@@ -8320,6 +8413,7 @@ impl CudaDevice {
                 UnpooledKind::Managed => {
                     managed_memory::allocate_uninit(self.stream.context(), len)
                         .map(BufferMemory::Managed)
+                        .map_err(DriverFailure::from)
                 }
                 UnpooledKind::Host { write_combined } => {
                     host_memory::allocate_uninit(&self.stream, len, write_combined)
@@ -8688,7 +8782,7 @@ impl CudaDevice {
     }
 
     /// device の stream を同期する。`synchronize_stream_observed` の `self.stream` 版。
-    fn synchronize_observed(&self, op: &'static str) -> Result<(), DriverError> {
+    fn synchronize_observed(&self, op: &'static str) -> Result<(), DriverFailure> {
         self.synchronize_stream_observed(&self.stream, op)
     }
 
@@ -8699,12 +8793,12 @@ impl CudaDevice {
         &self,
         stream: &CudaStream,
         op: &'static str,
-    ) -> Result<(), DriverError> {
-        let synced = stream.synchronize();
+    ) -> Result<(), DriverFailure> {
+        let synced = stream.synchronize().map_err(DriverFailure::from);
         #[cfg(test)]
         let synced = self.injection.apply(op, synced);
         synced.inspect_err(|e| {
-            let _ = self.enter_lost_if_sticky(op, e.0);
+            let _ = self.enter_lost_if_sticky(op, *e);
         })
     }
 
@@ -8735,16 +8829,13 @@ impl CudaDevice {
         )?;
         let arg = Arc::into_raw(Arc::clone(latch)).cast_mut().cast::<c_void>();
         // SAFETY: stream は `self` が `Arc<CudaStream>` で持ち、ここでは破棄しない。context は直前でこのスレッドに結んだ。
-        // `gate_host_fn` の署名は `launch_host_function` が受ける関数の型と同じで、CUDA の API を呼ばない。
+        // `gate_host_fn` の署名は `cuLaunchHostFunc` が受ける関数の型（`CUhostFn`）と同じで、CUDA の API を呼ばない。
         // `arg` は `Arc::into_raw` で作り、どこでも取り戻さないので、`gate_host_fn` が呼ばれる回数と、
         // 積めなかったときの driver の動きに依らず、指す先は有効なまま（`gate_host_fn` の `# Safety` を満たす）。
-        let launched = unsafe {
-            cudarc::driver::result::stream::launch_host_function(
-                self.stream.cu_stream(),
-                gate_host_fn,
-                arg,
-            )
+        let status = unsafe {
+            library_call::cuLaunchHostFunc(self.stream.cu_stream(), Some(gate_host_fn), arg)
         };
+        let launched = DriverFailure::check("cuLaunchHostFunc", status);
         self.driver_result("launch_host_function", launched, |e| {
             backend_failure("launch_host_function", e)
         })
@@ -11477,7 +11568,7 @@ impl CudaDevice {
         })?;
         let failure = |code| {
             self.enter_lost_if_sticky("cuFuncGetParamInfo", code)
-                .unwrap_or_else(|| backend_failure("cuFuncGetParamInfo", code))
+                .unwrap_or_else(|| kernel_param_failure(code))
         };
         collect_kernel_params(|index| kernel_param_info(function, index, failure))
     }
@@ -14438,7 +14529,9 @@ mod tests {
         );
         for nvrtc in [
             NvrtcVersion::LibraryMissing,
-            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryFailed(
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR.into(),
+            ),
             NvrtcVersion::QueryPanicked,
         ] {
             assert_eq!(cuda_cache_key(&ptx, false, (12, 1), 13000, nvrtc), Some(k));
@@ -14599,7 +14692,9 @@ mod tests {
     fn keys_are_none_without_the_materials_or_for_other_inputs() {
         for nvrtc in [
             NvrtcVersion::LibraryMissing,
-            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryFailed(
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR.into(),
+            ),
             NvrtcVersion::QueryPanicked,
         ] {
             assert_eq!(
@@ -14887,7 +14982,9 @@ mod tests {
     fn cuda_c_with_options_key_is_none_without_the_materials() {
         for nvrtc in [
             NvrtcVersion::LibraryMissing,
-            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryFailed(
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR.into(),
+            ),
             NvrtcVersion::QueryPanicked,
         ] {
             assert_eq!(with_options_key(CudaCOptions::new(), (12, 1), nvrtc), None);
@@ -14928,7 +15025,7 @@ mod tests {
         );
         assert_eq!(
             nvrtc_version_gate(NvrtcVersion::QueryFailed(
-                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR.into()
             )),
             Err(ContractError::BackendFailure {
                 op: "nvrtcVersion",
@@ -14960,9 +15057,11 @@ mod tests {
         assert_eq!(read_nvrtc_version(true, || Ok((13, 0))), NVRTC_13_0);
         assert_eq!(
             read_nvrtc_version(true, || Err(
-                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR.into()
             )),
-            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR)
+            NvrtcVersion::QueryFailed(
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR.into(),
+            )
         );
         assert_eq!(
             read_nvrtc_version(true, || panic!("injected")),
@@ -15211,7 +15310,7 @@ mod tests {
             CUresult::CUDA_ERROR_UNSUPPORTED_PTX_VERSION,
             CUresult::CUDA_ERROR_NOT_FOUND,
         ] {
-            assert!(driver_error_is_artifact_cause(&DriverError(code)));
+            assert!(driver_error_is_artifact_cause(&code.into()));
         }
         for code in [
             CUresult::CUDA_ERROR_OUT_OF_MEMORY,
@@ -15219,7 +15318,7 @@ mod tests {
             CUresult::CUDA_ERROR_ILLEGAL_ADDRESS,
             CUresult::CUDA_ERROR_LAUNCH_FAILED,
         ] {
-            assert!(!driver_error_is_artifact_cause(&DriverError(code)));
+            assert!(!driver_error_is_artifact_cause(&code.into()));
         }
     }
 
@@ -15897,7 +15996,9 @@ mod probe_rule_tests {
         let snap = snapshot((9, 0), Some(true));
         for nvrtc in [
             NvrtcVersion::LibraryMissing,
-            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryFailed(
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR.into(),
+            ),
             NvrtcVersion::QueryPanicked,
         ] {
             let mut calls = 0;
@@ -16005,7 +16106,9 @@ mod probe_device_tests {
     fn a_device_without_a_usable_nvrtc_keeps_the_probe_keys_at_s2() {
         let versions = [
             NvrtcVersion::LibraryMissing,
-            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryFailed(
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR.into(),
+            ),
             NvrtcVersion::QueryPanicked,
         ];
         for version in versions {
@@ -18532,7 +18635,12 @@ mod teardown_tests {
             assert_eq!((stream.waits.get(), count()), (1, before + 1));
         }
         let before = count();
-        assert!(!release_confirmed(false, buffer(), || Ok(()), || Err(())));
+        assert!(!release_confirmed(
+            false,
+            buffer(),
+            || Ok::<(), ()>(()),
+            || Err(())
+        ));
         // 取り出しの後に足された記録でも、同期は失敗して落とさない。
         let stream = FakeStream::default();
         assert!(!release_confirmed(
@@ -18549,7 +18657,7 @@ mod teardown_tests {
         assert!(!release_confirmed(
             false,
             buffer(),
-            || Ok(()),
+            || Ok::<(), ()>(()),
             || -> Result<(), ()> { panic!("sync panics") },
         ));
         assert_eq!(count(), before);
@@ -18558,7 +18666,7 @@ mod teardown_tests {
             false,
             buffer(),
             || -> Result<(), ()> { panic!("take_record panics") },
-            || Ok(()),
+            || Ok::<(), ()>(()),
         ));
         assert_eq!(count(), before + 1);
     }
@@ -18672,10 +18780,10 @@ mod teardown_tests {
             ));
             assert_eq!((stream.record.get(), stream.waits.get()), (false, 1));
         }
-        assert!(!confirmed_after_record(|| Ok(()), || Err(())));
+        assert!(!confirmed_after_record(|| Ok::<(), ()>(()), || Err(())));
         assert!(!confirmed_after_record(
             || Ok::<(), ()>(()),
-            || panic!("sync panics")
+            || -> Result<(), ()> { panic!("sync panics") }
         ));
     }
 
@@ -31437,6 +31545,9 @@ mod sticky_error_tests {
         R::CUDA_ERROR_EXTERNAL_DEVICE,
     ];
 
+    /// sticky error の残りの 2 値。
+    const STICKY_NUMBERS: [u32; 2] = [226, 721];
+
     /// sticky error に当たらない値の例。成功・引数・メモリ不足・成果物・context・起動の資源・不明など。
     const NOT_STICKY: [R; 16] = [
         R::CUDA_SUCCESS,
@@ -31470,14 +31581,18 @@ mod sticky_error_tests {
         })
     }
 
-    /// 11 値は説明を返し、ほかの例の 16 値は `None`。説明は空でない英語の 1 行。
+    /// 13 値は説明を返し、ほかの例の 16 値は `None`。説明は空でない英語の 1 行。
     #[test]
-    fn sticky_error_description_covers_the_eleven_codes_and_not_the_others() {
-        for code in STICKY {
+    fn sticky_error_description_covers_the_thirteen_codes_and_not_the_others() {
+        for code in STICKY
+            .map(|code| code as u32)
+            .into_iter()
+            .chain(STICKY_NUMBERS)
+        {
             let description = sticky_error_description(code);
             assert!(
                 description.is_some_and(|d| !d.is_empty() && d.is_ascii() && !d.contains('\n')),
-                "{code:?}"
+                "{code}"
             );
         }
         for code in NOT_STICKY {
@@ -31607,7 +31722,7 @@ mod sticky_error_tests {
         ));
         assert!(matches!(
             injection.apply("record_event", Ok::<u8, _>(3)),
-            Err(DriverError(R::CUDA_ERROR_LAUNCH_FAILED))
+            Err(e) if e.is(R::CUDA_ERROR_LAUNCH_FAILED)
         ));
         assert!(matches!(
             injection.apply("record_event", Ok::<u8, _>(4)),
@@ -31618,9 +31733,9 @@ mod sticky_error_tests {
         assert!(matches!(
             injection.apply(
                 "cuEventQuery",
-                Err::<u8, _>(DriverError(R::CUDA_ERROR_NOT_READY))
+                Err::<u8, _>(DriverFailure::from(R::CUDA_ERROR_NOT_READY))
             ),
-            Err(DriverError(R::CUDA_ERROR_INVALID_VALUE))
+            Err(e) if e.is(R::CUDA_ERROR_INVALID_VALUE)
         ));
     }
 }
@@ -31710,7 +31825,7 @@ mod sticky_error_device_tests {
         )
     }
 
-    fn reason(code: R) -> DeviceLostReason {
+    fn reason(code: impl Into<DriverFailure>) -> DeviceLostReason {
         sticky_lost_reason(code).expect("sticky")
     }
 
@@ -32051,7 +32166,7 @@ mod sticky_error_device_tests {
     }
 
     // DEV-143
-    /// 11 の値のどれを受けても、通知の理由はその値の名前と説明の `Unrecoverable` で、呼び出しは `DeviceLost`。
+    /// 13 の値のどれを受けても、通知の理由はその値の名前と説明の `Unrecoverable` で、呼び出しは `DeviceLost`。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn every_sticky_code_is_reported_with_its_own_name() {
@@ -32068,7 +32183,11 @@ mod sticky_error_device_tests {
                 R::CUDA_ERROR_LAUNCH_FAILED,
                 R::CUDA_ERROR_MPS_CLIENT_TERMINATED,
                 R::CUDA_ERROR_EXTERNAL_DEVICE,
-            ] {
+            ]
+            .map(DriverFailure::from)
+            .into_iter()
+            .chain([226, 721].map(DriverFailure::from))
+            {
                 let d = device();
                 let seen = notices(&d);
                 d.injection.arm("record_event", code);
@@ -32523,7 +32642,7 @@ mod cache_key_device_tests {
     fn keys_follow_the_held_versions_and_are_stable() {
         within(|| {
             let d = device();
-            let driver = query_driver_version().map_err(|e| e.0);
+            let driver = query_driver_version().map_err(|e| e.status());
             assert_eq!(Ok(d.driver_version), driver);
             let driver = driver.expect("cuDriverGetVersion");
             let nvrtc = read_nvrtc_version(nvrtc_library_present(), query_nvrtc_version);
@@ -34455,6 +34574,27 @@ mod capability_list_tests {
                 CapabilityLevel::Unsupported,
                 "{snapshot:?}"
             );
+        }
+    }
+
+    // TASK-181 のポインタ。
+    /// 表を返す鍵の全部で、`query_entries` の鍵の単位の値がどの捕捉でも同じ鍵の `query_ex` と等しく、要素が空。
+    #[test]
+    fn query_entries_matches_query_ex_for_every_snapshot() {
+        use fandhe_silicon_core::capability_extension_key::CAPABILITY_ENTRY_KEYS;
+
+        assert!(!CAPABILITY_ENTRY_KEYS.is_empty());
+        for snapshot in snapshots() {
+            let caps = TableCaps(snapshot);
+            for &key in CAPABILITY_ENTRY_KEYS {
+                let entries = caps.query_entries(key);
+                assert_eq!(
+                    entries.key_query(),
+                    caps.query_ex(key),
+                    "{key:?} {snapshot:?}"
+                );
+                assert!(entries.entries().is_empty(), "{key:?} {snapshot:?}");
+            }
         }
     }
 }

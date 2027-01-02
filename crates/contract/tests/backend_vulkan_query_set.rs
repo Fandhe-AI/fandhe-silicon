@@ -14,7 +14,7 @@ use fandhe_silicon_core::error::{
     CompletionState, CompletionStateEx, ContractError, DeviceLostReason,
 };
 use fandhe_silicon_core::execution::{
-    CommandEncoder, QUERY_SET_MAX_QUERIES, QUERY_SIZE, SubmitToken,
+    CommandEncoder, PipelineStatisticsFlags, QUERY_SET_MAX_QUERIES, QUERY_SIZE, SubmitToken,
 };
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
@@ -223,7 +223,10 @@ fn create_reports_type_and_count_and_rejects_other_kinds_and_counts() {
             let desc = QuerySetDescriptor::new(QueryType::Timestamp, count);
             assert!(is_invalid(ops.create_query_set(&desc)), "{count}");
         }
-        for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+        for ty in [
+            QueryType::Occlusion,
+            QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+        ] {
             let result = ops.create_query_set(&QuerySetDescriptor::new(ty, 4));
             assert!(is_unsupported(&result, "create_query_set"), "{ty:?}");
         }

@@ -29,12 +29,14 @@ use fandhe_silicon_core::query_set::{QuerySetHandle, QueryType};
 use fandhe_silicon_core::scoped_device::{
     __backend_scoped, __backend_scoped_with_trace, __backend_unscoped,
 };
-use fandhe_silicon_core::texture::TextureViewDescriptor;
+use fandhe_silicon_core::texture::{
+    ExternalTextureDescriptor, ExternalTextureFormat, TextureViewDescriptor,
+};
 
 use scoped_device::{Counted, Ports, failable, others, port_failable, timed};
 
 /// `Result` を返さない操作のうち、行を書くもの。
-const RECORDED_OTHERS: [&str; 13] = [
+const RECORDED_OTHERS: [&str; 14] = [
     "download_async",
     "map_async",
     "free",
@@ -44,6 +46,7 @@ const RECORDED_OTHERS: [&str; 13] = [
     "create_encoder",
     "destroy_texture",
     "destroy_view",
+    "destroy_external_texture",
     "QuerySetOps::destroy",
     "destroy_offscreen_target",
     "create_render_encoder",
@@ -330,6 +333,33 @@ fn a_view_creation_is_written_with_the_texture_and_the_ranges() {
     assert_eq!(
         recording.take(),
         ["textures.create_view ok texture=61 base_mip_level=2 base_array_layer=3 id=64"]
+    );
+}
+
+// TASK-373
+#[test]
+fn external_texture_operations_are_written_with_the_counts_and_ids() {
+    let (inner, _, _) = Counted::new(None);
+    let (device, mut recording) = Recording::wrap(inner);
+    let textures = device.textures().unwrap();
+    let texture = textures
+        .create_texture(&scoped_device::texture_desc())
+        .unwrap();
+    let view = textures
+        .create_view(&texture, &TextureViewDescriptor::new())
+        .unwrap();
+    let mut desc = ExternalTextureDescriptor::new(ExternalTextureFormat::Rgba);
+    desc.width = 4;
+    desc.height = 8;
+    recording.take();
+    let external = textures.create_external_texture(&desc, &[&view]).unwrap();
+    textures.destroy_external_texture(external);
+    assert_eq!(
+        recording.take(),
+        [
+            "textures.create_external_texture ok planes=1 width=4 height=8 id=65",
+            "textures.destroy_external_texture ok external_texture=65",
+        ]
     );
 }
 

@@ -63,7 +63,7 @@ private spec 側の記録に従う（ポインタのみ）。
 `ADMITTED_WORDS` は storage buffer も push constant も使わず、何もしない compute の入口を持つ。
 `SCALE_ADD_WORDS`・`INCREMENT_WORDS` の中身は `compute.rs` の定数。この 3 行の要る版は 1.0。
 
-契約の crate の単体試験のビルドの門は、`test_kernels.rs` の次の 3 行も見る（TASK-507）。ほかのビルドには無い。
+契約の crate の単体試験のビルドの門は、`test_kernels.rs` の次の 6 行も見る（TASK-507）。ほかのビルドには無い。
 入口名は `main`、共有メモリは 0、要る版は 1.3（SPIR-V 1.6）。束縛の長さは、記録の時点に照らす
 （[vulkan-dispatch-record](vulkan-dispatch-record.md)）。
 
@@ -72,8 +72,13 @@ private spec 側の記録に従う（ポインタのみ）。
 | `GEMM_WORDS` | 666 | 0・1・2 | 12 | `[8, 8, 1]` |
 | `TOPK_WORDS` | 945 | 0・1・2 | 8 | `[64, 1, 1]` |
 | `RELU_WORDS` | 352 | 0・1 | 4 | `[64, 1, 1]` |
+| `EW_ADD_WORDS` | 534 | 0・1・2 | 4 | `[64, 1, 1]` |
+| `BATCH_SCORES_WORDS` | 828 | 0・1・2 | 12 | `[16, 16, 1]` |
+| `BATCH_TOPK_WORDS` | 1465 | 0・1・2 | 8 | `[256, 1, 1]` |
 
-実効の版が 1.3 より古い device では、番号のある配置を 5 行目が先に拒むので、この 3 行の版の照らしはその後の守りになる。
+後の 3 つのソースは [vulkan-flow-kernels](vulkan-flow-kernels.md)。
+
+実効の版が 1.3 より古い device では、番号のある配置を 5 行目が先に拒むので、この 6 行の版の照らしはその後の守りになる。
 
 ## 生成の順と持つ物
 
@@ -135,7 +140,7 @@ device に触らない `test_kernels.rs` の `mod tests` は、次を確かめ�
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `the_words_are_the_fixed_spirv_modules` | 3 つの語の列の SHA-256 |
+| `the_words_are_the_fixed_spirv_modules` | 6 つの語の列の SHA-256 |
 | `every_added_row_checks_the_lengths_and_the_version_its_words_need` | 足した行が要る長さの関数を持ち、SPIR-V 1.6 の行が 1.3 を要る |
 | `a_device_outside_the_version_or_the_local_size_is_refused_before_any_call` | 版 1.2、`LocalSize` の各軸か総数が 1 足りない上限で、下位を呼ばずに `Unsupported`。ちょうどの上限では作る |
 

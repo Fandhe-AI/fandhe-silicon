@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 
-use cudarc::driver::DriverError;
 use cudarc::driver::sys::{
     CUDA_ARRAY3D_DESCRIPTOR, CUDA_ARRAY3D_LAYERED, CUDA_ARRAY3D_SURFACE_LDST, CUarray,
     CUarray_format, CUarray_st, CUresult,
@@ -17,11 +16,13 @@ use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureHandle, TextureOps, TextureUsage, TextureView,
-    TextureViewDescriptor, validate_texture_descriptor,
+    ExternalTexture, ExternalTextureDescriptor, TextureDescriptor, TextureDimension, TextureHandle,
+    TextureOps, TextureUsage, TextureView, TextureViewDescriptor, validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 
+use super::library_call;
+use super::status::DriverFailure;
 use super::{BACKEND, CudaDevice, backend_failure, guard_memory_panic, remove_issued};
 
 /// 失敗の値に載せる操作の名前。
@@ -215,13 +216,14 @@ fn plan_array(desc: &TextureDescriptor<'_>) -> Result<ArraySpec, ContractError> 
 
 /// 下位の作成の失敗を写す。メモリ不足は `AllocationFailed`、不正な値は `InvalidArgument`、ほかは `BackendFailure`。
 fn texture_failure(
-    code: CUresult,
+    failure: DriverFailure,
     desc: &TextureDescriptor<'_>,
     requested_bytes: u64,
 ) -> ContractError {
-    match code {
-        CUresult::CUDA_ERROR_OUT_OF_MEMORY => ContractError::AllocationFailed { requested_bytes },
-        CUresult::CUDA_ERROR_INVALID_VALUE => ContractError::InvalidArgument(format!(
+    if failure.is(CUresult::CUDA_ERROR_OUT_OF_MEMORY) {
+        ContractError::AllocationFailed { requested_bytes }
+    } else if failure.is(CUresult::CUDA_ERROR_INVALID_VALUE) {
+        ContractError::InvalidArgument(format!(
             "cuArray3DCreate_v2 rejected the texture: dimension {:?}, size {}x{}x{}, format {:?}, usage bits {:#x}",
             desc.dimension,
             desc.size.width,
@@ -229,8 +231,9 @@ fn texture_failure(
             desc.size.depth_or_array_layers,
             desc.format,
             desc.usage.bits(),
-        )),
-        other => backend_failure(OP, other),
+        ))
+    } else {
+        backend_failure(OP, failure.name_only())
     }
 }
 
@@ -252,31 +255,30 @@ fn check_texture_request(
 /// 配列の作成と破棄の下位の呼び出し。
 pub(super) trait ArrayCalls {
     /// 記述子の配列を作る。
-    fn create_array(&self, desc: &CUDA_ARRAY3D_DESCRIPTOR) -> Result<CUarray, DriverError>;
+    fn create_array(&self, desc: &CUDA_ARRAY3D_DESCRIPTOR) -> Result<CUarray, DriverFailure>;
     /// 持ち主の値を消費して配列を破棄する。
-    fn destroy_array(&self, raw: RawArray) -> Result<(), DriverError>;
+    fn destroy_array(&self, raw: RawArray) -> Result<(), DriverFailure>;
 }
 
 /// 実物の下位の呼び出し。呼ぶ前に、今のスレッドへ device の context を結び付けておく。
 pub(super) struct CudaArrayCalls;
 
 impl ArrayCalls for CudaArrayCalls {
-    fn create_array(&self, desc: &CUDA_ARRAY3D_DESCRIPTOR) -> Result<CUarray, DriverError> {
+    fn create_array(&self, desc: &CUDA_ARRAY3D_DESCRIPTOR) -> Result<CUarray, DriverFailure> {
         let mut handle: CUarray = std::ptr::null_mut();
         // SAFETY: 呼び出し側が先に今のスレッドへ context を結び付けている。`desc` は `check_texture_request` を通した値だけで
         // 作った記述子への参照で、`handle` はこの関数の局所変数への排他の参照から作ったポインタ。どちらも呼び出しの間だけ有効で、
-        // ほかから読み書きされない。ドライバのライブラリか関数が見つからないとき、cudarc の読み込みは関数を呼ばずに
-        // panic する（未定義動作にはならない）。
-        let code = unsafe { cudarc::driver::sys::cuArray3DCreate_v2(&mut handle, desc) };
-        code.result().map(|()| handle)
+        // ほかから読み書きされない。ドライバのライブラリか関数が見つからないときは、呼ばずに `None` が返る。
+        let status = unsafe { library_call::cuArray3DCreate_v2(&mut handle, desc) };
+        DriverFailure::check("cuArray3DCreate_v2", status).map(|()| handle)
     }
 
-    fn destroy_array(&self, raw: RawArray) -> Result<(), DriverError> {
+    fn destroy_array(&self, raw: RawArray) -> Result<(), DriverFailure> {
         // SAFETY: `raw` は `cuArray3DCreate_v2` が返し表に入れた配列の持ち主の値で、表から外した後に消費して渡すので、
         // 破棄は 1 回だけ。テクスチャを使う投入を作る口は無く、device の `Drop` では stream の同期を確かめた後にだけ呼ぶ。
         // 呼び出し側が先に今のスレッドへ context を結び付けている。ライブラリか関数が無いときの扱いは作成と同じ。
-        let code = unsafe { cudarc::driver::sys::cuArrayDestroy(raw.handle()) };
-        code.result()
+        let status = unsafe { library_call::cuArrayDestroy(raw.handle()) };
+        DriverFailure::check("cuArrayDestroy", status)
     }
 }
 
@@ -290,7 +292,7 @@ fn create_and_register(
     spec: &ArraySpec,
     bytes: u64,
     generation: u64,
-    finish: impl FnOnce(Result<CUarray, DriverError>) -> Result<CUarray, ContractError>,
+    finish: impl FnOnce(Result<CUarray, DriverFailure>) -> Result<CUarray, ContractError>,
 ) -> Result<u64, ContractError> {
     let id = table.next_id().ok_or(ContractError::AllocationFailed {
         requested_bytes: bytes,
@@ -345,7 +347,8 @@ impl CudaDevice {
     }
 }
 
-/// テクスチャの作成と破棄を行う。`destroy_view` は何もせず、`create_view` と `create_sampler` は `Unsupported`。
+/// テクスチャの作成と破棄を行う。`destroy_view` と `destroy_external_texture` は何もせず、
+/// `create_view`・`create_external_texture`・`create_sampler` は `Unsupported`。
 impl TextureOps for CudaDevice {
     /// ロストの照らし、記述子の検査、作る形の照らしの順に照らしてから、配列を 1 つ作る。
     ///
@@ -373,7 +376,7 @@ impl TextureOps for CudaDevice {
                 generation,
                 |result| {
                     self.driver_result("cuArray3DCreate_v2", result, |e| {
-                        texture_failure(e.0, desc, bytes)
+                        texture_failure(e, desc, bytes)
                     })
                 },
             )
@@ -420,6 +423,21 @@ impl TextureOps for CudaDevice {
         let _ = view;
     }
 
+    fn create_external_texture<'v>(
+        &self,
+        _desc: &ExternalTextureDescriptor<'_>,
+        _planes: &[&'v TextureView<'v>],
+    ) -> Result<ExternalTexture<'v>, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "create_external_texture",
+            backend: BACKEND,
+        })
+    }
+
+    fn destroy_external_texture(&self, texture: ExternalTexture<'_>) {
+        let _ = texture;
+    }
+
     fn create_sampler(&self, desc: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {
         let _ = desc;
         Err(ContractError::Unsupported {
@@ -463,16 +481,16 @@ mod tests {
     }
 
     impl ArrayCalls for Recorder {
-        fn create_array(&self, desc: &CUDA_ARRAY3D_DESCRIPTOR) -> Result<CUarray, DriverError> {
+        fn create_array(&self, desc: &CUDA_ARRAY3D_DESCRIPTOR) -> Result<CUarray, DriverFailure> {
             if let Some(code) = self.fail_with.get() {
-                return Err(DriverError(code));
+                return Err(code.into());
             }
             let mut created = self.created.borrow_mut();
             created.push(*desc);
             Ok(std::ptr::without_provenance_mut(created.len()))
         }
 
-        fn destroy_array(&self, raw: RawArray) -> Result<(), DriverError> {
+        fn destroy_array(&self, raw: RawArray) -> Result<(), DriverFailure> {
             let _ = raw;
             self.destroyed.set(self.destroyed.get() + 1);
             Ok(())
@@ -504,7 +522,7 @@ mod tests {
     ) -> Result<u64, ContractError> {
         let (spec, bytes) = check_texture_request(desc, || Ok(()))?;
         create_and_register(calls, table, &spec, bytes, generation, |r| {
-            r.map_err(|e| texture_failure(e.0, desc, bytes))
+            r.map_err(|e| texture_failure(e, desc, bytes))
         })
     }
 
@@ -756,13 +774,31 @@ mod tests {
             Err(ContractError::BackendFailure {
                 op: "create_texture",
                 backend: BACKEND,
-                ..
-            })
+                detail,
+            }) if detail == "CUDA_ERROR_NOT_INITIALIZED"
         ));
         assert!(table.map.is_empty());
         assert_eq!(table.last_id, 0);
         calls.fail_with.set(None);
         assert_eq!(create(&calls, &mut table, &desc, 1).unwrap(), 1);
+    }
+
+    // TASK-2974
+    #[test]
+    fn a_function_that_was_not_loaded_is_a_backend_failure() {
+        let missing = DriverFailure::check("cuArray3DCreate_v2", None).unwrap_err();
+        let error = texture_failure(missing, &desc2d(TextureFormat::R8Uint), 12);
+        assert!(
+            matches!(
+                &error,
+                ContractError::BackendFailure {
+                    op: "create_texture",
+                    backend: BACKEND,
+                    detail,
+                } if detail == "cuArray3DCreate_v2 is not loadable"
+            ),
+            "{error:?}"
+        );
     }
 
     /// 識別子は 1 から進み、破棄しても再利用しない。尽きたら下位の作成を呼ばずに `AllocationFailed`。

@@ -18,8 +18,8 @@ use fandhe_silicon_core::error::{ContractError, DeviceLostReason};
 use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
-    TextureViewDescriptor,
+    ExternalTextureDescriptor, ExternalTextureFormat, TextureDescriptor, TextureDimension,
+    TextureExtent, TextureHandle, TextureOps, TextureUsage, TextureView, TextureViewDescriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 
@@ -266,6 +266,15 @@ fn queries_return_the_creation_values_for_each_dimension() {
                 .err(),
             Some(ContractError::Unsupported {
                 op: "create_view",
+                backend: BackendKind::Cuda,
+            })
+        );
+        let plane = TextureView::__backend_new(&handle, 1, 1, 1);
+        let external = ExternalTextureDescriptor::new(ExternalTextureFormat::Rgba);
+        assert_eq!(
+            ops.create_external_texture(&external, &[&plane]).err(),
+            Some(ContractError::Unsupported {
+                op: "create_external_texture",
                 backend: BackendKind::Cuda,
             })
         );

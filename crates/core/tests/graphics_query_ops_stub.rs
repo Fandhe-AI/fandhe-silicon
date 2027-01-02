@@ -8,6 +8,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::PipelineStatisticsFlags;
 use fandhe_silicon_core::graphics::{GraphicsOps, PixelFormat, RenderEncoder};
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QueryType};
 use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -78,7 +79,10 @@ fn stub_device_does_not_create_non_timestamp_sets() {
     let g = d.graphics().expect("graphics");
     let t = target(d.as_ref());
     let mut enc = g.create_render_encoder(&t);
-    for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+    for ty in [
+        QueryType::Occlusion,
+        QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+    ] {
         let r = d
             .query_sets()
             .expect("query sets")

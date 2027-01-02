@@ -202,6 +202,7 @@ pub enum TextureFormatCreateViolation {
 ///     max_dispatch_dims: [0, 0, 0],
 ///     max_texture_size: 0,
 /// };
+/// use fandhe_silicon_core::texture::{ExternalTexture, ExternalTextureDescriptor};
 /// struct Dev {
 ///     always_unsupported: bool,
 /// }
@@ -243,6 +244,14 @@ pub enum TextureFormatCreateViolation {
 ///         Err(ContractError::InvalidArgument("unused".into()))
 ///     }
 ///     fn destroy_view(&self, _: TextureView<'_>) {}
+///     fn create_external_texture<'v>(
+///         &self,
+///         _: &ExternalTextureDescriptor<'_>,
+///         _: &[&'v TextureView<'v>],
+///     ) -> Result<ExternalTexture<'v>, ContractError> {
+///         Err(ContractError::InvalidArgument("unused".into()))
+///     }
+///     fn destroy_external_texture(&self, _: ExternalTexture<'_>) {}
 ///     fn create_sampler(
 ///         &self,
 ///         _: &SamplerDescriptor<'_>,

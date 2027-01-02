@@ -87,8 +87,9 @@ use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySe
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
-    TextureView, TextureViewDescriptor,
+    ExternalTexture, ExternalTextureDescriptor, ExternalTextureFormat, TextureDescriptor,
+    TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage, TextureView,
+    TextureViewDescriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
@@ -1675,6 +1676,19 @@ impl TextureOps for Counted {
         self.op("destroy_view");
     }
 
+    fn create_external_texture<'v>(
+        &self,
+        _: &ExternalTextureDescriptor<'_>,
+        planes: &[&'v TextureView<'v>],
+    ) -> Result<ExternalTexture<'v>, ContractError> {
+        self.op("create_external_texture");
+        self.result(ExternalTexture::__backend_new(planes, 1, 65, 11))
+    }
+
+    fn destroy_external_texture(&self, _: ExternalTexture<'_>) {
+        self.op("destroy_external_texture");
+    }
+
     fn create_sampler(&self, _: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {
         self.op("create_sampler");
         self.result(SamplerHandle::__backend_new(1, 62, 11))
@@ -3040,6 +3054,15 @@ pub fn port_failable() -> Vec<Failable> {
                 .create_view(&texture(), &TextureViewDescriptor::new())
                 .map(drop)
         }),
+        ("create_external_texture", |d| {
+            let t = texture();
+            let v = TextureView::__backend_new(&t, 1, 1, 1);
+            let desc = ExternalTextureDescriptor::new(ExternalTextureFormat::Rgba);
+            d.textures()
+                .unwrap()
+                .create_external_texture(&desc, &[&v])
+                .map(drop)
+        }),
         ("create_sampler", |d| {
             d.textures()
                 .unwrap()
@@ -3517,6 +3540,11 @@ pub fn port_others() -> Vec<Other> {
             d.textures()
                 .unwrap()
                 .destroy_view(TextureView::__backend_new(&t, 1, 1, 1))
+        }),
+        ("destroy_external_texture", |d| {
+            d.textures()
+                .unwrap()
+                .destroy_external_texture(ExternalTexture::__backend_new(&[], 1, 1, 1))
         }),
         ("QuerySetOps::destroy", |d| {
             d.query_sets().unwrap().destroy(query_set())

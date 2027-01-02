@@ -13,7 +13,8 @@ use fandhe_silicon_core::error::{
     CompletionState, CompletionStateEx, ContractError, DeviceLostReason,
 };
 use fandhe_silicon_core::execution::{
-    CommandEncoder, GpuTiming, QUERY_SET_MAX_QUERIES, QUERY_SIZE, SubmitToken,
+    CommandEncoder, GpuTiming, PipelineStatisticsFlags, QUERY_SET_MAX_QUERIES, QUERY_SIZE,
+    SubmitToken,
 };
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
@@ -215,7 +216,10 @@ fn create_reports_type_and_count_and_rejects_other_kinds_and_counts() {
         let set = make_set(d, 4);
         assert_eq!(set.ty(), QueryType::Timestamp);
         assert_eq!(set.count(), 4);
-        for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+        for ty in [
+            QueryType::Occlusion,
+            QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+        ] {
             assert!(matches!(
                 ops.create_query_set(&QuerySetDescriptor::new(ty, 4)),
                 Err(ContractError::Unsupported {

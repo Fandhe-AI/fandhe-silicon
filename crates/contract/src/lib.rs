@@ -52,6 +52,14 @@ mod memory_report_ops_stub;
     any(
         feature = "backend-metal",
         feature = "backend-cuda",
+        all(
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
+            feature = "test-support",
+            not(target_arch = "wasm32")
+        ),
         all(feature = "backend-gl", feature = "api-validation")
     )
 ))]
@@ -71,6 +79,15 @@ mod placement_ops;
         ),
         all(
             feature = "backend-cuda",
+            feature = "native-blocking-wait",
+            feature = "test-support",
+            not(target_arch = "wasm32")
+        ),
+        all(
+            all(
+                feature = "backend-vulkan",
+                any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+            ),
             feature = "native-blocking-wait",
             feature = "test-support",
             not(target_arch = "wasm32")
@@ -365,7 +382,14 @@ mod pipeline_artifacts;
 // フローの試験が device に届けた確保・dispatch の記録・投入を控えて期待と照らす試験用の部品（TASK-433 のポインタ）。
 #[cfg(all(
     test,
-    any(feature = "backend-metal", feature = "backend-cuda"),
+    any(
+        feature = "backend-metal",
+        feature = "backend-cuda",
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        )
+    ),
     feature = "test-support",
     not(target_arch = "wasm32")
 ))]
@@ -374,7 +398,14 @@ mod dispatch_call_probe;
 // 2 つのフローの試験が背後実装をまたいで使う入力・CPU の参照・起動の形・判定（TASK-433 のポインタ）。
 #[cfg(all(
     test,
-    any(feature = "backend-metal", feature = "backend-cuda"),
+    any(
+        feature = "backend-metal",
+        feature = "backend-cuda",
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        )
+    ),
     feature = "test-support"
 ))]
 mod dispatch_flow_cases;
@@ -382,7 +413,14 @@ mod dispatch_flow_cases;
 // 2 つのフローを、背後実装の選択とカーネルの供給だけを受けて流す試験用の本体（TASK-433 のポインタ）。
 #[cfg(all(
     test,
-    any(feature = "backend-metal", feature = "backend-cuda"),
+    any(
+        feature = "backend-metal",
+        feature = "backend-cuda",
+        all(
+            feature = "backend-vulkan",
+            any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+        )
+    ),
     feature = "native-blocking-wait",
     feature = "test-support",
     not(target_arch = "wasm32")
@@ -401,6 +439,15 @@ mod metal_flow_device_tests;
     feature = "test-support"
 ))]
 mod metal_scene_device_tests;
+
+// 比較の行を Metal の描画の口で描いて正解の画像と照らす試験とその純粋な部品（TASK-855 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "graphics",
+    feature = "test-support"
+))]
+mod metal_draw_gate_device_tests;
 
 // `dispatch_ex` を含む投入で `gpu_timing` を確かめる device の要る試験（TASK-596 のポインタ）。
 #[cfg(all(
@@ -705,6 +752,32 @@ mod cuda_validation_layer_device_tests;
     not(target_arch = "wasm32")
 ))]
 mod vulkan_dispatch_checked_device_tests;
+
+// 試験のカーネル 3 つの SPIR-V を宣言つきの口で流し、CPU の参照と照らす試験と、その入力と期待の部品（TASK-507 のポインタ）。
+#[cfg(all(
+    test,
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod vulkan_spirv_artifacts_device_tests;
+
+// 2 つのフローを Vulkan の SPIR-V のカーネルで流す device の要る試験と、起動の形の部品（TASK-507 のポインタ）。
+#[cfg(all(
+    test,
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod vulkan_flow_device_tests;
 
 // Rust のソースから `&str` の raw 文字列リテラルを取り出す純粋な関数の単体試験（TASK-527 のポインタ）。
 #[cfg(all(test, feature = "test-support", not(target_arch = "wasm32")))]

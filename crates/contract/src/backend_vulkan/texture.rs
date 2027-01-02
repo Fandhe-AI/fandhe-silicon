@@ -17,9 +17,10 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
-    ResolvedTextureView, TextureAspect, TextureCopySpec, TextureDescriptor, TextureDimension,
-    TextureHandle, TextureOps, TextureOrigin, TextureUsage, TextureView, TextureViewDescriptor,
-    TextureViewDimension, resolve_texture_view, validate_texture_descriptor,
+    ExternalTexture, ExternalTextureDescriptor, ResolvedTextureView, TextureAspect,
+    TextureCopySpec, TextureDescriptor, TextureDimension, TextureHandle, TextureOps, TextureOrigin,
+    TextureUsage, TextureView, TextureViewDescriptor, TextureViewDimension, resolve_texture_view,
+    validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
@@ -901,7 +902,7 @@ impl VulkanDevice {
 }
 
 /// テクスチャの作成と破棄を行う。`create_view` は引数を照らすだけで view を作らず、`destroy_view` は何もせず、
-/// `create_sampler` は `sampler` module へ渡す。
+/// `create_sampler` は `sampler` module へ渡す。`create_external_texture` は `Unsupported` で、破棄は何もしない。
 impl TextureOps for VulkanDevice {
     /// ロストの照らし、記述子の検査、作る形の照らし、形式と用途の組の上限の順に照らしてから、テクスチャを 1 つ作る。
     ///
@@ -973,6 +974,21 @@ impl TextureOps for VulkanDevice {
 
     fn destroy_view<'t>(&self, view: TextureView<'t>) {
         let _ = view;
+    }
+
+    fn create_external_texture<'v>(
+        &self,
+        _desc: &ExternalTextureDescriptor<'_>,
+        _planes: &[&'v TextureView<'v>],
+    ) -> Result<ExternalTexture<'v>, ContractError> {
+        Err(ContractError::Unsupported {
+            op: "create_external_texture",
+            backend: BACKEND,
+        })
+    }
+
+    fn destroy_external_texture(&self, texture: ExternalTexture<'_>) {
+        let _ = texture;
     }
 
     fn create_sampler(&self, desc: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {

@@ -106,6 +106,12 @@ mod target_copy;
 mod test_kernels;
 mod texture;
 
+/// 試験のカーネルの語の列を、crate の直下の device の要る試験（`vulkan_spirv_artifacts_device_tests`）へ見せる。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+pub(crate) use test_kernels::{
+    BATCH_SCORES_WORDS, BATCH_TOPK_WORDS, EW_ADD_WORDS, GEMM_WORDS, RELU_WORDS, TOPK_WORDS,
+};
+
 use crate::placement_support::{ManagedMemory, unified_memory_query};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_char;

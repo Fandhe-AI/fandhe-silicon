@@ -20628,6 +20628,7 @@ fn encode_timestamp_sample<P: TimestampSamplePass>(
 #[cfg(test)]
 mod query_set_tests {
     use super::*;
+    use fandhe_silicon_core::execution::PipelineStatisticsFlags;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -20762,7 +20763,10 @@ mod query_set_tests {
     fn out_of_range_inputs_do_not_call_the_lower_layer() {
         let created = Cell::new(0);
         let mut table = QuerySetTable::new();
-        for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+        for ty in [
+            QueryType::Occlusion,
+            QueryType::PipelineStatistics(PipelineStatisticsFlags::VERTEX_SHADER_INVOCATIONS),
+        ] {
             assert_eq!(
                 run(&desc(ty, 4), false, &usable(), &mut table, &created),
                 Err(unsupported("create_query_set"))
@@ -25146,7 +25150,8 @@ mod imp {
     use fandhe_silicon_core::texture::TextureCopySpec;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::texture::{
-        TextureDescriptor, TextureHandle, TextureOps, TextureView, TextureViewDescriptor,
+        ExternalTexture, ExternalTextureDescriptor, TextureDescriptor, TextureHandle, TextureOps,
+        TextureView, TextureViewDescriptor,
     };
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::texture_format::TextureFormat;
@@ -36265,7 +36270,7 @@ mod imp {
         }
     }
 
-    /// テクスチャを作る操作。作成とテクスチャの破棄の口を持つ。view は引数を照らすだけで作らず、view の破棄は何もしない。サンプラーは作らない。
+    /// テクスチャを作る操作。作成とテクスチャの破棄の口を持つ。view は引数を照らすだけで作らず、view の破棄は何もしない。外部テクスチャの作成は `Unsupported` で、破棄は何もしない。サンプラーは作らない。
     #[cfg(feature = "graphics")]
     impl TextureOps for MetalDevice {
         /// ロストの照らし、作成の計画（`texture_plan`）、BC の性質の照らし、形式の写しの順に Metal を呼ぶ前に照らし、テクスチャを 1 つ作る。
@@ -36343,6 +36348,21 @@ mod imp {
 
         fn destroy_view<'t>(&self, view: TextureView<'t>) {
             let _ = view;
+        }
+
+        fn create_external_texture<'v>(
+            &self,
+            _desc: &ExternalTextureDescriptor<'_>,
+            _planes: &[&'v TextureView<'v>],
+        ) -> Result<ExternalTexture<'v>, ContractError> {
+            Err(ContractError::Unsupported {
+                op: "create_external_texture",
+                backend: BackendKind::Metal,
+            })
+        }
+
+        fn destroy_external_texture(&self, texture: ExternalTexture<'_>) {
+            let _ = texture;
         }
 
         fn create_sampler(

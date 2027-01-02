@@ -99,8 +99,8 @@ fn every_submission_notes_the_encoders_it_claimed() {
         "self.launch_transfers(",
         "self.launch_kernel(",
         "self.launch_kernel_with_attributes(",
-        "result::launch_kernel(",
-        "sys::cuLaunchKernelEx(",
+        "library_call::cuLaunchKernel(",
+        "library_call::cuLaunchKernelEx(",
     ] {
         assert_eq!(SOURCE.matches(call).count(), 1, "{call}");
     }
