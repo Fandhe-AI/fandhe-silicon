@@ -11,6 +11,10 @@ pub struct OptIn {
     /// GPU 上の代わりの実行（`Route::GpuEmulated`）を許す。
     pub allow_gpu_emulated: bool,
     /// CPU での代わりの実行（`Route::Cpu`）を許す。
+    ///
+    /// 候補に加えるだけで、`Native` より先には選ばれない。`f16_fma`・`subgroup_sum_u32` は、能力の段階が `S2`〜`S6` の
+    /// device では `Route::Native` に決まり、`true` でも `Err(ContractError::Unsupported { .. })` を返して CPU では計算しない。
+    /// どの経路に決まるかは、呼ぶ前に `Exec::query_route` で読める。
     pub allow_cpu: bool,
 }
 

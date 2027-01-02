@@ -16,8 +16,9 @@ use fandhe_silicon_core::test_frame::{
     Subject, Verdict, judge,
 };
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
-    TextureView, TextureViewDescriptor, validate_texture_capabilities, validate_texture_descriptor,
+    ExternalTexture, ExternalTextureDescriptor, TextureDescriptor, TextureDimension, TextureExtent,
+    TextureHandle, TextureOps, TextureUsage, TextureView, TextureViewDescriptor,
+    validate_texture_capabilities, validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_features::{TextureFormatFeature, TextureFormatFeatures};
@@ -187,6 +188,16 @@ impl TextureOps for Dev {
     }
 
     fn destroy_view(&self, _view: TextureView<'_>) {}
+
+    fn create_external_texture<'v>(
+        &self,
+        _desc: &ExternalTextureDescriptor<'_>,
+        _planes: &[&'v TextureView<'v>],
+    ) -> Result<ExternalTexture<'v>, ContractError> {
+        Err(ContractError::InvalidArgument("unused".into()))
+    }
+
+    fn destroy_external_texture(&self, _texture: ExternalTexture<'_>) {}
 
     fn create_sampler(
         &self,

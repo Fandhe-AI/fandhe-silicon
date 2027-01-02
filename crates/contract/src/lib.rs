@@ -715,6 +715,19 @@ mod cuda_validation_layer_device_tests;
 ))]
 mod vulkan_dispatch_checked_device_tests;
 
+// 試験のカーネル 3 つの SPIR-V を宣言つきの口で流し、CPU の参照と照らす試験と、その入力と期待の部品（TASK-507 のポインタ）。
+#[cfg(all(
+    test,
+    all(
+        feature = "backend-vulkan",
+        any(not(target_vendor = "apple"), feature = "backend-vulkan-portability")
+    ),
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod vulkan_spirv_artifacts_device_tests;
+
 // Rust のソースから `&str` の raw 文字列リテラルを取り出す純粋な関数の単体試験（TASK-527 のポインタ）。
 #[cfg(all(test, feature = "test-support", not(target_arch = "wasm32")))]
 mod cuda_kernel_literals_pure_tests;

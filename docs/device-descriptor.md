@@ -109,7 +109,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 | 項目 | 事実 |
 | ---- | ---- |
-| 書く操作 | `Result` を返す操作の全部と、資源を作る・手放す `Result` を返さない操作（`download_async`・`free`・`destroy`・`release_residency_set`・`release_heap`・`create_encoder`・`destroy_texture`・`destroy_view`・問合せの組の `destroy`・`destroy_offscreen_target`・`create_render_encoder`・`create_render_encoder_with_depth`）と、device の破棄 |
+| 書く操作 | `Result` を返す操作の全部と、資源を作る・手放す `Result` を返さない操作（`download_async`・`free`・`destroy`・`release_residency_set`・`release_heap`・`create_encoder`・`destroy_texture`・`destroy_view`・`destroy_external_texture`・問合せの組の `destroy`・`destroy_offscreen_target`・`create_render_encoder`・`create_render_encoder_with_depth`）と、device の破棄 |
 | 書かない操作 | 能力の問合せ・`poll` 系・`on_complete`・`gpu_timing` など、状態を読むだけの操作 |
 | 操作の名前 | `<口>.<method>`（`memory.allocate`・`queue.submit`・`compute.create_pipeline`・`textures.create_texture`・`query_sets.write_timestamp`・`external_interop.import_memory`・`native_kernels.run`・`graphics.draw`・`device.destroy` など） |
 | 欄 | 識別子・大きさ・オフセット・個数。同じ名前の欄は並べて繰り返す（束縛の `slot`・`buffer`・`offset`、投入の `encoder`・`wait`・`after`） |
@@ -120,7 +120,7 @@ doctest は 11 本（うちコンパイルが通らないことを見るもの 5
 
 `begin_create_pipeline` が返した仕事の `run` は包みを通らず、行を書かない。
 
-`crates/core/tests/device_trace_ops.rs`（27 本。表は主な 18 本）
+`crates/core/tests/device_trace_ops.rs`（28 本。表は主な 18 本）
 
 | 名前 | 確かめること |
 | ---- | ------------ |

@@ -139,3 +139,54 @@ crates/core/tests/external_texture_descriptor.rs:246:fn label_is_not_read() {
 ### CI の run
 
 3/4 のマージ（`539cdaa76e7862e8e5cacc4d6357baaa1d2319bd`）を祖先に持つ main の push の run は `50609595010`（head は `539cdaa76e7862e8e5cacc4d6357baaa1d2319bd`、conclusion は success）。
+
+## 外部テクスチャの型と、作る・破棄する操作（TASK-373）
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 型 | `crates/core/src/texture/external_handle.rs` の `ExternalTexture<'v>`。平面の view を借用する。公開の欄・`Clone`・`Copy`・`Drop` は無い |
+| 平面の照合 | `crates/core/src/texture/external_plane_check.rs` の `ExternalTexturePlane`・`validate_external_texture_planes` |
+| 操作 | `crates/core/src/texture/ops.rs` の `TextureOps::create_external_texture`・`destroy_external_texture`。どちらも既定の本体は無い |
+| 公開のパス | `fandhe_silicon_core::texture::…`（feature の条件なし） |
+
+### 平面の照合の順
+
+最初に平面の数を `format.plane_count()` と照らし、続けて平面を先頭から次の順に照らす。最初に当たった 1 件を `InvalidArgument` で返す。
+
+1. サンプル数が 1
+2. view の次元が `D2`
+3. 浮動小数の形式で、`Filterable` が段階 `S2` を満たす
+4. 成分の数が合う（`Rgba` は 4、`Nv12` は 1 と 2、`Yu12` はどれも 1）
+5. view の用途に `TEXTURE_BINDING` がある
+
+### 試験用の device
+
+作成は次の順に照らし、作成時の記録で判定する。断ったときは番号を進めず、表も変えない。
+
+| 順 | 場合 | 返す値 |
+| -- | ---- | ------ |
+| 1 | 平面の view か元のテクスチャが別の device | `DeviceMismatch` |
+| 2 | view か元のテクスチャが表に無い・世代違い・元の識別子の違い | `InvalidArgument` |
+| 3 | 記述子の値（上の「型と検査」の順） | `InvalidArgument` |
+| 4 | 平面の照合 | `InvalidArgument` |
+| 5 | 番号が尽きた | `BackendFailure { op: "create_external_texture", .. }` |
+
+形式の能力は固定の値（`Filterable` が `S2`）を使う。破棄は外部テクスチャの項目だけを除き、平面の view と元のテクスチャは残る。作って落としただけの項目は、元のテクスチャの破棄で除く。
+
+### 背後実装と包み
+
+| 対象 | 作成 | 破棄 |
+| ---- | ---- | ---- |
+| Metal・Vulkan・CUDA | 引数を読まずに `Unsupported { op: "create_external_texture", .. }` | 何もしない |
+| `ScopedDevice` | 中の device へ 1 回渡し、記録に `textures.create_external_texture`（欄は `planes`・`width`・`height` と、成功のときの `id`）を書く。`STRICT_WEBGPU_COMPLIANCE` があれば中の作成を呼ばずに `Unsupported` | 中の device へ渡し、記録に `textures.destroy_external_texture`（欄は `external_texture`）を書く |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-core --lib texture::external
+cargo test -p fandhe-silicon-core --lib --features test-support stub_device
+cargo test -p fandhe-silicon-core --features test-support --test texture_external
+cargo test -p fandhe-silicon-core --all-features --doc texture
+```

@@ -15,7 +15,7 @@
 ├── docs/texture-view-descriptor.md  # view の記述子・次元・aspect の型の所在・型（2/6）・解決と検査（3/6）・既定の解決と引数の拒否の試験（4/6）・能力の不足と順の試験（5/6）・完了の条件の確かめ（6/6）（TASK-1943）
 ├── docs/vulkan-texture-view.md  # Vulkan の背後実装の view を作る操作の所在と、引数を照らす順と返す値・写さない組（TASK-401）
 ├── docs/metal-texture-view.md       # Metal の背後実装のテクスチャの view を作る操作の、引数を照らす順と返す値（TASK-386）
-├── docs/external-texture-descriptor.md  # 外部テクスチャの記述子の型と検査の所在・型と検査（2/4）（TASK-1946）
+├── docs/external-texture-descriptor.md  # 外部テクスチャの記述子の型と検査の所在・型と検査（2/4）（TASK-1946）・型と作る・破棄する操作（TASK-373）
 ├── docs/sampler-types.md     # サンプラーの記述子の型の所在・値の型（1/4）・記述子と handle（2/4）・外の crate からの試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 6b35dd9）・比較関数の型と記述子の比較関数の欄（5/7）・比較関数の外の crate からの試験（6/7）・完了の条件の確かめ（7/7）（TASK-373）・今の値の補い（base 70ab958）
 ├── docs/sampler-descriptor-check.md     # サンプラーの記述子の検査と検査を通った値の型の所在（TASK-1945）
 ├── docs/texture-format-keys.md  # テクスチャの形式の問合せの鍵の一覧と行の表の所在と、本リポの現状の事実・現状の形（1/4）・書き出しと一覧との突き合わせの検査（2/4）・CI への組み込み（3/4）・完了の条件の確かめ（4/4）（TASK-1313）

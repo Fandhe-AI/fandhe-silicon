@@ -62,6 +62,24 @@ fn destroy_releases_the_buffer_and_drop_does_not() {
     assert_eq!(counters(&dev).live(), 1);
 }
 
+#[test]
+fn destroy_with_another_device_changes_no_count() {
+    let owner = stub();
+    let other = stub();
+    let buffer = UpperDevice::new(&owner)
+        .create_buffer(64, BufferUsage::STORAGE)
+        .unwrap();
+
+    buffer.destroy(&UpperDevice::new(&other));
+
+    assert_eq!(counters(&owner).created(), 1);
+    assert_eq!(counters(&owner).released(), 0);
+    assert_eq!(counters(&owner).live(), 1);
+    assert_eq!(counters(&other).created(), 0);
+    assert_eq!(counters(&other).released(), 0);
+    assert_eq!(counters(&other).live(), 0);
+}
+
 /// `StubDevice` は `free` と `destroy` の動きが同じなので、呼び出しの記録の行の名前で見分ける。
 #[test]
 fn destroy_calls_the_contract_destroy_and_not_free() {

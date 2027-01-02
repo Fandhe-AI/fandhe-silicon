@@ -20,9 +20,9 @@ use fandhe_silicon_core::error::{ContractError, DeviceLostReason};
 use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::texture::{
-    TEXTURE_MULTISAMPLE, TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT,
-    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
-    TextureViewDescriptor,
+    ExternalTextureDescriptor, ExternalTextureFormat, TEXTURE_MULTISAMPLE,
+    TEXTURE_RENDER_ATTACHMENT, TEXTURE_TRANSIENT_ATTACHMENT, TextureDescriptor, TextureDimension,
+    TextureExtent, TextureHandle, TextureOps, TextureUsage, TextureView, TextureViewDescriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_key as keys;
@@ -364,6 +364,15 @@ fn queries_return_the_creation_values_for_every_kind() {
                 .err(),
             Some(ContractError::Unsupported {
                 op: "create_view",
+                backend: BackendKind::Vulkan,
+            })
+        );
+        let plane = TextureView::__backend_new(&handle, 1, 1, 1);
+        let external = ExternalTextureDescriptor::new(ExternalTextureFormat::Rgba);
+        assert_eq!(
+            ops.create_external_texture(&external, &[&plane]).err(),
+            Some(ContractError::Unsupported {
+                op: "create_external_texture",
                 backend: BackendKind::Vulkan,
             })
         );
