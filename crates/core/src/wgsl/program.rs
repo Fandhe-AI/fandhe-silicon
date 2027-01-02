@@ -1,14 +1,14 @@
-//! 検証から CUDA C への変換へ渡す材料（TASK-1629）。所有する値だけを持つ。
+//! 検証を通した入口点から、変換へ渡す材料（TASK-1629）。所有する値だけを持つ。
 
 use super::check::CheckedModule;
 use super::override_expressions::OverrideEvaluation;
 
-/// 検証を通した compute の入口点 1 つ分の材料。
+/// 検証を通した入口点 1 つ分の材料。段には依らない。
 #[derive(Clone)]
-pub(super) struct ComputeProgram {
+pub(super) struct EntryProgram {
     /// 検査を通したモジュール。
     pub(super) module: CheckedModule,
-    /// `override` を代入して評価した結果。
+    /// `override` を代入して評価した結果。描画の段では `workgroup_size` は `[1, 1, 1]` で、意味を持たない。
     pub(super) evaluation: OverrideEvaluation,
     /// 入口点の宣言の添字。
     pub(super) entry: u32,

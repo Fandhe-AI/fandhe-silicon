@@ -111,9 +111,26 @@ pub fn resolve_override_expressions(
     entry: &ComputeEntry,
     constants: &[PipelineConstant<'_>],
 ) -> Result<OverrideEvaluation, ContractError> {
-    let (unit, source, resolution) = module.parts();
     let arguments = entry_arguments(module, entry)?;
-    let values = resolve_overrides(module, entry.overrides(), constants)?;
+    evaluate_entry(
+        module,
+        entry.declaration(),
+        entry.overrides(),
+        arguments,
+        constants,
+    )
+}
+
+/// 入口点の宣言の添字と、届く `override` の一覧から評価する。`arguments` は `@workgroup_size` の引数。
+fn evaluate_entry(
+    module: &CheckedModule,
+    declaration: u32,
+    overrides: &[OverrideIndex],
+    arguments: &[Expression],
+    constants: &[PipelineConstant<'_>],
+) -> Result<OverrideEvaluation, ContractError> {
+    let (unit, source, resolution) = module.parts();
+    let values = resolve_overrides(module, overrides, constants)?;
 
     let evaluator = ConstEvaluator::new(unit, source, resolution).with_override_values();
     let count = |c: &Checker<'_>, e: &Expression| evaluator.count(c, e);
@@ -133,7 +150,7 @@ pub fn resolve_override_expressions(
         counts,
     };
 
-    let reached = reachable_declarations(module, entry.declaration());
+    let reached = reachable_declarations(module, declaration);
     let located = |e: SemanticError| located_error(&e, source);
     for &number in &reached {
         let Some(declaration) = usize::try_from(number)
