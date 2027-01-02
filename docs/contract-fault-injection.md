@@ -155,12 +155,13 @@ TASK-271 の作業を進めるにあたり、記録の所在と本リポの現�
 | 入力 | 流す場所 | 試験 |
 | ---- | -------- | ---- |
 | 宣言なしの `submit` | Metal の実機に被せた差し込み | `crates/contract/tests/backend_metal_fault.rs` の `plain_submit_over_unknown_completion_is_not_retried`（`#[ignore]`。実機の回でだけ流す） |
+| 宣言なしの `submit` | CUDA の実機に被せた差し込み（TASK-356） | `crates/contract/tests/backend_cuda_completion_failures.rs` の `a_plain_submit_over_unknown_completion_is_not_retried_over_the_cuda_device`（`#[ignore]`。実機でだけ流す） |
 | 宣言なしの `submit` | スタブ（Metal の代わりではない） | `crates/core/tests/fault_no_auto_retry.rs` の `plain_submit_is_not_retried_after_completion_is_unknown` |
 | `submit_ex` に `NotIdempotent` | スタブ | 同 `submit_ex_not_idempotent_is_not_retried_after_completion_is_unknown` |
 | `submit_ex` に `IdempotentSafe`（宣言があっても 1 回） | スタブ | 同 `submit_ex_idempotent_safe_is_not_retried_after_completion_is_unknown` |
 | 3 つの入力で回数と印が同じ | スタブ | 同 `submit_count_and_token_are_the_same_for_all_three_inputs` |
 
-- `submit_ex` の既定の本体が `submit` を 1 回呼ぶことは `submit_default_impls.rs`（TASK-589）が持つ。Vulkan・CUDA は別の TASK
+- `submit_ex` の既定の本体が `submit` を 1 回呼ぶことは `submit_default_impls.rs`（TASK-589）が持つ。Vulkan は別の TASK
 - 確かめ方: `cargo test -p fandhe-silicon-core --features fault-injection --test fault_no_auto_retry`。Metal 側は `cargo clippy --target aarch64-apple-darwin -p fandhe-silicon-contract --all-targets --features backend-metal,fault-injection -- -D warnings` でコンパイルを確かめる
 
 ## 能力の問合せの値の差し替え（TASK-921 の 1/6）
